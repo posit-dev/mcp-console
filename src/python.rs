@@ -56,7 +56,6 @@ pub(crate) enum SqlProvider {
 
 pub(crate) use platform::configure_worker_environment as configure_native_worker_environment;
 
-pub(crate) use library::{publish_r_session, refresh_r_installation};
 pub(crate) use reticulate::configure_worker_environment as configure_r_environment;
 
 thread_local! {
@@ -98,13 +97,7 @@ pub(crate) fn reinstall_services() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) enum InitializeFor {
-    Eager,
-    ConfiguredStartup,
-    Cell,
-}
-
-pub(crate) fn ensure_initialized(purpose: InitializeFor) -> Result<bool, String> {
+pub(crate) fn ensure_initialized() -> Result<bool, String> {
     if library::runtime_configured()? {
         return Ok(true);
     }
@@ -130,9 +123,6 @@ pub(crate) fn ensure_initialized(purpose: InitializeFor) -> Result<bool, String>
         {
             Ok(selected) => selected,
             Err(error) => {
-                if matches!(purpose, InitializeFor::ConfiguredStartup) {
-                    return Err(error);
-                }
                 crate::worker::emit_output(
                     crate::worker_protocol::ConsoleChannel::Diagnostic,
                     format!("Error: {error}\n").as_bytes(),
@@ -144,17 +134,8 @@ pub(crate) fn ensure_initialized(purpose: InitializeFor) -> Result<bool, String>
     }
     // R declarations and selection callbacks genuinely require R. Only an
     // unresolved compatibility selection enters this path.
-    let r = crate::worker::ensure_r()?;
-    let ready = if matches!(purpose, InitializeFor::ConfiguredStartup) {
-        r.ready()?
-    } else {
-        r.ready_or_report()
-    };
-    if !ready {
-        return Ok(false);
-    }
-    let optional = matches!(purpose, InitializeFor::Eager);
-    if optional {
+    crate::worker::ensure_r()?;
+    if crate::worker::bootstrapping() {
         // A bare R library can genuinely lack the Python selection adapter.
         // Its advertised Python field is not an installed runtime capability;
         // eager startup must leave ordinary R cells usable in that session.
@@ -166,7 +147,7 @@ pub(crate) fn ensure_initialized(purpose: InitializeFor) -> Result<bool, String>
         }
     }
     let adapter = adapter().ok_or("R selection adapter is unavailable")?;
-    let selected = match adapter.select(optional)? {
+    let selected = match adapter.select(crate::worker::bootstrapping())? {
         reticulate::Selection::Selected(selected) => selected,
         // Discovery ran its ordinary callbacks and found no interpreter. This
         // completes optional bootstrap; an actual Python cell still reports
@@ -191,7 +172,7 @@ impl Runtime {
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
         let filename = format!("<mcp-console:python:e{}>", self.next_evaluation_id);
         self.next_evaluation_id += 1;
-        if !ensure_initialized(InitializeFor::Cell)? {
+        if !ensure_initialized()? {
             crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
                 "PythonInitializationError",
                 "Python initialization did not complete",
@@ -223,10 +204,7 @@ pub(crate) fn install_sql_runtime(source: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn dispatch_sql(source: &str) -> Result<SqlProvider, String> {
-    if !crate::worker::r_available()
-        && !library::runtime_configured()?
-        && !ensure_initialized(InitializeFor::Cell)?
-    {
+    if !crate::worker::r_available() && !library::runtime_configured()? && !ensure_initialized()? {
         return Ok(SqlProvider::Handled);
     }
     library::dispatch_sql(source)
@@ -241,17 +219,14 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
 }
 
 pub(crate) fn initialize_managed_sql() -> Result<(), String> {
-    if ensure_initialized(InitializeFor::Eager)? && library::runtime_configured()? {
+    if ensure_initialized()? && library::runtime_configured()? {
         library::initialize_managed_sql()?;
     }
     Ok(())
 }
 
 pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {
-    if !ensure_initialized(InitializeFor::ConfiguredStartup)? {
-        if crate::worker::is_shutting_down() {
-            return Ok(false);
-        }
+    if !ensure_initialized()? {
         return Err("Python initialization is incomplete".into());
     }
     library::initialize_sql_source(source)

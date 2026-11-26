@@ -3,9 +3,9 @@ import os
 import select
 import time
 from pathlib import Path
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from concurrent.futures import CancelledError
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from typing import Self
 
 from support.client import McpClient
@@ -151,16 +151,17 @@ def wait_for_worker_file(root: Path, name: str, client: McpClient) -> Path:
     )
 
 
-@contextmanager
-def fixture_fifo_writer(
+def release_fixture_checkpoint(
     path: Path,
     *,
+    token: bytes = b"1",
     timeout: float = 10,
     client: McpClient | None = None,
-) -> Iterator[int]:
+) -> None:
     """Wait for the fixture's reader, without opening a read endpoint ourselves."""
     # Successive rendezvous need distinct FIFO paths: reopening one can reconnect
     # to the previous phase's writer and receive EOF when that writer closes.
+    assert len(token) == 1
     deadline = time.monotonic() + timeout
     while True:
         assert client is None or client.process.poll() is None, checkpoint_evidence(
@@ -177,21 +178,9 @@ def fixture_fifo_writer(
             raise TimeoutError(checkpoint_evidence(f"FIFO reader: {path}", client))
         time.sleep(min(0.01, remaining))
     try:
-        yield descriptor
+        assert os.write(descriptor, token) == 1
     finally:
         os.close(descriptor)
-
-
-def release_fixture_checkpoint(
-    path: Path,
-    *,
-    token: bytes = b"1",
-    timeout: float = 10,
-    client: McpClient | None = None,
-) -> None:
-    assert len(token) == 1
-    with fixture_fifo_writer(path, timeout=timeout, client=client) as descriptor:
-        assert os.write(descriptor, token) == 1
 
 
 def release_partial_sideband(

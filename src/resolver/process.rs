@@ -15,7 +15,6 @@ use native::{interrupt_resolver, stop_resolver};
 
 use std::io;
 use std::io::{Read, Write};
-use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::ExitStatus;
 use std::process::{Command, Stdio};
@@ -24,7 +23,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 
-use super::ResolverControlOutcome;
 use crate::process_exit::ChildExitWaiter;
 
 #[derive(Clone)]
@@ -107,18 +105,6 @@ enum ResolverInterrupt {
     Signaled,
     AlreadyExited,
 }
-
-/// Cancellation observed by the native wait, after successful retirement.
-#[derive(Debug)]
-pub(crate) struct ResolverCancelled(String);
-
-impl std::fmt::Display for ResolverCancelled {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ResolverCancelled {}
 
 pub(crate) struct ResolverOutput {
     pub(crate) status: ExitStatus,
@@ -271,37 +257,17 @@ impl ResolverProcess {
 
     pub(crate) fn collect(
         &self,
-        invocation: ResolverInvocation,
-        program: &Path,
-        kind: &str,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<ResolverOutput, String> {
-        match self.collect_or_cancel(invocation, program, kind, on_started)? {
-            ControlFlow::Continue(output) => Ok(output),
-            ControlFlow::Break(cancelled) => Err(cancelled.0),
-        }
-    }
-
-    /// Return a cancellation separately only when it ended the wait and all
-    /// native retirement, observation and I/O work completed successfully.
-    pub(crate) fn collect_or_cancel(
-        &self,
         mut invocation: ResolverInvocation,
         program: &Path,
         kind: &str,
         on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<ControlFlow<ResolverCancelled, ResolverOutput>, String> {
+    ) -> Result<ResolverOutput, String> {
         let outcome = on_started(self.stop_handle())
             .and_then(|()| wait_for_resolver_exit(&mut invocation.child, self, program, kind));
         #[cfg(unix)]
-        let interrupted = matches!(outcome, Ok(Some(ResolverControlOutcome::Interrupted)));
-        let mut cancelled = matches!(outcome, Ok(Some(ResolverControlOutcome::Cancelled)));
+        let interrupted = matches!(outcome, Ok(true));
         let mut failure = ResolverFailure {
-            primary: if cancelled {
-                Some(format!("{kind} resolution cancelled"))
-            } else {
-                outcome.err()
-            },
+            primary: outcome.err(),
             cleanup: Vec::new(),
         };
         #[cfg(windows)]
@@ -331,13 +297,6 @@ impl ResolverProcess {
             ));
         }
         if let Err(error) = self.finish_wait(kind) {
-            // Cancellation can arrive between observing normal exit and
-            // finishing collection. An independent failure retains its cause.
-            if failure.primary.is_none()
-                && retirement.process.as_ref().is_ok_and(ExitStatus::success)
-            {
-                cancelled = true;
-            }
             failure.primary.get_or_insert(error);
         }
         let write_result = match retirement.input {
@@ -350,7 +309,6 @@ impl ResolverProcess {
         };
         let stdout = collect_output(retirement.stdout, "stdout", &mut failure);
         let stderr = collect_output(retirement.stderr, "stderr", &mut failure);
-        let clean_cancel = cancelled && failure.cleanup.is_empty() && write_result.is_ok();
         let result = if let Some(mut error) = failure.into_message() {
             // A cleanup error must not erase the operation's captured diagnostic.
             let diagnostic = String::from_utf8_lossy(&stderr);
@@ -364,28 +322,20 @@ impl ResolverProcess {
                 error.push_str(": ");
                 error.push_str(detail);
             }
-            if clean_cancel {
-                Ok(ControlFlow::Break(ResolverCancelled(error)))
-            } else {
-                Err(error)
-            }
+            Err(error)
         } else {
-            Ok(ControlFlow::Continue(ResolverOutput {
+            Ok(ResolverOutput {
                 status: retirement.process.expect("confirmed resolver status"),
                 write_result,
                 stdout,
                 stderr,
                 interrupted,
                 terminal: self.terminal.clone(),
-            }))
+            })
         };
         *self.terminal.lock().expect("resolver terminal report lock") =
             Some(super::ResolverTerminalReport {
-                result: match &result {
-                    Ok(ControlFlow::Continue(_)) => Ok(()),
-                    Ok(ControlFlow::Break(cancelled)) => Err(cancelled.0.clone()),
-                    Err(error) => Err(error.clone()),
-                },
+                result: result.as_ref().map(|_| ()).map_err(Clone::clone),
                 control: self.stop_handle().control_outcome(),
                 confirmed: self.cleanup.load(Ordering::SeqCst),
             });
@@ -596,14 +546,14 @@ fn wait_for_resolver_exit(
     resolver: &ResolverProcess,
     program: &Path,
     kind: &str,
-) -> Result<Option<ResolverControlOutcome>, String> {
+) -> Result<bool, String> {
     #[cfg(unix)]
-    let mut outcome = None;
+    let mut interrupted = false;
     #[cfg(windows)]
-    let outcome = None;
+    let interrupted = false;
     loop {
         match resolver.event_receiver.recv() {
-            Ok(ResolverEvent::Cancel) => return Ok(Some(ResolverControlOutcome::Cancelled)),
+            Ok(ResolverEvent::Cancel) => return Err(format!("{kind} resolution cancelled")),
             Ok(ResolverEvent::Interrupt {
                 reply,
                 clear_marker,
@@ -613,12 +563,10 @@ fn wait_for_resolver_exit(
                     // Windows terminates the owned Job. Retirement confirms
                     // exit before using the recorded root termination cause.
                     #[cfg(windows)]
-                    return Ok(child
-                        .interrupted()
-                        .then_some(ResolverControlOutcome::Interrupted));
+                    return Ok(child.interrupted());
                     #[cfg(unix)]
                     {
-                        outcome = Some(ResolverControlOutcome::Interrupted);
+                        interrupted = true;
                     }
                 }
                 Ok(ResolverInterrupt::AlreadyExited) => {
@@ -637,7 +585,7 @@ fn wait_for_resolver_exit(
                 }
             },
             Ok(ResolverEvent::Exited(result)) => {
-                return result.map(|()| outcome).map_err(|error| {
+                return result.map(|()| interrupted).map_err(|error| {
                     format!(
                         "failed to wait for {kind} resolver `{}`: {error}",
                         program.display()

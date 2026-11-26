@@ -14,11 +14,11 @@ worker:
 ---
 worker:
   kind: r_initialization
-  state: entered
+  complete: false
 ---
 worker:
   kind: r_initialization
-  state: complete
+  complete: true
 ---
 worker:
   kind: console_output
@@ -57,11 +57,11 @@ worker:
 ---
 worker:
   kind: r_initialization
-  state: entered
+  complete: false
 ---
 worker:
   kind: r_initialization
-  state: complete
+  complete: true
 ---
 worker:
   kind: console_output
