@@ -27,11 +27,11 @@ worker:
 ---
 worker:
   kind: r_initialization
-  state: entered
+  complete: false
 ---
 worker:
   kind: r_initialization
-  state: complete
+  complete: true
 ---
 stdout: <4194304 bytes>
 stderr: <4194304 bytes>
