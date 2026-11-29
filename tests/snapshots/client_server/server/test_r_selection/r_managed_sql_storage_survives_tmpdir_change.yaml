@@ -1,0 +1,25 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(Sys.getenv("TMPDIR") == getwd())
+    settings <- DBI::dbGetQuery(
+      .console$sql_connection(),
+      "SELECT current_setting('temp_directory') AS spill,
+              current_setting('secret_directory') AS secrets"
+    )
+    storage <- file.path(launch_tmpdir, "mcp-console-duckdb")
+    stopifnot(
+      identical(settings$spill, file.path(storage, "spill")),
+      identical(settings$secrets, file.path(storage, "stored-secrets"))
+    )
+    dir.create(settings$secrets, recursive = TRUE, showWarnings = FALSE)
+    stopifnot(file.create(file.path(settings$secrets, "fixture-secret")))
+    cat("R DuckDB uses runner storage\n")
+result:
+  content:
+    - type: text
+      text: |
+        R DuckDB uses runner storage
+  isError: false
