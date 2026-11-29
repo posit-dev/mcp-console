@@ -195,5 +195,56 @@ def test_removes_managed_sql_storage_on_restart_and_shutdown(
         return transcript
 
 
+@requires(R, SQL)
+@executions(SANDBOXED)
+def test_r_managed_sql_storage_survives_tmpdir_change(
+    binary: Path, execution: Execution
+) -> list:
+    # Native R needs a temporary path without whitespace.
+    with TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        parent = root / "scratch"
+        parent.mkdir()
+        profile = root / ".Rprofile"
+        profile.write_text(
+            # fmt: r
+            code("""
+                launch_tmpdir <- Sys.getenv("TMPDIR")
+                Sys.setenv(TMPDIR = getwd())
+                """)
+        )
+        environment, _ = r_test_environment()
+        environment.update(TMPDIR=str(parent), R_PROFILE_USER=str(profile))
+        with McpClient(
+            binary, execution.serve(), environment, root, use_r_startup_files=True
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "R DuckDB uses runner storage\n",
+                # fmt: r
+                r=code(r"""
+                    stopifnot(Sys.getenv("TMPDIR") == getwd())
+                    settings <- DBI::dbGetQuery(
+                      .console$sql_connection(),
+                      "SELECT current_setting('temp_directory') AS spill,
+                              current_setting('secret_directory') AS secrets"
+                    )
+                    storage <- file.path(launch_tmpdir, "mcp-console-duckdb")
+                    stopifnot(
+                      identical(settings$spill, file.path(storage, "spill")),
+                      identical(settings$secrets, file.path(storage, "stored-secrets"))
+                    )
+                    dir.create(settings$secrets, recursive = TRUE, showWarnings = FALSE)
+                    stopifnot(file.create(file.path(settings$secrets, "fixture-secret")))
+                    cat("R DuckDB uses runner storage\n")
+                    """),
+            )
+            marker = "*/data/mcp-console-duckdb/stored-secrets/fixture-secret"
+            assert len(list(parent.glob(marker))) == 1
+            transcript = client.finish()
+        assert list(parent.iterdir()) == []
+        return transcript
+
+
 if __name__ == "__main__":
     run_this_suite(__file__)
