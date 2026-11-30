@@ -1,0 +1,12 @@
+---
+profile: workspace
+stderr: >
+  /private/tmp/<fixture>/project/config.json: restriction
+  '/private/tmp/<fixture>/metadata/worktree' must use the captured target
+  path '/System/Volumes/Data/private/tmp/<fixture>/metadata'
+---
+profile: read_only
+stderr: >
+  /private/tmp/<fixture>/project/config.json: restriction
+  '/private/tmp/<fixture>/metadata/worktree' must use the captured target
+  path '/System/Volumes/Data/private/tmp/<fixture>/metadata'

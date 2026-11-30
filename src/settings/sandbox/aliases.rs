@@ -2,11 +2,16 @@
 //! Keep native restriction precedence; reject ambiguous spellings instead of
 //! translating restrictions or discovering relationships between aliases.
 
+#[cfg(target_os = "macos")]
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{RELATIVE_WRITE_ROOT, SandboxSettings, is_broad_write_root, normalize_permission_path};
+
+#[cfg(windows)]
+mod windows;
 
 pub(super) const CAPTURED_ALIAS: &str = "_console_captured_write_alias";
 pub(super) const REFUSED_ALIAS: &str = "_console_refused_write_alias";
@@ -109,11 +114,19 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
             ));
         }
     }
+    #[cfg(windows)]
+    let windows_targets = windows::Targets::new(&targets)?;
+    #[cfg(target_os = "macos")]
+    let macos_targets = targets
+        .iter()
+        .map(|&target| Ok((target, required_identity(target)?)))
+        .collect::<Result<Vec<_>, String>>()?;
     #[cfg(target_os = "macos")]
     if settings.get("extends").and_then(Value::as_str) == Some(":workspace") {
         let path = permission_path(workspace, Path::new("."))?;
         if !is_broad_write_root(&path)? {
-            validate_macos_spelling(&path, &targets, PolicyPath::Workspace)?;
+            validate_macos_spelling(&path, &macos_targets, PolicyPath::Workspace)?;
+            validate_referenced_gitdir(&path.join(".git"), &macos_targets)?;
         }
     }
     for entry in entries {
@@ -141,8 +154,16 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
                 "restriction '{path}' must use a target path without symlinks when the policy contains a writable alias"
             ));
         }
+        #[cfg(windows)]
+        windows_targets.validate_restriction(&absolute)?;
         #[cfg(target_os = "macos")]
-        validate_macos_spelling(&absolute, &targets, PolicyPath::Restriction)?;
+        {
+            validate_macos_spelling(&absolute, &macos_targets, PolicyPath::Restriction)?;
+            if entry["access"] == "read" && absolute.file_name().is_some_and(|name| name == ".git")
+            {
+                validate_referenced_gitdir(&absolute, &macos_targets)?;
+            }
+        }
     }
     Ok(())
 }
@@ -156,7 +177,7 @@ pub(super) fn is_broad_target(target: &Path) -> Result<bool, String> {
                 home.display()
             )
         })?;
-        if matches_ancestor_identity(target, &resolved)? {
+        if ancestor_identities(&resolved)?.contains(&required_identity(target)?) {
             return Ok(true);
         }
     }
@@ -170,7 +191,42 @@ enum PolicyPath {
 }
 
 #[cfg(target_os = "macos")]
-fn validate_macos_spelling(path: &Path, targets: &[&Path], kind: PolicyPath) -> Result<(), String> {
+type FilesystemIdentity = (u64, u64);
+
+#[cfg(target_os = "macos")]
+fn validate_referenced_gitdir(
+    dot_git: &Path,
+    targets: &[(&Path, FilesystemIdentity)],
+) -> Result<(), String> {
+    // The pinned runner adds the directory referenced by a readable .git file
+    // as a carveout. Check that same path when an alias grant could overlap it.
+    if !dot_git.is_file() {
+        return Ok(());
+    }
+    let Ok(contents) = std::fs::read_to_string(dot_git) else {
+        return Ok(());
+    };
+    let Some((prefix, gitdir)) = contents.trim().split_once(':') else {
+        return Ok(());
+    };
+    if prefix.trim() != "gitdir" || gitdir.trim().is_empty() {
+        return Ok(());
+    }
+    let gitdir = crate::console_paths::expand_home(Path::new(gitdir.trim()))?;
+    let base = dot_git.parent().expect("absolute Git pointer path");
+    let gitdir = normalize_permission_path(&base.join(gitdir));
+    if gitdir.exists() {
+        validate_macos_spelling(&gitdir, targets, PolicyPath::Restriction)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn validate_macos_spelling(
+    path: &Path,
+    targets: &[(&Path, FilesystemIdentity)],
+    kind: PolicyPath,
+) -> Result<(), String> {
     // Seatbelt selects carveouts by pathname after resolving system aliases.
     let normalized = ["/tmp", "/var", "/etc"]
         .iter()
@@ -184,47 +240,60 @@ fn validate_macos_spelling(path: &Path, targets: &[&Path], kind: PolicyPath) -> 
             )
         })?;
     let spelling = normalized.as_deref().unwrap_or(path);
-    for target in targets {
-        if spelling.starts_with(target) {
-            continue;
-        }
-        match kind {
-            PolicyPath::Restriction if matches_ancestor_identity(target, spelling)? => {
+    let mut unmatched = targets
+        .iter()
+        .filter(|(target, _)| {
+            !spelling.starts_with(target)
+                && !(matches!(kind, PolicyPath::Workspace) && target.starts_with(spelling))
+        })
+        .peekable();
+    if unmatched.peek().is_none() {
+        return Ok(());
+    }
+    let ancestors = ancestor_identities(spelling)?;
+    match kind {
+        PolicyPath::Restriction => {
+            if let Some(&(target, _)) = unmatched.find(|(_, identity)| ancestors.contains(identity))
+            {
                 return Err(format!(
                     "restriction '{}' must use the captured target path '{}'",
                     path.display(),
                     target.display()
                 ));
             }
-            PolicyPath::Workspace
-                if !target.starts_with(spelling)
-                    && (matches_ancestor_identity(target, spelling)?
-                        || matches_ancestor_identity(spelling, target)?) =>
-            {
-                return Err(format!(
-                    "writable target '{}' must use the workspace spelling '{}' with the workspace profile",
-                    target.display(),
-                    path.display()
-                ));
+        }
+        PolicyPath::Workspace => {
+            let workspace = required_identity(spelling)?;
+            for &(target, identity) in unmatched {
+                if ancestors.contains(&identity)
+                    || ancestor_identities(target)?.contains(&workspace)
+                {
+                    return Err(format!(
+                        "writable target '{}' must use the workspace spelling '{}' with the workspace profile",
+                        target.display(),
+                        path.display()
+                    ));
+                }
             }
-            PolicyPath::Restriction | PolicyPath::Workspace => {}
         }
     }
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn matches_ancestor_identity(target: &Path, path: &Path) -> Result<bool, String> {
-    let identity = filesystem_identity(target)?
-        .ok_or_else(|| format!("cannot find directory '{}'", target.display()))?;
+fn required_identity(path: &Path) -> Result<FilesystemIdentity, String> {
+    filesystem_identity(path)?.ok_or_else(|| format!("cannot find directory '{}'", path.display()))
+}
+
+#[cfg(target_os = "macos")]
+fn ancestor_identities(path: &Path) -> Result<HashSet<FilesystemIdentity>, String> {
+    let mut identities = HashSet::new();
     let mut checked_alternate = false;
     for ancestor in path.ancestors() {
         let Some(current) = filesystem_identity(ancestor)? else {
             continue;
         };
-        if current == identity {
-            return Ok(true);
-        }
+        identities.insert(current);
         // A firmlink can skip ancestors such as the Data-volume root. Walk
         // the alternate spelling only after identifying the same directory.
         if !checked_alternate {
@@ -232,14 +301,12 @@ fn matches_ancestor_identity(target: &Path, path: &Path) -> Result<bool, String>
             if filesystem_identity(&alternate)? == Some(current) {
                 checked_alternate = true;
                 for parent in alternate.ancestors().skip(1) {
-                    if filesystem_identity(parent)? == Some(identity) {
-                        return Ok(true);
-                    }
+                    identities.extend(filesystem_identity(parent)?);
                 }
             }
         }
     }
-    Ok(false)
+    Ok(identities)
 }
 
 #[cfg(target_os = "macos")]
@@ -257,7 +324,7 @@ fn alternate_data_volume_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(target_os = "macos")]
-fn filesystem_identity(path: &Path) -> Result<Option<(u64, u64)>, String> {
+fn filesystem_identity(path: &Path) -> Result<Option<FilesystemIdentity>, String> {
     use std::os::unix::fs::MetadataExt;
 
     match std::fs::metadata(path) {

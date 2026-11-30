@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
 from support.native import LOADER_VARIABLE, build_interposer
-from support.normalization import code
+from support.normalization import code, normalize_recording
 from support.public_configuration import MANAGED_TMPDIR_DESCRIPTION
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import NATIVE_FIXTURES, SANDBOX, requires
@@ -315,9 +315,11 @@ def test_resolver_requires_absolute_broad_write_grants(
 def test_writable_alias_targets_survive_restart_and_named_sessions(
     binary: Path,
 ) -> Transcript:
-    with TemporaryDirectory() as temporary:
+    # Use the standard spelling so the Data-volume path below is distinct.
+    fixture_parent = "/private/tmp" if sys.platform == "darwin" else None
+    with TemporaryDirectory(dir=fixture_parent, prefix="alias-café-") as temporary:
         root = Path(temporary).resolve()
-        for name in ("configured-target", "cli-target", "outside", "home"):
+        for name in ("configured-target", "cli-target", "outside", "home", "tmp"):
             (root / name).mkdir()
         configured = root / "configured"
         command_line = root / "command-line"
@@ -380,7 +382,7 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
                 "--writable-root",
                 "command-line",
             ),
-            environment(root) | {"HOME": str(home)},
+            environment(root) | {"HOME": str(home), "TMPDIR": str(root / "tmp")},
             root,
             record_in_project=False,
         ) as client:
@@ -438,7 +440,7 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
         assert (root / "cli-target/written").read_text() == "allowed"
         if stderr:
             transcript.append({"stderr": stderr})
-        return json.loads(json.dumps(transcript).replace(str(root), "<fixture>"))
+        return normalize_recording(transcript, root)
 
 
 @requires(SANDBOX)

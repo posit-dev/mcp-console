@@ -776,6 +776,8 @@ class WindowsSandbox(unittest.TestCase):
             for operation, arguments in (
                 (Path("locked").write_text, ("blocked",)),
                 (Path("../shortcut/locked").write_text, ("blocked",)),
+                (Path("pending").write_text, ("blocked",)),
+                (Path("../shortcut/pending").write_text, ("blocked",)),
                 (Path("secret").read_text, ()),
                 (Path("../shortcut/secret").read_text, ()),
                 (Path("../outside").write_text, ("blocked",)),
@@ -802,7 +804,7 @@ class WindowsSandbox(unittest.TestCase):
             for source in ("filesystem.read_write", "--writable-root"):
                 with self.subTest(source=source):
                     filesystem = {
-                        "read_only": [str(target / "locked")],
+                        "read_only": [str(target / "locked"), str(target / "pending")],
                         "deny": [str(target / "secret")],
                     }
                     options = []
@@ -843,6 +845,7 @@ class WindowsSandbox(unittest.TestCase):
                     )
                     self.assertEqual((target / "locked").read_text(), "original")
                     self.assertEqual((target / "secret").read_text(), "private")
+                    self.assertFalse((target / "pending").exists())
                     self.assertFalse((root / "outside").exists())
 
             for name, filesystem, diagnostic in (
@@ -882,6 +885,86 @@ class WindowsSandbox(unittest.TestCase):
                     self.assertNotEqual(rejected.returncode, 0, rejected)
                     self.assertEqual(rejected.stdout, "", rejected)
                     self.assertIn(diagnostic, rejected.stderr)
+
+    def test_rejects_ambiguous_writable_junction_policy(self):
+        with workspace() as root:
+            config = root / "settings.json"
+            target = root / "real"
+            target.mkdir()
+            alias = root / "shortcut"
+            alternate = root / "REAL"
+            for directory, read_only, diagnostic in (
+                (target, [str(alternate / "pending")], "use the captured target path"),
+                (
+                    Path("\\\\?\\" + str(root / "real.")),
+                    [],
+                    "cannot be represented by the Windows runner",
+                ),
+                (
+                    Path("\\\\?\\" + str(root / "real ")),
+                    [],
+                    "cannot be represented by the Windows runner",
+                ),
+            ):
+                with self.subTest(target=directory):
+                    verbatim = directory != target
+                    if verbatim:
+                        directory.mkdir()
+                    else:
+                        if not alternate.exists():
+                            self.skipTest(
+                                "requires a case-insensitive fixture directory"
+                            )
+                        self.assertTrue(alternate.samefile(target))
+                    linked = False
+                    try:
+                        subprocess.run(
+                            [
+                                os.environ["COMSPEC"],
+                                "/d",
+                                "/c",
+                                "mklink",
+                                "/j",
+                                alias,
+                                directory,
+                            ],
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        linked = True
+                        self.assertTrue(alias.samefile(directory))
+                        if verbatim:
+                            self.assertFalse(alias.samefile(target))
+                        config.write_text(
+                            json.dumps(
+                                {
+                                    "sandbox": {
+                                        "filesystem": {
+                                            "read_write": [str(alias)],
+                                            "read_only": read_only,
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                        result = subprocess.run(
+                            [str(BINARY), "config", "resolve", "--config-file", config],
+                            cwd=root,
+                            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            (result.returncode, result.stdout), (1, ""), result
+                        )
+                        self.assertIn(diagnostic, result.stderr)
+                    finally:
+                        if linked:
+                            alias.rmdir()
+                        if verbatim:
+                            directory.rmdir()
 
     @requires_mxc(BINARY)
     def test_shared_public_policies(self):

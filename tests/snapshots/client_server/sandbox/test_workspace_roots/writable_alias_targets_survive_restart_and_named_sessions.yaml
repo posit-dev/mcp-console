@@ -81,7 +81,7 @@ result:
       text: |-
         [worker stopped: in-memory state lost]
         [starting new worker]
-        restriction '<fixture>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
+        restriction '<workspace>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
         [worker relay exited before readiness]
   isError: true
 ---
@@ -93,7 +93,7 @@ result:
     - type: text
       text: |-
         [starting new worker]
-        restriction '<fixture>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
+        restriction '<workspace>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
         [worker relay exited before readiness]
   isError: true
 ---
@@ -118,7 +118,7 @@ result:
     - type: text
       text: |-
         [starting new worker]
-        captured writable target '<fixture>/configured-target' must remain a directory without symlinks; restart Console to capture new grants
+        captured writable target '<workspace>/configured-target' must remain a directory without symlinks; restart Console to capture new grants
         [worker relay exited before readiness]
   isError: true
 ---

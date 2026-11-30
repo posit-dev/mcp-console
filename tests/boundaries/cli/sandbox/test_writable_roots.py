@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.normalization import code
+from support.normalization import code, normalize_recording
 from support.records import Transcript
 from support.requirements import MACOS_SANDBOX, SANDBOX, requires
 from support.suites import run_this_suite
@@ -41,8 +41,9 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
         print("alias alone grants target writes; target restrictions remain enforced")
         """)
     transcript = []
+    fixture_parent = "/private/tmp" if sys.platform == "darwin" else None
     for source in ("filesystem.read_write", "--writable-root"):
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory(dir=fixture_parent, prefix="alias-café-") as directory:
             host = Path(directory).resolve()
             target = host / "real"
             target.mkdir()
@@ -127,12 +128,8 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
                 actual = exported["resolver"]["sandbox"]["filesystem"]
                 assert actual == resolver_filesystem, actual
                 assert '"_console_' not in resolved.stdout, resolved.stdout
-                transcript.append(
-                    {
-                        "resolver_filesystem": json.loads(
-                            json.dumps(actual).replace(str(host), "<fixture>")
-                        )
-                    }
+                transcript.extend(
+                    normalize_recording([{"resolver_filesystem": actual}], host)
                 )
     return transcript
 
@@ -256,6 +253,50 @@ def test_writable_alias_requires_same_macos_target_spelling(binary: Path) -> Tra
                 {"stderr": result.stderr.replace(workspace.name, "<fixture>")}
             )
             alias.unlink()
+        return transcript
+
+
+@requires(MACOS_SANDBOX)
+def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as directory:
+        fixture = Path(directory)
+        workspace = fixture / "project"
+        workspace.mkdir()
+        (fixture / "metadata" / "worktree").mkdir(parents=True)
+        (workspace / ".git").write_text("gitdir: ../metadata/worktree\n")
+        alternate = Path("/System/Volumes/Data") / (fixture / "metadata").relative_to(
+            "/"
+        )
+        assert alternate.samefile(fixture / "metadata")
+        alias = workspace / "shortcut"
+        alias.symlink_to(alternate, target_is_directory=True)
+        config = workspace / "config.json"
+        transcript = []
+        for profile in ("workspace", "read_only"):
+            filesystem = {"read_write": [str(alias)]}
+            if profile == "read_only":
+                filesystem["read_only"] = [".git"]
+            config.write_text(
+                json.dumps({"sandbox": {"profile": profile, "filesystem": filesystem}})
+            )
+            result = subprocess.run(
+                [binary, "config", "resolve", "--config-file", config],
+                cwd=workspace,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(fixture / "console")},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 1 and not result.stdout, result
+            assert f"use the captured target path '{alternate}'" in result.stderr, (
+                result
+            )
+            transcript.append(
+                {
+                    "profile": profile,
+                    "stderr": result.stderr.replace(fixture.name, "<fixture>"),
+                }
+            )
         return transcript
 
 

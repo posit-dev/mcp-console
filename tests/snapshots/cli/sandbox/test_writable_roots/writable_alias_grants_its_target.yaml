@@ -5,11 +5,11 @@ stdout: |
 ---
 resolver_filesystem:
   read_only:
-    - <fixture>/real/locked
+    - <workspace>/real/locked
   read_write:
     - shortcut
   deny:
-    - <fixture>/real/secret
+    - <workspace>/real/secret
 ---
 grant: --writable-root
 stdout: |
