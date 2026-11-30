@@ -1,0 +1,16 @@
+---
+grant: filesystem.read_write
+stdout: |
+  alias alone grants target writes; target restrictions remain enforced
+---
+resolver_filesystem:
+  read_only:
+    - <fixture>/real/locked
+  read_write:
+    - <fixture>/real
+  deny:
+    - <fixture>/real/secret
+---
+grant: --writable-root
+stdout: |
+  alias alone grants target writes; target restrictions remain enforced

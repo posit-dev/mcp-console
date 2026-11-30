@@ -9,7 +9,6 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.assertions import wait_for_idle_output
 from support.client import McpClient
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
@@ -313,6 +312,127 @@ def test_resolver_requires_absolute_broad_write_grants(
 
 
 @requires(SANDBOX)
+def test_writable_alias_targets_survive_restart_and_named_sessions(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        for name in ("configured-target", "cli-target", "outside", "home"):
+            (root / name).mkdir()
+        configured = root / "configured"
+        command_line = root / "command-line"
+        configured.symlink_to("configured-target", target_is_directory=True)
+        command_line.symlink_to("cli-target", target_is_directory=True)
+        locked = root / "configured-target/locked"
+        locked.write_text("original")
+        config = root / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "languages": ["python"],
+                    "python": {"existing": sys.executable},
+                    "cache": "host",
+                    "resolver": {"sandbox": {"network": "enabled"}},
+                    # Exercise deferred client-profile selection as well as
+                    # sharing configured authority with later named sessions.
+                    "sandbox": {
+                        "profile": {"inherit_codex": {"fallback": "read_only"}},
+                        "network": "enabled",
+                        "filesystem": {
+                            "read_write": ["configured"],
+                            "read_only": ["configured-target/locked"],
+                        },
+                    },
+                }
+            )
+        )
+        # fmt: python
+        exercise = code("""
+            import errno
+            from pathlib import Path
+
+            for name in ("configured-target", "cli-target"):
+                _ = (Path(name) / "written").write_text("allowed")
+            for name in ("outside/blocked", "configured-target/locked"):
+                try:
+                    _ = Path(name).write_text("blocked")
+                except OSError as error:
+                    assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+                else:
+                    raise AssertionError(name)
+            print("captured targets writable; outside and restriction protected")
+            """)
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "--config-file",
+                str(config),
+                "--writable-root",
+                "command-line",
+            ),
+            environment(root) | {"HOME": str(root / "home")},
+            root,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            expected = "captured targets writable; outside and restriction protected\n"
+            client.expect(expected, python=exercise)
+            for alias in (configured, command_line):
+                alias.unlink()
+                alias.symlink_to("outside", target_is_directory=True)
+            client.expect(
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n"
+                + expected
+                + "[done]",
+                control="restart",
+                python=exercise,
+            )
+            client.expect(expected, session="later", python=exercise)
+            assert locked.read_text() == "original"
+            assert not (root / "outside/blocked").exists()
+
+            # Restrictions are checked again without reselecting either grant.
+            locked.unlink()
+            locked.symlink_to(root / "outside/blocked")
+            restarted = client.send(control="restart", timeout_ms=60000)
+            rejected = client.send(
+                python="print('unexpectedly executed')", timeout_ms=60000
+            )
+            assert rejected.get("isError"), rejected
+            assert "target path" in json.dumps([restarted, rejected]), (
+                restarted,
+                rejected,
+            )
+            locked.unlink()
+            locked.write_text("original")
+
+            # A captured pathname must not follow a new link at a later launch.
+            (root / "configured-target").rename(root / "original-target")
+            (root / "configured-target").symlink_to("outside", target_is_directory=True)
+            restarted = client.send(
+                session="later", control="restart", timeout_ms=60000
+            )
+            rejected = client.send(
+                session="later",
+                python="print('unexpectedly executed')",
+                timeout_ms=60000,
+            )
+            assert rejected.get("isError"), rejected
+            assert "captured writable target" in json.dumps([restarted, rejected]), (
+                restarted,
+                rejected,
+            )
+            transcript, stderr = client.finish_with_standard_error()
+        assert not (root / "outside/blocked").exists()
+        assert (root / "original-target/written").read_text() == "allowed"
+        assert (root / "cli-target/written").read_text() == "allowed"
+        if stderr:
+            transcript.append({"stderr": stderr})
+        return json.loads(json.dumps(transcript).replace(str(root), "<fixture>"))
+
+
+@requires(SANDBOX)
 def test_retargeted_relative_grant_stays_read_only_after_restart(
     binary: Path,
 ) -> Transcript:
@@ -322,10 +442,6 @@ def test_retargeted_relative_grant_stays_read_only_after_restart(
         project = home / "project"
         grant = project / "grant"
         grant.mkdir(parents=True)
-        pending = home / "pending"
-        pending.symlink_to(home, target_is_directory=True)
-        output = root / "output"
-        output.mkdir()
         (home / "probe").write_text("unchanged")
         config = root / "config.json"
         config.write_text(
@@ -336,9 +452,7 @@ def test_retargeted_relative_grant_stays_read_only_after_restart(
                     "cache": "host",
                     "sandbox": {
                         "profile": "workspace",
-                        "filesystem": {
-                            "read_write": ["grant", str(output), "../pending"]
-                        },
+                        "filesystem": {"read_write": ["grant"]},
                     },
                 }
             )
@@ -352,49 +466,24 @@ def test_retargeted_relative_grant_stays_read_only_after_restart(
         ) as client:
             client.initialize_and_list_tools()
             description = client.transcript[-1]["result"]["tools"][0]["description"]
-            assert "Configured write locations include" in description, description
             assert json.dumps(str(grant)) in description, description
-            assert json.dumps(str(project / "../pending")) in description, description
-            assert "checks these grants at each launch" in description, description
-            warning = (
-                f"Warning: ignoring symlinked writable root '{project / '../pending'}'. "
-                "Grant writes using the target path.\n"
-            )
-            wait_for_idle_output(
-                client,
-                warning * 2 + "\n[idle]",
-                "writable root warnings before the first cell",
-                completion_timeout_seconds=client.response_timeout,
-                timeout_ms=int(client.response_timeout * 1_000),
-            )
             client.expect(
                 "relative grant used\n",
                 # fmt: python
                 python=code("""
-                    import errno
                     from pathlib import Path
 
                     grant = Path("grant")
                     initial = grant / "initial"
                     _ = initial.write_text("allowed")
                     initial.unlink()
-                    try:
-                        _ = Path("../pending/probe").write_text("blocked")
-                    except OSError as error:
-                        assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
-                    else:
-                        raise AssertionError("initial symlink granted writes to home")
                     print("relative grant used")
                     """),
             )
-            # Keep both old roots available until their running worker retires.
-            # The replacement should use the new targets' existing permissions.
+            # Keep the old root available until its running worker has retired.
+            # The next launch must inspect the replacement symlink's target.
             grant.rename(project / "original-grant")
             grant.symlink_to(home, target_is_directory=True)
-            output.rename(root / "original-output")
-            output.symlink_to(project, target_is_directory=True)
-            pending.unlink()
-            pending.mkdir()
             client.send(control="restart")
             result = client.send(
                 # fmt: python
@@ -411,9 +500,6 @@ def test_retargeted_relative_grant_stays_read_only_after_restart(
                     else:
                         raise AssertionError("retargeted relative grant made home writable")
                     assert probe.read_text() == "unchanged"
-                    output = Path(os.environ["HOME"]).parent / "output"
-                    _ = (output / "result").write_text("allowed")
-                    _ = Path("../pending/result").write_text("restored")
                     print("home remains read-only after restart")
                     """),
             )
@@ -424,8 +510,6 @@ def test_retargeted_relative_grant_stays_read_only_after_restart(
             ), result
             transcript, stderr = client.finish_with_standard_error()
         assert (home / "probe").read_text() == "unchanged"
-        assert (project / "result").read_text() == "allowed"
-        assert (pending / "result").read_text() == "restored"
         if stderr:
             transcript.append({"stderr": stderr})
         return json.loads(

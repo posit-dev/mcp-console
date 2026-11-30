@@ -204,7 +204,6 @@ fn resolve_configuration(
     } else {
         settings::materialize_sandbox(
             captured.policy.clone(),
-            Vec::new(),
             &directory,
             settings::PolicyContext::Configuration,
         )?
@@ -262,7 +261,7 @@ fn run_server(
         r,
         languages,
         source: _,
-        policy,
+        mut policy,
         resolver,
         sandbox_requested,
         resolver_sandbox_requested,
@@ -279,6 +278,7 @@ fn run_server(
     if r.is_some() && (worker.is_some() || relay.is_some()) {
         return Err("r settings require the built-in worker and relay".into());
     }
+    settings::capture_writable_aliases(&mut policy, writable_roots, &directory)?;
     let sandbox = server::SandboxConfiguration {
         no_sandbox,
         profile,
@@ -286,7 +286,6 @@ fn run_server(
         policy,
         resolver,
         cache,
-        writable_roots,
         directory,
     };
     let sandbox = if sandbox

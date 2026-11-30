@@ -185,7 +185,8 @@ impl Selection {
         if !crate::resolver::execution::python_duckdb_available(resolver, managed, on_started)? {
             return Ok(None);
         }
-        self.duckdb_extension_directory()
+        let directory = self
+            .duckdb_extension_directory()
             .ok_or("DuckDB extension preparation requires an absolute HOME at server startup")?;
         let extensions = DEFAULT_DUCKDB_EXTENSIONS
             .iter()
@@ -196,6 +197,7 @@ impl Selection {
             managed,
             &extensions,
             &extensions,
+            directory,
             on_started,
         )?;
         Ok(Some(extensions.into_iter().collect()))
@@ -239,6 +241,11 @@ impl Selection {
                 command.env("RETICULATE_PYTHON", "managed");
             } else {
                 command.env_remove("RETICULATE_PYTHON");
+            }
+            if let Some(directory) = &python.duckdb_extension_directory {
+                command.env(DUCKDB_EXTENSION_DIRECTORY, directory);
+            } else {
+                command.env_remove(DUCKDB_EXTENSION_DIRECTORY);
             }
             if !python.managed {
                 command.env_remove("MCP_CONSOLE_MANAGED_PYTHON");

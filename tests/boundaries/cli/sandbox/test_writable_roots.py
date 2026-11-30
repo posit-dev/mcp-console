@@ -12,176 +12,58 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code
 from support.records import Transcript
-from support.requirements import (
-    MACOS_DATA_VOLUME_TMP,
-    MACOS_TMP_CASE_ALIAS,
-    SANDBOX,
-    requires,
-)
+from support.requirements import SANDBOX, requires
 from support.suites import run_this_suite
 
 
 @requires(SANDBOX)
-def test_symlinked_writable_roots_use_target_permissions(binary: Path) -> Transcript:
-    with TemporaryDirectory() as directory:
-        host = Path(directory).resolve()
-        output = host / "output"
-        output.mkdir()
-        (output / "locked").write_text("original")
-        (output / "secret").write_text("private")
-        (host / "other" / "first").mkdir(parents=True)
-        (host / "other" / "second").mkdir()
-        (host / "shortcut").symlink_to("output", target_is_directory=True)
-        (host / "other-shortcut").symlink_to("other", target_is_directory=True)
-        (host / "siblings").symlink_to("other", target_is_directory=True)
-        aliases = [
-            "shortcut",
-            "shortcut/locked",
-            "other-shortcut",
-            "shortcut/../output",
-            "missing/../shortcut/../output",
-            "siblings/first",
-        ]
-        config = {
-            "sandbox": {
-                "profile": "read_only",
-                "filesystem": {
-                    "read_write": aliases,
-                    "read_only": ["output/locked", "siblings/second"],
-                    "deny": ["output/secret"],
-                },
-            }
-        }
-        result = subprocess.run(
-            [
-                binary,
-                "sandbox",
-                "--config-env",
-                "TEST_POLICY",
-                "--writable-root",
-                "output",
-                "--",
-                sys.executable,
-                "-c",
-                # fmt: python
-                code("""
-                    import errno
-                    from pathlib import Path
+def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
+    # fmt: python
+    program = code("""
+        import errno
+        from pathlib import Path
 
-                    _ = Path("shortcut/created").write_text("allowed")
-                    for operation, *args in (
-                        (Path("shortcut/locked").write_text, "blocked"),
-                        (Path("other-shortcut/created").write_text, "blocked"),
-                        (Path("shortcut/secret").read_text,),
-                    ):
-                        try:
-                            _ = operation(*args)
-                        except OSError as error:
-                            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
-                        else:
-                            raise AssertionError(operation)
-                    print("wrote through shortcut and preserved target restrictions")
-                    """),
-            ],
-            cwd=host,
-            env=dict(os.environ, TEST_POLICY=json.dumps(config)),
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result
-        assert (output / "created").read_text() == "allowed"
-        assert (output / "locked").read_text() == "original"
-        assert not (host / "other" / "created").exists()
-        assert result.stderr == "".join(
-            f"Warning: ignoring symlinked writable root '{host / alias}'. "
-            "Grant writes using the target path.\n"
-            for alias in aliases
-        ), result
-        return [
-            {
-                "stdout": result.stdout,
-                "stderr": result.stderr.replace(str(host), "<host>"),
-            }
-        ]
-
-
-@requires(SANDBOX)
-def test_restrictions_under_an_ignored_write_alias_require_target_paths(
-    binary: Path,
-) -> Transcript:
-    with TemporaryDirectory(dir="/tmp") as directory:
-        host = Path(directory).resolve()
-        target = host / "output"
-        target.mkdir()
-        (target / "child").mkdir()
-        (host / "nested" / "start").mkdir(parents=True)
-        (host / "nested" / "same-link").symlink_to(target, target_is_directory=True)
-        (host / "crossing").symlink_to("nested/start", target_is_directory=True)
-        (host / "shortcut").symlink_to(target, target_is_directory=True)
-        (host / "parent-alias").symlink_to(".", target_is_directory=True)
-        (host / "nested" / "indirect").symlink_to(
-            "../shortcut", target_is_directory=True
-        )
-        (host / "second-link").symlink_to(
-            host / "nested" / "indirect", target_is_directory=True
-        )
-        (host / "leaving").symlink_to("crossing/../sibling", target_is_directory=True)
-        (host / "dangling").symlink_to("missing", target_is_directory=True)
-        (host / "via-dangling").symlink_to("dangling", target_is_directory=True)
-        (target / "child" / "elsewhere").symlink_to(
-            host / "nested", target_is_directory=True
-        )
-        transcript = []
-        for scenario, access, grant, restriction in (
-            ("read exception", "read_only", "shortcut", "shortcut/child"),
-            (
-                "trailing slash on a write alias",
-                "read_only",
-                "shortcut/",
-                "shortcut/child",
-            ),
-            ("chained dangling alias", "deny", "dangling", "via-dangling/locked"),
-            (
-                "leaving an ignored root through a nested link",
-                "read_only",
-                "shortcut/child",
-                "parent-alias/shortcut/child/elsewhere/start",
-            ),
-            ("deny exception", "deny", "shortcut", "shortcut/child"),
-            (
-                "declared parent traversal",
-                "read_only",
-                "shortcut/../output",
-                "shortcut/../output/child",
-            ),
-            ("parent alias", "deny", "shortcut", "parent-alias/shortcut/child"),
-            ("symlink chain", "deny", "shortcut", "second-link/child"),
-            (
-                "leaving an equivalent spelling of the write root",
-                "read_only",
-                "crossing",
-                "parent-alias/crossing/../sibling",
-            ),
-            ("parent traversal inside a link", "deny", "crossing", "leaving"),
-            (
-                "physical parent traversal",
-                "deny",
-                "nested/same-link",
-                "crossing/../same-link/child",
-            ),
-            (
-                "system temporary path",
-                "read_only",
-                str(Path(directory) / "shortcut"),
-                "shortcut/child",
-            ),
+        _ = Path("direct").write_text("allowed")
+        _ = Path("../shortcut/through-alias").write_text("allowed")
+        for operation, arguments in (
+            (Path("locked").write_text, ("blocked",)),
+            (Path("../shortcut/locked").write_text, ("blocked",)),
+            (Path("secret").read_text, ()),
+            (Path("../shortcut/secret").read_text, ()),
+            (Path("../outside").write_text, ("blocked",)),
         ):
-            config = {
+            try:
+                _ = operation(*arguments)
+            except OSError as error:
+                assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+            else:
+                raise AssertionError(operation)
+        print("alias alone grants target writes; target restrictions remain enforced")
+        """)
+    transcript = []
+    for source in ("filesystem.read_write", "--writable-root"):
+        with TemporaryDirectory() as directory:
+            host = Path(directory).resolve()
+            target = host / "real"
+            target.mkdir()
+            (target / "locked").write_text("original")
+            (target / "secret").write_text("private")
+            alias = host / "shortcut"
+            alias.symlink_to("real", target_is_directory=True)
+            filesystem = {
+                "read_only": [str(target / "locked")],
+                "deny": [str(target / "secret")],
+            }
+            options = []
+            if source == "filesystem.read_write":
+                filesystem["read_write"] = [str(alias)]
+            else:
+                options = ["--writable-root", str(alias) + os.sep]
+            policy = {
                 "sandbox": {
-                    "filesystem": {
-                        "read_write": ["output", grant],
-                        access: [restriction],
-                    }
+                    "profile": "read_only",
+                    "network": "enabled",
+                    "filesystem": filesystem,
                 }
             }
             result = subprocess.run(
@@ -189,114 +71,143 @@ def test_restrictions_under_an_ignored_write_alias_require_target_paths(
                     binary,
                     "sandbox",
                     "--config-env",
-                    "POLICY",
+                    "TEST_POLICY",
+                    *options,
                     "--",
-                    "/bin/echo",
-                    "started",
+                    sys.executable,
+                    "-c",
+                    program,
                 ],
-                env=dict(os.environ, POLICY=json.dumps(config)),
-                cwd=host,
+                cwd=target,
+                env=dict(os.environ, TEST_POLICY=json.dumps(policy)),
                 capture_output=True,
                 text=True,
             )
-            assert result.returncode == 1, result
-            assert result.stdout == "", result
-            assert result.stderr == (
-                "configuration environment 'POLICY': sandbox preflight failed (exit status: 1): "
-                f"cannot enforce restriction '{host / restriction}' beneath ignored "
-                f"writable root '{os.path.join(host, grant)}'. Specify the restriction using the target path.\n"
-            ), result
-            transcript.append(
-                {
-                    "scenario": scenario,
-                    "access": access,
-                    "stderr": result.stderr.replace(str(host), "<host>").replace(
-                        directory, "<host>"
-                    ),
-                }
-            )
-        return transcript
-
-
-@requires(MACOS_DATA_VOLUME_TMP)
-def test_restrictions_match_across_data_volume_paths(binary: Path) -> Transcript:
-    with TemporaryDirectory(dir="/private/tmp") as directory:
-        host = Path(directory)
-        mounted = Path("/System/Volumes/Data") / host.relative_to("/")
-        (host / "output").mkdir()
-        (host / "link").symlink_to("output", target_is_directory=True)
-        transcript = []
-        for grant_base, child_base in ((host, mounted), (mounted, host)):
-            for suffix in ("link", "link/pending"):
-                grant = grant_base / suffix
-                child = child_base / suffix / "locked"
-                policy = {"sandbox": {"filesystem": {"read_only": [str(child)]}}}
-                result = subprocess.run(
+            assert result.returncode == 0, result
+            assert result.stderr == "", result.stderr
+            assert (target / "direct").read_text() == "allowed"
+            assert (target / "through-alias").read_text() == "allowed"
+            assert (target / "locked").read_text() == "original"
+            assert (target / "secret").read_text() == "private"
+            assert not (host / "outside").exists()
+            transcript.append({"grant": source, "stdout": result.stdout})
+            if source == "filesystem.read_write":
+                configuration = host / "resolver.json"
+                configuration.write_text(
+                    json.dumps(
+                        {"cache": "host", "resolver": {"sandbox": policy["sandbox"]}}
+                    )
+                )
+                resolved = subprocess.run(
                     [
                         binary,
-                        "sandbox",
-                        "--config-env",
-                        "POLICY",
-                        "--writable-root",
-                        grant,
-                        "--",
-                        "/usr/bin/true",
+                        "config",
+                        "resolve",
+                        "--config-file",
+                        configuration,
+                        "--full",
+                        "--format",
+                        "json",
                     ],
-                    cwd=host,
-                    env=dict(os.environ, POLICY=json.dumps(policy)),
+                    cwd=target,
+                    env=os.environ | {"MCP_CONSOLE_HOME": str(host / "console")},
                     capture_output=True,
                     text=True,
                 )
-                assert result.returncode == 1 and not result.stdout, result
-                assert result.stderr == (
-                    "configuration environment 'POLICY': sandbox preflight failed (exit status: 1): "
-                    f"cannot enforce restriction '{child}' beneath ignored writable root '{grant}'. "
-                    "Specify the restriction using the target path.\n"
-                ), result
+                assert resolved.returncode == 0, resolved
+                assert resolved.stderr == "", resolved.stderr
+                exported = json.loads(resolved.stdout)
+                expected = filesystem | {"read_write": [str(target)]}
+                actual = exported["resolver"]["sandbox"]["filesystem"]
+                assert actual == expected, actual
+                assert '"_console_' not in resolved.stdout, resolved.stdout
                 transcript.append(
-                    {"stderr": result.stderr.replace(host.name, "<directory>")}
+                    {
+                        "resolver_filesystem": json.loads(
+                            json.dumps(actual).replace(str(host), "<fixture>")
+                        )
+                    }
                 )
-        return transcript
+    return transcript
 
 
-@requires(MACOS_TMP_CASE_ALIAS)
-def test_system_tmp_alias_accepts_equivalent_spelling(binary: Path) -> Transcript:
-    with TemporaryDirectory(dir="/tmp") as directory:
-        host = Path(directory)
-        alias = Path("/TMP") / host.name
-        (host / "child").mkdir()
-        allowed = Path("/private/../TMP") / host.name / "child" / ".."
-        ignored = alias / ".." / ".." / host.name
-        result = subprocess.run(
-            [
-                binary,
-                "sandbox",
-                "--no-config",
-                "--writable-root",
-                allowed,
-                "--writable-root",
-                ignored,
-                "--",
-                "/usr/bin/touch",
-                host / "created",
-            ],
-            cwd=host,
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, result
-        assert result.stderr == (
-            f"Warning: ignoring symlinked writable root '{ignored}'. "
-            "Grant writes using the target path.\n"
-        ), result
-        assert (host / "created").is_file()
-        return [
-            {
-                "writable_root": str(allowed).replace(host.name, "<directory>"),
-                "exit_code": result.returncode,
-                "stderr": result.stderr.replace(host.name, "<directory>"),
+@requires(SANDBOX)
+def test_writable_alias_rejects_unsupported_paths_before_execution(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as directory:
+        host = Path(directory).resolve()
+        target = host / "real"
+        (target / "child").mkdir(parents=True)
+        (target / "locked").write_text("original")
+        (host / "shortcut").symlink_to("real", target_is_directory=True)
+        (host / "indirect").symlink_to("shortcut", target_is_directory=True)
+        (host / "dangling").symlink_to("missing", target_is_directory=True)
+        (host / "file-alias").symlink_to("real/locked")
+        transcript = []
+        for scenario, grant, restrictions, diagnostic in (
+            ("dangling grant", "dangling", {}, "writable alias"),
+            ("file grant", "file-alias", {}, "writable alias"),
+            (
+                "parent traversal in grant",
+                "shortcut/../real",
+                {},
+                "parent traversal",
+            ),
+            (
+                "read-only alias",
+                "shortcut",
+                {"read_only": ["shortcut/locked"]},
+                "target path",
+            ),
+            (
+                "deny through another alias",
+                "shortcut",
+                {"deny": ["indirect/locked"]},
+                "target path",
+            ),
+            (
+                "parent traversal in restriction",
+                "shortcut",
+                {"read_only": ["real/child/../locked"]},
+                "parent traversal",
+            ),
+        ):
+            policy = {
+                "sandbox": {
+                    "profile": "read_only",
+                    "network": "enabled",
+                    "filesystem": {"read_write": [grant], **restrictions},
+                }
             }
-        ]
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--config-env",
+                    "TEST_POLICY",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    "print('unexpectedly started')",
+                ],
+                cwd=host,
+                env=dict(os.environ, TEST_POLICY=json.dumps(policy)),
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode != 0, (scenario, result)
+            assert result.stdout == "", (scenario, result)
+            assert diagnostic in result.stderr, (scenario, result)
+            assert (target / "locked").read_text() == "original"
+            transcript.append(
+                {
+                    "scenario": scenario,
+                    "exit_code": result.returncode,
+                    "stderr": result.stderr.replace(str(host), "<fixture>"),
+                }
+            )
+        return transcript
 
 
 @requires(SANDBOX)

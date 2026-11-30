@@ -47,13 +47,13 @@ fn capture_settings(
 
 fn capture_policy(
     source: Option<&str>,
-    settings: crate::settings::SandboxSettings,
+    mut settings: crate::settings::SandboxSettings,
     roots: Vec<PathBuf>,
     workspace: &std::path::Path,
 ) -> Result<crate::settings::SandboxSettings, String> {
+    crate::settings::capture_writable_aliases(&mut settings, roots, workspace)?;
     let settings = crate::settings::materialize_sandbox(
         settings,
-        roots,
         workspace,
         crate::settings::PolicyContext::Launch,
     )?;

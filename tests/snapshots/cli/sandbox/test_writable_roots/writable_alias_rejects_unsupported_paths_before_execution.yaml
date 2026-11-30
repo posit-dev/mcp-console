@@ -1,0 +1,40 @@
+---
+scenario: dangling grant
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': cannot resolve writable alias
+  'dangling': No such file or directory (os error 2)
+---
+scenario: file grant
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': writable alias 'file-alias'
+  must name an existing directory
+---
+scenario: parent traversal in grant
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': path
+  '<fixture>/shortcut/../real' contains parent traversal ('..'); use a
+  direct target path with writable aliases
+---
+scenario: read-only alias
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': restriction 'shortcut/locked'
+  must use a target path without symlinks when the policy contains a
+  writable alias
+---
+scenario: deny through another alias
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': restriction 'indirect/locked'
+  must use a target path without symlinks when the policy contains a
+  writable alias
+---
+scenario: parent traversal in restriction
+exit_code: 1
+stderr: >
+  configuration environment 'TEST_POLICY': path
+  '<fixture>/real/child/../locked' contains parent traversal ('..'); use a
+  direct target path with writable aliases

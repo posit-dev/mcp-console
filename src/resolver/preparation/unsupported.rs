@@ -2,20 +2,17 @@ use super::Operation;
 use crate::resolver::ResolverStopHandle;
 
 #[derive(Clone)]
-pub(crate) struct Preparation {
-    pub(crate) discovery: std::sync::Arc<super::Discovery>,
-    pub(crate) caches: super::PreparationCaches,
-}
+pub(crate) struct Preparation;
 
 impl Preparation {
     pub(crate) fn open_local(
-        _: super::Worker<'_>,
-        _: crate::settings::SandboxSettings,
-        _: bool,
+        _: super::Mode,
+        _: Option<crate::settings::SandboxSettings>,
         _: Option<&std::ffi::OsStr>,
+        _: Option<crate::local_runtime::RInstallation>,
         _: crate::process_output::Diagnostics,
         _: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, super::Discovery), String> {
         Err("host resolution requires macOS, Linux, or Windows".into())
     }
 

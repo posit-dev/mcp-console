@@ -28,7 +28,6 @@ pub(crate) struct Configuration {
     pub policy: SandboxSettings,
     pub resolver: SandboxSettings,
     pub cache: Option<crate::settings::Cache>,
-    pub writable_roots: Vec<PathBuf>,
     pub directory: PathBuf,
 }
 
@@ -105,7 +104,6 @@ impl Configuration {
         if !self.no_sandbox {
             self.policy = crate::settings::materialize_sandbox(
                 self.policy,
-                self.writable_roots.clone(),
                 &self.directory,
                 crate::settings::PolicyContext::Launch,
             )?;
