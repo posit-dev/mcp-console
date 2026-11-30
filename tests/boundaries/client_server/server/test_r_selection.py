@@ -214,9 +214,13 @@ def test_r_managed_sql_storage_survives_tmpdir_change(
                 """)
         )
         environment, _ = r_test_environment()
-        environment.update(TMPDIR=str(parent), R_PROFILE_USER=str(profile))
+        environment["R_PROFILE_USER"] = str(profile)
+        # Linux also uses the launch TMPDIR for its mount-target lock.
+        arguments = execution.serve(
+            "-c", "sandbox.tempdir.managed.parent=" + json.dumps(str(parent))
+        )
         with McpClient(
-            binary, execution.serve(), environment, root, use_r_startup_files=True
+            binary, arguments, environment, root, use_r_startup_files=True
         ) as client:
             client.initialize_and_list_tools()
             client.expect(
@@ -242,7 +246,7 @@ def test_r_managed_sql_storage_survives_tmpdir_change(
             marker = "*/data/mcp-console-duckdb/stored-secrets/fixture-secret"
             assert len(list(parent.glob(marker))) == 1
             transcript = client.finish()
-        assert list(parent.iterdir()) == []
+        assert not (remaining := list(parent.iterdir())), remaining
         return transcript
 
 
