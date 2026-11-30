@@ -124,6 +124,9 @@ With R-owned DuckDB, unqualified names can refer to R global data frames; a tabl
 Views can observe later rebinding of an R name.
 To query a Python frame through this provider, first assign it to an R global.
 
+In R DuckDB 2.0.1, querying a view over an R data frame fails with a missing-table error.
+Use R DuckDB 2.0.0 for that workflow until a release fixes the [driver regression](https://github.com/duckdb/duckdb-r/issues/3089).
+
 With Python-owned DuckDB, register frames explicitly:
 
 ```python
