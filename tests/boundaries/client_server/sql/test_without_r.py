@@ -1236,6 +1236,13 @@ def test_sql_is_the_first_cell(binary: Path, execution: Execution) -> Transcript
             return client.finish()[3:]
 
 
+def _reported_worker_temporary_directory(client: McpClient) -> Path:
+    output = last_tool_text(client)
+    directory = Path(output.strip())
+    assert directory.is_absolute() and directory.is_dir(), output
+    return directory
+
+
 def _replace_paths(records: Transcript, paths: list[Path]) -> Transcript:
     for record in records:
         for content in record.get("result", {}).get("content", []):
@@ -1264,11 +1271,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
 
                     first_temporary = Path(os.environ["TMPDIR"])
                     assert "duckdb" in sys.modules
-                    assert not (first_temporary / "mcp-console-duckdb").exists()
+                    assert (first_temporary / "mcp-console-duckdb").is_dir()
                     print(first_temporary)
                     """)
             )
-            first_temporary = Path(last_tool_text(client).strip())
+            first_temporary = _reported_worker_temporary_directory(client)
             client.send(sql="CREATE TABLE state AS SELECT 41 AS value")
             client.send(
                 # fmt: python
@@ -1285,8 +1292,8 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     assert connection.execute(
                         "SELECT current_setting('python_enable_replacements')"
                     ).fetchone() == (False,)
-                    spill.mkdir(parents=True)
-                    secrets.mkdir(parents=True)
+                    spill.mkdir(exist_ok=True)
+                    secrets.mkdir(exist_ok=True)
                     (spill / "retired").touch()
                     (secrets / "retired").touch()
                     print("private DuckDB storage")
@@ -1303,11 +1310,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     from pathlib import Path
 
                     second_temporary = Path(os.environ["TMPDIR"])
-                    assert second_temporary != first_temporary
                     print(second_temporary)
                     """)
             )
-            second_temporary = Path(last_tool_text(client).strip())
+            second_temporary = _reported_worker_temporary_directory(client)
+            assert second_temporary != first_temporary
             client.send(sql="CREATE TABLE crash_state AS SELECT 42 AS value")
             client.send(python="import os; os._exit(47)")
             assert "status 47" in last_result_text(client)
@@ -1315,7 +1322,8 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
             assert "Error:" in last_tool_text(client)
             assert not second_temporary.exists(), "crashed worker storage remains"
             client.send(python="import os; print(os.environ['TMPDIR'])")
-            third_temporary = Path(last_tool_text(client).strip())
+            third_temporary = _reported_worker_temporary_directory(client)
+            assert third_temporary not in {first_temporary, second_temporary}
             records = client.finish()[3:]
             assert not third_temporary.exists(), "shutdown worker storage remains"
             return _replace_paths(

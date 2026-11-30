@@ -6,7 +6,7 @@ send:
 
     first_temporary = Path(os.environ["TMPDIR"])
     assert "duckdb" in sys.modules
-    assert not (first_temporary / "mcp-console-duckdb").exists()
+    assert (first_temporary / "mcp-console-duckdb").is_dir()
     print(first_temporary)
 result:
   content:
@@ -40,8 +40,8 @@ send:
     assert connection.execute(
         "SELECT current_setting('python_enable_replacements')"
     ).fetchone() == (False,)
-    spill.mkdir(parents=True)
-    secrets.mkdir(parents=True)
+    spill.mkdir(exist_ok=True)
+    secrets.mkdir(exist_ok=True)
     (spill / "retired").touch()
     (secrets / "retired").touch()
     print("private DuckDB storage")
@@ -75,7 +75,6 @@ send:
     from pathlib import Path
 
     second_temporary = Path(os.environ["TMPDIR"])
-    assert second_temporary != first_temporary
     print(second_temporary)
 result:
   content:
