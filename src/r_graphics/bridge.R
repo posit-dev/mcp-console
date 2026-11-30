@@ -37,6 +37,7 @@ base::local(
       filename <- sprintf("device-%06d-page-%%06d.png", device_counter)
       # png() interprets percent escapes in the entire filename template.
       png_directory <- gsub("%", "%%", directory, fixed = TRUE)
+      open_devices <- grDevices::dev.list()
       grDevices::png(
         filename = file.path(png_directory, filename),
         width = width,
@@ -46,6 +47,9 @@ base::local(
       )
 
       device <- as.integer(grDevices::dev.cur())
+      if (device == 1L || device %in% open_devices) {
+        stop("managed plot device did not open", call. = FALSE)
+      }
       devices[[length(devices) + 1L]] <<- list(
         device = device,
         id = device_counter

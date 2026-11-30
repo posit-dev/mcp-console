@@ -421,6 +421,61 @@ def test_leaves_explicit_plot_devices_user_controlled(
     return client.finish()
 
 
+@requires(R)
+@executions(RUNTIME)
+def test_preserves_explicit_device_when_managed_png_does_not_open(
+    binary: Path, execution: Execution
+) -> Transcript:
+    environment, _ = r_test_environment()
+    with McpClient(binary, execution.serve(), environment) as client:
+        client.initialize_and_list_tools()
+        expected_error = "PNG backend unavailable\nmanaged plot device did not open\n"
+        # fmt: r
+        r = code(r"""
+            grDevices::pdf(NULL)
+            explicit_device <- grDevices::dev.cur()
+            local({
+              # Reproduce a warning-only PNG failure without relying on which
+              # graphics backends were built into this R installation.
+              unavailable <- new.env()
+              unavailable$png <- function(...) {
+                warning("PNG backend unavailable", call. = FALSE)
+              }
+              namespace <- asNamespace("grDevices")
+              invisible(suppressMessages(trace(
+                "png",
+                edit = unavailable,
+                where = namespace
+              )))
+              on.exit(suppressMessages(untrace("png", where = namespace)))
+              tryCatch(
+                withCallingHandlers(
+                  grDevices::dev.new(),
+                  warning = function(warning) {
+                    cat(conditionMessage(warning), "\n", sep = "")
+                    invokeRestart("muffleWarning")
+                  }
+                ),
+                error = function(error) cat(conditionMessage(error), "\n", sep = "")
+              )
+            })
+            """)
+        client.expect(None, r=r)
+        output = last_tool_text(client)
+        client.expect(
+            "explicit PDF still open\n",
+            # fmt: r
+            r=code(r"""
+                stopifnot(identical(grDevices::dev.cur(), explicit_device))
+                plot(1:3)
+                invisible(grDevices::dev.off(which = explicit_device))
+                cat("explicit PDF still open\n")
+                """),
+        )
+        assert output == expected_error, output
+        return client.finish()
+
+
 @executions(RUNTIME)
 def test_preserves_reused_device_with_distinct_filename(
     binary: Path, execution: Execution
