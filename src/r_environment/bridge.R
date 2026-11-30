@@ -1,6 +1,8 @@
 base::local(
   {
     set_library_paths <- function(paths) {
+      # Drop stale entries as .libPaths() would, before checking glob matches.
+      paths <- paths[base::dir.exists(paths)]
       # .libPaths() expands globs. Its inputs here are already literal,
       # normalized directories with forward slashes on Windows.
       # Unix globs use native path bytes. Windows globs use wide characters.
