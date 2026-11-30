@@ -6,25 +6,11 @@ const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
 #[harp::register]
 pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<libr::SEXP> {
     use harp::object::RObject;
-    let Some(parent) = crate::worker::managed_tempdir() else {
-        return Ok(RObject::null().sexp);
-    };
-    let directory = std::path::Path::new(parent).join("mcp-console-duckdb");
-    // Create the filesystem path without translating it through R's locale.
-    match std::fs::create_dir(&directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && directory.is_dir() => {}
-        Err(error) => {
-            return Err(harp::anyhow!(
-                "cannot create managed DuckDB storage at {}: {error}",
-                directory.display()
-            ));
-        }
-    }
-    let directory = directory
-        .to_str()
-        .expect("directory built from a UTF-8 managed tempdir");
-    Ok(RObject::from(directory).sexp)
+    let directory = super::managed_duckdb_directory().map_err(|error| harp::anyhow!("{error}"))?;
+    Ok(directory
+        .as_deref()
+        .map_or_else(RObject::null, RObject::from)
+        .sexp)
 }
 
 pub(super) struct Backend(crate::r_bridge::Bridge);
