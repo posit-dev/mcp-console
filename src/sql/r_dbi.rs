@@ -2,6 +2,17 @@ use crate::r_bridge::EvaluationOutcome;
 
 const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
 
+#[allow(clippy::result_large_err)]
+#[harp::register]
+pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<libr::SEXP> {
+    use harp::object::RObject;
+    let directory = super::managed_duckdb_directory().map_err(|error| harp::anyhow!("{error}"))?;
+    Ok(directory
+        .as_deref()
+        .map_or_else(RObject::null, RObject::from)
+        .sexp)
+}
+
 pub(super) struct Backend(crate::r_bridge::Bridge);
 
 impl Backend {

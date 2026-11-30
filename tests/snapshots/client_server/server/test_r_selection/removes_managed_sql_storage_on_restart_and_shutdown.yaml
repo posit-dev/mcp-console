@@ -4,19 +4,33 @@
 send:
   python: |
     import json
+    import os
+    import sys
     from pathlib import Path
 
+    hook = sys.modules.get("sitecustomize")
+    assert hook is not None, "sitecustomize did not run during Python startup"
+    assert os.environ["TMPDIR"] == os.getcwd(), os.environ["TMPDIR"]
+    launch_tmpdir = hook.launch_tmpdir
     connection = _console.sql_connection()
     storage = Path(
         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
     ).parent
-    storage.mkdir(parents=True, exist_ok=True)
-    (storage / "cleanup-marker").write_text("owned storage")
+    assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
+    connection.execute("SET threads = 1")
+    connection.execute("SET memory_limit = '16MB'")
+    connection.execute(
+        "CREATE TEMP TABLE spill_probe AS "
+        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    )
+    assert connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+    ).fetchone() == (True,)
     secrets = Path(
         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
     )
     assert secrets.parent == storage
-    secrets.mkdir(parents=True, exist_ok=True)
+    secrets.mkdir(exist_ok=True)
     (secrets / "credential").write_text("fixture secret")
     print(json.dumps(str(storage)))
 result:
@@ -40,19 +54,33 @@ result:
 send:
   python: |
     import json
+    import os
+    import sys
     from pathlib import Path
 
+    hook = sys.modules.get("sitecustomize")
+    assert hook is not None, "sitecustomize did not run during Python startup"
+    assert os.environ["TMPDIR"] == os.getcwd(), os.environ["TMPDIR"]
+    launch_tmpdir = hook.launch_tmpdir
     connection = _console.sql_connection()
     storage = Path(
         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
     ).parent
-    storage.mkdir(parents=True, exist_ok=True)
-    (storage / "cleanup-marker").write_text("owned storage")
+    assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
+    connection.execute("SET threads = 1")
+    connection.execute("SET memory_limit = '16MB'")
+    connection.execute(
+        "CREATE TEMP TABLE spill_probe AS "
+        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    )
+    assert connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+    ).fetchone() == (True,)
     secrets = Path(
         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
     )
     assert secrets.parent == storage
-    secrets.mkdir(parents=True, exist_ok=True)
+    secrets.mkdir(exist_ok=True)
     (secrets / "credential").write_text("fixture secret")
     print(json.dumps(str(storage)))
 result:
