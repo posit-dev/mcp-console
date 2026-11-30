@@ -178,6 +178,17 @@ def test_preserves_literal_private_r_library_after_preparation(
                       ),
                       file.create(file.path(private_library, "marker"))
                     )
+                    stale_library <- file.path(tempdir(), "scratch-lib[1]")
+                    stopifnot(dir.create(stale_library))
+                    previous_directory <- setwd(tempdir())
+                    .libPaths(c(.libPaths(), r"{scratch-lib\[1]}"))
+                    setwd(previous_directory)
+                    stopifnot(
+                      stale_library %in% .libPaths(),
+                      unlink(stale_library, recursive = TRUE) == 0L,
+                      !dir.exists(stale_library),
+                      stale_library %in% .libPaths()
+                    )
                     """)
             )
             client.expect("[prepared]", requirements={"r": ["praise"]})
@@ -187,6 +198,7 @@ def test_preserves_literal_private_r_library_after_preparation(
                     stopifnot(
                       identical(.libPaths()[[1L]], private_library),
                       file.exists(file.path(private_library, "marker")),
+                      !stale_library %in% .libPaths(),
                       identical(dirname(find.package("praise")), .libPaths()[[2L]])
                     )
                     """)
