@@ -263,14 +263,17 @@ See the [package preparation trust boundary](PACKAGE_CONFIGURATION.md#trust-boun
 For R workers and R package preparation, choose a parent whose full path contains no whitespace.
 R 4.3 and later require this on Unix.
 On Windows, R can also use a path containing whitespace if Windows supplies a whitespace-free short name for it.
+On Unix, a non-ASCII parent path in a non-UTF-8 locale can prevent R worker startup or managed plot capture.
+Use an ASCII-only path or run the worker in an installed UTF-8 locale, for example with `-c environment.LC_ALL=en_US.UTF-8`.
 R's native environment files, including `.Renviron`, can change its temporary-directory selection.
 An invalid effective path can terminate the worker during native R initialization.
 Correct the setting or startup file and restart the session; changing Console configuration requires relaunching Console.
 Native initialization cannot resume in the same worker, and replacement discards its R and Python state.
 
 For managed R plots, keep `%` out of the full parent path because R treats it as part of the PNG filename template.
-A non-ASCII path in a non-UTF-8 locale can prevent R from opening a PNG or Console from reading it.
-Use an ASCII-only path or run the worker in an installed UTF-8 locale, for example with `-c environment.LC_ALL=en_US.UTF-8`.
+
+For managed DuckDB connections on Unix, choose a parent whose full path contains no literal backslashes (`\`).
+DuckDB can interpret them as path separators when opening spill files.
 
 The [permission field reference](CONFIGURATION.md#sandbox-settings) compares `managed`, `read_write`, and `read_only` storage.
 
