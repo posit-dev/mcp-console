@@ -22,19 +22,6 @@ base::local(
       as.numeric(value)
     }
 
-    device_path <- function(device) {
-      device <- as.integer(device)
-      registry <- get(".Devices", envir = baseenv())
-      if (!is.list(registry) || length(registry) < device) {
-        return(NULL)
-      }
-      path <- attr(registry[[device]], "filepath", exact = TRUE)
-      if (!is.character(path) || length(path) != 1L || !nzchar(path)) {
-        return(NULL)
-      }
-      path
-    }
-
     managed_device <- function(...) {
       if (!active) {
         stop("managed plot device opened outside an R evaluation")
@@ -47,12 +34,11 @@ base::local(
       height <- positive_option("console.plot.height_in", 600 / 96)
       dpi <- positive_option("console.plot.dpi", 96)
       device_counter <<- device_counter + 1L
-      path <- file.path(
-        directory,
-        sprintf("device-%06d-page-%%06d.png", device_counter)
-      )
+      filename <- sprintf("device-%06d-page-%%06d.png", device_counter)
+      # png() interprets percent escapes in the entire filename template.
+      png_directory <- gsub("%", "%%", directory, fixed = TRUE)
       grDevices::png(
-        filename = path,
+        filename = file.path(png_directory, filename),
         width = width,
         height = height,
         units = "in",
@@ -60,14 +46,12 @@ base::local(
       )
 
       device <- as.integer(grDevices::dev.cur())
-      path <- device_path(device)
-      if (is.null(path)) {
-        stop("managed plot device did not expose its output path")
-      }
       devices[[length(devices) + 1L]] <<- list(
         device = device,
         id = device_counter
       )
+      # The native callback opens the resulting file using the literal directory.
+      path <- file.path(directory, filename)
       invisible(.Call("mcp_console_plot_started", path, device_counter))
     }
 
