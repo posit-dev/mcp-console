@@ -13,7 +13,11 @@ send:
         warning("PNG backend unavailable", call. = FALSE)
       }
       namespace <- asNamespace("grDevices")
-      invisible(suppressMessages(trace("png", edit = unavailable, where = namespace)))
+      invisible(suppressMessages(trace(
+        "png",
+        edit = unavailable,
+        where = namespace
+      )))
       on.exit(suppressMessages(untrace("png", where = namespace)))
       tryCatch(
         withCallingHandlers(
