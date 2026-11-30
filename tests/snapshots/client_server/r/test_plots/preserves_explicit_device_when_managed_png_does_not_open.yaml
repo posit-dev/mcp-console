@@ -1,0 +1,48 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    grDevices::pdf(NULL)
+    explicit_device <- grDevices::dev.cur()
+    local({
+      # Reproduce a warning-only PNG failure without relying on which
+      # graphics backends were built into this R installation.
+      unavailable <- new.env()
+      unavailable$png <- function(...) {
+        warning("PNG backend unavailable", call. = FALSE)
+      }
+      namespace <- asNamespace("grDevices")
+      invisible(suppressMessages(trace("png", edit = unavailable, where = namespace)))
+      on.exit(suppressMessages(untrace("png", where = namespace)))
+      tryCatch(
+        withCallingHandlers(
+          grDevices::dev.new(),
+          warning = function(warning) {
+            cat(conditionMessage(warning), "\n", sep = "")
+            invokeRestart("muffleWarning")
+          }
+        ),
+        error = function(error) cat(conditionMessage(error), "\n", sep = "")
+      )
+    })
+result:
+  content:
+    - type: text
+      text: |
+        PNG backend unavailable
+        managed plot device did not open
+  isError: false
+---
+send:
+  r: |
+    stopifnot(identical(grDevices::dev.cur(), explicit_device))
+    plot(1:3)
+    invisible(grDevices::dev.off(which = explicit_device))
+    cat("explicit PDF still open\n")
+result:
+  content:
+    - type: text
+      text: |
+        explicit PDF still open
+  isError: false
