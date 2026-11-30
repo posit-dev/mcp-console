@@ -267,6 +267,11 @@ R's native environment files, including `.Renviron`, can change its temporary-di
 An invalid effective path can terminate the worker during native R initialization.
 Correct the setting or startup file and restart the session; changing Console configuration requires relaunching Console.
 Native initialization cannot resume in the same worker, and replacement discards its R and Python state.
+
+R's PNG device validates the full output path in the active locale.
+In a non-UTF-8 locale, non-ASCII characters in the path can trigger encoding warnings and prevent managed plots when `options(warn = 2)` turns warnings into errors.
+For managed R plots, choose an ASCII-only parent path or run the worker in an installed UTF-8 locale, for example with `-c environment.LC_ALL=en_US.UTF-8`.
+
 The [permission field reference](CONFIGURATION.md#sandbox-settings) compares `managed`, `read_write`, and `read_only` storage.
 
 ### Host temporary directories
