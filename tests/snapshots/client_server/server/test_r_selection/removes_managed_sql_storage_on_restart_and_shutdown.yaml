@@ -17,13 +17,20 @@ send:
         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
     ).parent
     assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
-    storage.mkdir(parents=True, exist_ok=True)
-    (storage / "cleanup-marker").write_text("owned storage")
+    connection.execute("SET threads = 1")
+    connection.execute("SET memory_limit = '16MB'")
+    connection.execute(
+        "CREATE TEMP TABLE spill_probe AS "
+        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    )
+    assert connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+    ).fetchone() == (True,)
     secrets = Path(
         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
     )
     assert secrets.parent == storage
-    secrets.mkdir(parents=True, exist_ok=True)
+    secrets.mkdir(exist_ok=True)
     (secrets / "credential").write_text("fixture secret")
     print(json.dumps(str(storage)))
 result:
@@ -60,13 +67,20 @@ send:
         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
     ).parent
     assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
-    storage.mkdir(parents=True, exist_ok=True)
-    (storage / "cleanup-marker").write_text("owned storage")
+    connection.execute("SET threads = 1")
+    connection.execute("SET memory_limit = '16MB'")
+    connection.execute(
+        "CREATE TEMP TABLE spill_probe AS "
+        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    )
+    assert connection.execute(
+        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+    ).fetchone() == (True,)
     secrets = Path(
         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
     )
     assert secrets.parent == storage
-    secrets.mkdir(parents=True, exist_ok=True)
+    secrets.mkdir(exist_ok=True)
     (secrets / "credential").write_text("fixture secret")
     print(json.dumps(str(storage)))
 result:

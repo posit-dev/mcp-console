@@ -4,8 +4,9 @@
 send:
   r: |
     stopifnot(Sys.getenv("TMPDIR") == getwd())
+    connection <- .console$sql_connection()
     settings <- DBI::dbGetQuery(
-      .console$sql_connection(),
+      connection,
       "SELECT current_setting('temp_directory') AS spill,
               current_setting('secret_directory') AS secrets"
     )
@@ -14,7 +15,18 @@ send:
       identical(settings$spill, file.path(storage, "spill")),
       identical(settings$secrets, file.path(storage, "stored-secrets"))
     )
-    dir.create(settings$secrets, recursive = TRUE, showWarnings = FALSE)
+    invisible(DBI::dbExecute(connection, "SET threads = 1"))
+    invisible(DBI::dbExecute(connection, "SET memory_limit = '16MB'"))
+    invisible(DBI::dbExecute(
+      connection,
+      "CREATE TEMP TABLE spill_probe AS
+       SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    ))
+    stopifnot(DBI::dbGetQuery(
+      connection,
+      "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+    )[[1L]])
+    dir.create(settings$secrets, showWarnings = FALSE)
     stopifnot(file.create(file.path(settings$secrets, "fixture-secret")))
     cat("R DuckDB uses runner storage\n")
 result:
