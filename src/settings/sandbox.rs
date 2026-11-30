@@ -685,16 +685,22 @@ pub(crate) fn revalidate_writable_roots(settings: &mut SandboxSettings) -> Resul
     {
         let mut checked = Vec::with_capacity(entries.len());
         for mut entry in entries.drain(..) {
-            if let Some(fields) = entry.as_object_mut() {
-                fields.remove(aliases::CAPTURED_ALIAS);
-            }
+            let captured_alias = entry
+                .as_object_mut()
+                .and_then(|entry| entry.remove(aliases::CAPTURED_ALIAS))
+                .is_some();
+            let is_broad = if captured_alias {
+                aliases::is_broad_target
+            } else {
+                is_broad_write_root
+            };
             let guarded = entry
                 .as_object_mut()
                 .and_then(|entry| entry.remove(RELATIVE_WRITE_ROOT))
                 == Some(Value::Bool(true));
             if guarded
                 && let Some(path) = entry.pointer("/path/path").and_then(Value::as_str)
-                && is_broad_write_root(Path::new(path))?
+                && is_broad(Path::new(path))?
             {
                 eprintln!(
                     "Warning: refusing changed writable root '{path}'; broad writes require an explicit absolute grant"

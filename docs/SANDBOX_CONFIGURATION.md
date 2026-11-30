@@ -111,7 +111,8 @@ Alias grants require an existing directory target.
 Console rejects dangling aliases, aliases to files, and alias paths containing `..`.
 In a policy with an alias grant, `read_only` and `deny` paths must also use direct target paths without symlinks or `..`.
 For example, restrict `output/locked` rather than `shortcut/locked`.
-On macOS, restrictions beneath a captured target must use the target's spelling, including when the data volume exposes a second path to the same directory.
+On macOS, use the same spelling where a captured target overlaps a restriction or the workspace protected by the `workspace` profile.
+This applies when the data volume exposes a second path to the same directory.
 The standard macOS `/tmp`, `/var`, and `/etc` paths keep their native alias behavior.
 The captured target path must remain a directory and is checked at each native launch; replacing it or an ancestor with a symlink causes the launch to fail.
 Implicit cache and temporary-directory grants retain their native path handling.

@@ -224,31 +224,39 @@ def test_writable_alias_requires_same_macos_target_spelling(binary: Path) -> Tra
         target.mkdir()
         alternate = Path("/System/Volumes/Data") / target.relative_to("/")
         assert alternate.samefile(target)
-        (workspace / "shortcut").symlink_to("output", target_is_directory=True)
+        alias = workspace / "shortcut"
         config = workspace / "config.json"
-        config.write_text(
-            json.dumps(
-                {
-                    "sandbox": {
-                        "filesystem": {
-                            "read_write": ["shortcut"],
-                            "read_only": [str(alternate / "locked")],
-                        }
-                    }
-                }
+        transcript = []
+        for grant, restriction in (
+            (target, alternate / "locked"),
+            (Path("/System/Volumes/Data"), target / "locked"),
+            (alternate, None),
+        ):
+            alias.symlink_to(grant, target_is_directory=True)
+            filesystem = {"read_write": [str(alias)]}
+            policy = {"filesystem": filesystem}
+            if restriction is None:
+                policy["profile"] = "workspace"
+                diagnostic = f"must use the workspace spelling '{workspace}'"
+            else:
+                filesystem["read_only"] = [str(restriction)]
+                diagnostic = f"use the captured target path '{grant}'"
+            config.write_text(json.dumps({"sandbox": policy}))
+            result = subprocess.run(
+                [binary, "config", "resolve", "--config-file", config],
+                cwd=workspace,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
-        )
-        result = subprocess.run(
-            [binary, "config", "resolve", "--config-file", config],
-            cwd=workspace,
-            env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert result.returncode == 1 and not result.stdout, result
-        assert f"use the captured target path '{target}'" in result.stderr, result
-        return [{"stderr": result.stderr.replace(str(workspace), "<fixture>")}]
+            assert result.returncode == 1 and not result.stdout, result
+            assert diagnostic in result.stderr, result
+            transcript.append(
+                {"stderr": result.stderr.replace(workspace.name, "<fixture>")}
+            )
+            alias.unlink()
+        return transcript
 
 
 @requires(SANDBOX)

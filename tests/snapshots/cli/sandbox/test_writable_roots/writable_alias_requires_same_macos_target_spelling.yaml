@@ -1,5 +1,15 @@
 ---
 stderr: >
-  <fixture>/config.json: restriction
-  '/System/Volumes/Data<fixture>/output/locked' must use the captured
-  target path '<fixture>/output'
+  /private/tmp/<fixture>/config.json: restriction
+  '/System/Volumes/Data/private/tmp/<fixture>/output/locked' must use the
+  captured target path '/private/tmp/<fixture>/output'
+---
+stderr: >
+  /private/tmp/<fixture>/config.json: restriction
+  '/private/tmp/<fixture>/output/locked' must use the captured target path
+  '/System/Volumes/Data'
+---
+stderr: >
+  /private/tmp/<fixture>/config.json: writable target
+  '/System/Volumes/Data/private/tmp/<fixture>/output' must use the
+  workspace spelling '/private/tmp/<fixture>' with the workspace profile

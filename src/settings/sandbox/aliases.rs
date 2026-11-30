@@ -109,18 +109,30 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
             ));
         }
     }
+    #[cfg(target_os = "macos")]
+    if settings.get("extends").and_then(Value::as_str) == Some(":workspace") {
+        let path = permission_path(workspace, Path::new("."))?;
+        if !is_broad_write_root(&path)? {
+            validate_macos_spelling(&path, &targets, PolicyPath::Workspace)?;
+        }
+    }
     for entry in entries {
         if !matches!(entry["access"].as_str(), Some("read" | "deny")) {
             continue;
         }
-        if entry.pointer("/path/value/kind").and_then(Value::as_str) == Some("tmpdir") {
-            return Err(
-                "inherited tmpdir restriction must use a concrete target path when the policy contains a writable alias"
-                    .into(),
-            );
-        }
-        let Some(path) = entry.pointer("/path/path").and_then(Value::as_str) else {
-            continue;
+        let path = match entry.pointer("/path/value/kind").and_then(Value::as_str) {
+            Some("tmpdir") => {
+                return Err(
+                    "inherited tmpdir restriction must use a concrete target path when the policy contains a writable alias"
+                        .into(),
+                );
+            }
+            #[cfg(unix)]
+            Some("slash_tmp") if Path::new("/tmp").is_dir() => "/tmp",
+            _ => match entry.pointer("/path/path").and_then(Value::as_str) {
+                Some(path) => path,
+                None => continue,
+            },
         };
         let absolute = permission_path(workspace, Path::new(path))?;
         reject_parent_traversal(&absolute)?;
@@ -130,12 +142,12 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
             ));
         }
         #[cfg(target_os = "macos")]
-        validate_restriction_spelling(&absolute, &targets)?;
+        validate_macos_spelling(&absolute, &targets, PolicyPath::Restriction)?;
     }
     Ok(())
 }
 
-fn is_broad_target(target: &Path) -> Result<bool, String> {
+pub(super) fn is_broad_target(target: &Path) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     if let Some(home) = crate::console_paths::home_directory()? {
         let resolved = super::inspect_path_identity(&home).map_err(|error| {
@@ -152,22 +164,50 @@ fn is_broad_target(target: &Path) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn validate_restriction_spelling(path: &Path, targets: &[&Path]) -> Result<(), String> {
+enum PolicyPath {
+    Restriction,
+    Workspace,
+}
+
+#[cfg(target_os = "macos")]
+fn validate_macos_spelling(path: &Path, targets: &[&Path], kind: PolicyPath) -> Result<(), String> {
     // Seatbelt selects carveouts by pathname after resolving system aliases.
     let normalized = ["/tmp", "/var", "/etc"]
         .iter()
         .find_map(|alias| path.strip_prefix(alias).ok().map(|rest| (alias, rest)))
         .map(|(alias, rest)| Path::new(alias).canonicalize().map(|base| base.join(rest)))
         .transpose()
-        .map_err(|error| format!("cannot resolve restriction '{}': {error}", path.display()))?;
+        .map_err(|error| {
+            format!(
+                "cannot resolve permission path '{}': {error}",
+                path.display()
+            )
+        })?;
     let spelling = normalized.as_deref().unwrap_or(path);
     for target in targets {
-        if !spelling.starts_with(target) && matches_ancestor_identity(target, spelling)? {
-            return Err(format!(
-                "restriction '{}' must use the captured target path '{}'",
-                path.display(),
-                target.display()
-            ));
+        if spelling.starts_with(target) {
+            continue;
+        }
+        match kind {
+            PolicyPath::Restriction if matches_ancestor_identity(target, spelling)? => {
+                return Err(format!(
+                    "restriction '{}' must use the captured target path '{}'",
+                    path.display(),
+                    target.display()
+                ));
+            }
+            PolicyPath::Workspace
+                if !target.starts_with(spelling)
+                    && (matches_ancestor_identity(target, spelling)?
+                        || matches_ancestor_identity(spelling, target)?) =>
+            {
+                return Err(format!(
+                    "writable target '{}' must use the workspace spelling '{}' with the workspace profile",
+                    target.display(),
+                    path.display()
+                ));
+            }
+            PolicyPath::Restriction | PolicyPath::Workspace => {}
         }
     }
     Ok(())
@@ -175,30 +215,63 @@ fn validate_restriction_spelling(path: &Path, targets: &[&Path]) -> Result<(), S
 
 #[cfg(target_os = "macos")]
 fn matches_ancestor_identity(target: &Path, path: &Path) -> Result<bool, String> {
-    use std::os::unix::fs::MetadataExt;
-
-    let target = std::fs::metadata(target).map_err(|error| {
-        format!(
-            "cannot inspect writable target '{}': {error}",
-            target.display()
-        )
-    })?;
-    let identity = (target.dev(), target.ino());
+    let identity = filesystem_identity(target)?
+        .ok_or_else(|| format!("cannot find directory '{}'", target.display()))?;
+    let mut checked_alternate = false;
     for ancestor in path.ancestors() {
-        match std::fs::metadata(ancestor) {
-            Ok(metadata) if (metadata.dev(), metadata.ino()) == identity => return Ok(true),
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => {
-                return Err(format!("cannot inspect '{}': {error}", ancestor.display()));
+        let Some(current) = filesystem_identity(ancestor)? else {
+            continue;
+        };
+        if current == identity {
+            return Ok(true);
+        }
+        // A firmlink can skip ancestors such as the Data-volume root. Walk
+        // the alternate spelling only after identifying the same directory.
+        if !checked_alternate {
+            let alternate = alternate_data_volume_path(ancestor);
+            if filesystem_identity(&alternate)? == Some(current) {
+                checked_alternate = true;
+                for parent in alternate.ancestors().skip(1) {
+                    if filesystem_identity(parent)? == Some(identity) {
+                        return Ok(true);
+                    }
+                }
             }
         }
     }
     Ok(false)
+}
+
+#[cfg(target_os = "macos")]
+fn alternate_data_volume_path(path: &Path) -> PathBuf {
+    const DATA_VOLUME: &str = "/System/Volumes/Data";
+    if let Some(prefix) = path.ancestors().find(|ancestor| {
+        ancestor
+            .as_os_str()
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(DATA_VOLUME.as_bytes())
+    }) {
+        return Path::new("/").join(path.strip_prefix(prefix).expect("Data volume ancestor"));
+    }
+    Path::new(DATA_VOLUME).join(path.strip_prefix("/").expect("absolute macOS path"))
+}
+
+#[cfg(target_os = "macos")]
+fn filesystem_identity(path: &Path) -> Result<Option<(u64, u64)>, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some((metadata.dev(), metadata.ino()))),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(format!("cannot inspect '{}': {error}", path.display())),
+    }
 }
 
 fn reject_parent_traversal(path: &Path) -> Result<(), String> {
