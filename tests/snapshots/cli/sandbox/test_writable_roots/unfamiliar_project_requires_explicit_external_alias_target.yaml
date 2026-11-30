@@ -1,0 +1,16 @@
+---
+policy: sandbox
+rejected: >
+  <workspace>/home/config.yaml: relative writable alias 'output' resolves
+  outside the launch directory with --no-project-config; grant the
+  absolute target '<workspace>/outside' explicitly
+absolute_target_accepted: true
+internal_alias_accepted: true
+---
+policy: resolver.sandbox
+rejected: >
+  <workspace>/home/config.yaml: relative writable alias 'output' resolves
+  outside the launch directory with --no-project-config; grant the
+  absolute target '<workspace>/outside' explicitly
+absolute_target_accepted: true
+internal_alias_accepted: true

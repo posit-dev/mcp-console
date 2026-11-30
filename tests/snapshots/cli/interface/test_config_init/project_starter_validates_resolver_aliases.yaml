@@ -1,0 +1,4 @@
+---
+stderr: >
+  configuration with CLI overrides: cannot resolve writable alias
+  'cache-link': No such file or directory (os error 2)

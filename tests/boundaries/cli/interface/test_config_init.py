@@ -136,6 +136,8 @@ def test_global_starter_keeps_relative_writable_grants(binary: Path) -> Transcri
             "--global",
             "-c",
             "sandbox.filesystem.read_write=[output]",
+            "-c",
+            "resolver.sandbox.filesystem.read_write=[output]",
         )
         clean_preview = invoke(binary, root, clean, *arguments, "--dry-run")
         project_preview = invoke(binary, root, project, *arguments, "--dry-run")
@@ -154,8 +156,34 @@ def test_global_starter_keeps_relative_writable_grants(binary: Path) -> Transcri
                 "profile": "workspace",
                 "filesystem": {"read_write": ["output"]},
             },
+            "resolver": {"sandbox": {"filesystem": {"read_write": ["output"]}}},
         }
         return [{"same_preview_from_both_directories": True, "configuration": saved}]
+
+
+@requires(POSIX)
+def test_project_starter_validates_resolver_aliases(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        project = root / "project"
+        project.mkdir()
+        (project / "cache-link").symlink_to("missing", target_is_directory=True)
+        arguments = (
+            "config",
+            "init",
+            "--directory",
+            str(project),
+            "-c",
+            "resolver.sandbox.filesystem.read_write=[cache-link]",
+        )
+        preview = invoke(binary, root, root, *arguments, "--dry-run")
+        creation = invoke(binary, root, root, *arguments)
+        for result in (preview, creation):
+            assert (result.returncode, result.stdout) == (1, ""), result
+            assert "cannot resolve writable alias 'cache-link'" in result.stderr, result
+        assert preview.stderr == creation.stderr
+        assert not (project / ".agents").exists()
+        return [{"stderr": creation.stderr.replace(str(root), "<workspace>")}]
 
 
 def test_directory_validates_and_retains_relative_settings(binary: Path) -> Transcript:

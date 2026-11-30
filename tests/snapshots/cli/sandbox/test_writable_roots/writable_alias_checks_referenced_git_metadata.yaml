@@ -1,6 +1,7 @@
 ---
 profile: workspace
 gitdir: ../metadata/worktree
+git_access: read_only
 stderr: >
   /private/tmp/<fixture>/project/config.json: restriction
   '/private/tmp/<fixture>/metadata/worktree' must use the writable target
@@ -8,6 +9,7 @@ stderr: >
 ---
 profile: read_only
 gitdir: ../metadata/worktree
+git_access: read_only
 stderr: >
   /private/tmp/<fixture>/project/config.json: restriction
   '/private/tmp/<fixture>/metadata/worktree' must use the writable target
@@ -15,6 +17,23 @@ stderr: >
 ---
 profile: read_only
 gitdir: metadata-link
+git_access: read_only
+stderr: >
+  /private/tmp/<fixture>/project/config.json: restriction
+  '/private/tmp/<fixture>/metadata/worktree' must use the writable target
+  path '/System/Volumes/Data/private/tmp/<fixture>/metadata'
+---
+filesystem:
+  read_only:
+    - .git
+  read_write:
+    - <workspace>/project/shortcut
+    - .git
+  deny: []
+---
+profile: read_only
+gitdir: ../metadata/worktree
+git_access: deny
 stderr: >
   /private/tmp/<fixture>/project/config.json: restriction
   '/private/tmp/<fixture>/metadata/worktree' must use the writable target

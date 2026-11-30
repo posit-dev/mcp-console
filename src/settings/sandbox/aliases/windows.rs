@@ -9,8 +9,8 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
 };
 
 type Identity = (u64, [u8; 16]);
@@ -134,12 +134,14 @@ fn runner_path(path: &Path) -> Result<Cow<'_, Path>, String> {
 fn filesystem_identity(path: &Path) -> io::Result<Identity> {
     // Open the exact spelling. Rust's file APIs may add a verbatim prefix
     // for long paths, which would hide the distinction being checked.
+    // FileIdInfo can use a zero-access handle, including on ancestors that
+    // permit traversal and deny attribute reads.
     let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: The name is NUL-terminated. A successful handle is owned below.
     let handle = unsafe {
         CreateFileW(
             name.as_ptr(),
-            FILE_READ_ATTRIBUTES,
+            0,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             null(),
             OPEN_EXISTING,

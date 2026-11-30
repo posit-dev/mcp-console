@@ -6,3 +6,8 @@ configuration:
     filesystem:
       read_write:
         - output
+  resolver:
+    sandbox:
+      filesystem:
+        read_write:
+          - output

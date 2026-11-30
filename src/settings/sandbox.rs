@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::SandboxSettings;
 
 mod aliases;
-pub(crate) use aliases::capture_writable_aliases;
+pub(super) use aliases::{RelativeAliasScope, capture_writable_aliases};
 
 // Option means omitted, not an explicit YAML null.
 pub(super) fn supplied<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>

@@ -16,16 +16,18 @@ fn capture_settings(
 ) -> Result<crate::settings::SandboxSettings, String> {
     let workspace = std::env::current_dir()
         .map_err(|error| format!("cannot find launch workspace: {error}"))?;
+    let mut captured = if let Some(name) = config_env {
+        crate::settings::from_configuration_environment(&workspace, name, overrides)?
+    } else {
+        crate::settings::discover(&workspace, overrides)?
+    };
+    captured.capture_worker_aliases(&workspace, roots)?;
     let crate::settings::Captured {
         source,
         profile,
         policy: mut settings,
         ..
-    } = if let Some(name) = config_env {
-        crate::settings::from_configuration_environment(&workspace, name, overrides)?
-    } else {
-        crate::settings::discover(&workspace, overrides)?
-    };
+    } = captured;
     if let Some(name) = config_env {
         // The selected document is launch input, including when its environment
         // mapping tries to reintroduce the transport variable into the workload.
@@ -42,22 +44,12 @@ fn capture_settings(
             }
         }
     }
-    capture_policy(source.as_deref(), settings, roots, &workspace)
-}
-
-fn capture_policy(
-    source: Option<&str>,
-    mut settings: crate::settings::SandboxSettings,
-    roots: Vec<PathBuf>,
-    workspace: &std::path::Path,
-) -> Result<crate::settings::SandboxSettings, String> {
-    crate::settings::capture_writable_aliases(&mut settings, roots, workspace)?;
     let settings = crate::settings::materialize_sandbox(
         settings,
-        workspace,
+        &workspace,
         crate::settings::PolicyContext::Launch,
     )?;
-    if let Some(source) = source {
+    if let Some(source) = source.as_deref() {
         preflight(&settings).map_err(|error| format!("{source}: {error}"))?;
     }
     Ok(settings)

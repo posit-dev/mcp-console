@@ -967,19 +967,31 @@ class WindowsSandbox(unittest.TestCase):
             target = parent / "target"
             target.mkdir(parents=True)
             alias = root / "shortcut"
-            subprocess.run(
-                [os.environ["COMSPEC"], "/d", "/c", "mklink", "/j", alias, target],
-                check=True,
-                capture_output=True,
-                timeout=30,
-            )
+            other = root / "other-target"
+            other.mkdir()
+            other_alias = root / "other-shortcut"
+            for junction, destination in ((alias, target), (other_alias, other)):
+                subprocess.run(
+                    [
+                        os.environ["COMSPEC"],
+                        "/d",
+                        "/c",
+                        "mklink",
+                        "/j",
+                        junction,
+                        destination,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
             config = root / "settings.json"
             config.write_text(
                 json.dumps(
                     {
                         "sandbox": {
                             "filesystem": {
-                                "read_write": [str(alias)],
+                                "read_write": [str(alias), str(other_alias)],
                                 "read_only": [str(target / "pending")],
                             }
                         }
@@ -987,7 +999,7 @@ class WindowsSandbox(unittest.TestCase):
                 )
             )
             with deny_directory_access(parent, "RA") as kernel:
-                # Confirm the exact access requested by the alias identity check is denied.
+                # Confirm the parent denies attribute reads.
                 handle = kernel.CreateFileW(
                     str(parent), 0x80, 7, None, 3, 0x02000000, None
                 )

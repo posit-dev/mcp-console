@@ -60,6 +60,8 @@ Reference: [Package-preparation permissions](PACKAGE_CONFIGURATION.md) and [inst
 Console loads global and project configuration when it starts.
 A project configuration can select executables, supply credentials, and widen permissions; global settings are not an upper limit.
 Use `--no-project-config` for an unfamiliar project until you have reviewed and authorized its configuration.
+With this option, relative writable aliases must resolve within the launch directory.
+Replace an external relative alias with an absolute grant to its target.
 
 When Console inherits permissions from Codex, it trusts the client to set its permissions.
 This includes disabling both the session and package-preparation sandboxes when the client supplies full access.

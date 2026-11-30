@@ -140,6 +140,78 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
 
 
 @requires(SANDBOX)
+def test_unfamiliar_project_requires_explicit_external_alias_target(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as directory:
+        fixture = Path(directory).resolve()
+        project, outside, home = (
+            fixture / name for name in ("project", "outside", "home")
+        )
+        for path in (project, outside, home, project / "inside"):
+            path.mkdir()
+        alias = project / "output"
+        transcript = []
+        for scope in ("sandbox", "resolver.sandbox"):
+            permissions = {"filesystem": {"read_write": ["output"]}}
+            declaration = (
+                {"sandbox": permissions}
+                if scope == "sandbox"
+                else {"resolver": {"sandbox": permissions}}
+            )
+            (home / "config.yaml").write_text(json.dumps(declaration), encoding="utf-8")
+            alias.symlink_to(outside, target_is_directory=True)
+            arguments = [
+                binary,
+                "config",
+                "resolve",
+                "--no-project-config",
+                "--format",
+                "json",
+            ]
+            options = {
+                "cwd": project,
+                "env": os.environ | {"MCP_CONSOLE_HOME": str(home)},
+                "capture_output": True,
+                "text": True,
+                "timeout": 30,
+            }
+            rejected = subprocess.run(arguments, **options)
+            assert (rejected.returncode, rejected.stdout) == (1, ""), rejected
+            assert "outside the launch directory" in rejected.stderr, rejected
+
+            explicit = subprocess.run(
+                [
+                    *arguments,
+                    "-c",
+                    f"{scope}.filesystem.read_write={json.dumps([str(outside)])}",
+                ],
+                **options,
+            )
+            assert (explicit.returncode, explicit.stderr) == (0, ""), explicit
+
+            alias.unlink()
+            alias.symlink_to(project / "inside", target_is_directory=True)
+            internal = subprocess.run(arguments, **options)
+            assert (internal.returncode, internal.stderr) == (0, ""), internal
+            resolved = json.loads(internal.stdout)
+            sandbox = resolved if scope == "sandbox" else resolved["resolver"]
+            assert sandbox["sandbox"]["filesystem"]["read_write"] == ["output"], (
+                internal
+            )
+            alias.unlink()
+            transcript.append(
+                {
+                    "policy": scope,
+                    "rejected": rejected.stderr.replace(str(fixture), "<workspace>"),
+                    "absolute_target_accepted": True,
+                    "internal_alias_accepted": True,
+                }
+            )
+        return transcript
+
+
+@requires(SANDBOX)
 def test_writable_alias_rejects_unsupported_paths_before_execution(
     binary: Path,
 ) -> Transcript:
@@ -273,31 +345,67 @@ def test_writable_alias_checks_missing_root_casing(binary: Path) -> Transcript:
         target.mkdir()
         (workspace / "shortcut").symlink_to(target, target_is_directory=True)
         config = workspace / "config.json"
-        config.write_text(
-            json.dumps(
-                {
-                    "sandbox": {
-                        "filesystem": {
-                            "read_write": ["shortcut", "output/pending"],
-                            "read_only": ["output/PENDING/locked"],
+        transcript = []
+        for writable, restricted in (
+            ("pending", "PENDING"),
+            ("écriture", "E\u0301CRITURE"),
+        ):
+            config.write_text(
+                json.dumps(
+                    {
+                        "sandbox": {
+                            "filesystem": {
+                                "read_write": ["shortcut", f"output/{writable}"],
+                                "read_only": [f"output/{restricted}/locked"],
+                            }
                         }
                     }
-                }
+                ),
+                encoding="utf-8",
             )
-        )
+            result = subprocess.run(
+                [binary, "config", "resolve", "--config-file", config],
+                cwd=workspace,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 1 and not result.stdout, result
+            assert (
+                f"use the writable target path '{target / writable}'" in result.stderr
+            ), result
+            transcript.append(
+                {"stderr": result.stderr.replace(str(workspace), "<workspace>")}
+            )
+        return transcript
+
+
+@requires(MACOS_SANDBOX)
+def test_writable_alias_allows_distinct_missing_names(binary: Path) -> Transcript:
+    with TemporaryDirectory() as directory:
+        workspace = Path(directory).resolve()
+        (workspace / "output").mkdir()
+        (workspace / "shortcut").symlink_to("output", target_is_directory=True)
+        config = workspace / "config.json"
+        policy = {
+            "profile": "workspace",
+            "filesystem": {"read_write": ["shortcut", "résultats"]},
+        }
+        config.write_text(json.dumps({"sandbox": policy}), encoding="utf-8")
         result = subprocess.run(
-            [binary, "config", "resolve", "--config-file", config],
+            [binary, "config", "resolve", "--config-file", config, "--format", "json"],
             cwd=workspace,
             env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
             capture_output=True,
             text=True,
             timeout=30,
         )
-        assert result.returncode == 1 and not result.stdout, result
-        assert (
-            f"use the writable target path '{target / 'pending'}'" in result.stderr
-        ), result
-        return [{"stderr": result.stderr.replace(str(workspace), "<workspace>")}]
+        assert result.returncode == 0 and not result.stderr, result
+        sandbox = json.loads(result.stdout)["sandbox"]
+        assert sandbox["profile"] == "workspace", sandbox
+        assert sandbox["filesystem"]["read_write"] == ["shortcut", "résultats"]
+        return [{"filesystem": sandbox["filesystem"]}]
 
 
 @requires(MACOS_SANDBOX)
@@ -318,26 +426,49 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
         alias.symlink_to(alternate, target_is_directory=True)
         config = workspace / "config.json"
         transcript = []
-        for profile, gitdir in (
-            ("workspace", "../metadata/worktree"),
-            ("read_only", "../metadata/worktree"),
-            ("read_only", "metadata-link"),
+        for profile, gitdir, git_access in (
+            ("workspace", "../metadata/worktree", "read_only"),
+            ("read_only", "../metadata/worktree", "read_only"),
+            ("read_only", "metadata-link", "read_only"),
+            ("read_only", "../metadata/worktree", "read_write"),
+            ("read_only", "../metadata/worktree", "deny"),
         ):
             (workspace / ".git").write_text(f"gitdir: {gitdir}\n")
             filesystem = {"read_write": [str(alias)]}
             if profile == "read_only":
                 filesystem["read_only"] = [".git"]
+            if git_access in ("read_write", "deny"):
+                filesystem["read_write"].append(".git")
+            if git_access == "deny":
+                filesystem["deny"] = [".git"]
             config.write_text(
                 json.dumps({"sandbox": {"profile": profile, "filesystem": filesystem}})
             )
             result = subprocess.run(
-                [binary, "config", "resolve", "--config-file", config],
+                [
+                    binary,
+                    "config",
+                    "resolve",
+                    "--config-file",
+                    config,
+                    "--format",
+                    "json",
+                ],
                 cwd=workspace,
                 env=os.environ | {"MCP_CONSOLE_HOME": str(fixture / "console")},
                 capture_output=True,
                 text=True,
                 timeout=30,
             )
+            if git_access == "read_write":
+                assert result.returncode == 0 and not result.stderr, result
+                exported = json.loads(result.stdout)["sandbox"]["filesystem"]
+                assert exported["read_write"] == filesystem["read_write"], exported
+                assert exported["read_only"] == [".git"], exported
+                transcript.extend(
+                    normalize_recording([{"filesystem": exported}], fixture)
+                )
+                continue
             assert result.returncode == 1 and not result.stdout, result
             assert f"use the writable target path '{alternate}'" in result.stderr, (
                 result
@@ -346,6 +477,7 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
                 {
                     "profile": profile,
                     "gitdir": gitdir,
+                    "git_access": git_access,
                     "stderr": result.stderr.replace(fixture.name, "<fixture>"),
                 }
             )

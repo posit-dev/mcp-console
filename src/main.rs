@@ -198,6 +198,7 @@ fn resolve_configuration(
 ) -> Result<String, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
     let (mut captured, value) = settings::read(&directory, overrides)?;
+    captured.capture_worker_aliases(&directory, Vec::new())?;
     captured.capture_resolver_aliases(&directory)?;
     captured.preserve_tool_overrides = editable;
     let policy = if no_sandbox {
@@ -251,6 +252,7 @@ fn run_server(
     }
     let directory = std::env::current_dir()?;
     let mut captured = settings::discover(&directory, overrides)?;
+    captured.capture_worker_aliases(&directory, writable_roots)?;
     captured.capture_resolver_aliases(&directory)?;
     let settings::Captured {
         profile,
@@ -264,10 +266,11 @@ fn run_server(
         r,
         languages,
         source: _,
-        mut policy,
+        policy,
         resolver,
         sandbox_requested,
         resolver_sandbox_requested,
+        ..
     } = captured;
     if no_sandbox && (sandbox_requested || resolver_sandbox_requested) {
         return Err("explicit sandbox or resolver.sandbox permissions require sandboxing; remove them when using --no-sandbox".into());
@@ -281,7 +284,6 @@ fn run_server(
     if r.is_some() && (worker.is_some() || relay.is_some()) {
         return Err("r settings require the built-in worker and relay".into());
     }
-    settings::capture_writable_aliases(&mut policy, writable_roots, &directory)?;
     let sandbox = server::SandboxConfiguration {
         no_sandbox,
         profile,

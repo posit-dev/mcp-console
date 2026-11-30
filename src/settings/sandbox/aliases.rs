@@ -16,13 +16,22 @@ mod windows;
 pub(super) const CAPTURED_ALIAS: &str = "_console_captured_write_alias";
 pub(super) const REFUSED_ALIAS: &str = "_console_refused_write_alias";
 
+#[derive(Clone, Copy, Default)]
+pub(in crate::settings) enum RelativeAliasScope {
+    #[default]
+    AnyDirectory,
+    LaunchDirectory,
+}
+
 /// Called only for user configuration and CLI grants, before generated cache
 /// permissions or client inheritance. Replacements reuse the captured entries.
-pub(crate) fn capture_writable_aliases(
+pub(in crate::settings) fn capture_writable_aliases(
     settings: &mut SandboxSettings,
     roots: Vec<PathBuf>,
     workspace: &Path,
+    relative_scope: RelativeAliasScope,
 ) -> Result<(), String> {
+    let mut boundary = None;
     if !roots.is_empty() {
         let filesystem = settings
             .entry("filesystem")
@@ -54,8 +63,11 @@ pub(crate) fn capture_writable_aliases(
             };
             let expanded = crate::console_paths::expand_permission_home(Path::new(path))?;
             let absolute = permission_path(workspace, &expanded)?;
-            if !has_alias(&absolute)? && !has_alias(&normalize_permission_path(&absolute))? {
-                continue;
+            if !has_alias(&absolute)? {
+                let normalized = normalize_permission_path(&absolute);
+                if normalized == absolute || !has_alias(&normalized)? {
+                    continue;
+                }
             }
             reject_parent_traversal(&absolute)?;
             let target = absolute
@@ -73,6 +85,23 @@ pub(crate) fn capture_writable_aliases(
                 entry[REFUSED_ALIAS] = true.into();
                 continue;
             }
+            if relative && matches!(relative_scope, RelativeAliasScope::LaunchDirectory) {
+                if boundary.is_none() {
+                    boundary = Some(workspace.canonicalize().map_err(|error| {
+                        format!(
+                            "cannot resolve launch directory '{}': {error}",
+                            workspace.display()
+                        )
+                    })?);
+                }
+                let launch_directory = boundary.as_deref().expect("resolved launch directory");
+                if !target_within_workspace(&target, launch_directory)? {
+                    return Err(format!(
+                        "relative writable alias '{path}' resolves outside the launch directory with --no-project-config; grant the absolute target '{}' explicitly",
+                        target.display()
+                    ));
+                }
+            }
             entry[CAPTURED_ALIAS] = path.into();
             entry["path"]["path"] = target
                 .to_str()
@@ -84,6 +113,20 @@ pub(crate) fn capture_writable_aliases(
         }
     }
     validate(settings, workspace)
+}
+
+fn target_within_workspace(target: &Path, workspace: &Path) -> Result<bool, String> {
+    if target.starts_with(workspace) {
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(macos_ancestry(target)?
+            .existing
+            .contains(&required_identity(workspace)?))
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(false)
 }
 
 /// Validate again after inheritance and before each native launch. A captured
@@ -132,7 +175,7 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
                     reject_symlinked_restriction(&restriction, &restriction)?;
                     validate_macos_spelling(&restriction, &roots, PolicyPath::Restriction)?;
                 }
-                validate_referenced_gitdir(&path.join(".git"), &roots)?;
+                validate_referenced_gitdir(&path.join(".git"), &roots, entries, workspace)?;
             }
         }
         roots
@@ -165,7 +208,7 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
             validate_macos_spelling(&absolute, &macos_targets, PolicyPath::Restriction)?;
             if entry["access"] == "read" && absolute.file_name().is_some_and(|name| name == ".git")
             {
-                validate_referenced_gitdir(&absolute, &macos_targets)?;
+                validate_referenced_gitdir(&absolute, &macos_targets, entries, workspace)?;
             }
         }
     }
@@ -209,6 +252,9 @@ enum PolicyPath {
 
 #[cfg(target_os = "macos")]
 type FilesystemIdentity = (u64, u64);
+
+#[cfg(target_os = "macos")]
+mod macos_names;
 
 #[cfg(target_os = "macos")]
 struct FilesystemLocation {
@@ -277,20 +323,44 @@ fn macos_write_roots(entries: &[Value], workspace: &Path) -> Result<Vec<MacosWri
         }
         let spelling = macos_spelling(&normalize_permission_path(&absolute))?;
         let location = filesystem_location(&spelling)?;
-        if entry["missing_path_behavior"] == "skip" && !location.suffix.as_os_str().is_empty() {
-            continue;
-        }
+        // Seatbelt can enforce a grant for a missing path even with the inherited
+        // skip marker. Include that spelling in the restriction checks.
         roots.push((spelling, location));
     }
     Ok(roots)
 }
 
 #[cfg(target_os = "macos")]
-fn validate_referenced_gitdir(dot_git: &Path, roots: &[MacosWriteRoot]) -> Result<(), String> {
+fn validate_referenced_gitdir(
+    dot_git: &Path,
+    roots: &[MacosWriteRoot],
+    entries: &[Value],
+    workspace: &Path,
+) -> Result<(), String> {
     // The pinned runner adds the directory referenced by a readable .git file
     // as a carveout. Check that same path when an alias grant could overlap it.
     if !dot_git.is_file() {
         return Ok(());
+    }
+    let spelling = macos_spelling(dot_git)?;
+    if roots.iter().any(|(root, _)| *root == spelling) {
+        // The companion derives a gitdir carveout only if the read entry
+        // survives path precedence. An equal write wins unless that path is denied.
+        let mut denied = false;
+        for path in entries
+            .iter()
+            .filter(|entry| entry["access"] == "deny")
+            .filter_map(|entry| entry.pointer("/path/path").and_then(Value::as_str))
+        {
+            let path = permission_path(workspace, Path::new(path))?;
+            if macos_spelling(&normalize_permission_path(&path))? == spelling {
+                denied = true;
+                break;
+            }
+        }
+        if !denied {
+            return Ok(());
+        }
     }
     let Ok(contents) = std::fs::read_to_string(dot_git) else {
         return Ok(());
@@ -413,9 +483,8 @@ impl MacosAncestry {
         if location.suffix.as_os_str().is_empty() {
             self.existing.contains(&location.anchor)
         } else {
-            // Missing components have no identity to compare. Keep the volume's
-            // case sensitivity for ASCII and treat non-ASCII spellings as
-            // potentially equivalent because normalization can also apply.
+            // Missing components have no identity to compare. Account for the
+            // volume's case sensitivity and macOS Unicode normalization.
             self.missing.as_ref().is_some_and(|missing| {
                 let mut restricted = missing.suffix.components();
                 missing.anchor == location.anchor
@@ -423,11 +492,17 @@ impl MacosAncestry {
                         restricted.next().is_some_and(|restricted| {
                             let writable = writable.as_os_str().as_encoded_bytes();
                             let restricted = restricted.as_os_str().as_encoded_bytes();
-                            writable == restricted
-                                || !writable.is_ascii()
-                                || !restricted.is_ascii()
-                                || (!location.anchor_case_sensitive
-                                    && writable.eq_ignore_ascii_case(restricted))
+                            if writable.is_ascii() && restricted.is_ascii() {
+                                writable == restricted
+                                    || (!location.anchor_case_sensitive
+                                        && writable.eq_ignore_ascii_case(restricted))
+                            } else {
+                                macos_names::could_match(
+                                    writable,
+                                    restricted,
+                                    location.anchor_case_sensitive,
+                                )
+                            }
                         })
                     })
             })
