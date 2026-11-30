@@ -1,8 +1,10 @@
 #!/usr/bin/env -S uv run --script
 
+import json
 import sys
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -18,7 +20,7 @@ from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import r_test_environment, reference_plots
 from support.records import Transcript
-from support.requirements import R_EVENT_LOOP, requires
+from support.requirements import R, R_EVENT_LOOP, requires
 from support.suites import run_this_suite
 
 
@@ -145,6 +147,49 @@ def test_returns_cell_scoped_plots(binary: Path, execution: Execution) -> Transc
     client.send(r=r)
     assert_result_content(client, expected_plot)
     return client.finish()
+
+
+@requires(R)
+@executions(SANDBOXED)
+def test_returns_plots_with_percent_in_managed_temp_parent(
+    binary: Path, execution: Execution
+) -> Transcript:
+    environment, rscript = r_test_environment()
+    with TemporaryDirectory(dir="/tmp") as temporary:
+        workspace = Path(temporary).resolve()
+        parent = workspace / "scratch-50%"
+        parent.mkdir()
+        arguments = execution.serve(
+            "-c", "sandbox.tempdir.managed.parent=" + json.dumps(str(parent))
+        )
+        with McpClient(binary, arguments, environment, workspace) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code(r"""
+                    stopifnot(identical(
+                      dirname(dirname(Sys.getenv("TMPDIR"))),
+                      file.path(getwd(), "scratch-50%")
+                    ))
+                    """)
+            )
+            # fmt: r
+            r = code(r"""
+                plot(1:3)
+                plot(3:1)
+                """)
+            expected = reference_plots(
+                rscript,
+                environment,
+                r,
+                width=800 / 96,
+                height=600 / 96,
+                dpi=96,
+                pages=2,
+            )
+            client.send(r=r)
+            assert_result_content(client, expected)
+            return client.finish()
 
 
 @executions(RUNTIME)
