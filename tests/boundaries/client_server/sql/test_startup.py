@@ -29,7 +29,7 @@ from support.records import (
     TranscriptWithCompanions,
 )
 from support.requirements import POSIX, PROCESS_EVENTS, R, SQL, command, requires
-from support.resolvers import matplotlib_test_environment
+from support.resolvers import expose_uv, matplotlib_test_environment
 from support.snapshots import execution_snapshots
 from support.python import isolated_python
 from boundaries.client_server.server.test_no_r import no_r_environment
@@ -565,6 +565,45 @@ def test_python_startup_without_r(binary: Path, execution: Execution) -> Transcr
         *transcript,
         {"startup": "native Python without R", "selected_connection": True},
     ]
+
+
+@requires(SQL)
+@executions(DIRECT, SANDBOXED)
+def test_python_startup_restores_managed_connection_from_thread(
+    binary: Path, execution: Execution
+) -> Transcript:
+    from boundaries.client_server.sql.test_without_r import environment, sql_client
+
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        expose_uv(workspace)
+        # fmt: python
+        source = code("""
+            import sqlite3
+
+            native = sqlite3.connect(":memory:")
+            _console.sql_connection(native)
+            """)
+        config = configure(workspace, "python", source)
+        with sql_client(binary, execution, environment(workspace), workspace) as client:
+            client.expect(
+                "DuckDB connection opened from a Python thread\n",
+                # fmt: python
+                python=code("""
+                    import sys
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    assert _console.sql_connection() is native
+                    assert "duckdb" not in sys.modules
+                    _console.sql_connection(None)
+                    with ThreadPoolExecutor(max_workers=1) as executor:
+                        connection = executor.submit(_console.sql_connection).result()
+                    assert connection is _console.sql_connection()
+                    assert connection.execute("SELECT 42").fetchone() == (42,)
+                    print("DuckDB connection opened from a Python thread")
+                    """),
+            )
+            return [captured_configuration(config), *client.finish()]
 
 
 @requires(POSIX, R, SQL)
