@@ -12,6 +12,7 @@ mod resolution;
 mod sandbox;
 #[cfg(any(unix, windows))]
 pub(crate) use sandbox::capture_filesystem_paths;
+use sandbox::declared_permission_path;
 pub(crate) use sandbox::{
     PolicyContext, Profile, ProfileSelection, Tempdir, apply_workspace_profile,
     capture_writable_aliases, materialize_settings as materialize_sandbox, resolve_writable_root,
