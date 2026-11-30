@@ -3,17 +3,17 @@ base::local(
     set_library_paths <- function(paths) {
       # .libPaths() expands globs. Its inputs here are already literal,
       # normalized directories with forward slashes on Windows.
+      # Unix globs use native path bytes. Windows globs use wide characters.
+      native_bytes <- base::.Platform$OS.type == "unix"
       quote_path <- function(path) {
-        # Unix filenames can contain bytes that are invalid in the locale.
-        bytes <- !base::validEnc(path)
         quoted <- base::gsub(
           r"{([\\*?\[])}",
           r"{\\\1}",
           path,
           perl = TRUE,
-          useBytes = bytes
+          useBytes = native_bytes
         )
-        if (bytes) {
+        if (native_bytes) {
           base::Encoding(quoted) <- base::Encoding(path)
         }
         quoted
