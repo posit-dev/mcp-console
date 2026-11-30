@@ -685,8 +685,7 @@ def test_resolves_r_bindings(binary: Path, execution: Execution) -> Transcript:
           value = c(2L, 5L)
         )
         """)
-    client.send(r=r)
-    assert last_tool_text(client) == "[done]"
+    client.expect(r=r)
 
     sql = code(r"""
         SELECT label, value * 10 AS scaled
