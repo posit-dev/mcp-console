@@ -199,7 +199,7 @@ def test_preserves_private_r_library_in_euc_jp_locale(binary: Path) -> Transcrip
     environment, _ = r_test_environment()
     with TemporaryDirectory(dir="/tmp") as directory:
         workspace = Path(directory).resolve()
-        parent = workspace / "scratch-雪"
+        parent = workspace / "scratch-雪[1]"
         parent.mkdir()
         with McpClient(
             binary,
@@ -222,6 +222,7 @@ def test_preserves_private_r_library_in_euc_jp_locale(binary: Path) -> Transcrip
                     stopifnot(
                       identical(Sys.getlocale("LC_CTYPE"), "ja_JP.eucJP"),
                       any(as.integer(charToRaw(parent)) > 127L),
+                      identical(tail(charToRaw(parent), 3L), charToRaw("[1]")),
                       identical(dirname(.libPaths()[[1L]]), tempdir())
                     )
                     40L + 2L
