@@ -97,6 +97,7 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
             method(c"resolve_import_request", resolve_import_request, 8),
             method(c"attach_r", attach_r, 4),
             method(c"close_r_sql_result", close_r_sql_result, 4),
+            method(c"managed_duckdb_directory", managed_duckdb_directory, 4),
             method(c"interrupt", interrupt, 1), // METH_VARARGS: signal number and frame
             method(c"inspect_python", inspect_python, 8),
             method(
@@ -185,6 +186,7 @@ fn callback(operation: impl FnOnce(&Services) -> Result<*mut PyObject, String>) 
 enum CallbackThread {
     Main,
     OutputOwner,
+    AnyInWorker,
 }
 
 fn dispatch_callback(
@@ -195,9 +197,13 @@ fn dispatch_callback(
         .get()
         .expect("Python services initialized before callbacks");
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let managed = std::thread::current().id() == services.thread
-            || matches!(thread, CallbackThread::OutputOwner) && worker::priority_background();
-        if std::process::id() != services.pid || !managed {
+        let main = std::thread::current().id() == services.thread;
+        let thread_allowed = match thread {
+            CallbackThread::Main => main,
+            CallbackThread::OutputOwner => main || worker::priority_background(),
+            CallbackThread::AnyInWorker => true,
+        };
+        if std::process::id() != services.pid || !thread_allowed {
             return Err("console service requires the main worker thread".to_string());
         }
         operation(services)
@@ -278,6 +284,14 @@ unsafe extern "C" fn close_r_sql_result(_: *mut PyObject, _: *mut PyObject) -> *
     callback(|services| {
         services.without_gil(crate::sql::close_r_result)?;
         Ok(services.none())
+    })
+}
+
+unsafe extern "C" fn managed_duckdb_directory(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    // Storage creation needs only the captured runner path and native filesystem.
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let directory = services.without_gil(crate::sql::managed_duckdb_directory)?;
+        Ok(directory.map_or_else(|| services.none(), |path| services.string(&path)))
     })
 }
 
