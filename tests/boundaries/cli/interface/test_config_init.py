@@ -13,6 +13,7 @@ from yaml12 import read_yaml
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.records import Transcript
+from support.requirements import POSIX, requires
 from support.suites import run_this_suite
 
 
@@ -117,6 +118,44 @@ def test_directory_and_global_destinations(binary: Path) -> Transcript:
                 {"destination": selection, "configuration": WORKSPACE_CONFIGURATION}
             )
     return records
+
+
+@requires(POSIX)
+def test_global_starter_keeps_relative_writable_grants(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        clean = root / "clean"
+        clean.mkdir()
+        project = root / "project"
+        project.mkdir()
+        (project / "output").symlink_to("missing", target_is_directory=True)
+        path = root / "console-home/config.yaml"
+        arguments = (
+            "config",
+            "init",
+            "--global",
+            "-c",
+            "sandbox.filesystem.read_write=[output]",
+        )
+        clean_preview = invoke(binary, root, clean, *arguments, "--dry-run")
+        project_preview = invoke(binary, root, project, *arguments, "--dry-run")
+        for preview in (clean_preview, project_preview):
+            assert preview.returncode == 0 and not preview.stderr, preview
+        assert project_preview.stdout == clean_preview.stdout
+        assert not path.exists()
+
+        result = invoke(binary, root, project, *arguments)
+        assert result.returncode == 0 and not result.stderr, result
+        contents = path.read_text(encoding="utf-8")
+        assert contents in project_preview.stdout and contents in result.stdout
+        saved = read_yaml(path)
+        assert saved == {
+            "sandbox": {
+                "profile": "workspace",
+                "filesystem": {"read_write": ["output"]},
+            },
+        }
+        return [{"same_preview_from_both_directories": True, "configuration": saved}]
 
 
 def test_directory_validates_and_retains_relative_settings(binary: Path) -> Transcript:

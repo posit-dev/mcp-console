@@ -264,6 +264,13 @@ pub(crate) struct Captured {
 }
 
 impl Captured {
+    fn capture_worker_aliases(&mut self, directory: &Path) -> Result<(), String> {
+        capture_writable_aliases(&mut self.policy, Vec::new(), directory).map_err(|error| {
+            let source = self.source.as_deref().unwrap_or("configuration");
+            format!("{source}: {error}")
+        })
+    }
+
     /// Only commands that use or export preparation permissions resolve their
     /// filesystem aliases. Standalone sandbox commands still compile the document.
     pub(crate) fn capture_resolver_aliases(&mut self, directory: &Path) -> Result<(), String> {
@@ -282,6 +289,16 @@ pub fn discover(
 }
 
 pub(crate) fn read(
+    directory: &Path,
+    overrides: &crate::cli::ConfigOverrides,
+) -> Result<(Captured, Value), String> {
+    let (mut captured, value) = read_declaration(directory, overrides)?;
+    captured.capture_worker_aliases(directory)?;
+    Ok((captured, value))
+}
+
+/// Compile the document before resolving writable aliases for a launch.
+pub(crate) fn read_declaration(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
 ) -> Result<(Captured, Value), String> {
@@ -350,7 +367,9 @@ pub fn from_configuration_environment(
     if !overrides.values.is_empty() {
         source.push_str(" with CLI overrides");
     }
-    capture(directory, Some(value), source).map(|(captured, _)| captured)
+    let (mut captured, _) = capture(directory, Some(value), source)?;
+    captured.capture_worker_aliases(directory)?;
+    Ok(captured)
 }
 
 fn capture(
@@ -440,8 +459,6 @@ fn capture(
         .sandbox
         .unwrap_or_default()
         .compile(true)
-        .map_err(|error| format!("{name}: {error}"))?;
-    capture_writable_aliases(&mut policy, Vec::new(), directory)
         .map_err(|error| format!("{name}: {error}"))?;
     let mut resolver_environment = project.environment.clone();
     resolver_environment.extend(project.resolver.environment);

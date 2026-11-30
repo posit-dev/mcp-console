@@ -51,7 +51,13 @@ pub(crate) fn run(options: &ConfigInitOptions, overrides: &ConfigOverrides) -> R
     // Seed only the starter's permissions before normal ordered overrides.
     // Read no discovered files or materialized defaults: those remain live
     // configuration layers, rather than becoming frozen in the new file.
-    let (captured, value) = crate::settings::read(
+    let read = if options.global {
+        // A global declaration will capture aliases in each launch directory.
+        crate::settings::read_declaration
+    } else {
+        crate::settings::read
+    };
+    let (captured, value) = read(
         &directory,
         &ConfigOverrides {
             no_config: true,
