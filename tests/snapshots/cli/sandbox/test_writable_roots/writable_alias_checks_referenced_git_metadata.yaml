@@ -1,12 +1,21 @@
 ---
 profile: workspace
+gitdir: ../metadata/worktree
 stderr: >
   /private/tmp/<fixture>/project/config.json: restriction
-  '/private/tmp/<fixture>/metadata/worktree' must use the captured target
+  '/private/tmp/<fixture>/metadata/worktree' must use the writable target
   path '/System/Volumes/Data/private/tmp/<fixture>/metadata'
 ---
 profile: read_only
+gitdir: ../metadata/worktree
 stderr: >
   /private/tmp/<fixture>/project/config.json: restriction
-  '/private/tmp/<fixture>/metadata/worktree' must use the captured target
+  '/private/tmp/<fixture>/metadata/worktree' must use the writable target
+  path '/System/Volumes/Data/private/tmp/<fixture>/metadata'
+---
+profile: read_only
+gitdir: metadata-link
+stderr: >
+  /private/tmp/<fixture>/project/config.json: restriction
+  '/private/tmp/<fixture>/metadata/worktree' must use the writable target
   path '/System/Volumes/Data/private/tmp/<fixture>/metadata'

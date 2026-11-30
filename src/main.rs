@@ -198,6 +198,7 @@ fn resolve_configuration(
 ) -> Result<String, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
     let (mut captured, value) = settings::read(&directory, overrides)?;
+    captured.capture_resolver_aliases(&directory)?;
     captured.preserve_tool_overrides = editable;
     let policy = if no_sandbox {
         captured.policy.clone()
@@ -249,6 +250,8 @@ fn run_server(
         return Err("--control-socket is available only on Unix".into());
     }
     let directory = std::env::current_dir()?;
+    let mut captured = settings::discover(&directory, overrides)?;
+    captured.capture_resolver_aliases(&directory)?;
     let settings::Captured {
         profile,
         network_explicit,
@@ -265,7 +268,7 @@ fn run_server(
         resolver,
         sandbox_requested,
         resolver_sandbox_requested,
-    } = settings::discover(&directory, overrides)?;
+    } = captured;
     if no_sandbox && (sandbox_requested || resolver_sandbox_requested) {
         return Err("explicit sandbox or resolver.sandbox permissions require sandboxing; remove them when using --no-sandbox".into());
     }

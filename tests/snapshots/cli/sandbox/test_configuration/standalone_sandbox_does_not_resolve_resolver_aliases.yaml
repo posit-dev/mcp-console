@@ -1,0 +1,7 @@
+---
+sandbox_stdout: |
+  standalone sandbox started
+---
+config_resolve_stderr: >
+  <workspace>/settings.json: cannot resolve writable alias 'cache-link':
+  No such file or directory (os error 2)

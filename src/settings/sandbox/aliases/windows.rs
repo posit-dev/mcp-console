@@ -22,26 +22,13 @@ impl Targets {
         let mut checked = Vec::with_capacity(targets.len());
         for target in targets {
             let spelling = runner_path(target)?;
-            let identity = filesystem_identity(target).map_err(|error| {
+            let identity = checked_runner_identity(target, &spelling).map_err(|error| {
                 format!(
-                    "cannot inspect writable target '{}': {error}",
+                    "writable alias target '{}' cannot be represented by the Windows runner: {error}",
                     target.display()
                 )
-            })?;
-            if spelling.as_ref() != *target {
-                let reopened = filesystem_identity(&spelling).map_err(|error| {
-                    format!(
-                        "writable alias target '{}' cannot be represented by the Windows runner: {error}",
-                        target.display()
-                    )
-                })?;
-                if reopened != identity {
-                    return Err(format!(
-                        "writable alias target '{}' cannot be represented by the Windows runner",
-                        target.display()
-                    ));
-                }
-            }
+            })?
+            .ok_or_else(|| format!("writable alias target '{}' no longer exists", target.display()))?;
             checked.push((spelling.into_owned(), identity));
         }
         Ok(Self(checked))
@@ -52,23 +39,18 @@ impl Targets {
         // The runner uses lexical containment to protect missing read-only
         // children from creation. Compare existing ancestors by identity to
         // catch other spellings of the directory without requiring the child.
-        for ancestor in spelling.ancestors() {
-            let identity = match filesystem_identity(ancestor) {
-                Ok(identity) => identity,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                Err(error) => {
-                    return Err(format!(
-                        "cannot inspect permission path '{}': {error}",
-                        ancestor.display()
-                    ));
-                }
+        let declared_paths = path.components().as_path().ancestors();
+        let runner_paths = spelling.components().as_path().ancestors();
+        for (declared, ancestor) in declared_paths.zip(runner_paths) {
+            let Some(identity) = checked_runner_identity(declared, ancestor).map_err(|error| {
+                format!(
+                    "restriction '{}' cannot be represented by the Windows runner at '{}': {error}",
+                    path.display(),
+                    declared.display()
+                )
+            })?
+            else {
+                continue;
             };
             if let Some((target, _)) = self
                 .0
@@ -83,6 +65,38 @@ impl Targets {
             }
         }
         Ok(())
+    }
+}
+
+fn checked_runner_identity(path: &Path, spelling: &Path) -> io::Result<Option<Identity>> {
+    let identity = existing_identity(path)?;
+    // For a missing path, GetFullPathNameW can still detect a changed name.
+    // Check each missing prefix independently so a trailing dot or space
+    // cannot be hidden by a later component.
+    if path != spelling
+        && (identity != existing_identity(spelling)?
+            || (identity.is_none() && std::path::absolute(spelling)? != spelling))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path changes after removing the Windows namespace prefix",
+        ));
+    }
+    Ok(identity)
+}
+
+fn existing_identity(path: &Path) -> io::Result<Option<Identity>> {
+    match filesystem_identity(path) {
+        Ok(identity) => Ok(Some(identity)),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
     }
 }
 

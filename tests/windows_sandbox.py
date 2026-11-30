@@ -966,6 +966,64 @@ class WindowsSandbox(unittest.TestCase):
                         if verbatim:
                             directory.rmdir()
 
+    def test_rejects_restrictions_that_change_windows_spelling(self):
+        with workspace() as root:
+            target = root / "target"
+            target.mkdir()
+            alias = root / "shortcut"
+            subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", "mklink", "/j", alias, target],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            verbatim = Path("\\\\?\\" + str(target))
+            ordinary = target / "locked"
+            ordinary.write_text("ordinary")
+            existing = verbatim / "locked."
+            existing.write_text("verbatim")
+            missing = verbatim / "pending "
+            config = root / "settings.json"
+            try:
+                self.assertFalse(existing.samefile(ordinary))
+                self.assertFalse(missing.exists())
+                self.assertFalse((target / "pending").exists())
+                for access, restriction in (
+                    ("read_only", existing),
+                    ("deny", missing),
+                    ("read_only", missing / "child"),
+                ):
+                    with self.subTest(access=access, restriction=restriction):
+                        config.write_text(
+                            json.dumps(
+                                {
+                                    "sandbox": {
+                                        "filesystem": {
+                                            "read_write": [str(alias)],
+                                            access: [str(restriction)],
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                        result = subprocess.run(
+                            [str(BINARY), "config", "resolve", "--config-file", config],
+                            cwd=root,
+                            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            (result.returncode, result.stdout), (1, ""), result
+                        )
+                        self.assertIn(
+                            "cannot be represented by the Windows runner", result.stderr
+                        )
+            finally:
+                existing.unlink()
+                alias.rmdir()
+
     @requires_mxc(BINARY)
     def test_shared_public_policies(self):
         from support.public_configuration import CONFIGURATION_EXAMPLES

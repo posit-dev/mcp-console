@@ -117,18 +117,20 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
     #[cfg(windows)]
     let windows_targets = windows::Targets::new(&targets)?;
     #[cfg(target_os = "macos")]
-    let macos_targets = targets
-        .iter()
-        .map(|&target| Ok((target, required_identity(target)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    #[cfg(target_os = "macos")]
-    if settings.get("extends").and_then(Value::as_str) == Some(":workspace") {
-        let path = permission_path(workspace, Path::new("."))?;
-        if !is_broad_write_root(&path)? {
-            validate_macos_spelling(&path, &macos_targets, PolicyPath::Workspace)?;
-            validate_referenced_gitdir(&path.join(".git"), &macos_targets)?;
+    let macos_targets = {
+        let mut roots = macos_write_roots(entries, workspace)?;
+        if settings.get("extends").and_then(Value::as_str) == Some(":workspace") {
+            let path = permission_path(workspace, Path::new("."))?;
+            if !is_broad_write_root(&path)? {
+                validate_macos_spelling(&path, &roots, PolicyPath::Workspace)?;
+                let workspace_root = macos_spelling(&path)?;
+                let location = filesystem_location(&workspace_root)?;
+                roots.push((workspace_root, location));
+                validate_referenced_gitdir(&path.join(".git"), &roots)?;
+            }
         }
-    }
+        roots
+    };
     for entry in entries {
         if !matches!(entry["access"].as_str(), Some("read" | "deny")) {
             continue;
@@ -177,7 +179,10 @@ pub(super) fn is_broad_target(target: &Path) -> Result<bool, String> {
                 home.display()
             )
         })?;
-        if ancestor_identities(&resolved)?.contains(&required_identity(target)?) {
+        if macos_ancestry(&resolved)?
+            .existing
+            .contains(&required_identity(target)?)
+        {
             return Ok(true);
         }
     }
@@ -194,10 +199,58 @@ enum PolicyPath {
 type FilesystemIdentity = (u64, u64);
 
 #[cfg(target_os = "macos")]
-fn validate_referenced_gitdir(
-    dot_git: &Path,
-    targets: &[(&Path, FilesystemIdentity)],
-) -> Result<(), String> {
+struct FilesystemLocation {
+    anchor: FilesystemIdentity,
+    suffix: PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+type MacosWriteRoot = (PathBuf, FilesystemLocation);
+
+#[cfg(target_os = "macos")]
+fn macos_write_roots(entries: &[Value], workspace: &Path) -> Result<Vec<MacosWriteRoot>, String> {
+    let mut roots = Vec::new();
+    for entry in entries {
+        if entry["access"] != "write" || entry[REFUSED_ALIAS] == true {
+            continue;
+        }
+        let declared = entry.pointer("/path/path").and_then(Value::as_str);
+        let path = match entry.pointer("/path/value/kind").and_then(Value::as_str) {
+            Some("slash_tmp") if Path::new("/tmp").is_dir() => PathBuf::from("/tmp"),
+            Some("tmpdir") => {
+                let Some(tmpdir) = std::env::var_os("TMPDIR").filter(|value| !value.is_empty())
+                else {
+                    continue;
+                };
+                tmpdir.into()
+            }
+            _ => {
+                let Some(path) = declared else {
+                    continue;
+                };
+                PathBuf::from(path)
+            }
+        };
+        let expanded = crate::console_paths::expand_permission_home(&path)?;
+        let absolute = permission_path(workspace, &expanded)?;
+        if declared.is_some()
+            && (!expanded.is_absolute() || entry[RELATIVE_WRITE_ROOT] == true)
+            && is_broad_write_root(&absolute)?
+        {
+            continue;
+        }
+        let spelling = macos_spelling(&normalize_permission_path(&absolute))?;
+        let location = filesystem_location(&spelling)?;
+        if entry["missing_path_behavior"] == "skip" && !location.suffix.as_os_str().is_empty() {
+            continue;
+        }
+        roots.push((spelling, location));
+    }
+    Ok(roots)
+}
+
+#[cfg(target_os = "macos")]
+fn validate_referenced_gitdir(dot_git: &Path, roots: &[MacosWriteRoot]) -> Result<(), String> {
     // The pinned runner adds the directory referenced by a readable .git file
     // as a carveout. Check that same path when an alias grant could overlap it.
     if !dot_git.is_file() {
@@ -216,7 +269,16 @@ fn validate_referenced_gitdir(
     let base = dot_git.parent().expect("absolute Git pointer path");
     let gitdir = normalize_permission_path(&base.join(gitdir));
     if gitdir.exists() {
-        validate_macos_spelling(&gitdir, targets, PolicyPath::Restriction)?;
+        validate_macos_spelling(&gitdir, roots, PolicyPath::Restriction)?;
+        let resolved = gitdir.canonicalize().map_err(|error| {
+            format!(
+                "cannot resolve Git metadata '{}': {error}",
+                gitdir.display()
+            )
+        })?;
+        if resolved != gitdir {
+            validate_macos_spelling(&resolved, roots, PolicyPath::Restriction)?;
+        }
     }
     Ok(())
 }
@@ -224,49 +286,38 @@ fn validate_referenced_gitdir(
 #[cfg(target_os = "macos")]
 fn validate_macos_spelling(
     path: &Path,
-    targets: &[(&Path, FilesystemIdentity)],
+    roots: &[MacosWriteRoot],
     kind: PolicyPath,
 ) -> Result<(), String> {
     // Seatbelt selects carveouts by pathname after resolving system aliases.
-    let normalized = ["/tmp", "/var", "/etc"]
-        .iter()
-        .find_map(|alias| path.strip_prefix(alias).ok().map(|rest| (alias, rest)))
-        .map(|(alias, rest)| Path::new(alias).canonicalize().map(|base| base.join(rest)))
-        .transpose()
-        .map_err(|error| {
-            format!(
-                "cannot resolve permission path '{}': {error}",
-                path.display()
-            )
-        })?;
-    let spelling = normalized.as_deref().unwrap_or(path);
-    let mut unmatched = targets
+    let spelling = macos_spelling(path)?;
+    let mut unmatched = roots
         .iter()
         .filter(|(target, _)| {
             !spelling.starts_with(target)
-                && !(matches!(kind, PolicyPath::Workspace) && target.starts_with(spelling))
+                && !(matches!(kind, PolicyPath::Workspace) && target.starts_with(&spelling))
         })
         .peekable();
     if unmatched.peek().is_none() {
         return Ok(());
     }
-    let ancestors = ancestor_identities(spelling)?;
+    let ancestors = macos_ancestry(&spelling)?;
     match kind {
         PolicyPath::Restriction => {
-            if let Some(&(target, _)) = unmatched.find(|(_, identity)| ancestors.contains(identity))
+            if let Some((target, _)) = unmatched.find(|(_, location)| ancestors.contains(location))
             {
                 return Err(format!(
-                    "restriction '{}' must use the captured target path '{}'",
+                    "restriction '{}' must use the writable target path '{}'",
                     path.display(),
                     target.display()
                 ));
             }
         }
         PolicyPath::Workspace => {
-            let workspace = required_identity(spelling)?;
-            for &(target, identity) in unmatched {
-                if ancestors.contains(&identity)
-                    || ancestor_identities(target)?.contains(&workspace)
+            let workspace = required_identity(&spelling)?;
+            for (target, location) in unmatched {
+                if ancestors.contains(location)
+                    || macos_ancestry(target)?.existing.contains(&workspace)
                 {
                     return Err(format!(
                         "writable target '{}' must use the workspace spelling '{}' with the workspace profile",
@@ -286,14 +337,75 @@ fn required_identity(path: &Path) -> Result<FilesystemIdentity, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn ancestor_identities(path: &Path) -> Result<HashSet<FilesystemIdentity>, String> {
-    let mut identities = HashSet::new();
+fn macos_spelling(path: &Path) -> Result<PathBuf, String> {
+    let normalized = ["/tmp", "/var", "/etc"]
+        .iter()
+        .find_map(|alias| path.strip_prefix(alias).ok().map(|rest| (alias, rest)))
+        .map(|(alias, rest)| Path::new(alias).canonicalize().map(|base| base.join(rest)))
+        .transpose()
+        .map_err(|error| {
+            format!(
+                "cannot resolve permission path '{}': {error}",
+                path.display()
+            )
+        })?;
+    Ok(normalized.unwrap_or_else(|| path.to_path_buf()))
+}
+
+#[cfg(target_os = "macos")]
+fn filesystem_location(path: &Path) -> Result<FilesystemLocation, String> {
+    for ancestor in path.ancestors() {
+        if let Some(anchor) = filesystem_identity(ancestor)? {
+            let suffix = path
+                .strip_prefix(ancestor)
+                .expect("path ancestor")
+                .to_path_buf();
+            return Ok(FilesystemLocation { anchor, suffix });
+        }
+    }
+    Err(format!("cannot find an ancestor of '{}'", path.display()))
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacosAncestry {
+    existing: HashSet<FilesystemIdentity>,
+    missing: Option<FilesystemLocation>,
+}
+
+#[cfg(target_os = "macos")]
+impl MacosAncestry {
+    fn contains(&self, location: &FilesystemLocation) -> bool {
+        if location.suffix.as_os_str().is_empty() {
+            self.existing.contains(&location.anchor)
+        } else {
+            // An absent directory can still receive a write rule. Compare
+            // its suffix from the nearest real directory through either name.
+            self.missing.as_ref().is_some_and(|missing| {
+                missing.anchor == location.anchor && missing.suffix.starts_with(&location.suffix)
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_ancestry(path: &Path) -> Result<MacosAncestry, String> {
+    let mut ancestry = MacosAncestry::default();
     let mut checked_alternate = false;
     for ancestor in path.ancestors() {
         let Some(current) = filesystem_identity(ancestor)? else {
             continue;
         };
-        identities.insert(current);
+        if ancestry.existing.is_empty() && ancestor != path {
+            ancestry.missing = Some(FilesystemLocation {
+                anchor: current,
+                suffix: path
+                    .strip_prefix(ancestor)
+                    .expect("path ancestor")
+                    .to_path_buf(),
+            });
+        }
+        ancestry.existing.insert(current);
         // A firmlink can skip ancestors such as the Data-volume root. Walk
         // the alternate spelling only after identifying the same directory.
         if !checked_alternate {
@@ -301,12 +413,12 @@ fn ancestor_identities(path: &Path) -> Result<HashSet<FilesystemIdentity>, Strin
             if filesystem_identity(&alternate)? == Some(current) {
                 checked_alternate = true;
                 for parent in alternate.ancestors().skip(1) {
-                    identities.extend(filesystem_identity(parent)?);
+                    ancestry.existing.extend(filesystem_identity(parent)?);
                 }
             }
         }
     }
-    Ok(identities)
+    Ok(ancestry)
 }
 
 #[cfg(target_os = "macos")]

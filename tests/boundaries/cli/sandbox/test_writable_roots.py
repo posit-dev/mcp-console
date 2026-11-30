@@ -224,20 +224,24 @@ def test_writable_alias_requires_same_macos_target_spelling(binary: Path) -> Tra
         alias = workspace / "shortcut"
         config = workspace / "config.json"
         transcript = []
-        for grant, restriction in (
-            (target, alternate / "locked"),
-            (Path("/System/Volumes/Data"), target / "locked"),
-            (alternate, None),
+        for grant, restriction, direct_grant in (
+            (target, alternate / "locked", None),
+            (Path("/System/Volumes/Data"), target / "locked", None),
+            (target, target / "locked", alternate),
+            (target, target / "pending" / "locked", alternate / "pending"),
+            (alternate, None, None),
         ):
             alias.symlink_to(grant, target_is_directory=True)
             filesystem = {"read_write": [str(alias)]}
+            if direct_grant is not None:
+                filesystem["read_write"].append(str(direct_grant))
             policy = {"filesystem": filesystem}
             if restriction is None:
                 policy["profile"] = "workspace"
                 diagnostic = f"must use the workspace spelling '{workspace}'"
             else:
                 filesystem["read_only"] = [str(restriction)]
-                diagnostic = f"use the captured target path '{grant}'"
+                diagnostic = f"use the writable target path '{direct_grant or grant}'"
             config.write_text(json.dumps({"sandbox": policy}))
             result = subprocess.run(
                 [binary, "config", "resolve", "--config-file", config],
@@ -263,7 +267,9 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
         workspace = fixture / "project"
         workspace.mkdir()
         (fixture / "metadata" / "worktree").mkdir(parents=True)
-        (workspace / ".git").write_text("gitdir: ../metadata/worktree\n")
+        (workspace / "metadata-link").symlink_to(
+            fixture / "metadata" / "worktree", target_is_directory=True
+        )
         alternate = Path("/System/Volumes/Data") / (fixture / "metadata").relative_to(
             "/"
         )
@@ -272,7 +278,12 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
         alias.symlink_to(alternate, target_is_directory=True)
         config = workspace / "config.json"
         transcript = []
-        for profile in ("workspace", "read_only"):
+        for profile, gitdir in (
+            ("workspace", "../metadata/worktree"),
+            ("read_only", "../metadata/worktree"),
+            ("read_only", "metadata-link"),
+        ):
+            (workspace / ".git").write_text(f"gitdir: {gitdir}\n")
             filesystem = {"read_write": [str(alias)]}
             if profile == "read_only":
                 filesystem["read_only"] = [".git"]
@@ -288,12 +299,13 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
                 timeout=30,
             )
             assert result.returncode == 1 and not result.stdout, result
-            assert f"use the captured target path '{alternate}'" in result.stderr, (
+            assert f"use the writable target path '{alternate}'" in result.stderr, (
                 result
             )
             transcript.append(
                 {
                     "profile": profile,
+                    "gitdir": gitdir,
                     "stderr": result.stderr.replace(fixture.name, "<fixture>"),
                 }
             )

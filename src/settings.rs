@@ -263,6 +263,17 @@ pub(crate) struct Captured {
     pub resolver_sandbox_requested: bool,
 }
 
+impl Captured {
+    /// Only commands that use or export preparation permissions resolve their
+    /// filesystem aliases. Standalone sandbox commands still compile the document.
+    pub(crate) fn capture_resolver_aliases(&mut self, directory: &Path) -> Result<(), String> {
+        capture_writable_aliases(&mut self.resolver, Vec::new(), directory).map_err(|error| {
+            let source = self.source.as_deref().unwrap_or("configuration");
+            format!("{source}: {error}")
+        })
+    }
+}
+
 pub fn discover(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
@@ -430,10 +441,8 @@ fn capture(
         .unwrap_or_default()
         .compile(true)
         .map_err(|error| format!("{name}: {error}"))?;
-    for settings in [&mut policy, &mut resolver] {
-        capture_writable_aliases(settings, Vec::new(), directory)
-            .map_err(|error| format!("{name}: {error}"))?;
-    }
+    capture_writable_aliases(&mut policy, Vec::new(), directory)
+        .map_err(|error| format!("{name}: {error}"))?;
     let mut resolver_environment = project.environment.clone();
     resolver_environment.extend(project.resolver.environment);
     for (scope, settings, inherit, environment) in [

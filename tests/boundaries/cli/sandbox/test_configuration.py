@@ -557,6 +557,66 @@ def test_default_sandbox_ignores_ambient_configuration(binary: Path) -> Transcri
 
 
 @requires(SANDBOX)
+def test_standalone_sandbox_does_not_resolve_resolver_aliases(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as directory:
+        workspace = Path(directory).resolve()
+        (workspace / "cache-link").symlink_to("missing", target_is_directory=True)
+        config = workspace / "settings.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "resolver": {
+                        "sandbox": {"filesystem": {"read_write": ["cache-link"]}},
+                    }
+                }
+            )
+        )
+        env = os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")}
+        launch = subprocess.run(
+            [
+                binary,
+                "sandbox",
+                "--config-file",
+                config,
+                "--",
+                sys.executable,
+                "-c",
+                "print('standalone sandbox started')",
+            ],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert (launch.returncode, launch.stdout, launch.stderr) == (
+            0,
+            "standalone sandbox started\n",
+            "",
+        ), launch
+        resolved = subprocess.run(
+            [binary, "config", "resolve", "--config-file", config],
+            cwd=workspace,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert (resolved.returncode, resolved.stdout) == (1, ""), resolved
+        assert "cannot resolve writable alias 'cache-link'" in resolved.stderr, resolved
+        return [
+            {"sandbox_stdout": launch.stdout},
+            {
+                "config_resolve_stderr": resolved.stderr.replace(
+                    str(workspace), "<workspace>"
+                )
+            },
+        ]
+
+
+@requires(SANDBOX)
 def test_launcher_marker_cannot_replace_selected_configuration(
     binary: Path,
 ) -> Transcript:

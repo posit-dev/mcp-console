@@ -101,6 +101,8 @@ Absolute paths retain their explicit authority and undergo native validation.
 
 When Console captures configuration, it resolves symlinks in explicit `read_write` entries and `--writable-root` arguments to their existing directory targets.
 This applies to both worker and resolver filesystem settings, including directory junctions on Windows.
+Standalone `sandbox` commands resolve the command's grants.
+The `serve` and `config resolve` commands also resolve resolver grants.
 For example, if `shortcut` points to `output`, listing `shortcut` grants the same access as listing `output` directly.
 Worker restarts and new named sessions retain that captured target.
 Changing where `shortcut` points does not grant access to its new target; start a new Console process to capture the changed configuration.
@@ -111,10 +113,10 @@ Alias grants require an existing directory target.
 Console rejects dangling aliases, aliases to files, and alias paths containing `..`.
 In a policy with an alias grant, `read_only` and `deny` paths must also use direct target paths without symlinks or `..`.
 For example, restrict `output/locked` rather than `shortcut/locked`.
-On macOS and Windows, use the captured target's path spelling for overlapping restrictions.
-This includes alternate macOS Data-volume paths and Windows paths with different casing.
-On macOS, the rule also covers the workspace protected by the `workspace` profile and Git metadata referenced by a protected `.git` file.
-Windows alias targets must identify the same directory after removing a verbatim drive or UNC prefix.
+On macOS, use the same path spelling where any write grant overlaps a restriction, including across alternate Data-volume paths.
+The rule also covers the workspace protected by the `workspace` profile and Git metadata referenced by a protected `.git` file.
+On Windows, use the captured target's path spelling for overlapping restrictions, including its casing.
+Removing a verbatim drive or UNC prefix must preserve the identity of the target and existing restrictions, and the names of missing restrictions.
 The standard macOS `/tmp`, `/var`, and `/etc` paths keep their native alias behavior.
 The captured target path must remain a directory and is checked at each native launch; replacing it or an ancestor with a symlink causes the launch to fail.
 Implicit cache and temporary-directory grants retain their native path handling.

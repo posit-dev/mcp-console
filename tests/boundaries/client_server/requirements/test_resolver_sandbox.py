@@ -700,6 +700,13 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             approved = os.environ.get("RESOLVER_TEST_APPROVED")
             if approved:
                 Path(approved).joinpath("created").write_text("custom grant")
+                replacement = Path(os.environ["RESOLVER_TEST_REPLACEMENT"])
+                try:
+                    replacement.joinpath("denied").write_text("replacement write")
+                except OSError as error:
+                    assert error.errno in (errno.EPERM, errno.EACCES, errno.EROFS)
+                else:
+                    raise AssertionError("resolver wrote to the replacement target")
                 try:
                     Path(os.environ["IR_CACHE_DIR"]).joinpath("denied").write_text("excluded cache")
                 except OSError as error:
@@ -768,7 +775,10 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                             "profile": {"inherit_codex": {"fallback": "read_only"}}
                         },
                         "resolver": {
-                            "environment": {"RESOLVER_TEST_APPROVED": str(approved)},
+                            "environment": {
+                                "RESOLVER_TEST_APPROVED": str(approved),
+                                "RESOLVER_TEST_REPLACEMENT": str(replacement),
+                            },
                             "sandbox": {
                                 "filesystem": {
                                     "read_only": ["/"],
@@ -813,10 +823,12 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
         result = json.loads((cache / "probe.json").read_text())
         if tailored:
             assert (approved / "created").read_text() == "custom grant"
+            assert not (replacement / "denied").exists()
             assert not (excluded / "denied").exists()
             result.update(
                 custom_write=True,
                 captured_writable_alias=True,
+                replacement_write_denied=True,
                 replaced_cache_grants=True,
                 custom_download_host=True,
                 captured_policy=True,
