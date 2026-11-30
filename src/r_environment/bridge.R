@@ -15,6 +15,16 @@ base::local(
         )
         if (native_bytes) {
           base::Encoding(quoted) <- base::Encoding(path)
+          if (
+            !base::identical(quoted, path) &&
+              !base::identical(base::Sys.glob(quoted), path)
+          ) {
+            # Some locale-specific globs match the literal spelling only.
+            if (base::identical(base::Sys.glob(path), path)) {
+              return(path)
+            }
+            base::stop("R cannot match library directory literally: ", path)
+          }
         }
         quoted
       }

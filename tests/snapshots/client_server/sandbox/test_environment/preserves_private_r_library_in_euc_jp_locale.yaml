@@ -7,6 +7,7 @@ send:
     stopifnot(
       identical(Sys.getlocale("LC_CTYPE"), "ja_JP.eucJP"),
       any(as.integer(charToRaw(parent)) > 127L),
+      identical(tail(charToRaw(parent), 3L), charToRaw("[1]")),
       identical(dirname(.libPaths()[[1L]]), tempdir())
     )
     40L + 2L
