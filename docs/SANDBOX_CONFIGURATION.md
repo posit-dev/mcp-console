@@ -248,10 +248,11 @@ With the configuration above, each sandbox launch gets a fresh writable director
 The parent must already exist and be writable by the account running Console.
 The sandbox grants the workload write access to the new child directory.
 Other filesystem grants still apply.
+Ensure untrusted accounts cannot rename or replace the parent or any of its ancestor directories.
 On Unix, choose a parent owned by a trusted account.
 If untrusted accounts can write there, set the sticky bit, as on `/tmp`, so they cannot rename or delete the runner's directories.
-On Windows the new directory inherits permissions from its parent.
-The parent's inheritable access control entries must limit reads and writes to accounts you trust with the workload's files.
+On macOS and Windows, the runner's directories and their contents can inherit access control entries from the parent.
+Ensure those entries limit access to accounts you trust with the workload's files.
 Plain `tempdir: managed` uses the runner's system temporary directory as the parent.
 
 Set `resolver.sandbox.tempdir` separately to choose a parent for package preparation.
