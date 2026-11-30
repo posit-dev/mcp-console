@@ -239,6 +239,8 @@ mcp-console config init --global
 ```
 
 Both commands create a [starter file](#generated-configuration) with commented examples.
+Relative writable paths in a global starter are resolved in each launch directory.
+Project starters validate worker and resolver writable aliases in the selected project directory.
 The starter uses `sandbox.profile: workspace`, which allows ordinary project writes; see [Sandbox permissions](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
 See [Initialization options](CLI.md#initialize-configuration) to preview the file, choose another project directory, or customize the starter.
 

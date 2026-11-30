@@ -11,10 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
 from support.native import LOADER_VARIABLE, build_interposer
-from support.normalization import code
+from support.normalization import code, normalize_recording
 from support.public_configuration import MANAGED_TMPDIR_DESCRIPTION
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
-from support.requirements import NATIVE_FIXTURES, SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, NATIVE_FIXTURES, SANDBOX, requires
 from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_without_r import environment
@@ -309,6 +309,192 @@ def test_resolver_requires_absolute_broad_write_grants(
                 for name, transcript in transcripts.items()
             },
         )
+
+
+@requires(SANDBOX)
+def test_writable_alias_targets_survive_restart_and_named_sessions(
+    binary: Path,
+) -> Transcript:
+    # Use the standard spelling so the Data-volume path below is distinct.
+    fixture_parent = "/private/tmp" if sys.platform == "darwin" else None
+    with TemporaryDirectory(dir=fixture_parent, prefix="alias-café-") as temporary:
+        root = Path(temporary).resolve()
+        for name in ("configured-target", "cli-target", "outside", "home", "tmp"):
+            (root / name).mkdir()
+        configured = root / "configured"
+        command_line = root / "command-line"
+        broad = root / "broad"
+        configured.symlink_to("configured-target", target_is_directory=True)
+        command_line.symlink_to("cli-target", target_is_directory=True)
+        home = root / "home"
+        broad_target = (
+            Path("/System/Volumes/Data") / home.relative_to("/")
+            if sys.platform == "darwin"
+            else home
+        )
+        assert broad_target.samefile(home)
+        broad.symlink_to(broad_target, target_is_directory=True)
+        locked = root / "configured-target/locked"
+        locked.write_text("original")
+        config = root / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "languages": ["python"],
+                    "python": {"existing": sys.executable},
+                    "cache": "host",
+                    "resolver": {"sandbox": {"network": "enabled"}},
+                    # Exercise deferred client-profile selection as well as
+                    # sharing configured authority with later named sessions.
+                    "sandbox": {
+                        "profile": {"inherit_codex": {"fallback": "read_only"}},
+                        "network": "enabled",
+                        "filesystem": {
+                            "read_write": ["configured", "broad"],
+                            "read_only": ["configured-target/locked"],
+                        },
+                    },
+                }
+            )
+        )
+        # fmt: python
+        exercise = code("""
+            import errno
+            from pathlib import Path
+
+            for name in ("configured-target", "cli-target"):
+                _ = (Path(name) / "written").write_text("allowed")
+            for name in ("outside/blocked", "configured-target/locked"):
+                try:
+                    _ = Path(name).write_text("blocked")
+                except OSError as error:
+                    assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+                else:
+                    raise AssertionError(name)
+            print("captured targets writable; outside and restriction protected")
+            """)
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "--config-file",
+                str(config),
+                "--writable-root",
+                "command-line",
+            ),
+            environment(root) | {"HOME": str(home), "TMPDIR": str(root / "tmp")},
+            root,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            expected = "captured targets writable; outside and restriction protected\n"
+            client.expect(expected, python=exercise)
+            for alias in (configured, command_line, broad):
+                alias.unlink()
+                alias.symlink_to("outside", target_is_directory=True)
+            client.expect(
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n"
+                + expected
+                + "[done]",
+                control="restart",
+                python=exercise,
+            )
+            client.expect(expected, session="later", python=exercise)
+            assert locked.read_text() == "original"
+            assert not (root / "outside/blocked").exists()
+
+            # Restrictions are checked again without reselecting either grant.
+            locked.unlink()
+            locked.symlink_to(root / "outside/blocked")
+            restarted = client.send(control="restart", timeout_ms=60000)
+            rejected = client.send(
+                python="print('unexpectedly executed')", timeout_ms=60000
+            )
+            assert rejected.get("isError"), rejected
+            assert "target path" in json.dumps([restarted, rejected]), (
+                restarted,
+                rejected,
+            )
+            locked.unlink()
+            locked.write_text("original")
+
+            # A captured pathname must not follow a new link at a later launch.
+            (root / "configured-target").rename(root / "original-target")
+            (root / "configured-target").symlink_to("outside", target_is_directory=True)
+            restarted = client.send(
+                session="later", control="restart", timeout_ms=60000
+            )
+            rejected = client.send(
+                session="later",
+                python="print('unexpectedly executed')",
+                timeout_ms=60000,
+            )
+            assert rejected.get("isError"), rejected
+            assert "captured writable target" in json.dumps([restarted, rejected]), (
+                restarted,
+                rejected,
+            )
+            transcript, stderr = client.finish_with_standard_error()
+        assert not (root / "outside/blocked").exists()
+        assert (root / "original-target/written").read_text() == "allowed"
+        assert (root / "cli-target/written").read_text() == "allowed"
+        if stderr:
+            transcript.append({"stderr": stderr})
+        return normalize_recording(transcript, root)
+
+
+@requires(MACOS_SANDBOX)
+def test_workspace_metadata_symlinks_are_rechecked_at_restart(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as temporary:
+        root = Path(temporary)
+        workspace = root / "project"
+        target = root / "output"
+        temp = root / "tmp"
+        for path in (workspace, target, temp):
+            path.mkdir()
+        (workspace / "shortcut").symlink_to(target, target_is_directory=True)
+        config = root / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "languages": ["python"],
+                    "python": {"existing": sys.executable},
+                    "cache": "host",
+                    "resolver": {"sandbox": {"network": "enabled"}},
+                    "sandbox": {
+                        "profile": "workspace",
+                        "network": "enabled",
+                        "filesystem": {"read_write": ["shortcut"]},
+                    },
+                }
+            )
+        )
+        with McpClient(
+            binary,
+            ("serve", "--config-file", str(config)),
+            environment(root) | {"TMPDIR": str(temp)},
+            workspace,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect("ready\n", python="print('ready')")
+            metadata = workspace / ".agents"
+            metadata.symlink_to(target, target_is_directory=True)
+            rejected = client.send(
+                control="restart",
+                python="print('unexpectedly executed')",
+                timeout_ms=60000,
+            )
+            assert rejected.get("isError"), rejected
+            assert (
+                f"restriction '{metadata}' must use a target path without symlinks"
+                in (json.dumps(rejected))
+            ), rejected
+            transcript, stderr = client.finish_with_standard_error()
+        assert not stderr, stderr
+        return normalize_recording(transcript, root)
 
 
 @requires(SANDBOX)

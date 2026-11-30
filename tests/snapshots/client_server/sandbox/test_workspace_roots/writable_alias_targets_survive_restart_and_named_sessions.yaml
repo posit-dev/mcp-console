@@ -1,0 +1,127 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.existing-python-client-sandbox.yaml
+---
+send:
+  python: |
+    import errno
+    from pathlib import Path
+
+    for name in ("configured-target", "cli-target"):
+        _ = (Path(name) / "written").write_text("allowed")
+    for name in ("outside/blocked", "configured-target/locked"):
+        try:
+            _ = Path(name).write_text("blocked")
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+        else:
+            raise AssertionError(name)
+    print("captured targets writable; outside and restriction protected")
+result:
+  content:
+    - type: text
+      text: |
+        captured targets writable; outside and restriction protected
+  isError: false
+---
+send:
+  control: restart
+  python: |
+    import errno
+    from pathlib import Path
+
+    for name in ("configured-target", "cli-target"):
+        _ = (Path(name) / "written").write_text("allowed")
+    for name in ("outside/blocked", "configured-target/locked"):
+        try:
+            _ = Path(name).write_text("blocked")
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+        else:
+            raise AssertionError(name)
+    print("captured targets writable; outside and restriction protected")
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        captured targets writable; outside and restriction protected
+        [done]
+  isError: false
+---
+send:
+  session: later
+  python: |
+    import errno
+    from pathlib import Path
+
+    for name in ("configured-target", "cli-target"):
+        _ = (Path(name) / "written").write_text("allowed")
+    for name in ("outside/blocked", "configured-target/locked"):
+        try:
+            _ = Path(name).write_text("blocked")
+        except OSError as error:
+            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+        else:
+            raise AssertionError(name)
+    print("captured targets writable; outside and restriction protected")
+result:
+  content:
+    - type: text
+      text: |
+        captured targets writable; outside and restriction protected
+  isError: false
+---
+send:
+  control: restart
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        restriction '<workspace>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
+        [worker relay exited before readiness]
+  isError: true
+---
+send:
+  python: print('unexpectedly executed')
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        restriction '<workspace>/configured-target/locked' must use a target path without symlinks when the policy contains a writable alias
+        [worker relay exited before readiness]
+  isError: true
+---
+send:
+  session: later
+  control: restart
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [stopped]
+  isError: false
+---
+send:
+  session: later
+  python: print('unexpectedly executed')
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        captured writable target '<workspace>/configured-target' must remain a directory without symlinks; restart Console to capture new grants
+        [worker relay exited before readiness]
+  isError: true
+---
+stderr: |
+  Warning: refusing relative writable root 'broad'; use an absolute path to grant writes to the home directory or filesystem root
+  Warning: refusing relative writable root 'broad'; use an absolute path to grant writes to the home directory or filesystem root

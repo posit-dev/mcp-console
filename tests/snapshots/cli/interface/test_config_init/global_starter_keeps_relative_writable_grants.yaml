@@ -1,0 +1,13 @@
+---
+same_preview_from_both_directories: true
+configuration:
+  sandbox:
+    profile: workspace
+    filesystem:
+      read_write:
+        - output
+  resolver:
+    sandbox:
+      filesystem:
+        read_write:
+          - output

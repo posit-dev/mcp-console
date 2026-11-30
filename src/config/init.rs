@@ -51,7 +51,7 @@ pub(crate) fn run(options: &ConfigInitOptions, overrides: &ConfigOverrides) -> R
     // Seed only the starter's permissions before normal ordered overrides.
     // Read no discovered files or materialized defaults: those remain live
     // configuration layers, rather than becoming frozen in the new file.
-    let (captured, value) = crate::settings::read(
+    let (mut captured, value) = crate::settings::read(
         &directory,
         &ConfigOverrides {
             no_config: true,
@@ -61,6 +61,10 @@ pub(crate) fn run(options: &ConfigInitOptions, overrides: &ConfigOverrides) -> R
             ..ConfigOverrides::default()
         },
     )?;
+    if !options.global {
+        captured.capture_worker_aliases(&directory, Vec::new())?;
+        captured.capture_resolver_aliases(&directory)?;
+    }
     let contents = template::render(value, captured.profile.as_ref())?;
     if !options.dry_run {
         let parent = path.parent().expect("configuration path is absolute");

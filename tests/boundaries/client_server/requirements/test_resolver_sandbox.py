@@ -700,6 +700,13 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             approved = os.environ.get("RESOLVER_TEST_APPROVED")
             if approved:
                 Path(approved).joinpath("created").write_text("custom grant")
+                replacement = Path(os.environ["RESOLVER_TEST_REPLACEMENT"])
+                try:
+                    replacement.joinpath("denied").write_text("replacement write")
+                except OSError as error:
+                    assert error.errno in (errno.EPERM, errno.EACCES, errno.EROFS)
+                else:
+                    raise AssertionError("resolver wrote to the replacement target")
                 try:
                     Path(os.environ["IR_CACHE_DIR"]).joinpath("denied").write_text("excluded cache")
                 except OSError as error:
@@ -751,6 +758,10 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             env["RESOLVER_TEST_ALLOWED_URL"] = f"http://127.0.0.1:{origin.server_port}/"
             approved = root / "approved"
             approved.mkdir()
+            alias = root / "approved-link"
+            alias.symlink_to(approved, target_is_directory=True)
+            replacement = root / "replacement"
+            replacement.mkdir()
             excluded = root / "excluded-cache"
             excluded.mkdir()
             env["IR_CACHE_DIR"] = str(excluded)
@@ -758,12 +769,20 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             config.write_text(
                 json.dumps(
                     {
+                        # Capture the configuration now and defer the first
+                        # resolver launch until the first send.
+                        "sandbox": {
+                            "profile": {"inherit_codex": {"fallback": "read_only"}}
+                        },
                         "resolver": {
-                            "environment": {"RESOLVER_TEST_APPROVED": str(approved)},
+                            "environment": {
+                                "RESOLVER_TEST_APPROVED": str(approved),
+                                "RESOLVER_TEST_REPLACEMENT": str(replacement),
+                            },
                             "sandbox": {
                                 "filesystem": {
                                     "read_only": ["/"],
-                                    "read_write": ["uv-cache", "approved"],
+                                    "read_write": ["uv-cache", alias.name],
                                 },
                                 "network": {
                                     "proxy": {
@@ -777,13 +796,15 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                                     }
                                 },
                             },
-                        }
+                        },
                     }
                 )
             )
         with McpClient(binary, ("serve", "-c", "cache=host"), env, root) as client:
             client.initialize_and_list_tools()
             if tailored:
+                alias.unlink()
+                alias.symlink_to(replacement, target_is_directory=True)
                 config.write_text(
                     "resolver: {proxy: {domains: {example.com: allow}}}\n"
                 )
@@ -802,9 +823,12 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
         result = json.loads((cache / "probe.json").read_text())
         if tailored:
             assert (approved / "created").read_text() == "custom grant"
+            assert not (replacement / "denied").exists()
             assert not (excluded / "denied").exists()
             result.update(
                 custom_write=True,
+                captured_writable_alias=True,
+                replacement_write_denied=True,
                 replaced_cache_grants=True,
                 custom_download_host=True,
                 captured_policy=True,

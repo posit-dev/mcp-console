@@ -15,7 +15,7 @@ from support.client import McpClient
 from support.normalization import code
 from support.python import isolated_python
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
-from support.requirements import SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, SANDBOX, requires
 from support.sandbox_configuration import host_tcp_ports
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_without_r import (
@@ -211,6 +211,112 @@ def test_profile_fallback_selects_one_base_before_local_overrides(
                 for name, transcript in transcripts.items()
             },
         )
+
+
+@requires(SANDBOX)
+def test_writable_alias_requires_concrete_tempdir_restriction(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        (root / "output").mkdir()
+        (root / "shortcut").symlink_to("output", target_is_directory=True)
+        python, _ = isolated_python(root)
+        state = sandbox_state(root, network="enabled")
+        state["permissionProfile"]["file_system"]["entries"][1:] = [
+            {
+                "path": {"type": "special", "value": {"kind": "tmpdir"}},
+                "access": "read",
+            }
+        ]
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "-c",
+                "sandbox.profile=inherit_codex",
+                "-c",
+                f"python.existing={python}",
+                "--writable-root",
+                "shortcut",
+            ),
+            without_r_environment(root),
+            root,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = send_with_state(client, state, python="print('unexpectedly ran')")
+            assert result["result"]["isError"], result
+            diagnostic = (
+                "inherited tmpdir restriction must use a concrete target path "
+                "when the policy contains a writable alias"
+            )
+            assert last_result_text(client) == diagnostic, result
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == diagnostic + "\n", stderr
+            transcript.append({"stderr": stderr})
+            return json.loads(
+                json.dumps(transcript).replace(root.as_uri(), "file:///<workspace>")
+            )
+
+
+@requires(MACOS_SANDBOX)
+def test_writable_alias_checks_missing_inherited_roots(binary: Path) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as temporary:
+        root = Path(temporary)
+        target = root / "output"
+        target.mkdir()
+        (root / "shortcut").symlink_to("output", target_is_directory=True)
+        alternate = Path("/System/Volumes/Data") / target.relative_to("/")
+        assert alternate.samefile(target)
+        python, _ = isolated_python(root)
+        state = sandbox_state(root, network="enabled")
+        inherited = alternate / "pending"
+        state["permissionProfile"]["file_system"]["entries"][1:] = [
+            {
+                "path": {"type": "path", "path": str(inherited)},
+                "access": "write",
+                "missing_path_behavior": "skip",
+            }
+        ]
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "-c",
+                "sandbox.profile=inherit_codex",
+                "-c",
+                f"python.existing={python}",
+                "-c",
+                "sandbox.filesystem.read_only=[output/pending/locked]",
+                "--writable-root",
+                "shortcut",
+            ),
+            without_r_environment(root),
+            root,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = send_with_state(client, state, python="pass")
+            diagnostic = (
+                f"restriction '{target / 'pending/locked'}' "
+                f"must use the writable target path '{inherited}'"
+            )
+            assert result["result"]["isError"], result
+            assert last_result_text(client) == diagnostic, result
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == diagnostic + "\n", stderr
+            transcript.append({"stderr": stderr})
+            assert not inherited.exists()
+            return json.loads(
+                json.dumps(transcript)
+                .replace(root.as_uri(), "file:///<workspace>")
+                .replace(str(root), "<workspace>")
+            )
 
 
 @requires(SANDBOX)

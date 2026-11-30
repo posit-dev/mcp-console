@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 
 use super::SandboxSettings;
 
+mod aliases;
+pub(super) use aliases::{RelativeAliasScope, capture_writable_aliases};
+
 // Option means omitted, not an explicit YAML null.
 pub(super) fn supplied<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
@@ -381,8 +384,9 @@ impl Sandbox {
             .into_iter()
             .flat_map(|(paths, access)| {
                 paths.into_iter().map(move |path| {
-                    let path = crate::console_paths::expand_home(std::path::Path::new(&path))
-                        .map_err(|error| format!("{prefix}.filesystem: {error}"))?;
+                    let path =
+                        crate::console_paths::expand_permission_home(std::path::Path::new(&path))
+                            .map_err(|error| format!("{prefix}.filesystem: {error}"))?;
                     let path = path.to_str().ok_or_else(|| {
                         format!("{prefix}.filesystem: expanded path must be UTF-8")
                     })?;
@@ -532,6 +536,12 @@ pub(crate) enum PolicyContext {
 // worker generations. Consume this field before forwarding native policy.
 const RELATIVE_WRITE_ROOT: &str = "_console_relative_write_root";
 
+pub(super) fn declared_permission_path(entry: &Value) -> &Value {
+    entry
+        .get(aliases::CAPTURED_ALIAS)
+        .unwrap_or(&entry["path"]["path"])
+}
+
 struct WritableRoot {
     path: String,
     guarded: bool,
@@ -540,15 +550,11 @@ struct WritableRoot {
 /// Add filesystem baselines and capture paths without runtime discovery.
 pub(crate) fn materialize_settings(
     mut settings: SandboxSettings,
-    roots: Vec<PathBuf>,
     workspace: &Path,
     context: PolicyContext,
 ) -> Result<SandboxSettings, String> {
+    aliases::validate(&settings, workspace)?;
     capture_filesystem_paths(&mut settings, workspace, context)?;
-    let writable_roots = roots
-        .into_iter()
-        .filter_map(|path| capture_writable_root(path, workspace, context).transpose())
-        .collect::<Result<Vec<_>, _>>()?;
     settings.entry("filesystem").or_insert_with(|| json!({}));
     let mut restricted = false;
     if let Some(Value::Object(filesystem)) = settings.get_mut("filesystem") {
@@ -557,29 +563,19 @@ pub(crate) fn materialize_settings(
                 .entry("kind")
                 .or_insert_with(|| "restricted".into()),
         ) == Some("restricted");
-        if restricted || !writable_roots.is_empty() {
+        if restricted {
             filesystem.entry("entries").or_insert_with(|| json!([]));
         }
-        if let Some(Value::Array(entries)) = filesystem.get_mut("entries") {
-            if restricted {
-                entries.insert(
-                    0,
-                    json!({
-                        "path": {"type": "special", "value": {"kind": "root"}},
-                        "access": "read",
-                    }),
-                );
-            }
-            entries.extend(writable_roots.into_iter().map(|root| {
-                let mut entry = json!({
-                    "path": {"type": "path", "path": root.path},
-                    "access": "write",
-                });
-                if root.guarded {
-                    entry[RELATIVE_WRITE_ROOT] = true.into();
-                }
-                entry
-            }));
+        if let Some(Value::Array(entries)) = filesystem.get_mut("entries")
+            && restricted
+        {
+            entries.insert(
+                0,
+                json!({
+                    "path": {"type": "special", "value": {"kind": "root"}},
+                    "access": "read",
+                }),
+            );
         }
     }
     settings
@@ -621,6 +617,12 @@ pub(crate) fn capture_filesystem_paths(
     {
         let mut captured = Vec::with_capacity(entries.len());
         for mut entry in entries.drain(..) {
+            if context == PolicyContext::Launch && entry[aliases::REFUSED_ALIAS] == true {
+                warn_broad_relative_root(Path::new(
+                    entry["path"]["path"].as_str().expect("refused alias"),
+                ));
+                continue;
+            }
             let write = entry.get("access").and_then(Value::as_str) == Some("write");
             let mut guarded = false;
             if entry.pointer("/path/type").and_then(Value::as_str) == Some("path")
@@ -657,10 +659,7 @@ fn capture_writable_root(
     let root = resolve_writable_root(path.clone(), workspace)?;
     let guarded = context == PolicyContext::Launch && !path.is_absolute();
     if guarded && is_broad_write_root(Path::new(&root))? {
-        eprintln!(
-            "Warning: refusing relative writable root '{}'; use an absolute path to grant writes to the home directory or filesystem root",
-            path.display()
-        );
+        warn_broad_relative_root(&path);
         return Ok(None);
     }
     Ok(Some(WritableRoot {
@@ -669,22 +668,39 @@ fn capture_writable_root(
     }))
 }
 
+fn warn_broad_relative_root(path: &Path) {
+    eprintln!(
+        "Warning: refusing relative writable root '{}'; use an absolute path to grant writes to the home directory or filesystem root",
+        path.display()
+    );
+}
+
 /// Check relative grants again after the previous generation has retired. The
 /// native runner receives ordinary entries without Console's private markers.
 pub(crate) fn revalidate_writable_roots(settings: &mut SandboxSettings) -> Result<(), String> {
+    aliases::validate(settings, Path::new("."))?;
     if let Some(Value::Array(entries)) = settings
         .get_mut("filesystem")
         .and_then(|filesystem| filesystem.get_mut("entries"))
     {
         let mut checked = Vec::with_capacity(entries.len());
         for mut entry in entries.drain(..) {
+            let captured_alias = entry
+                .as_object_mut()
+                .and_then(|entry| entry.remove(aliases::CAPTURED_ALIAS))
+                .is_some();
+            let is_broad = if captured_alias {
+                aliases::is_broad_target
+            } else {
+                is_broad_write_root
+            };
             let guarded = entry
                 .as_object_mut()
                 .and_then(|entry| entry.remove(RELATIVE_WRITE_ROOT))
                 == Some(Value::Bool(true));
             if guarded
                 && let Some(path) = entry.pointer("/path/path").and_then(Value::as_str)
-                && is_broad_write_root(Path::new(path))?
+                && is_broad(Path::new(path))?
             {
                 eprintln!(
                     "Warning: refusing changed writable root '{path}'; broad writes require an explicit absolute grant"

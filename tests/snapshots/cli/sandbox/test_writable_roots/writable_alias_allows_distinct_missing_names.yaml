@@ -1,0 +1,7 @@
+---
+filesystem:
+  read_only: []
+  read_write:
+    - shortcut
+    - résultats
+  deny: []

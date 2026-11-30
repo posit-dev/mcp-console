@@ -224,7 +224,7 @@ fn permissions(settings: &SandboxSettings) -> Value {
             filesystem[access]
                 .as_array_mut()
                 .expect("path list")
-                .push(entry["path"]["path"].clone());
+                .push(super::declared_permission_path(entry).clone());
         }
         result["filesystem"] = filesystem;
     }

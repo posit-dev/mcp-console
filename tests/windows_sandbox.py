@@ -146,6 +146,79 @@ def without_backup_privileges():
         kernel.CloseHandle(token)
 
 
+@contextmanager
+def deny_directory_access(directory: Path, rights: str):
+    # Retain ACL access before the fixture denies metadata reads.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        pointer,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        pointer,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.LocalFree.argtypes = [pointer]
+    security.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        pointer,
+        pointer,
+        ctypes.POINTER(pointer),
+        pointer,
+        ctypes.POINTER(pointer),
+    ]
+    security.SetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        pointer,
+        pointer,
+        pointer,
+        pointer,
+    ]
+    handle = kernel.CreateFileW(str(directory), 0x60000, 7, None, 3, 0x02000000, None)
+    if handle == pointer(-1).value:
+        raise ctypes.WinError()
+    original_acl, original_descriptor = pointer(), pointer()
+    try:
+        status = security.GetSecurityInfo(
+            handle,
+            1,
+            4,
+            None,
+            None,
+            ctypes.byref(original_acl),
+            None,
+            ctypes.byref(original_descriptor),
+        )
+        if status:
+            raise ctypes.WinError(status)
+        subprocess.run(
+            ["icacls", str(directory), "/deny", f"*S-1-1-0:({rights})"],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        yield kernel
+    finally:
+        status = 0
+        if original_descriptor.value:
+            status = security.SetSecurityInfo(
+                handle, 1, 4, None, None, original_acl, None
+            )
+            kernel.LocalFree(original_descriptor)
+        kernel.CloseHandle(handle)
+        if status:
+            raise ctypes.WinError(status)
+
+
 @cache
 def worker_dependency_cache():
     return tempfile.TemporaryDirectory(prefix="console-worker-cache-")
@@ -765,6 +838,327 @@ class WindowsSandbox(unittest.TestCase):
                 session.close()
 
     @requires_mxc(BINARY)
+    def test_writable_junction_grants_its_target(self):
+        # fmt: python
+        program = code("""
+            import errno
+            from pathlib import Path
+
+            _ = Path("direct").write_text("allowed")
+            _ = Path("../shortcut/through-junction").write_text("allowed")
+            for operation, arguments in (
+                (Path("locked").write_text, ("blocked",)),
+                (Path("../shortcut/locked").write_text, ("blocked",)),
+                (Path("pending").write_text, ("blocked",)),
+                (Path("../shortcut/pending").write_text, ("blocked",)),
+                (Path("secret").read_text, ()),
+                (Path("../shortcut/secret").read_text, ()),
+                (Path("../outside").write_text, ("blocked",)),
+            ):
+                try:
+                    _ = operation(*arguments)
+                except OSError as error:
+                    assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+                else:
+                    raise AssertionError(operation)
+            print("junction alone grants target writes; target restrictions retained")
+            """)
+        with workspace() as root:
+            root = root.resolve(strict=True)
+            target = root / "real"
+            target.mkdir()
+            (target / "locked").write_text("original")
+            (target / "secret").write_text("private")
+            alias = root / "shortcut"
+            subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", "mklink", "/j", alias, target],
+                check=True,
+                capture_output=True,
+            )
+            for source in ("filesystem.read_write", "--writable-root"):
+                with self.subTest(source=source):
+                    filesystem = {
+                        "read_only": [str(target / "locked"), str(target / "pending")],
+                        "deny": [str(target / "secret")],
+                    }
+                    options = []
+                    if source == "filesystem.read_write":
+                        filesystem["read_write"] = [str(alias)]
+                    else:
+                        options = ["--writable-root", str(alias)]
+                    policy = {
+                        "sandbox": {
+                            "profile": "read_only",
+                            "filesystem": filesystem,
+                            "network": "enabled",
+                        }
+                    }
+                    result = subprocess.run(
+                        [
+                            str(BINARY),
+                            "sandbox",
+                            "--config-env",
+                            "TEST_POLICY",
+                            *options,
+                            "--",
+                            sys.executable,
+                            "-c",
+                            program,
+                        ],
+                        cwd=target,
+                        env=dict(os.environ, TEST_POLICY=json.dumps(policy)),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result)
+                    self.assertEqual(result.stderr, "", result)
+                    self.assertEqual((target / "direct").read_text(), "allowed")
+                    self.assertEqual(
+                        (target / "through-junction").read_text(), "allowed"
+                    )
+                    self.assertEqual((target / "locked").read_text(), "original")
+                    self.assertEqual((target / "secret").read_text(), "private")
+                    self.assertFalse((target / "pending").exists())
+                    self.assertFalse((root / "outside").exists())
+
+            for name, filesystem, diagnostic in (
+                (
+                    "restriction through junction",
+                    {
+                        "read_write": [str(alias)],
+                        "read_only": [str(alias / "locked")],
+                    },
+                    "target path",
+                ),
+                (
+                    "parent traversal through junction",
+                    {"read_write": [str(alias / ".." / "real")]},
+                    "parent traversal",
+                ),
+            ):
+                with self.subTest(scenario=name):
+                    policy["sandbox"]["filesystem"] = filesystem
+                    rejected = subprocess.run(
+                        [
+                            str(BINARY),
+                            "sandbox",
+                            "--config-env",
+                            "TEST_POLICY",
+                            "--",
+                            sys.executable,
+                            "-c",
+                            "print('unexpectedly started')",
+                        ],
+                        cwd=target,
+                        env=dict(os.environ, TEST_POLICY=json.dumps(policy)),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertNotEqual(rejected.returncode, 0, rejected)
+                    self.assertEqual(rejected.stdout, "", rejected)
+                    self.assertIn(diagnostic, rejected.stderr)
+
+    def test_direct_alias_restriction_needs_no_attributes_above_target(self):
+        with workspace() as root, without_backup_privileges():
+            root = root.resolve(strict=True)
+            parent = root / "blocked"
+            target = parent / "target"
+            target.mkdir(parents=True)
+            alias = root / "shortcut"
+            other = root / "other-target"
+            other.mkdir()
+            other_alias = root / "other-shortcut"
+            for junction, destination in ((alias, target), (other_alias, other)):
+                subprocess.run(
+                    [
+                        os.environ["COMSPEC"],
+                        "/d",
+                        "/c",
+                        "mklink",
+                        "/j",
+                        junction,
+                        destination,
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+            config = root / "settings.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "sandbox": {
+                            "filesystem": {
+                                "read_write": [str(alias), str(other_alias)],
+                                "read_only": [str(target / "pending")],
+                            }
+                        }
+                    }
+                )
+            )
+            with deny_directory_access(parent, "RA") as kernel:
+                # Confirm the parent denies attribute reads.
+                handle = kernel.CreateFileW(
+                    str(parent), 0x80, 7, None, 3, 0x02000000, None
+                )
+                error = ctypes.get_last_error()
+                invalid_handle = ctypes.c_void_p(-1).value
+                if handle != invalid_handle:
+                    kernel.CloseHandle(handle)
+                self.assertEqual(handle, invalid_handle)
+                self.assertEqual(error, 5)
+                result = subprocess.run(
+                    [str(BINARY), "config", "resolve", "--config-file", config],
+                    cwd=root,
+                    env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(result.stderr, "", result)
+
+    def test_rejects_ambiguous_writable_junction_policy(self):
+        with workspace() as root:
+            config = root / "settings.json"
+            target = root / "real"
+            target.mkdir()
+            alias = root / "shortcut"
+            alternate = root / "REAL"
+            for directory, read_only, diagnostic in (
+                (target, [str(alternate / "pending")], "use the captured target path"),
+                (
+                    Path("\\\\?\\" + str(root / "real.")),
+                    [],
+                    "cannot be represented by the Windows runner",
+                ),
+                (
+                    Path("\\\\?\\" + str(root / "real ")),
+                    [],
+                    "cannot be represented by the Windows runner",
+                ),
+            ):
+                with self.subTest(target=directory):
+                    verbatim = directory != target
+                    if verbatim:
+                        directory.mkdir()
+                    else:
+                        if not alternate.exists():
+                            self.skipTest(
+                                "requires a case-insensitive fixture directory"
+                            )
+                        self.assertTrue(alternate.samefile(target))
+                    linked = False
+                    try:
+                        subprocess.run(
+                            [
+                                os.environ["COMSPEC"],
+                                "/d",
+                                "/c",
+                                "mklink",
+                                "/j",
+                                alias,
+                                directory,
+                            ],
+                            check=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        linked = True
+                        self.assertTrue(alias.samefile(directory))
+                        if verbatim:
+                            self.assertFalse(alias.samefile(target))
+                        config.write_text(
+                            json.dumps(
+                                {
+                                    "sandbox": {
+                                        "filesystem": {
+                                            "read_write": [str(alias)],
+                                            "read_only": read_only,
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                        result = subprocess.run(
+                            [str(BINARY), "config", "resolve", "--config-file", config],
+                            cwd=root,
+                            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            (result.returncode, result.stdout), (1, ""), result
+                        )
+                        self.assertIn(diagnostic, result.stderr)
+                    finally:
+                        if linked:
+                            alias.rmdir()
+                        if verbatim:
+                            directory.rmdir()
+
+    def test_rejects_restrictions_that_change_windows_spelling(self):
+        with workspace() as root:
+            target = root / "target"
+            target.mkdir()
+            alias = root / "shortcut"
+            subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", "mklink", "/j", alias, target],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            verbatim = Path("\\\\?\\" + str(target))
+            ordinary = target / "locked"
+            ordinary.write_text("ordinary")
+            existing = verbatim / "locked."
+            existing.write_text("verbatim")
+            missing = verbatim / "pending "
+            config = root / "settings.json"
+            try:
+                self.assertFalse(existing.samefile(ordinary))
+                self.assertFalse(missing.exists())
+                self.assertFalse((target / "pending").exists())
+                for access, restriction in (
+                    ("read_only", existing),
+                    ("deny", missing),
+                    ("read_only", missing / "child"),
+                ):
+                    with self.subTest(access=access, restriction=restriction):
+                        config.write_text(
+                            json.dumps(
+                                {
+                                    "sandbox": {
+                                        "filesystem": {
+                                            "read_write": [str(alias)],
+                                            access: [str(restriction)],
+                                        }
+                                    }
+                                }
+                            )
+                        )
+                        result = subprocess.run(
+                            [str(BINARY), "config", "resolve", "--config-file", config],
+                            cwd=root,
+                            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(
+                            (result.returncode, result.stdout), (1, ""), result
+                        )
+                        self.assertIn(
+                            "cannot be represented by the Windows runner", result.stderr
+                        )
+            finally:
+                existing.unlink()
+                alias.rmdir()
+
+    @requires_mxc(BINARY)
     def test_shared_public_policies(self):
         from support.public_configuration import CONFIGURATION_EXAMPLES
 
@@ -1168,20 +1562,6 @@ class WindowsSandbox(unittest.TestCase):
             work.mkdir(parents=True)
             expected = work.resolve(strict=True)
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            security = ctypes.WinDLL("advapi32", use_last_error=True)
-            pointer = ctypes.c_void_p
-            kernel.CreateFileW.argtypes = [
-                wintypes.LPCWSTR,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                pointer,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                pointer,
-            ]
-            kernel.CreateFileW.restype = wintypes.HANDLE
-            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel.LocalFree.argtypes = [pointer]
             kernel.GetShortPathNameW.argtypes = [
                 wintypes.LPCWSTR,
                 wintypes.LPWSTR,
@@ -1194,49 +1574,7 @@ class WindowsSandbox(unittest.TestCase):
             short_work = Path(short_name.value)
             if short_work.name.casefold() == work.name.casefold():
                 self.skipTest("working-directory filesystem has no 8.3 alias")
-            security.GetSecurityInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.DWORD,
-                pointer,
-                pointer,
-                ctypes.POINTER(pointer),
-                pointer,
-                ctypes.POINTER(pointer),
-            ]
-            security.SetSecurityInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.DWORD,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-            ]
-            # Retain ACL access before the parent denies metadata reads.
-            handle = kernel.CreateFileW(
-                str(parent), 0x60000, 7, None, 3, 0x02000000, None
-            )
-            self.assertNotEqual(handle, pointer(-1).value, ctypes.WinError())
-            original_acl, original_descriptor = pointer(), pointer()
-            try:
-                status = security.GetSecurityInfo(
-                    handle,
-                    1,
-                    4,
-                    None,
-                    None,
-                    ctypes.byref(original_acl),
-                    None,
-                    ctypes.byref(original_descriptor),
-                )
-                self.assertEqual(status, 0, ctypes.WinError(status))
-                subprocess.run(
-                    ["icacls", str(parent), "/deny", "*S-1-1-0:(RD,RA)"],
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
-                )
+            with deny_directory_access(parent, "RD,RA"):
                 kernel.GetLongPathNameW.argtypes = [
                     wintypes.LPCWSTR,
                     wintypes.LPWSTR,
@@ -1281,14 +1619,6 @@ class WindowsSandbox(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(expected))
-            finally:
-                if original_descriptor.value:
-                    status = security.SetSecurityInfo(
-                        handle, 1, 4, None, None, original_acl, None
-                    )
-                    self.assertEqual(status, 0, ctypes.WinError(status))
-                    kernel.LocalFree(original_descriptor)
-                kernel.CloseHandle(handle)
 
     @requires_mxc(BINARY)
     def test_stdio_write_policy_and_exit_status(self):

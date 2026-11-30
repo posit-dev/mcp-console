@@ -86,7 +86,7 @@ The [field reference](CONFIGURATION.md#sandbox-settings) defines the `read_only`
 Paths are concrete paths, not globs.
 They resolve against the captured launch directory, not the configuration file.
 A leading `~` follows the shared [path rules](CONFIGURATION.md#paths).
-Paths do not expand environment-variable references, create directories, grant parent directories, or erase symlink components.
+Paths do not expand environment-variable references, create directories, or grant parent directories.
 
 Worker entries modify the host-read/private-write baseline.
 When the resolved configuration contains neither a `profile` nor `read_write`, it grants no workspace writes.
@@ -96,8 +96,38 @@ Relative `read_write` paths and `--writable-root` arguments that resolve to a fi
 This applies to both worker and resolver filesystem settings.
 This includes `.` when Console starts from one of those directories, parent paths such as `..`, and symlinks to those roots.
 To grant writes there explicitly, supply an absolute path.
-The check includes absent paths and is repeated at native launch so a changed symlink cannot widen a relative grant.
+The check includes absent paths and is repeated at native launch.
 Absolute paths retain their explicit authority and undergo native validation.
+
+When Console captures configuration, it resolves symlinks in explicit `read_write` entries and `--writable-root` arguments to their existing directory targets.
+This applies to both worker and resolver filesystem settings, including directory junctions on Windows.
+Standalone `sandbox` commands resolve the command's grants.
+The `serve` and `config resolve` commands also resolve resolver grants.
+For example, if `shortcut` points to `output`, listing `shortcut` grants the same access as listing `output` directly.
+Worker restarts and new named sessions retain that captured target.
+Changing where `shortcut` points does not grant access to its new target; start a new Console process to capture the changed configuration.
+Relative aliases refused by the broad-root check remain refused for that process.
+Configuration export preserves the declared alias so a new launch can apply the same checks.
+
+Alias grants require an existing directory target.
+Console rejects dangling aliases, aliases to files, and alias paths containing `..`.
+In a policy with an alias grant, `read_only` and `deny` paths must also use direct target paths without symlinks or `..`.
+For example, restrict `output/locked` rather than `shortcut/locked`.
+On macOS, use the same path spelling where any write grant overlaps a restriction, including across alternate Data-volume paths.
+For missing path components, Console compares Unicode spellings using the system's normalization and the volume's case sensitivity.
+Metadata protected by the `workspace` profile must also use direct paths.
+For a protected `.git` file, Console checks both the declared and resolved spelling of the referenced Git directory.
+On Windows, use the captured target's path spelling for overlapping restrictions, including its casing.
+Removing a verbatim drive or UNC prefix must preserve the identity of the target and existing restrictions, and the names of missing restrictions.
+The standard macOS `/tmp`, `/var`, and `/etc` paths keep their native alias behavior.
+The captured target path must remain a directory and is checked at each native launch; replacing it or an ancestor with a symlink causes the launch to fail.
+Implicit cache and temporary-directory grants retain their native path handling.
+Inherited read and deny paths must meet the same restriction rule when combined with an alias grant.
+Specify inherited `tmpdir` restrictions as concrete target paths.
+
+Capturing a target pathname does not pin the directory's filesystem identity.
+On Linux, the native runner looks up the path again when it sets up the writable mount.
+The granted directory and its ancestors must remain stable between launch validation and mount setup, including during worker restarts.
 
 Narrower native rules take precedence.
 At equal paths, deny wins over write, then read.

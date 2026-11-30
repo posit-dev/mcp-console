@@ -16,6 +16,7 @@ pub(crate) use sandbox::{
     PolicyContext, Profile, ProfileSelection, Tempdir, apply_workspace_profile,
     materialize_settings as materialize_sandbox, resolve_writable_root, revalidate_writable_roots,
 };
+use sandbox::{RelativeAliasScope, capture_writable_aliases, declared_permission_path};
 pub(crate) const SANDBOX_MARKER: &str = "MCP_CONSOLE_SANDBOX";
 pub(crate) const MANAGED_TEMPDIR_ENVIRONMENT: &str = "MCP_CONSOLE_MANAGED_TEMPDIR";
 mod tool;
@@ -259,6 +260,42 @@ pub(crate) struct Captured {
     pub resolver: SandboxSettings,
     pub sandbox_requested: bool,
     pub resolver_sandbox_requested: bool,
+    relative_alias_scope: RelativeAliasScope,
+}
+
+impl Captured {
+    pub(crate) fn capture_worker_aliases(
+        &mut self,
+        directory: &Path,
+        roots: Vec<PathBuf>,
+    ) -> Result<(), String> {
+        capture_writable_aliases(
+            &mut self.policy,
+            roots,
+            directory,
+            self.relative_alias_scope,
+        )
+        .map_err(|error| self.alias_error(error))
+    }
+
+    /// Only commands that use or export preparation permissions resolve their
+    /// filesystem aliases. Standalone sandbox commands still compile the document.
+    pub(crate) fn capture_resolver_aliases(&mut self, directory: &Path) -> Result<(), String> {
+        capture_writable_aliases(
+            &mut self.resolver,
+            Vec::new(),
+            directory,
+            self.relative_alias_scope,
+        )
+        .map_err(|error| self.alias_error(error))
+    }
+
+    fn alias_error(&self, error: String) -> String {
+        match &self.source {
+            Some(source) => format!("{source}: {error}"),
+            None => error,
+        }
+    }
 }
 
 pub fn discover(
@@ -268,6 +305,7 @@ pub fn discover(
     read(directory, overrides).map(|(captured, _)| captured)
 }
 
+/// Compile the document before resolving writable aliases for a launch.
 pub(crate) fn read(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
@@ -323,7 +361,11 @@ pub(crate) fn read(
         (_, true) => format!("configuration from {files}"),
         (_, false) => format!("configuration from {files} with CLI overrides"),
     };
-    capture(directory, value, name)
+    let (mut captured, value) = capture(directory, value, name)?;
+    if overrides.no_project_config {
+        captured.relative_alias_scope = RelativeAliasScope::LaunchDirectory;
+    }
+    Ok((captured, value))
 }
 
 pub fn from_configuration_environment(
@@ -495,6 +537,7 @@ fn capture(
             resolver,
             sandbox_requested,
             resolver_sandbox_requested,
+            relative_alias_scope: RelativeAliasScope::AnyDirectory,
         },
         value,
     ))

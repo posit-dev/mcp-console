@@ -28,6 +28,59 @@ pub(crate) fn expand_home(path: &Path) -> Result<PathBuf, String> {
     })
 }
 
+/// Preserve parent components until alias validation, including with a verbatim
+/// Windows home. Ordinary PathBuf::join would fold them before inspection.
+pub(crate) fn expand_permission_home(path: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    if let Ok(relative) = path.strip_prefix("~")
+        && relative
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        let home = expand_home(Path::new("~"))?;
+        return absolute_preserving_parents(&home, relative)
+            .map_err(|error| format!("cannot expand '{}': {error}", path.display()));
+    }
+    expand_home(path)
+}
+
+pub(crate) fn absolute_preserving_parents(base: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+
+        // Rust treats '/' literally after this prefix, but the native runner
+        // strips drive/UNC prefixes and would interpret different components.
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if bytes.starts_with(br"\\?\") && bytes.contains(&b'/') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "verbatim Windows paths must use backslashes",
+            ));
+        }
+        if path.components().any(|part| part == Component::ParentDir) {
+            // GetFullPathNameW folds '..', as does push on a verbatim base.
+            // Resolve the root first, then append the original components.
+            let mut parts = path.components().peekable();
+            let mut root = base.to_owned();
+            while let Some(part) =
+                parts.next_if(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+            {
+                root.push(part);
+            }
+            if !root.is_absolute() {
+                root = std::path::absolute(root)?;
+            }
+            for part in parts {
+                root.push("");
+                root.as_mut_os_string().push(part.as_os_str());
+            }
+            return Ok(root);
+        }
+    }
+    std::path::absolute(base.join(path))
+}
+
 pub(crate) fn home_directory() -> Result<Option<PathBuf>, String> {
     let (home, name) = match std::env::var_os("HOME").filter(|value| !value.is_empty()) {
         Some(home) => (PathBuf::from(home), "HOME"),
