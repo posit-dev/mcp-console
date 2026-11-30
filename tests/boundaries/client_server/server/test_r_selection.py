@@ -176,13 +176,20 @@ def test_removes_managed_sql_storage_on_restart_and_shutdown(
                         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
                     ).parent
                     assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
-                    storage.mkdir(parents=True, exist_ok=True)
-                    (storage / "cleanup-marker").write_text("owned storage")
+                    connection.execute("SET threads = 1")
+                    connection.execute("SET memory_limit = '16MB'")
+                    connection.execute(
+                        "CREATE TEMP TABLE spill_probe AS "
+                        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    )
+                    assert connection.execute(
+                        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+                    ).fetchone() == (True,)
                     secrets = Path(
                         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
                     )
                     assert secrets.parent == storage
-                    secrets.mkdir(parents=True, exist_ok=True)
+                    secrets.mkdir(exist_ok=True)
                     (secrets / "credential").write_text("fixture secret")
                     print(json.dumps(str(storage)))
                     """)
@@ -233,8 +240,9 @@ def test_r_managed_sql_storage_survives_tmpdir_change(
                 # fmt: r
                 r=code(r"""
                     stopifnot(Sys.getenv("TMPDIR") == getwd())
+                    connection <- .console$sql_connection()
                     settings <- DBI::dbGetQuery(
-                      .console$sql_connection(),
+                      connection,
                       "SELECT current_setting('temp_directory') AS spill,
                               current_setting('secret_directory') AS secrets"
                     )
@@ -243,7 +251,18 @@ def test_r_managed_sql_storage_survives_tmpdir_change(
                       identical(settings$spill, file.path(storage, "spill")),
                       identical(settings$secrets, file.path(storage, "stored-secrets"))
                     )
-                    dir.create(settings$secrets, recursive = TRUE, showWarnings = FALSE)
+                    invisible(DBI::dbExecute(connection, "SET threads = 1"))
+                    invisible(DBI::dbExecute(connection, "SET memory_limit = '16MB'"))
+                    invisible(DBI::dbExecute(
+                      connection,
+                      "CREATE TEMP TABLE spill_probe AS
+                       SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    ))
+                    stopifnot(DBI::dbGetQuery(
+                      connection,
+                      "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+                    )[[1L]])
+                    dir.create(settings$secrets, showWarnings = FALSE)
                     stopifnot(file.create(file.path(settings$secrets, "fixture-secret")))
                     cat("R DuckDB uses runner storage\n")
                     """),

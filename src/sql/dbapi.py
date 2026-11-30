@@ -422,6 +422,7 @@ def _ensure_managed_connection():
         # Only the sandbox's managed mode owns DuckDB temporary storage.
         # Other modes retain DuckDB's ordinary storage settings and lifetime.
         if _native_storage is not None:
+            _native_storage.mkdir(exist_ok=True)
             config["secret_directory"] = str(_native_storage / "stored-secrets")
             config["temp_directory"] = str(_native_storage / "spill")
         connection = duckdb.connect(":memory:", config=config)
