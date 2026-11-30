@@ -14,7 +14,7 @@ from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_recording
 from support.public_configuration import MANAGED_TMPDIR_DESCRIPTION
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
-from support.requirements import NATIVE_FIXTURES, SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, NATIVE_FIXTURES, SANDBOX, requires
 from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_without_r import environment
@@ -440,6 +440,60 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
         assert (root / "cli-target/written").read_text() == "allowed"
         if stderr:
             transcript.append({"stderr": stderr})
+        return normalize_recording(transcript, root)
+
+
+@requires(MACOS_SANDBOX)
+def test_workspace_metadata_symlinks_are_rechecked_at_restart(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as temporary:
+        root = Path(temporary)
+        workspace = root / "project"
+        target = root / "output"
+        temp = root / "tmp"
+        for path in (workspace, target, temp):
+            path.mkdir()
+        (workspace / "shortcut").symlink_to(target, target_is_directory=True)
+        config = root / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "languages": ["python"],
+                    "python": {"existing": sys.executable},
+                    "cache": "host",
+                    "resolver": {"sandbox": {"network": "enabled"}},
+                    "sandbox": {
+                        "profile": "workspace",
+                        "network": "enabled",
+                        "filesystem": {"read_write": ["shortcut"]},
+                    },
+                }
+            )
+        )
+        with McpClient(
+            binary,
+            ("serve", "--config-file", str(config)),
+            environment(root) | {"TMPDIR": str(temp)},
+            workspace,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect("ready\n", python="print('ready')")
+            metadata = workspace / ".agents"
+            metadata.symlink_to(target, target_is_directory=True)
+            rejected = client.send(
+                control="restart",
+                python="print('unexpectedly executed')",
+                timeout_ms=60000,
+            )
+            assert rejected.get("isError"), rejected
+            assert (
+                f"restriction '{metadata}' must use a target path without symlinks"
+                in (json.dumps(rejected))
+            ), rejected
+            transcript, stderr = client.finish_with_standard_error()
+        assert not stderr, stderr
         return normalize_recording(transcript, root)
 
 

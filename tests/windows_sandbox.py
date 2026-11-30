@@ -146,6 +146,79 @@ def without_backup_privileges():
         kernel.CloseHandle(token)
 
 
+@contextmanager
+def deny_directory_access(directory: Path, rights: str):
+    # Retain ACL access before the fixture denies metadata reads.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    pointer = ctypes.c_void_p
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        pointer,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        pointer,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.LocalFree.argtypes = [pointer]
+    security.GetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        pointer,
+        pointer,
+        ctypes.POINTER(pointer),
+        pointer,
+        ctypes.POINTER(pointer),
+    ]
+    security.SetSecurityInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.DWORD,
+        pointer,
+        pointer,
+        pointer,
+        pointer,
+    ]
+    handle = kernel.CreateFileW(str(directory), 0x60000, 7, None, 3, 0x02000000, None)
+    if handle == pointer(-1).value:
+        raise ctypes.WinError()
+    original_acl, original_descriptor = pointer(), pointer()
+    try:
+        status = security.GetSecurityInfo(
+            handle,
+            1,
+            4,
+            None,
+            None,
+            ctypes.byref(original_acl),
+            None,
+            ctypes.byref(original_descriptor),
+        )
+        if status:
+            raise ctypes.WinError(status)
+        subprocess.run(
+            ["icacls", str(directory), "/deny", f"*S-1-1-0:({rights})"],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        yield kernel
+    finally:
+        status = 0
+        if original_descriptor.value:
+            status = security.SetSecurityInfo(
+                handle, 1, 4, None, None, original_acl, None
+            )
+            kernel.LocalFree(original_descriptor)
+        kernel.CloseHandle(handle)
+        if status:
+            raise ctypes.WinError(status)
+
+
 @cache
 def worker_dependency_cache():
     return tempfile.TemporaryDirectory(prefix="console-worker-cache-")
@@ -791,6 +864,7 @@ class WindowsSandbox(unittest.TestCase):
             print("junction alone grants target writes; target restrictions retained")
             """)
         with workspace() as root:
+            root = root.resolve(strict=True)
             target = root / "real"
             target.mkdir()
             (target / "locked").write_text("original")
@@ -885,6 +959,54 @@ class WindowsSandbox(unittest.TestCase):
                     self.assertNotEqual(rejected.returncode, 0, rejected)
                     self.assertEqual(rejected.stdout, "", rejected)
                     self.assertIn(diagnostic, rejected.stderr)
+
+    def test_direct_alias_restriction_needs_no_attributes_above_target(self):
+        with workspace() as root, without_backup_privileges():
+            root = root.resolve(strict=True)
+            parent = root / "blocked"
+            target = parent / "target"
+            target.mkdir(parents=True)
+            alias = root / "shortcut"
+            subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", "mklink", "/j", alias, target],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            config = root / "settings.json"
+            config.write_text(
+                json.dumps(
+                    {
+                        "sandbox": {
+                            "filesystem": {
+                                "read_write": [str(alias)],
+                                "read_only": [str(target / "pending")],
+                            }
+                        }
+                    }
+                )
+            )
+            with deny_directory_access(parent, "RA") as kernel:
+                # Confirm the exact access requested by the alias identity check is denied.
+                handle = kernel.CreateFileW(
+                    str(parent), 0x80, 7, None, 3, 0x02000000, None
+                )
+                error = ctypes.get_last_error()
+                invalid_handle = ctypes.c_void_p(-1).value
+                if handle != invalid_handle:
+                    kernel.CloseHandle(handle)
+                self.assertEqual(handle, invalid_handle)
+                self.assertEqual(error, 5)
+                result = subprocess.run(
+                    [str(BINARY), "config", "resolve", "--config-file", config],
+                    cwd=root,
+                    env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result)
+                self.assertEqual(result.stderr, "", result)
 
     def test_rejects_ambiguous_writable_junction_policy(self):
         with workspace() as root:
@@ -1428,20 +1550,6 @@ class WindowsSandbox(unittest.TestCase):
             work.mkdir(parents=True)
             expected = work.resolve(strict=True)
             kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-            security = ctypes.WinDLL("advapi32", use_last_error=True)
-            pointer = ctypes.c_void_p
-            kernel.CreateFileW.argtypes = [
-                wintypes.LPCWSTR,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                pointer,
-                wintypes.DWORD,
-                wintypes.DWORD,
-                pointer,
-            ]
-            kernel.CreateFileW.restype = wintypes.HANDLE
-            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel.LocalFree.argtypes = [pointer]
             kernel.GetShortPathNameW.argtypes = [
                 wintypes.LPCWSTR,
                 wintypes.LPWSTR,
@@ -1454,49 +1562,7 @@ class WindowsSandbox(unittest.TestCase):
             short_work = Path(short_name.value)
             if short_work.name.casefold() == work.name.casefold():
                 self.skipTest("working-directory filesystem has no 8.3 alias")
-            security.GetSecurityInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.DWORD,
-                pointer,
-                pointer,
-                ctypes.POINTER(pointer),
-                pointer,
-                ctypes.POINTER(pointer),
-            ]
-            security.SetSecurityInfo.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                wintypes.DWORD,
-                pointer,
-                pointer,
-                pointer,
-                pointer,
-            ]
-            # Retain ACL access before the parent denies metadata reads.
-            handle = kernel.CreateFileW(
-                str(parent), 0x60000, 7, None, 3, 0x02000000, None
-            )
-            self.assertNotEqual(handle, pointer(-1).value, ctypes.WinError())
-            original_acl, original_descriptor = pointer(), pointer()
-            try:
-                status = security.GetSecurityInfo(
-                    handle,
-                    1,
-                    4,
-                    None,
-                    None,
-                    ctypes.byref(original_acl),
-                    None,
-                    ctypes.byref(original_descriptor),
-                )
-                self.assertEqual(status, 0, ctypes.WinError(status))
-                subprocess.run(
-                    ["icacls", str(parent), "/deny", "*S-1-1-0:(RD,RA)"],
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
-                )
+            with deny_directory_access(parent, "RD,RA"):
                 kernel.GetLongPathNameW.argtypes = [
                     wintypes.LPCWSTR,
                     wintypes.LPWSTR,
@@ -1541,14 +1607,6 @@ class WindowsSandbox(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), str(expected))
-            finally:
-                if original_descriptor.value:
-                    status = security.SetSecurityInfo(
-                        handle, 1, 4, None, None, original_acl, None
-                    )
-                    self.assertEqual(status, 0, ctypes.WinError(status))
-                    kernel.LocalFree(original_descriptor)
-                kernel.CloseHandle(handle)
 
     @requires_mxc(BINARY)
     def test_stdio_write_policy_and_exit_status(self):

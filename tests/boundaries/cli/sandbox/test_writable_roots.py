@@ -12,7 +12,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code, normalize_recording
 from support.records import Transcript
-from support.requirements import MACOS_SANDBOX, SANDBOX, requires
+from support.requirements import (
+    MACOS_SANDBOX,
+    SANDBOX,
+    case_insensitive_paths,
+    requires,
+)
 from support.suites import run_this_suite
 
 
@@ -260,6 +265,41 @@ def test_writable_alias_requires_same_macos_target_spelling(binary: Path) -> Tra
         return transcript
 
 
+@requires(MACOS_SANDBOX, case_insensitive_paths())
+def test_writable_alias_checks_missing_root_casing(binary: Path) -> Transcript:
+    with TemporaryDirectory() as directory:
+        workspace = Path(directory).resolve()
+        target = workspace / "output"
+        target.mkdir()
+        (workspace / "shortcut").symlink_to(target, target_is_directory=True)
+        config = workspace / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "sandbox": {
+                        "filesystem": {
+                            "read_write": ["shortcut", "output/pending"],
+                            "read_only": ["output/PENDING/locked"],
+                        }
+                    }
+                }
+            )
+        )
+        result = subprocess.run(
+            [binary, "config", "resolve", "--config-file", config],
+            cwd=workspace,
+            env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 1 and not result.stdout, result
+        assert (
+            f"use the writable target path '{target / 'pending'}'" in result.stderr
+        ), result
+        return [{"stderr": result.stderr.replace(str(workspace), "<workspace>")}]
+
+
 @requires(MACOS_SANDBOX)
 def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcript:
     with TemporaryDirectory(dir="/private/tmp") as directory:
@@ -309,6 +349,52 @@ def test_writable_alias_checks_referenced_git_metadata(binary: Path) -> Transcri
                     "stderr": result.stderr.replace(fixture.name, "<fixture>"),
                 }
             )
+        return transcript
+
+
+@requires(MACOS_SANDBOX)
+def test_writable_alias_rejects_symlinked_workspace_metadata(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as directory:
+        fixture = Path(directory)
+        workspace = fixture / "project"
+        workspace.mkdir()
+        target = fixture / "output"
+        target.mkdir()
+        (workspace / "shortcut").symlink_to(target, target_is_directory=True)
+        config = workspace / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "sandbox": {
+                        "profile": "workspace",
+                        "filesystem": {"read_write": ["shortcut"]},
+                    }
+                }
+            )
+        )
+        transcript = []
+        for name in (".git", ".agents", ".codex", ".aws", ".claude"):
+            metadata = workspace / name
+            metadata.symlink_to(target, target_is_directory=True)
+            result = subprocess.run(
+                [binary, "config", "resolve", "--config-file", config],
+                cwd=workspace,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(fixture / "console")},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert (result.returncode, result.stdout) == (1, ""), result
+            assert (
+                f"restriction '{metadata}' must use a target path without symlinks"
+                in (result.stderr)
+            ), result
+            transcript.append(
+                {"stderr": result.stderr.replace(str(fixture), "<workspace>")}
+            )
+            metadata.unlink()
         return transcript
 
 

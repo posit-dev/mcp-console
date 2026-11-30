@@ -39,9 +39,19 @@ impl Targets {
         // The runner uses lexical containment to protect missing read-only
         // children from creation. Compare existing ancestors by identity to
         // catch other spellings of the directory without requiring the child.
+        let unmatched: Vec<_> = self
+            .0
+            .iter()
+            .filter(|(target, _)| !spelling.starts_with(target))
+            .collect();
         let declared_paths = path.components().as_path().ancestors();
         let runner_paths = spelling.components().as_path().ancestors();
         for (declared, ancestor) in declared_paths.zip(runner_paths) {
+            // An ordinary spelling beneath every target already matches the
+            // runner's lexical test. No ancestor attributes are needed.
+            if declared == ancestor && unmatched.is_empty() {
+                continue;
+            }
             let Some(identity) = checked_runner_identity(declared, ancestor).map_err(|error| {
                 format!(
                     "restriction '{}' cannot be represented by the Windows runner at '{}': {error}",
@@ -52,10 +62,9 @@ impl Targets {
             else {
                 continue;
             };
-            if let Some((target, _)) = self
-                .0
+            if let Some((target, _)) = unmatched
                 .iter()
-                .find(|(target, target_id)| *target_id == identity && !spelling.starts_with(target))
+                .find(|(_, target_id)| *target_id == identity)
             {
                 return Err(format!(
                     "restriction '{}' must use the captured target path '{}'",

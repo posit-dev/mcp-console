@@ -114,7 +114,9 @@ Console rejects dangling aliases, aliases to files, and alias paths containing `
 In a policy with an alias grant, `read_only` and `deny` paths must also use direct target paths without symlinks or `..`.
 For example, restrict `output/locked` rather than `shortcut/locked`.
 On macOS, use the same path spelling where any write grant overlaps a restriction, including across alternate Data-volume paths.
-The rule also covers the workspace protected by the `workspace` profile and Git metadata referenced by a protected `.git` file.
+For missing path components, Console checks the volume's case sensitivity and treats different Unicode spellings conservatively when there is no directory to compare.
+Metadata protected by the `workspace` profile must also use direct paths.
+For a protected `.git` file, Console checks both the declared and resolved spelling of the referenced Git directory.
 On Windows, use the captured target's path spelling for overlapping restrictions, including its casing.
 Removing a verbatim drive or UNC prefix must preserve the identity of the target and existing restrictions, and the names of missing restrictions.
 The standard macOS `/tmp`, `/var`, and `/etc` paths keep their native alias behavior.

@@ -126,6 +126,12 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
                 let workspace_root = macos_spelling(&path)?;
                 let location = filesystem_location(&workspace_root)?;
                 roots.push((workspace_root, location));
+                // Match the pinned runner's workspace metadata restrictions.
+                for name in [".git", ".agents", ".codex", ".aws", ".claude"] {
+                    let restriction = path.join(name);
+                    reject_symlinked_restriction(&restriction, &restriction)?;
+                    validate_macos_spelling(&restriction, &roots, PolicyPath::Restriction)?;
+                }
                 validate_referenced_gitdir(&path.join(".git"), &roots)?;
             }
         }
@@ -151,11 +157,7 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
         };
         let absolute = permission_path(workspace, Path::new(path))?;
         reject_parent_traversal(&absolute)?;
-        if has_alias(&absolute)? {
-            return Err(format!(
-                "restriction '{path}' must use a target path without symlinks when the policy contains a writable alias"
-            ));
-        }
+        reject_symlinked_restriction(&absolute, Path::new(path))?;
         #[cfg(windows)]
         windows_targets.validate_restriction(&absolute)?;
         #[cfg(target_os = "macos")]
@@ -166,6 +168,16 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
                 validate_referenced_gitdir(&absolute, &macos_targets)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn reject_symlinked_restriction(absolute: &Path, declared: &Path) -> Result<(), String> {
+    if has_alias(absolute)? {
+        return Err(format!(
+            "restriction '{}' must use a target path without symlinks when the policy contains a writable alias",
+            declared.display()
+        ));
     }
     Ok(())
 }
@@ -202,6 +214,30 @@ type FilesystemIdentity = (u64, u64);
 struct FilesystemLocation {
     anchor: FilesystemIdentity,
     suffix: PathBuf,
+    anchor_case_sensitive: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl FilesystemLocation {
+    fn from_existing_ancestor(path: &Path, ancestor: &Path, anchor: FilesystemIdentity) -> Self {
+        let suffix = path
+            .strip_prefix(ancestor)
+            .expect("path ancestor")
+            .to_path_buf();
+        let anchor_case_sensitive = if suffix.as_os_str().is_empty() {
+            true
+        } else {
+            let name = std::ffi::CString::new(ancestor.as_os_str().as_encoded_bytes())
+                .expect("existing path has no NUL");
+            // SAFETY: The existing ancestor path is a valid NUL-terminated string.
+            unsafe { libc::pathconf(name.as_ptr(), libc::_PC_CASE_SENSITIVE) > 0 }
+        };
+        Self {
+            anchor,
+            suffix,
+            anchor_case_sensitive,
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -356,11 +392,9 @@ fn macos_spelling(path: &Path) -> Result<PathBuf, String> {
 fn filesystem_location(path: &Path) -> Result<FilesystemLocation, String> {
     for ancestor in path.ancestors() {
         if let Some(anchor) = filesystem_identity(ancestor)? {
-            let suffix = path
-                .strip_prefix(ancestor)
-                .expect("path ancestor")
-                .to_path_buf();
-            return Ok(FilesystemLocation { anchor, suffix });
+            return Ok(FilesystemLocation::from_existing_ancestor(
+                path, ancestor, anchor,
+            ));
         }
     }
     Err(format!("cannot find an ancestor of '{}'", path.display()))
@@ -379,10 +413,23 @@ impl MacosAncestry {
         if location.suffix.as_os_str().is_empty() {
             self.existing.contains(&location.anchor)
         } else {
-            // An absent directory can still receive a write rule. Compare
-            // its suffix from the nearest real directory through either name.
+            // Missing components have no identity to compare. Keep the volume's
+            // case sensitivity for ASCII and treat non-ASCII spellings as
+            // potentially equivalent because normalization can also apply.
             self.missing.as_ref().is_some_and(|missing| {
-                missing.anchor == location.anchor && missing.suffix.starts_with(&location.suffix)
+                let mut restricted = missing.suffix.components();
+                missing.anchor == location.anchor
+                    && location.suffix.components().all(|writable| {
+                        restricted.next().is_some_and(|restricted| {
+                            let writable = writable.as_os_str().as_encoded_bytes();
+                            let restricted = restricted.as_os_str().as_encoded_bytes();
+                            writable == restricted
+                                || !writable.is_ascii()
+                                || !restricted.is_ascii()
+                                || (!location.anchor_case_sensitive
+                                    && writable.eq_ignore_ascii_case(restricted))
+                        })
+                    })
             })
         }
     }
@@ -397,13 +444,9 @@ fn macos_ancestry(path: &Path) -> Result<MacosAncestry, String> {
             continue;
         };
         if ancestry.existing.is_empty() && ancestor != path {
-            ancestry.missing = Some(FilesystemLocation {
-                anchor: current,
-                suffix: path
-                    .strip_prefix(ancestor)
-                    .expect("path ancestor")
-                    .to_path_buf(),
-            });
+            ancestry.missing = Some(FilesystemLocation::from_existing_ancestor(
+                path, ancestor, current,
+            ));
         }
         ancestry.existing.insert(current);
         // A firmlink can skip ancestors such as the Data-volume root. Walk

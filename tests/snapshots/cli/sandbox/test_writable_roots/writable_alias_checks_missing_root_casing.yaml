@@ -1,0 +1,4 @@
+---
+stderr: >
+  <workspace>/config.json: restriction '<workspace>/output/PENDING/locked'
+  must use the writable target path '<workspace>/output/pending'

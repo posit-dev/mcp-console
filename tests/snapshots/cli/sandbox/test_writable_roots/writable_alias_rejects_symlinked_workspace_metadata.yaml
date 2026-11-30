@@ -1,0 +1,25 @@
+---
+stderr: >
+  <workspace>/project/config.json: restriction '<workspace>/project/.git'
+  must use a target path without symlinks when the policy contains a
+  writable alias
+---
+stderr: >
+  <workspace>/project/config.json: restriction
+  '<workspace>/project/.agents' must use a target path without symlinks
+  when the policy contains a writable alias
+---
+stderr: >
+  <workspace>/project/config.json: restriction
+  '<workspace>/project/.codex' must use a target path without symlinks
+  when the policy contains a writable alias
+---
+stderr: >
+  <workspace>/project/config.json: restriction '<workspace>/project/.aws'
+  must use a target path without symlinks when the policy contains a
+  writable alias
+---
+stderr: >
+  <workspace>/project/config.json: restriction
+  '<workspace>/project/.claude' must use a target path without symlinks
+  when the policy contains a writable alias
