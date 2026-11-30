@@ -14,7 +14,7 @@ from yaml12 import parse_yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, SQL, requires
+from support.requirements import LINUX_SANDBOX, NATIVE_FIXTURES, POSIX, SQL, requires
 from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.installation import installed_console
@@ -1329,6 +1329,58 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
             return _replace_paths(
                 records, [first_temporary, second_temporary, third_temporary]
             )
+
+
+@requires(LINUX_SANDBOX, SQL)
+@executions(SANDBOXED)
+def test_duckdb_storage_preserves_utf8_parent_in_c_locale(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        parent = root / "café"
+        parent.mkdir()
+        expose_uv(root)
+        env = dict(
+            environment(root), LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0"
+        )
+        with sql_client(
+            binary,
+            execution,
+            env,
+            root,
+            arguments=(
+                "-c",
+                "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
+            ),
+        ) as client:
+            client.expect(
+                "DuckDB spills under the managed UTF-8 parent\n",
+                # fmt: python
+                python=code("""
+                    import os
+                    import sys
+
+                    assert sys.getfilesystemencoding() == "ascii"
+                    storage = os.environb[b"TMPDIR"] + b"/mcp-console-duckdb"
+                    connection = _console.sql_connection()
+                    spill = connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+                    assert spill.encode("utf-8") == storage + b"/spill"
+                    connection.execute("SET threads = 1")
+                    connection.execute("SET memory_limit = '16MB'")
+                    connection.execute(
+                        "CREATE TEMP TABLE spill_probe AS "
+                        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    )
+                    print("DuckDB spills under the managed UTF-8 parent")
+                    """),
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT 42 AS answer")
+            (storage,) = parent.glob("*/data/mcp-console-duckdb")
+            assert any(path.is_file() for path in (storage / "spill").iterdir())
+            records = client.finish()
+        assert not list(parent.iterdir())
+        return records
 
 
 @requires(POSIX, SQL)
