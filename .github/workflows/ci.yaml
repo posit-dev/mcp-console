@@ -696,6 +696,13 @@ jobs:
           # Build optional Ragnar dependencies before the bounded sandbox case.
           prewarm_r --with ragnar
 
+          # Match the R-backed view fixture until DuckDB's rebinding fix (RT-7).
+          view_snapshot_date="$(PYTHONPATH=tests python3 -c 'from support.r import r_duckdb_view_environment; print(r_duckdb_view_environment()["IR_EXCLUDE_NEWER"])')"
+          IR_EXCLUDE_NEWER="$view_snapshot_date" prewarm_r \
+            --rscript "$(command -v Rscript)" \
+            --with dplyr --with dbplyr --with yyjsonr --with ggplot2 \
+            -e 'stopifnot(packageVersion("duckdb") == "2.0.0")'
+
           # Match the four dated SQL fixtures, including their RSQLite addition.
           sql_snapshot_date="$(PYTHONPATH=tests python3 -c 'from support.r import r_duckdb_snapshot_environment; print(r_duckdb_snapshot_environment()["IR_EXCLUDE_NEWER"])')"
           prewarm_sql_snapshot() {

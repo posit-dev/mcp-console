@@ -50,12 +50,24 @@ def r_duckdb_snapshot_environment() -> dict[str, str]:
     """Use DuckDB 1.5.6 for exact diagnostics and its native interrupt fixture."""
     environment, _ = r_test_environment()
     # A dated repository retains binaries as well as source packages. Pin only
-    # these version-sensitive fixtures; semantic SQL tests still use current R
-    # packages. DuckDB 2.0's Arrow interrupt limitation is tracked in docs/TODO.md.
+    # these version-sensitive fixtures; other SQL cases use current R packages
+    # unless they document a driver regression. DuckDB 2.0's Arrow interrupt
+    # limitation is tracked in docs/TODO.md.
     # Before advancing the pin, verify complete diagnostics and interrupt
     # completion in shared and Windows SQL cases. Their explicit version checks
     # must fail before cancellation if this fixture loses its selected driver.
     environment["IR_EXCLUDE_NEWER"] = "2026-10-22"
+    return environment
+
+
+def r_duckdb_view_environment() -> dict[str, str]:
+    """Use DuckDB 2.0.0 for views that resolve R data frames."""
+    environment, _ = r_test_environment()
+    # DuckDB 2.0.1 rebinds views during execution after its R lookup environment
+    # has been cleared. Keep testing live rebinding with the last working driver.
+    # A dated repository retains binaries; remove this pin after docs/TODO.md
+    # RT-7 is resolved and the case passes with the current driver.
+    environment["IR_EXCLUDE_NEWER"] = "2026-11-19"
     return environment
 
 
