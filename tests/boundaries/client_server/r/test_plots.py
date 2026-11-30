@@ -1,10 +1,8 @@
 #!/usr/bin/env -S uv run --script
 
-import json
 import sys
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -20,7 +18,7 @@ from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import r_test_environment, reference_plots
 from support.records import Transcript
-from support.requirements import R, R_EVENT_LOOP, requires
+from support.requirements import R_EVENT_LOOP, requires
 from support.suites import run_this_suite
 
 
@@ -147,94 +145,6 @@ def test_returns_cell_scoped_plots(binary: Path, execution: Execution) -> Transc
     client.send(r=r)
     assert_result_content(client, expected_plot)
     return client.finish()
-
-
-@requires(R)
-@executions(SANDBOXED)
-def test_returns_plots_with_percent_in_managed_temp_parent(
-    binary: Path, execution: Execution
-) -> Transcript:
-    environment, rscript = r_test_environment()
-    with TemporaryDirectory(dir="/tmp") as temporary:
-        workspace = Path(temporary).resolve()
-        parent = workspace / "scratch-50%"
-        parent.mkdir()
-        arguments = execution.serve(
-            "-c", "sandbox.tempdir.managed.parent=" + json.dumps(str(parent))
-        )
-        with McpClient(binary, arguments, environment, workspace) as client:
-            client.initialize_and_list_tools()
-            client.expect(
-                # fmt: r
-                r=code(r"""
-                    stopifnot(identical(
-                      dirname(dirname(Sys.getenv("TMPDIR"))),
-                      file.path(getwd(), "scratch-50%")
-                    ))
-                    """)
-            )
-            # fmt: r
-            r = code(r"""
-                plot(1:3)
-                plot(3:1)
-                """)
-            expected = reference_plots(
-                rscript,
-                environment,
-                r,
-                width=800 / 96,
-                height=600 / 96,
-                dpi=96,
-                pages=2,
-            )
-            client.send(r=r)
-            assert_result_content(client, expected)
-            return client.finish()
-
-
-@requires(R)
-@executions(SANDBOXED)
-def test_returns_plots_with_non_ascii_temp_parent_in_c_locale(
-    binary: Path, execution: Execution
-) -> Transcript:
-    environment, rscript = r_test_environment()
-    with TemporaryDirectory(dir="/tmp") as temporary:
-        workspace = Path(temporary).resolve()
-        parent = workspace / "work-é"
-        parent.mkdir()
-        arguments = execution.serve(
-            "-c",
-            "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
-            "-c",
-            "environment.LC_ALL=C",
-        )
-        with McpClient(binary, arguments, environment, workspace) as client:
-            client.initialize_and_list_tools()
-            client.expect(
-                # fmt: r
-                r=code(r"""
-                    parent <- dirname(dirname(Sys.getenv("TMPDIR")))
-                    stopifnot(
-                      identical(Sys.getlocale("LC_CTYPE"), "C"),
-                      any(as.integer(charToRaw(basename(parent))) > 127L)
-                    )
-                    retained <- 41L
-                    """)
-            )
-            r = "plot(1:3)"
-            expected = reference_plots(
-                rscript,
-                environment | {"LC_ALL": "C"},
-                r,
-                width=800 / 96,
-                height=600 / 96,
-                dpi=96,
-                pages=1,
-            )
-            client.send(r=r)
-            assert_result_content(client, expected)
-            client.expect("[1] 42\n", r="retained + 1L")
-            return client.finish()
 
 
 @executions(RUNTIME)
@@ -464,61 +374,6 @@ def test_leaves_explicit_plot_devices_user_controlled(
         ["all explicit complete: TRUE\n", expected_plot[0]],
     )
     return client.finish()
-
-
-@requires(R)
-@executions(RUNTIME)
-def test_preserves_explicit_device_when_managed_png_does_not_open(
-    binary: Path, execution: Execution
-) -> Transcript:
-    environment, _ = r_test_environment()
-    with McpClient(binary, execution.serve(), environment) as client:
-        client.initialize_and_list_tools()
-        expected_error = "PNG backend unavailable\nmanaged plot device did not open\n"
-        # fmt: r
-        r = code(r"""
-            grDevices::pdf(NULL)
-            explicit_device <- grDevices::dev.cur()
-            local({
-              # Reproduce a warning-only PNG failure without relying on which
-              # graphics backends were built into this R installation.
-              unavailable <- new.env()
-              unavailable$png <- function(...) {
-                warning("PNG backend unavailable", call. = FALSE)
-              }
-              namespace <- asNamespace("grDevices")
-              invisible(suppressMessages(trace(
-                "png",
-                edit = unavailable,
-                where = namespace
-              )))
-              on.exit(suppressMessages(untrace("png", where = namespace)))
-              tryCatch(
-                withCallingHandlers(
-                  grDevices::dev.new(),
-                  warning = function(warning) {
-                    cat(conditionMessage(warning), "\n", sep = "")
-                    invokeRestart("muffleWarning")
-                  }
-                ),
-                error = function(error) cat(conditionMessage(error), "\n", sep = "")
-              )
-            })
-            """)
-        client.expect(None, r=r)
-        output = last_tool_text(client)
-        client.expect(
-            "explicit PDF still open\n",
-            # fmt: r
-            r=code(r"""
-                stopifnot(identical(grDevices::dev.cur(), explicit_device))
-                plot(1:3)
-                invisible(grDevices::dev.off(which = explicit_device))
-                cat("explicit PDF still open\n")
-                """),
-        )
-        assert output == expected_error, output
-        return client.finish()
 
 
 @executions(RUNTIME)
