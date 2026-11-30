@@ -12,7 +12,7 @@ from support.client import McpClient
 from support.normalization import code
 from support.r import r_test_environment
 from support.records import Transcript
-from support.requirements import R, SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, R, SANDBOX, requires
 from support.suites import run_this_suite
 
 
@@ -190,6 +190,42 @@ def test_preserves_literal_private_r_library_after_preparation(
                       identical(dirname(find.package("praise")), .libPaths()[[2L]])
                     )
                     """)
+            )
+            return client.finish()
+
+
+@requires(MACOS_SANDBOX, R)
+def test_preserves_private_r_library_in_euc_jp_locale(binary: Path) -> Transcript:
+    environment, _ = r_test_environment()
+    with TemporaryDirectory(dir="/tmp") as directory:
+        workspace = Path(directory).resolve()
+        parent = workspace / "scratch-雪"
+        parent.mkdir()
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "-c",
+                "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
+                "-c",
+                "environment.LC_ALL=ja_JP.eucJP",
+            ),
+            environment,
+            workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code(r"""
+                    parent <- basename(dirname(dirname(Sys.getenv("TMPDIR"))))
+                    stopifnot(
+                      identical(Sys.getlocale("LC_CTYPE"), "ja_JP.eucJP"),
+                      any(as.integer(charToRaw(parent)) > 127L),
+                      identical(dirname(.libPaths()[[1L]]), tempdir())
+                    )
+                    40L + 2L
+                    """),
             )
             return client.finish()
 
