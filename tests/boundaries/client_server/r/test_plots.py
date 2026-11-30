@@ -192,6 +192,51 @@ def test_returns_plots_with_percent_in_managed_temp_parent(
             return client.finish()
 
 
+@requires(R)
+@executions(SANDBOXED)
+def test_returns_plots_with_non_ascii_temp_parent_in_c_locale(
+    binary: Path, execution: Execution
+) -> Transcript:
+    environment, rscript = r_test_environment()
+    with TemporaryDirectory(dir="/tmp") as temporary:
+        workspace = Path(temporary).resolve()
+        parent = workspace / "work-é"
+        parent.mkdir()
+        arguments = execution.serve(
+            "-c",
+            "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
+            "-c",
+            "environment.LC_ALL=C",
+        )
+        with McpClient(binary, arguments, environment, workspace) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code(r"""
+                    parent <- dirname(dirname(Sys.getenv("TMPDIR")))
+                    stopifnot(
+                      identical(Sys.getlocale("LC_CTYPE"), "C"),
+                      any(as.integer(charToRaw(basename(parent))) > 127L)
+                    )
+                    retained <- 41L
+                    """)
+            )
+            r = "plot(1:3)"
+            expected = reference_plots(
+                rscript,
+                environment | {"LC_ALL": "C"},
+                r,
+                width=800 / 96,
+                height=600 / 96,
+                dpi=96,
+                pages=1,
+            )
+            client.send(r=r)
+            assert_result_content(client, expected)
+            client.expect("[1] 42\n", r="retained + 1L")
+            return client.finish()
+
+
 @executions(RUNTIME)
 def test_preserves_large_plot_dimensions(
     binary: Path, execution: Execution
