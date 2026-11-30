@@ -163,9 +163,14 @@ def test_removes_managed_sql_storage_on_restart_and_shutdown(
                 # fmt: python
                 python = code("""
                     import json
+                    import os
+                    import sys
                     from pathlib import Path
-                    from sitecustomize import launch_tmpdir
 
+                    hook = sys.modules.get("sitecustomize")
+                    assert hook is not None, "sitecustomize did not run during Python startup"
+                    assert os.environ["TMPDIR"] == os.getcwd(), os.environ["TMPDIR"]
+                    launch_tmpdir = hook.launch_tmpdir
                     connection = _console.sql_connection()
                     storage = Path(
                         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
