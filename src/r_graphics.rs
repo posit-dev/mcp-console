@@ -28,8 +28,9 @@ const R_GRAPHICS_BRIDGE_SOURCE: &str = include_str!("r_graphics/bridge.R");
 struct ManagedDevice {
     id: i32,
     pointer: usize,
-    path_prefix: String,
-    path_suffix: String,
+    directory: PathBuf,
+    filename_prefix: String,
+    filename_suffix: String,
     page: usize,
     new_page: NewPageCallback,
     close: CloseCallback,
@@ -39,18 +40,26 @@ impl ManagedDevice {
     fn new(
         id: i32,
         pointer: libr::pDevDesc,
-        path: String,
+        path: PathBuf,
         new_page: NewPageCallback,
         close: CloseCallback,
     ) -> Self {
-        let (path_prefix, path_suffix) = path
+        let filename = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .expect("managed plot filename should be a string");
+        let (filename_prefix, filename_suffix) = filename
             .rsplit_once("%06d")
             .expect("managed plot path should contain its page placeholder");
         Self {
             id,
             pointer: pointer as usize,
-            path_prefix: path_prefix.to_string(),
-            path_suffix: path_suffix.to_string(),
+            directory: path
+                .parent()
+                .expect("managed plot path should have a directory")
+                .to_path_buf(),
+            filename_prefix: filename_prefix.to_string(),
+            filename_suffix: filename_suffix.to_string(),
             page: 0,
             new_page,
             close,
@@ -59,9 +68,9 @@ impl ManagedDevice {
 
     fn current_page_path(&self) -> Option<PathBuf> {
         (self.page > 0).then(|| {
-            PathBuf::from(format!(
+            self.directory.join(format!(
                 "{}{:06}{}",
-                self.path_prefix, self.page, self.path_suffix
+                self.filename_prefix, self.page, self.filename_suffix
             ))
         })
     }
@@ -83,7 +92,27 @@ pub extern "C-unwind" fn mcp_console_plot_started(
     path: SEXP,
     id: SEXP,
 ) -> harp::Result<libr::SEXP> {
-    let path = String::try_from(harp::object::RObject::view(path))?;
+    #[cfg(unix)]
+    let path = {
+        use std::ffi::{CStr, OsStr};
+        use std::os::unix::ffi::OsStrExt as _;
+
+        harp::utils::r_assert_type(path, &[libr::STRSXP])?;
+        harp::utils::r_assert_length(path, 1)?;
+        // The PNG filename is native. R's UTF-8 conversion can escape its
+        // bytes in the C locale, producing a different filesystem path.
+        // SAFETY: The scalar argument stays protected while we copy its bytes.
+        unsafe {
+            let filename = libr::STRING_ELT(path, 0);
+            if filename == libr::R_NaString {
+                return Err(harp::error::Error::MissingValueError);
+            }
+            let bytes = CStr::from_ptr(libr::R_CHAR(filename)).to_bytes();
+            PathBuf::from(OsStr::from_bytes(bytes))
+        }
+    };
+    #[cfg(windows)]
+    let path = PathBuf::from(String::try_from(harp::object::RObject::view(path))?);
     let id = i32::try_from(harp::object::RObject::view(id))?;
     unsafe { register_managed_device(path, id) };
     unsafe { Ok(libr::R_NilValue) }
@@ -177,7 +206,7 @@ fn find_device_index(state: &OutputState, pointer: libr::pDevDesc) -> usize {
         .expect("managed graphics callback should belong to a managed device")
 }
 
-unsafe fn register_managed_device(path: String, id: i32) {
+unsafe fn register_managed_device(path: PathBuf, id: i32) {
     let pointer = unsafe { current_device() };
     let mut state = OUTPUT_STATE
         .lock()
