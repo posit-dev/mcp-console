@@ -214,6 +214,55 @@ def test_profile_fallback_selects_one_base_before_local_overrides(
 
 
 @requires(SANDBOX)
+def test_writable_alias_requires_concrete_tempdir_restriction(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        (root / "output").mkdir()
+        (root / "shortcut").symlink_to("output", target_is_directory=True)
+        python, _ = isolated_python(root)
+        state = sandbox_state(root, network="enabled")
+        state["permissionProfile"]["file_system"]["entries"][1:] = [
+            {
+                "path": {"type": "special", "value": {"kind": "tmpdir"}},
+                "access": "read",
+            }
+        ]
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "-c",
+                "sandbox.profile=inherit_codex",
+                "-c",
+                f"python.existing={python}",
+                "--writable-root",
+                "shortcut",
+            ),
+            without_r_environment(root),
+            root,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = send_with_state(client, state, python="print('unexpectedly ran')")
+            assert result["result"]["isError"], result
+            diagnostic = (
+                "inherited tmpdir restriction must use a concrete target path "
+                "when the policy contains a writable alias"
+            )
+            assert last_result_text(client) == diagnostic, result
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == diagnostic + "\n", stderr
+            transcript.append({"stderr": stderr})
+            return json.loads(
+                json.dumps(transcript).replace(root.as_uri(), "file:///<workspace>")
+            )
+
+
+@requires(SANDBOX)
 def test_missing_metadata_silently_uses_default_read_only(
     binary: Path,
 ) -> Transcript:

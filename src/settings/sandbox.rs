@@ -536,6 +536,12 @@ pub(crate) enum PolicyContext {
 // worker generations. Consume this field before forwarding native policy.
 const RELATIVE_WRITE_ROOT: &str = "_console_relative_write_root";
 
+pub(super) fn declared_permission_path(entry: &Value) -> &Value {
+    entry
+        .get(aliases::CAPTURED_ALIAS)
+        .unwrap_or(&entry["path"]["path"])
+}
+
 struct WritableRoot {
     path: String,
     guarded: bool,
@@ -611,6 +617,12 @@ pub(crate) fn capture_filesystem_paths(
     {
         let mut captured = Vec::with_capacity(entries.len());
         for mut entry in entries.drain(..) {
+            if context == PolicyContext::Launch && entry[aliases::REFUSED_ALIAS] == true {
+                warn_broad_relative_root(Path::new(
+                    entry["path"]["path"].as_str().expect("refused alias"),
+                ));
+                continue;
+            }
             let write = entry.get("access").and_then(Value::as_str) == Some("write");
             let mut guarded = false;
             if entry.pointer("/path/type").and_then(Value::as_str) == Some("path")
@@ -647,16 +659,20 @@ fn capture_writable_root(
     let root = resolve_writable_root(path.clone(), workspace)?;
     let guarded = context == PolicyContext::Launch && !path.is_absolute();
     if guarded && is_broad_write_root(Path::new(&root))? {
-        eprintln!(
-            "Warning: refusing relative writable root '{}'; use an absolute path to grant writes to the home directory or filesystem root",
-            path.display()
-        );
+        warn_broad_relative_root(&path);
         return Ok(None);
     }
     Ok(Some(WritableRoot {
         path: root,
         guarded,
     }))
+}
+
+fn warn_broad_relative_root(path: &Path) {
+    eprintln!(
+        "Warning: refusing relative writable root '{}'; use an absolute path to grant writes to the home directory or filesystem root",
+        path.display()
+    );
 }
 
 /// Check relative grants again after the previous generation has retired. The

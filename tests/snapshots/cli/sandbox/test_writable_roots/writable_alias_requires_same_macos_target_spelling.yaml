@@ -1,0 +1,5 @@
+---
+stderr: >
+  <fixture>/config.json: restriction
+  '/System/Volumes/Data<fixture>/output/locked' must use the captured
+  target path '<fixture>/output'

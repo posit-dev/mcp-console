@@ -104,15 +104,19 @@ This applies to both worker and resolver filesystem settings, including director
 For example, if `shortcut` points to `output`, listing `shortcut` grants the same access as listing `output` directly.
 Worker restarts and new named sessions retain that captured target.
 Changing where `shortcut` points does not grant access to its new target; start a new Console process to capture the changed configuration.
+Relative aliases refused by the broad-root check remain refused for that process.
+Configuration export preserves the declared alias so a new launch can apply the same checks.
 
 Alias grants require an existing directory target.
 Console rejects dangling aliases, aliases to files, and alias paths containing `..`.
 In a policy with an alias grant, `read_only` and `deny` paths must also use direct target paths without symlinks or `..`.
 For example, restrict `output/locked` rather than `shortcut/locked`.
+On macOS, restrictions beneath a captured target must use the target's spelling, including when the data volume exposes a second path to the same directory.
 The standard macOS `/tmp`, `/var`, and `/etc` paths keep their native alias behavior.
 The captured target path must remain a directory and is checked at each native launch; replacing it or an ancestor with a symlink causes the launch to fail.
 Implicit cache and temporary-directory grants retain their native path handling.
-Inherited permissions are not rewritten, but inherited read and deny paths must meet the same restriction rule when combined with an alias grant.
+Inherited read and deny paths must meet the same restriction rule when combined with an alias grant.
+Specify inherited `tmpdir` restrictions as concrete target paths.
 
 Capturing a target pathname does not pin the directory's filesystem identity.
 On Linux, the native runner looks up the path again when it sets up the writable mount.

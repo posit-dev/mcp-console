@@ -7,7 +7,7 @@ resolver_filesystem:
   read_only:
     - <fixture>/real/locked
   read_write:
-    - <fixture>/real
+    - shortcut
   deny:
     - <fixture>/real/secret
 ---

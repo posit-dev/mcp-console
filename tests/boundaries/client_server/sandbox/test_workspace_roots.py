@@ -321,8 +321,17 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
             (root / name).mkdir()
         configured = root / "configured"
         command_line = root / "command-line"
+        broad = root / "broad"
         configured.symlink_to("configured-target", target_is_directory=True)
         command_line.symlink_to("cli-target", target_is_directory=True)
+        home = root / "home"
+        broad_target = (
+            Path("/System/Volumes/Data") / home.relative_to("/")
+            if sys.platform == "darwin"
+            else home
+        )
+        assert broad_target.samefile(home)
+        broad.symlink_to(broad_target, target_is_directory=True)
         locked = root / "configured-target/locked"
         locked.write_text("original")
         config = root / "config.json"
@@ -339,7 +348,7 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
                         "profile": {"inherit_codex": {"fallback": "read_only"}},
                         "network": "enabled",
                         "filesystem": {
-                            "read_write": ["configured"],
+                            "read_write": ["configured", "broad"],
                             "read_only": ["configured-target/locked"],
                         },
                     },
@@ -371,14 +380,14 @@ def test_writable_alias_targets_survive_restart_and_named_sessions(
                 "--writable-root",
                 "command-line",
             ),
-            environment(root) | {"HOME": str(root / "home")},
+            environment(root) | {"HOME": str(home)},
             root,
             record_in_project=False,
         ) as client:
             client.initialize_and_list_tools()
             expected = "captured targets writable; outside and restriction protected\n"
             client.expect(expected, python=exercise)
-            for alias in (configured, command_line):
+            for alias in (configured, command_line, broad):
                 alias.unlink()
                 alias.symlink_to("outside", target_is_directory=True)
             client.expect(

@@ -121,3 +121,7 @@ result:
         captured writable target '<fixture>/configured-target' must remain a directory without symlinks; restart Console to capture new grants
         [worker relay exited before readiness]
   isError: true
+---
+stderr: |
+  Warning: refusing relative writable root 'broad'; use an absolute path to grant writes to the home directory or filesystem root
+  Warning: refusing relative writable root 'broad'; use an absolute path to grant writes to the home directory or filesystem root

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code
 from support.records import Transcript
-from support.requirements import SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, SANDBOX, requires
 from support.suites import run_this_suite
 
 
@@ -92,10 +92,17 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
             assert not (host / "outside").exists()
             transcript.append({"grant": source, "stdout": result.stdout})
             if source == "filesystem.read_write":
+                resolver_filesystem = filesystem | {"read_write": ["shortcut"]}
                 configuration = host / "resolver.json"
                 configuration.write_text(
                     json.dumps(
-                        {"cache": "host", "resolver": {"sandbox": policy["sandbox"]}}
+                        {
+                            "cache": "host",
+                            "resolver": {
+                                "sandbox": policy["sandbox"]
+                                | {"filesystem": resolver_filesystem}
+                            },
+                        }
                     )
                 )
                 resolved = subprocess.run(
@@ -109,7 +116,7 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
                         "--format",
                         "json",
                     ],
-                    cwd=target,
+                    cwd=host,
                     env=os.environ | {"MCP_CONSOLE_HOME": str(host / "console")},
                     capture_output=True,
                     text=True,
@@ -117,9 +124,8 @@ def test_writable_alias_grants_its_target(binary: Path) -> Transcript:
                 assert resolved.returncode == 0, resolved
                 assert resolved.stderr == "", resolved.stderr
                 exported = json.loads(resolved.stdout)
-                expected = filesystem | {"read_write": [str(target)]}
                 actual = exported["resolver"]["sandbox"]["filesystem"]
-                assert actual == expected, actual
+                assert actual == resolver_filesystem, actual
                 assert '"_console_' not in resolved.stdout, resolved.stdout
                 transcript.append(
                     {
@@ -208,6 +214,41 @@ def test_writable_alias_rejects_unsupported_paths_before_execution(
                 }
             )
         return transcript
+
+
+@requires(MACOS_SANDBOX)
+def test_writable_alias_requires_same_macos_target_spelling(binary: Path) -> Transcript:
+    with TemporaryDirectory(dir="/private/tmp") as directory:
+        workspace = Path(directory)
+        target = workspace / "output"
+        target.mkdir()
+        alternate = Path("/System/Volumes/Data") / target.relative_to("/")
+        assert alternate.samefile(target)
+        (workspace / "shortcut").symlink_to("output", target_is_directory=True)
+        config = workspace / "config.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "sandbox": {
+                        "filesystem": {
+                            "read_write": ["shortcut"],
+                            "read_only": [str(alternate / "locked")],
+                        }
+                    }
+                }
+            )
+        )
+        result = subprocess.run(
+            [binary, "config", "resolve", "--config-file", config],
+            cwd=workspace,
+            env=os.environ | {"MCP_CONSOLE_HOME": str(workspace / "console")},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert result.returncode == 1 and not result.stdout, result
+        assert f"use the captured target path '{target}'" in result.stderr, result
+        return [{"stderr": result.stderr.replace(str(workspace), "<fixture>")}]
 
 
 @requires(SANDBOX)

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::{RELATIVE_WRITE_ROOT, SandboxSettings, is_broad_write_root, normalize_permission_path};
 
 pub(super) const CAPTURED_ALIAS: &str = "_console_captured_write_alias";
+pub(super) const REFUSED_ALIAS: &str = "_console_refused_write_alias";
 
 /// Called only for user configuration and CLI grants, before generated cache
 /// permissions or client inheritance. Replacements reuse the captured entries.
@@ -37,7 +38,10 @@ pub(crate) fn capture_writable_aliases(
         .and_then(Value::as_array_mut)
     {
         for entry in entries {
-            if entry["access"] != "write" || entry[CAPTURED_ALIAS] == true {
+            if entry["access"] != "write"
+                || entry[CAPTURED_ALIAS].is_string()
+                || entry[REFUSED_ALIAS] == true
+            {
                 continue;
             }
             let Some(path) = entry.pointer("/path/path").and_then(Value::as_str) else {
@@ -58,16 +62,17 @@ pub(crate) fn capture_writable_aliases(
                 ));
             }
             let relative = !expanded.is_absolute();
-            if relative && is_broad_write_root(&target)? {
-                // Leave the declared path for the existing launch guard and its
-                // warning; capture must not turn a relative grant into authority.
+            if relative && is_broad_target(&target)? {
+                // Keep the declaration for export and diagnostics. Every
+                // session must retain the refusal even if the alias moves.
+                entry[REFUSED_ALIAS] = true.into();
                 continue;
             }
+            entry[CAPTURED_ALIAS] = path.into();
             entry["path"]["path"] = target
                 .to_str()
                 .ok_or("writable alias target must be UTF-8")?
                 .into();
-            entry[CAPTURED_ALIAS] = true.into();
             if relative {
                 entry[RELATIVE_WRITE_ROOT] = true.into();
             }
@@ -86,13 +91,17 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
     else {
         return Ok(());
     };
-    if !entries.iter().any(|entry| entry[CAPTURED_ALIAS] == true) {
+    let targets: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry[CAPTURED_ALIAS].is_string())
+        .map(|entry| Path::new(entry["path"]["path"].as_str().expect("captured target")))
+        .collect();
+    if targets.is_empty() {
         return Ok(());
     }
     // Check targets first so a replaced target cannot be mistaken for an
     // unsupported restriction beneath it.
-    for entry in entries.iter().filter(|entry| entry[CAPTURED_ALIAS] == true) {
-        let path = Path::new(entry["path"]["path"].as_str().expect("captured target"));
+    for path in &targets {
         if has_alias(path)? || !path.is_dir() {
             return Err(format!(
                 "captured writable target '{}' must remain a directory without symlinks; restart Console to capture new grants",
@@ -104,6 +113,12 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
         if !matches!(entry["access"].as_str(), Some("read" | "deny")) {
             continue;
         }
+        if entry.pointer("/path/value/kind").and_then(Value::as_str) == Some("tmpdir") {
+            return Err(
+                "inherited tmpdir restriction must use a concrete target path when the policy contains a writable alias"
+                    .into(),
+            );
+        }
         let Some(path) = entry.pointer("/path/path").and_then(Value::as_str) else {
             continue;
         };
@@ -114,8 +129,76 @@ pub(super) fn validate(settings: &SandboxSettings, workspace: &Path) -> Result<(
                 "restriction '{path}' must use a target path without symlinks when the policy contains a writable alias"
             ));
         }
+        #[cfg(target_os = "macos")]
+        validate_restriction_spelling(&absolute, &targets)?;
     }
     Ok(())
+}
+
+fn is_broad_target(target: &Path) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = crate::console_paths::home_directory()? {
+        let resolved = super::inspect_path_identity(&home).map_err(|error| {
+            format!(
+                "cannot resolve home directory '{}': {error}",
+                home.display()
+            )
+        })?;
+        if matches_ancestor_identity(target, &resolved)? {
+            return Ok(true);
+        }
+    }
+    is_broad_write_root(target)
+}
+
+#[cfg(target_os = "macos")]
+fn validate_restriction_spelling(path: &Path, targets: &[&Path]) -> Result<(), String> {
+    // Seatbelt selects carveouts by pathname after resolving system aliases.
+    let normalized = ["/tmp", "/var", "/etc"]
+        .iter()
+        .find_map(|alias| path.strip_prefix(alias).ok().map(|rest| (alias, rest)))
+        .map(|(alias, rest)| Path::new(alias).canonicalize().map(|base| base.join(rest)))
+        .transpose()
+        .map_err(|error| format!("cannot resolve restriction '{}': {error}", path.display()))?;
+    let spelling = normalized.as_deref().unwrap_or(path);
+    for target in targets {
+        if !spelling.starts_with(target) && matches_ancestor_identity(target, spelling)? {
+            return Err(format!(
+                "restriction '{}' must use the captured target path '{}'",
+                path.display(),
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn matches_ancestor_identity(target: &Path, path: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let target = std::fs::metadata(target).map_err(|error| {
+        format!(
+            "cannot inspect writable target '{}': {error}",
+            target.display()
+        )
+    })?;
+    let identity = (target.dev(), target.ino());
+    for ancestor in path.ancestors() {
+        match std::fs::metadata(ancestor) {
+            Ok(metadata) if (metadata.dev(), metadata.ino()) == identity => return Ok(true),
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => {
+                return Err(format!("cannot inspect '{}': {error}", ancestor.display()));
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn reject_parent_traversal(path: &Path) -> Result<(), String> {
