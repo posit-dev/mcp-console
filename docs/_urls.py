@@ -14,7 +14,10 @@ from yaml12 import read_yaml
 
 docs = Path(__file__).resolve().parent
 site = Path(os.environ["QUARTO_PROJECT_OUTPUT_DIR"]).resolve()
-base = read_yaml(docs / "_quarto.yml")["website"]["site-url"]
+website = read_yaml(docs / "_quarto.yml")["website"]
+base = website["site-url"]
+repo_url = website["repo-url"]
+repository = json.loads(os.environ.get("MCP_CONSOLE_SITE_REPOSITORY") or "null")
 base_path = urlsplit(base).path
 preview = os.environ.get("MCP_CONSOLE_WEBSITE_PREVIEW") == "1"
 preview_client = (docs / "_preview.html").read_text() if preview else ""
@@ -75,6 +78,26 @@ for path in pages:
     route = page_url(source)
     destination = route + "index.html" if not route or route.endswith("/") else route
     soup = BeautifulSoup(path.read_text(), "html.parser")
+    star_link = soup.select_one(f'nav.navbar a[href="{repo_url}"]')
+    if star_link:
+        star_link["class"].append("github-stars")
+        css_path = posixpath.relpath("github-stars.css", posixpath.dirname(source))
+        soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
+        if repository:
+            count = repository["stargazerCount"]
+            badge = soup.new_tag("span", attrs={"class": "star-count"})
+            badge.string = f"{count:,}"
+            star_link.append(badge)
+            unit = "star" if count == 1 else "stars"
+            star_link["aria-label"] = f"Star on GitHub ({count:,} {unit})"
+    if route == "" and repository and repository["latestRelease"]:
+        release = soup.select_one(
+            f'.project-sidebar a[href="{repo_url}/releases/latest"]'
+        )
+        tag = soup.new_tag("span", attrs={"class": "release-name"})
+        tag.string = repository["latestRelease"]["tagName"]
+        release.append(" ")
+        release.append(tag)
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:

@@ -20,6 +20,8 @@ project:
     - "!python/**/*.md"
     - "!templates/"
   resources:
+    - github-stars.css
+    - llms.txt
     - python/objects.json
     - python/index.md
     - python/reference/*.md
@@ -46,9 +48,8 @@ website:
       - href: REFERENCE.md
         text: Reference
     right:
-      - icon: github
+      - text: Star on GitHub
         href: https://github.com/posit-dev/mcp-console
-        aria-label: GitHub repository
   sidebar:
     - id: guides
       title: Guides

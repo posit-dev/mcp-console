@@ -7,8 +7,33 @@ description: >-
 hide-description: true
 toc: false
 sidebar: false
+body-classes: project-home
 ---
 
+<details class="project-sidebar" open>
+<summary>Project <i class="bi bi-chevron-down" aria-hidden="true"></i></summary>
+<ul>
+  <li><a href="https://github.com/posit-dev/mcp-console/releases/latest"><i class="bi bi-tag" aria-hidden="true"></i>Latest release</a></li>
+  <li><a href="https://pypi.org/project/mcp-console/"><i class="bi bi-box-seam" aria-hidden="true"></i>View on PyPI</a></li>
+  <li><a href="https://github.com/posit-dev/mcp-console/issues"><i class="bi bi-bug" aria-hidden="true"></i>Report an issue</a></li>
+  <li><a href="https://github.com/posit-dev/mcp-console/blob/main/LICENSE"><i class="bi bi-file-earmark-text" aria-hidden="true"></i>MIT license</a></li>
+  <li><a href="llms.txt"><i class="bi bi-robot" aria-hidden="true"></i>For agents</a></li>
+</ul>
+<h2 class="no-anchor">Package documentation</h2>
+<ul>
+  <li><a href="r/reference/"><i class="bi bi-book" aria-hidden="true"></i>R reference</a></li>
+  <li><a href="python/reference/"><i class="bi bi-book" aria-hidden="true"></i>Python reference</a></li>
+</ul>
+</details>
+
+<script>
+  const projectSidebar = document.querySelector(".project-sidebar");
+  const desktop = window.matchMedia("(min-width: 992px)");
+  projectSidebar.open = desktop.matches;
+  desktop.addEventListener("change", event => { projectSidebar.open = event.matches; });
+</script>
+
+:::: {.home-article}
 MCP Console lets your agent explore data and develop code interactively in R, Python, and SQL.
 
 Code runs in an [OS-level sandbox](SANDBOX.md) by default.
@@ -97,3 +122,4 @@ For example, build a [data chat with only SQL and a selected database connection
 - **Conversational exploration:** discuss questions and results while the agent works in its own session.
 - **Large datasets:** keep data and intermediate results in memory for follow-up questions.
 - **Debugging and package development:** pause execution and inspect live objects where a failure occurs.
+::::

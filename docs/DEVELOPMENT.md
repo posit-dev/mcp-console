@@ -108,6 +108,8 @@ The website test renders a fresh temporary copy and checks navigation, titles, s
 
 Edit Python docstrings and R roxygen sources for generated API changes.
 Site configuration lives in `docs/_quarto.yml`, `great-docs.yml`, and `r/_pkgdown.yml`.
+The documentation workflow supplies the star count and latest release tag at build time through `MCP_CONSOLE_SITE_REPOSITORY`, using the JSON output of `gh repo view --json stargazerCount,latestRelease`.
+Local renders can omit this variable or set it to preview the labels.
 Generated sources, inventories, downloads, and HTML remain ignored.
 
 | Site component                                                 | Owner                                                                               |
