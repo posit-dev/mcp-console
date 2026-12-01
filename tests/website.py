@@ -84,8 +84,10 @@ class WebsiteTests(unittest.TestCase):
         shutil.copytree(
             ROOT / "docs",
             docs,
-            ignore=shutil.ignore_patterns(
-                ".quarto", "_site", "reference", "objects.json", "index.md", "llms*.txt"
+            ignore=lambda directory, _: (
+                {"reference", "objects.json", "index.md", "llms.txt", "llms-full.txt"}
+                if Path(directory) == ROOT / "docs/python"
+                else {".quarto", "_site"}
             ),
         )
         shutil.copytree(
@@ -151,7 +153,13 @@ class WebsiteTests(unittest.TestCase):
                 "--to",
                 "html",
             ],
-            env={**os.environ, "QUARTO_PYTHON": "python"},
+            env={
+                **os.environ,
+                "QUARTO_PYTHON": "python",
+                "MCP_CONSOLE_SITE_REPOSITORY": json.dumps(
+                    {"stargazerCount": 42, "latestRelease": {"tagName": "v1.2.3"}}
+                ),
+            },
             capture_output=True,
             text=True,
             timeout=180,
@@ -231,6 +239,60 @@ class WebsiteTests(unittest.TestCase):
         for name in ("index.html", "getting-started/index.html"):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
+
+    def test_home_project_sidebar(self) -> None:
+        home = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
+        panel = home.select_one("details:has(summary:-soup-contains('Project'))")
+        self.assertIsNotNone(panel, "missing Project disclosure")
+        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
+        labels = {
+            urljoin(base, link["href"]): link.get_text(" ", strip=True)
+            for link in panel.select("a[href]")
+        }
+        repo = "https://github.com/posit-dev/mcp-console"
+        self.assertLessEqual(
+            {
+                repo + "/releases/latest",
+                "https://pypi.org/project/mcp-console/",
+                repo + "/issues",
+                repo + "/blob/main/LICENSE",
+                base + "r/reference/",
+                base + "python/reference/",
+                base + "llms.txt",
+            },
+            labels.keys(),
+        )
+        self.assertEqual(labels[base + "llms.txt"], "For agents")
+        self.assertIn("v1.2.3", labels[repo + "/releases/latest"])
+
+    def test_navbar_links_to_star_the_repository(self) -> None:
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                links = [
+                    a
+                    for a in soup.select("nav.navbar a[href]")
+                    if a["href"].rstrip("/")
+                    == "https://github.com/posit-dev/mcp-console"
+                ]
+                self.assertEqual(len(links), 1)
+                self.assertIn("Star on GitHub", links[0].get_text(" ", strip=True))
+                self.assertIn("42", links[0].get_text(" ", strip=True).split())
+
+    def test_agent_index_links_to_guides_and_package_indexes(self) -> None:
+        index = self.site / "llms.txt"
+        self.assertTrue(index.is_file(), "missing site-wide llms.txt")
+        text = index.read_text()
+        links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
+        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
+        for path in ("readme/", "python/llms.txt", "r/llms.txt"):
+            self.assertIn(base + path, links)
+        self.assert_published_links(links)
+        self.assertIn("docs/README.md", text)
 
     def test_site_includes_posit_support_badge(self) -> None:
         for name in (
@@ -447,7 +509,14 @@ class WebsiteTests(unittest.TestCase):
                     if link.get_text(strip=True)
                 ]
                 self.assertEqual(
-                    labels, ["Get started", "Guides", "Build", "Reference"]
+                    labels,
+                    [
+                        "Get started",
+                        "Guides",
+                        "Build",
+                        "Reference",
+                        "Star on GitHub 42",
+                    ],
                 )
 
     def test_build_has_its_own_navigation_and_links_to_reference(self) -> None:
@@ -1222,11 +1291,17 @@ class WebsiteTests(unittest.TestCase):
         )
         self.assertEqual(
             [
-                link.get_text(strip=True)
+                link.get_text(" ", strip=True)
                 for link in navbar.select(".nav-link")
                 if link.get_text(strip=True)
             ],
-            ["Get started", "Guides", "Reference", "Console documentation"],
+            [
+                "Get started",
+                "Guides",
+                "Reference",
+                "Console documentation",
+                "Star on GitHub 42",
+            ],
         )
         for name in (
             "r/index.html",
@@ -1244,9 +1319,9 @@ class WebsiteTests(unittest.TestCase):
                     self.assertEqual(
                         link["href"], "https://posit-dev.github.io/mcp-console/"
                     )
-                elif link.get("aria-label") == "GitHub":
+                elif link.get_text(" ", strip=True) == "Star on GitHub 42":
                     self.assertEqual(
-                        link["href"], "https://github.com/posit-dev/mcp-console/"
+                        link["href"], "https://github.com/posit-dev/mcp-console"
                     )
                 else:
                     self.assertFalse(urlsplit(link["href"]).scheme)
