@@ -232,6 +232,17 @@ class WebsiteTests(unittest.TestCase):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
 
+    def test_site_includes_posit_support_badge(self) -> None:
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                badges = soup.select('script[src*="/posit-dev/supported-by-posit"]')
+                self.assertEqual(len(badges), 1)
+
     def test_guides_detect_system_color_scheme(self) -> None:
         for name in (
             "index.html",
