@@ -39,9 +39,6 @@ navbar:
     documentation:
       text: Console documentation
       href: https://posit-dev.github.io/mcp-console/
-    github:
-      text: Star on GitHub
-      href: https://github.com/posit-dev/mcp-console
 
 articles:
   - title: Guides

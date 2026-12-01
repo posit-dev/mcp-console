@@ -69,11 +69,11 @@ jobs:
             any::pkgdown
       - name: Check website pages and links
         run: python tests/website.py
-      - name: Get repository stars and latest release
+      - name: Get repository counts and latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          repository=$(gh repo view "$GITHUB_REPOSITORY" --json stargazerCount,latestRelease)
+          repository=$(gh repo view "$GITHUB_REPOSITORY" --json stargazerCount,forkCount,latestRelease)
           echo "MCP_CONSOLE_SITE_REPOSITORY=$repository" >> "$GITHUB_ENV"
       - name: Render website
         run: scripts/render-site

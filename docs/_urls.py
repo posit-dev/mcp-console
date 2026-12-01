@@ -17,6 +17,10 @@ site = Path(os.environ["QUARTO_PROJECT_OUTPUT_DIR"]).resolve()
 website = read_yaml(docs / "_quarto.yml")["website"]
 base = website["site-url"]
 repo_url = website["repo-url"]
+widget_script = (
+    "https://cdn.jsdelivr.net/gh/posit-dev/great-docs@"
+    "821c09999144996a68830de033c677d5cc12a9fd/great_docs/assets/repository-widget.js"
+)
 repository = json.loads(os.environ.get("MCP_CONSOLE_SITE_REPOSITORY") or "null")
 base_path = urlsplit(base).path
 preview = os.environ.get("MCP_CONSOLE_WEBSITE_PREVIEW") == "1"
@@ -78,18 +82,31 @@ for path in pages:
     route = page_url(source)
     destination = route + "index.html" if not route or route.endswith("/") else route
     soup = BeautifulSoup(path.read_text(), "html.parser")
-    star_link = soup.select_one(f'nav.navbar a[href="{repo_url}"]')
-    if star_link:
-        star_link["class"].append("github-stars")
-        css_path = posixpath.relpath("github-stars.css", posixpath.dirname(source))
-        soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
+    repo_link = soup.select_one(
+        f'nav.navbar a:is([href="{repo_url}"], [href="{repo_url}/"])'
+    )
+    if repo_link:
+        # The widget replaces its contents. Keep the renderer's link usable without JS.
+        widget = soup.new_tag(
+            "span",
+            attrs={
+                "id": "repository-widget",
+                "data-provider": "github",
+                "data-label": "GitHub",
+                "data-url": repo_url,
+                "data-issues-url": repo_url + "/issues",
+                "data-requests-url": repo_url + "/pulls",
+                "data-releases-url": repo_url + "/releases",
+                "data-fork-url": repo_url + "/fork",
+            },
+        )
         if repository:
-            count = repository["stargazerCount"]
-            badge = soup.new_tag("span", attrs={"class": "star-count"})
-            badge.string = f"{count:,}"
-            star_link.append(badge)
-            unit = "star" if count == 1 else "stars"
-            star_link["aria-label"] = f"Star on GitHub ({count:,} {unit})"
+            widget["data-stars"] = str(repository["stargazerCount"])
+            widget["data-forks"] = str(repository["forkCount"])
+        repo_link.wrap(widget)
+        css_path = posixpath.relpath("repository-widget.css", posixpath.dirname(source))
+        soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
+        soup.head.append(soup.new_tag("script", src=widget_script, defer=""))
     if route == "" and repository and repository["latestRelease"]:
         release = soup.select_one(
             f'.project-sidebar a[href="{repo_url}/releases/latest"]'

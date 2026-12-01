@@ -1,0 +1,89 @@
+#repository-widget {
+  display: block;
+  position: relative;
+}
+
+.repo-widget-trigger,
+.repo-stats,
+.repo-stat,
+.repo-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.repo-widget-trigger {
+  min-height: 2.25rem;
+  padding-inline: 0.5rem;
+  color: var(--bs-navbar-color);
+  cursor: pointer;
+}
+
+.repo-widget-trigger:is(:hover, :focus-visible) {
+  color: var(--bs-navbar-hover-color);
+}
+
+.repo-stat,
+.repo-badge {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.repo-stat {
+  gap: 0.2rem;
+}
+
+.repo-dropdown {
+  display: none;
+  position: absolute;
+  inset-inline-end: 0;
+  top: 100%;
+  z-index: 1000;
+  min-width: 11rem;
+  padding-block: 0.3rem;
+  border: 1px solid var(--bs-border-color);
+  border-radius: var(--bs-border-radius);
+  background: var(--bs-body-bg);
+  box-shadow: var(--bs-box-shadow-sm);
+}
+
+.repo-widget-open .repo-dropdown {
+  display: block;
+}
+
+.repo-widget-open .repo-dropdown-arrow {
+  transform: rotate(180deg);
+}
+
+.navbar .repo-dropdown-item {
+  gap: 0.55rem;
+  padding: 0.35rem 0.75rem;
+  color: var(--bs-body-color);
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.repo-dropdown-item:is(:hover, :focus-visible) {
+  background: var(--bs-tertiary-bg);
+}
+
+.repo-badge {
+  margin-inline-start: auto;
+  color: var(--bs-secondary-color);
+}
+
+.repo-dropdown-divider {
+  margin-block: 0.25rem;
+  border-top: 1px solid var(--bs-border-color);
+}
+
+@media (max-width: 991.98px) {
+  .repo-widget-trigger {
+    padding-inline: 0;
+  }
+
+  .repo-dropdown {
+    position: static;
+    width: fit-content;
+  }
+}
