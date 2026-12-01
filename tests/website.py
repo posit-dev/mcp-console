@@ -157,11 +157,7 @@ class WebsiteTests(unittest.TestCase):
                 **os.environ,
                 "QUARTO_PYTHON": "python",
                 "MCP_CONSOLE_SITE_REPOSITORY": json.dumps(
-                    {
-                        "stargazerCount": 42,
-                        "forkCount": 7,
-                        "latestRelease": {"tagName": "v1.2.3"},
-                    }
+                    {"stargazerCount": 42, "forkCount": 7}
                 ),
             },
             capture_output=True,
@@ -244,30 +240,26 @@ class WebsiteTests(unittest.TestCase):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
 
-    def test_home_project_sidebar(self) -> None:
-        home = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
-        panel = home.select_one("details:has(summary:-soup-contains('Project'))")
-        self.assertIsNotNone(panel, "missing Project disclosure")
-        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
-        labels = {
-            urljoin(base, link["href"]): link.get_text(" ", strip=True)
-            for link in panel.select("a[href]")
-        }
-        repo = "https://github.com/posit-dev/mcp-console"
-        self.assertLessEqual(
-            {
-                repo + "/releases/latest",
-                "https://pypi.org/project/mcp-console/",
-                repo + "/issues",
-                repo + "/blob/main/LICENSE",
-                base + "r/reference/",
-                base + "python/reference/",
-                base + "llms.txt",
-            },
-            labels.keys(),
-        )
-        self.assertEqual(labels[base + "llms.txt"], "For agents")
-        self.assertIn("v1.2.3", labels[repo + "/releases/latest"])
+    def test_footers_link_to_posit_and_the_agent_index(self) -> None:
+        for name in (
+            "index.html",
+            "getting-started/index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                path = self.site / name
+                page = BeautifulSoup(path.read_text(), "html.parser")
+                links = {
+                    a.get_text(" ", strip=True): a["href"]
+                    for a in page.select("footer a[href]")
+                }
+                self.assertEqual(
+                    links["Supported by Posit"], "https://opensource.posit.co/"
+                )
+                self.assertEqual(
+                    linked_file(path, links["For agents"]), self.site / "llms.txt"
+                )
 
     def test_navbar_has_great_docs_repository_widget(self) -> None:
         repo = "https://github.com/posit-dev/mcp-console"
@@ -812,6 +804,9 @@ class WebsiteTests(unittest.TestCase):
 
     def test_home_title_has_one_introduction_and_description_metadata(self) -> None:
         soup = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
+        self.assertIsNone(
+            soup.select_one("details:has(summary:-soup-contains('Project'))")
+        )
         title = soup.select_one("#title-block-header")
         self.assertIsNotNone(title.select_one(".subtitle"))
         self.assertIsNone(title.select_one(".description"))

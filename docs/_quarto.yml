@@ -149,12 +149,17 @@ website:
       - href: https://github.com/posit-dev/mcp-console/blob/main/RELEASE.md
         text: Release procedure
   page-footer:
-    left: MCP Console · MIT License
+    left: >-
+      MCP Console · [MIT
+      License](https://github.com/posit-dev/mcp-console/blob/main/LICENSE) ·
+      [Supported by Posit](https://opensource.posit.co/)
     right:
       - text: Development
         href: DEVELOPMENT.md
       - text: Source
         href: https://github.com/posit-dev/mcp-console
+      - text: For agents
+        href: llms.txt
 
 filters:
   - _filters/python-reference.lua

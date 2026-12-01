@@ -82,6 +82,9 @@ for path in pages:
     route = page_url(source)
     destination = route + "index.html" if not route or route.endswith("/") else route
     soup = BeautifulSoup(path.read_text(), "html.parser")
+    # pkgdown uses one footer at every depth. Keep its agent link inside the preview.
+    if agents := soup.select_one(f'footer a[href="{base}llms.txt"]'):
+        agents["href"] = posixpath.relpath("llms.txt", posixpath.dirname(source))
     repo_link = soup.select_one(
         f'nav.navbar a:is([href="{repo_url}"], [href="{repo_url}/"])'
     )
@@ -107,14 +110,6 @@ for path in pages:
         css_path = posixpath.relpath("repository-widget.css", posixpath.dirname(source))
         soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
         soup.head.append(soup.new_tag("script", src=widget_script, defer=""))
-    if route == "" and repository and repository["latestRelease"]:
-        release = soup.select_one(
-            f'.project-sidebar a[href="{repo_url}/releases/latest"]'
-        )
-        tag = soup.new_tag("span", attrs={"class": "release-name"})
-        tag.string = repository["latestRelease"]["tagName"]
-        release.append(" ")
-        release.append(tag)
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:

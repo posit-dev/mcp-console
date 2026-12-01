@@ -109,8 +109,8 @@ The website test renders a fresh temporary copy and checks navigation, titles, s
 Edit Python docstrings and R roxygen sources for generated API changes.
 Site configuration lives in `docs/_quarto.yml`, `great-docs.yml`, and `r/_pkgdown.yml`.
 The Quarto and pkgdown navbars use the same Great Docs repository widget.
-The documentation workflow supplies its star and fork counts and the sidebar's latest release tag through `MCP_CONSOLE_SITE_REPOSITORY`, using the JSON output of `gh repo view --json stargazerCount,forkCount,latestRelease`.
-Local renders can omit this variable or set it to preview the counts and release tag.
+The documentation workflow supplies its star and fork counts through `MCP_CONSOLE_SITE_REPOSITORY`, using the JSON output of `gh repo view --json stargazerCount,forkCount`.
+Local renders can omit this variable or set it to preview the counts.
 Generated sources, inventories, downloads, and HTML remain ignored.
 
 | Site component                                                 | Owner                                                                               |
