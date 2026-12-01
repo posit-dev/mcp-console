@@ -7,6 +7,9 @@ template:
   bootstrap: 5
   bootswatch: cosmo
   light-switch: true
+  includes:
+    in_header: |
+      <script defer src="https://cdn.jsdelivr.net/gh/posit-dev/supported-by-posit@f501539c7f80f71b17659741734cc9cca33c0bf0/js/badge.min.js"></script>
 
 repo:
   url:
