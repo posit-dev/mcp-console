@@ -2,7 +2,7 @@
 
 > MCP Console gives agents a persistent, sandboxed workspace for R, Python, and SQL.
 
-For documentation matching an installed release, clone the [repository](https://github.com/posit-dev/mcp-console) at the corresponding release tag (for example, `v0.4.0` for version `0.4.0`). Start with `docs/README.md` for guides or `docs/REFERENCE.md` for settings and APIs.
+For documentation that matches your installed version of MCP Console, clone the [repository](https://github.com/posit-dev/mcp-console) at the corresponding release tag (`v<version>`). Start with `docs/README.md` for guides or `docs/REFERENCE.md` for settings and APIs.
 
 ## Guides and reference
 
