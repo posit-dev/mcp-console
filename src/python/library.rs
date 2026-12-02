@@ -866,6 +866,13 @@ pub(super) fn has_selected_sql_connection() -> Result<bool, String> {
     api.with_gil(|api| api.call_sql_bool(c"has_selected_connection"))
 }
 
+pub(super) fn restore_python_sql_default() -> Result<bool, String> {
+    let Some(api) = installed_sql_api()? else {
+        return Ok(false);
+    };
+    api.with_gil(|api| api.call_sql_bool(c"restore_python_default"))
+}
+
 fn installed_sql_api() -> Result<Option<PythonApi>, String> {
     let library_slot = PYTHON_LIBRARY
         .lock()

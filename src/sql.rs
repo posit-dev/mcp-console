@@ -50,16 +50,26 @@ pub(crate) fn attach_r() -> Result<(), String> {
 /// in CPython. Rust chooses the active provider for each SQL cell without
 /// converting connection objects or result rows between the runtimes.
 pub(crate) struct Bridge {
+    managed_r: bool,
     startup_failure: Option<String>,
 }
 
 impl Bridge {
     pub(crate) fn initialize(&self) -> Result<(), String> {
         if crate::worker::r_available() {
-            self.r_backend()?.initialize_managed()
-        } else {
-            crate::python::initialize_managed_sql()
+            match self.r_backend()?.initialize_managed()? {
+                r_dbi::ManagedStartup::Ready => return Ok(()),
+                r_dbi::ManagedStartup::Interrupted => {
+                    crate::worker::record_bootstrap_interrupt();
+                    return Ok(());
+                }
+                // A prepared R library owns the session's extension installs.
+                // Switching that catalog to another engine could strand them.
+                r_dbi::ManagedStartup::Unavailable if self.managed_r => return Ok(()),
+                r_dbi::ManagedStartup::Unavailable => {}
+            }
         }
+        crate::python::initialize_managed_sql()
     }
 
     pub(crate) fn initialize_r_source(&self, source: &str) -> Result<bool, String> {
@@ -68,6 +78,7 @@ impl Bridge {
 
     pub(crate) fn new() -> Self {
         Self {
+            managed_r: std::env::var_os("MCP_CONSOLE_R_LIBRARY").is_some(),
             startup_failure: None,
         }
     }

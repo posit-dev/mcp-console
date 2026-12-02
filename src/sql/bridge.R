@@ -127,6 +127,10 @@ base::local(
         return(ensure_connection())
       }
       if (is.null(connection)) {
+        if (.Call("mcp_console_sql_restore_python_default")) {
+          selected_connection <<- NULL
+          return(invisible(NULL))
+        }
         connection <- ensure_managed_connection()
       } else {
         if (

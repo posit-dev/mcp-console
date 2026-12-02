@@ -114,7 +114,7 @@ def sql_connection(connection: object = _UNSET) -> object:
 
     if connection is _UNSET:
         if _connection is None:
-            if not _native_enabled:
+            if not _native_enabled or _r_selected:
                 raise RuntimeError(
                     "The active SQL connection belongs to R; use .console$sql_connection() in R"
                 )
@@ -139,7 +139,7 @@ def sql_connection(connection: object = _UNSET) -> object:
 
 
 def has_selected_connection() -> bool:
-    return _connection is not None
+    return _connection is not None or (_native_enabled and not _r_selected)
 
 
 def use_r():
@@ -385,17 +385,16 @@ def take_managed_restore_request():
 import os as _os
 
 _native_enabled = False
-_native_extension_directory = None
+_native_extension_directory = _os.environ.get(
+    "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
+)
 _managed_connection = None
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_extension_directory
+    global _native_enabled
 
     _native_enabled = True
-    _native_extension_directory = _os.environ.get(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
-    )
 
 
 def _ensure_managed_connection():
@@ -453,6 +452,7 @@ def initialize_managed_connection() -> None:
         ]:
             return
         _runtime.without_automatic_resolution(_ensure_managed_connection)
+        enable_native()
     except KeyboardInterrupt:
         raise
     except BaseException:
@@ -503,6 +503,13 @@ def initialize_connection(source: str) -> int:
 
 def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
+
+
+def restore_python_default() -> bool:
+    if not _native_enabled:
+        return False
+    sql_connection(None)
+    return True
 
 
 def _clear_duckdb_result(connection: object) -> None:
