@@ -317,7 +317,7 @@ Use `tempdir = "managed"` for private temporary writes (the default), `"read_wri
 To choose a parent for private temporary directories, use `tempdir = list(managed = list(parent = "~/scratch"))`.
 Set it under `sandbox` for workers or under the resolver's `sandbox` for package preparation.
 See [temporary storage](https://posit-dev.github.io/mcp-console/sandbox_configuration/#temporary-storage) for R path and directory permission requirements.
-Exact proxy, socket, and platform-specific settings are in [Sandbox permissions](https://posit-dev.github.io/mcp-console/sandbox_configuration/).
+Exact proxy, socket, and platform-specific settings are in [Sandbox configuration](https://posit-dev.github.io/mcp-console/sandbox_configuration/).
 Worker and resolver permissions are independent; see [Package settings](https://posit-dev.github.io/mcp-console/package_configuration/#preparation-permissions) for package preparation.
 `ConsoleConfig(sandbox = FALSE)` disables both sandboxes and runs with host permissions.
 

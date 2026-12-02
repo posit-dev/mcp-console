@@ -1132,6 +1132,7 @@ class WebsiteTests(unittest.TestCase):
             "SANDBOX": (
                 "application-policy-and-launch",
                 "policy-extensions-and-compatibility",
+                "configuration-is-part-of-the-trust-decision",
             ),
             "LINUX_COMPATIBILITY": ("validation",),
             "SEND_OPERATIONS": ("python-client-cancellation",),

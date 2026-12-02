@@ -69,7 +69,7 @@ Built-in worker permissions allow host reads and private temporary writes, with 
 The example above adds project writes and access to one hostname.
 Dependency preparation has independent permissions and may download packages.
 `ConsoleConfig(sandbox = FALSE)` runs with host permissions and lacks the native runner's descendant-cleanup guarantee.
-Read [Sandbox and trust](https://posit-dev.github.io/mcp-console/sandbox/) before granting more access.
+Read [Sandbox and capabilities](https://posit-dev.github.io/mcp-console/sandbox/) before granting more access.
 
 The returned list follows the server's advertised tools and schemas.
 For a direct call, select the tool by name, for example `tools$send(r = "1 + 1")`.
