@@ -76,7 +76,7 @@ The resolver selects environments and prepares packages separately from submitte
 By default it permits host-file reads, private temporary and dependency-cache writes, and downloads through the [package-source proxy](#expanded-public-default).
 An unavailable or failed native sandbox is an error during ordinary sessions; Console does not retry with host permissions.
 `--no-sandbox` explicitly selects host permissions.
-See [Sandbox permissions](SANDBOX_CONFIGURATION.md) for platform requirements and network limits.
+See [Sandbox configuration](SANDBOX_CONFIGURATION.md) for platform requirements and network limits.
 
 [`warmup`](CLI.md#check-your-installation), including background warmup from `configure-client`, prepares dependencies with host permissions from the outset.
 It uses the session's resolver environment and caches, so it can populate them before sandboxed use.

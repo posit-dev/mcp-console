@@ -136,7 +136,7 @@ sandbox:
   network: [api.example.com]
 ```
 
-See [Sandbox permissions](SANDBOX_CONFIGURATION.md) for enforcement, platform limits, and examples.
+See [Sandbox configuration](SANDBOX_CONFIGURATION.md) for enforcement, platform limits, and examples.
 Use the CLI's `--no-sandbox` or R's `ConsoleConfig(sandbox = FALSE)` for host execution; YAML `sandbox: false` does not disable enforcement.
 
 ### Environment, preparation, and caches {#environment-and-caches}
@@ -240,7 +240,7 @@ mcp-console config init --global
 ```
 
 Both commands create a [starter file](#generated-configuration) with commented examples.
-The starter uses `sandbox.profile: workspace`, which allows ordinary project writes; see [Sandbox permissions](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
+The starter uses `sandbox.profile: workspace`, which allows ordinary project writes; see [Sandbox configuration](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
 See [Initialization options](CLI.md#initialize-configuration) to preview the file, choose another project directory, or customize the starter.
 
 ## Inspect the combined settings {#inspect-and-edit-resolved-configuration}
