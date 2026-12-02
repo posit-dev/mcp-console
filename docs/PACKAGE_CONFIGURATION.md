@@ -222,7 +222,8 @@ Without R, managed Python requires `uv` on the launch PATH; there is no managed 
 An existing Python environment bypasses managed preparation.
 
 With R, preparation prefers PATH `ir` (at least 0.4.0), then `uv tool run --from r-lib-ir ir`, with reticulate bootstrap when available.
-If automatic startup preparation fails, Console can use installed R libraries as described under [default packages](#default-startup-packages).
+The `explicit` and `fixed` R policies require working preparation tools even when `r.packages` is empty.
+If automatic package restoration fails, Console can use installed R libraries as described under [default packages](#default-startup-packages).
 Managed Python still needs a working uv executable.
 `RETICULATE_UV` affects R-backed Python preparation only.
 Windows compatibility adaptations are documented beside [managed Python preparation](../src/resolver/managed_python.rs) and [resolver sandbox setup](../src/resolver/sandbox.rs).

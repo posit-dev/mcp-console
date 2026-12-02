@@ -109,7 +109,9 @@ impl Client {
                 .iter()
                 .all(|extension| duckdb_defaults.contains(extension))
         {
-            RLibraryFallback::UseInstalled
+            RLibraryFallback::UseInstalled {
+                require_tooling: environment.startup.r_resolution.requires_r_tooling(),
+            }
         } else {
             RLibraryFallback::RequireManaged
         };
