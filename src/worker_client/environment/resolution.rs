@@ -3,6 +3,8 @@ use super::super::{Client, RResolver};
 use super::requirements::RequirementDelta;
 use super::state::{Environment, PythonEnvironment};
 
+use crate::resolver::preparation::RLibraryFallback;
+
 enum PythonPreparation<'a> {
     StartupDefaults(Vec<String>),
     Live(&'a std::path::Path),
@@ -93,18 +95,25 @@ impl Client {
             }
             _ => None,
         };
+        // A package explicitly requested at startup (including a built-in default)
+        // must be prepared before the cell can run. Only initial defaults may
+        // use the selected R installation without accepting a managed library.
+        let pending = matches!(environment.r_resolver, RResolver::Pending(_));
+        let fallback = if pending
+            && r_requirements
+                .iter()
+                .all(|package| r_defaults.contains(package))
+            && duckdb_extensions
+                .iter()
+                .all(|extension| duckdb_defaults.contains(extension))
+        {
+            RLibraryFallback::UseInstalled
+        } else {
+            RLibraryFallback::RequireManaged
+        };
         let pending_python = if let RResolver::Pending(setup) = &environment.r_resolver {
+            let resolver = setup.python_resolver.preparation.clone();
             let python = setup.python_resolver.clone();
-            let mut stop_handle = None;
-            let result = setup
-                .bootstrap
-                .prepare(|handle: crate::resolver::ResolverStopHandle| {
-                    stop_handle = Some(handle.clone());
-                    self.register_resolver_stop_handle(generation, handle)
-                });
-            self.clear_resolver_stop_handle(generation)
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            let resolver = classify_resolver_result(result, stop_handle.as_ref())?;
             let python = if PythonEnvironment::uses_managed(setup.configured_python.as_deref()) {
                 Some(python)
             } else {
@@ -117,26 +126,29 @@ impl Client {
             None
         };
         if r_changed {
-            environment.r = Some(self.resolve_managed_r(
+            environment.r = self.prepare_r_library(
                 generation,
                 &environment.r_resolver,
                 r_requirements,
                 r_defaults,
-            )?);
+                fallback,
+            )?;
         }
-        let duckdb_extensions =
-            if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || r_changed) {
-                self.resolve_duckdb_extensions(
-                    generation,
-                    environment.r.as_slice(),
-                    &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
-                    &duckdb_defaults,
-                )?
-                .into_iter()
-                .collect()
-            } else {
-                duckdb_extensions
-            };
+        let duckdb_extensions = if pending && environment.r.is_none() {
+            // A startup fallback has no managed library to prepare optional extensions.
+            Default::default()
+        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || r_changed) {
+            self.resolve_duckdb_extensions(
+                generation,
+                environment.r.as_slice(),
+                &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
+                &duckdb_defaults,
+            )?
+            .into_iter()
+            .collect()
+        } else {
+            duckdb_extensions
+        };
         if let Some(candidate) = python_candidate {
             let mut resolver = match pending_python {
                 Some(resolver) => resolver,
@@ -156,29 +168,6 @@ impl Client {
             let selected = if let Some(selected) = early_python {
                 selected
             } else {
-                if !resolver.has_uv() {
-                    self.ensure_startup(generation)
-                        .map_err(EnvironmentResolutionFailure::Operation)?;
-                    let RResolver::Configured(r_resolver) = &environment.r_resolver else {
-                        unreachable!("managed Python bootstrap requires a configured R resolver");
-                    };
-                    let managed_r = environment
-                        .r
-                        .as_ref()
-                        .expect("managed Python bootstrap has resolved R");
-                    let mut stop_handle = None;
-                    let result = r_resolver.resolve_uv(
-                        managed_r,
-                        |handle: crate::resolver::ResolverStopHandle| {
-                            stop_handle = Some(handle.clone());
-                            self.register_resolver_stop_handle(generation, handle)
-                        },
-                    );
-                    self.clear_resolver_stop_handle(generation)
-                        .map_err(EnvironmentResolutionFailure::Operation)?;
-                    resolver
-                        .set_resolved_uv(classify_resolver_result(result, stop_handle.as_ref())?);
-                }
                 self.resolve_managed_python_host(
                     generation,
                     candidate,
@@ -187,6 +176,7 @@ impl Client {
                     PythonPreparation::StartupDefaults(python_defaults),
                 )?
             };
+            resolver.set_resolved_uv();
             if !environment.custom_worker {
                 let inspected = self.inspect_managed_python(generation, &selected, &resolver)?;
                 let runtime = environment
@@ -319,8 +309,25 @@ impl Client {
         generation: &WorkerGeneration,
         resolver: &RResolver,
         requirements: Vec<String>,
-        defaults: Vec<String>,
     ) -> Result<crate::resolver::ManagedR, EnvironmentResolutionFailure> {
+        self.prepare_r_library(
+            generation,
+            resolver,
+            requirements,
+            Vec::new(),
+            RLibraryFallback::RequireManaged,
+        )
+        .map(|r| r.expect("required R preparation returns a managed library"))
+    }
+
+    fn prepare_r_library(
+        &self,
+        generation: &WorkerGeneration,
+        resolver: &RResolver,
+        requirements: Vec<String>,
+        defaults: Vec<String>,
+        fallback: RLibraryFallback,
+    ) -> Result<Option<crate::resolver::ManagedR>, EnvironmentResolutionFailure> {
         self.ensure_startup(generation)
             .map_err(EnvironmentResolutionFailure::Operation)?;
         let mut stop_handle = None;
@@ -372,13 +379,17 @@ impl Client {
                         .expect("preparation lock") = Some(preparation.clone());
                     preparation
                 };
-                preparation.call(
-                    crate::resolver::preparation::Operation::ResolveRStandalone { requirements },
-                    on_started,
-                )
+                preparation
+                    .call(
+                        crate::resolver::preparation::Operation::ResolveRStandalone {
+                            requirements,
+                        },
+                        on_started,
+                    )
+                    .map(Some)
             }
             super::super::RResolver::Configured(configuration) => {
-                configuration.resolve_r(requirements, defaults, on_started)
+                configuration.resolve_r(requirements, defaults, fallback, on_started)
             }
             super::super::RResolver::Disabled => {
                 return Err(EnvironmentResolutionFailure::Host(
@@ -391,10 +402,12 @@ impl Client {
         };
         self.clear_resolver_stop_handle(generation)
             .map_err(EnvironmentResolutionFailure::Operation)?;
-        classify_resolver_result(result, stop_handle.as_ref()).map(|managed| {
-            retained.retain(|requirement| managed.requirements().contains(requirement));
-            managed.with_retained_requirements(retained)
-        })
+        Ok(
+            classify_resolver_result(result, stop_handle.as_ref())?.map(|managed| {
+                retained.retain(|requirement| managed.requirements().contains(requirement));
+                managed.with_retained_requirements(retained)
+            }),
+        )
     }
 
     fn resolve_managed_python_host(

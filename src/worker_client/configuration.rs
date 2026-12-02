@@ -42,7 +42,6 @@ pub(super) enum RResolver {
 
 #[derive(Clone)]
 pub(super) struct BuiltinSetup {
-    pub(super) bootstrap: crate::resolver::preparation::Preparation,
     pub(super) python_resolver: crate::resolver::execution::PythonConfiguration,
     pub(super) configured_python: Option<OsString>,
 }
@@ -83,6 +82,7 @@ impl ClientConfiguration {
                 local_runtime: None,
                 custom_worker: true,
                 duckdb_extensions: Default::default(),
+                started_with_installed_r: false,
                 duckdb_r_targets: Vec::new(),
                 python: None,
                 r: None,
@@ -318,7 +318,6 @@ impl ClientConfiguration {
                     Default::default(),
                     None,
                     RResolver::Pending(BuiltinSetup {
-                        bootstrap: preparation.clone(),
                         python_resolver: crate::resolver::execution::PythonConfiguration {
                             preparation,
                             has_uv: discovery
@@ -395,6 +394,7 @@ impl ClientConfiguration {
                 local_runtime,
                 custom_worker: false,
                 duckdb_extensions,
+                started_with_installed_r: false,
                 duckdb_r_targets: Vec::new(),
                 python,
                 r,

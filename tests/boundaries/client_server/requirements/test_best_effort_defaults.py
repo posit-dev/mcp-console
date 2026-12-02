@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server.python.test_without_r import environment
 from boundaries.client_server.requirements.test_actions import inspect
+from boundaries.client_server.requirements.test_r_automatic import fixture_r_libraries
 from support.assertions import last_result_text, last_tool_text
 from support.client import McpClient
 from support.execution import DIRECT, Execution, executions
@@ -370,29 +371,64 @@ def test_reset_restores_extensions_after_python_duckdb_default_recovers(
 
 @requires(POSIX, R, command("ir"), command("uv"))
 @executions(DIRECT)
-def test_runtime_r_requirement_failure_stays_fatal(
+def test_failed_r_runtime_preparation_keeps_python_and_installed_r_usable(
     binary: Path, execution: Execution
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        env, _ = recording_ir_environment(
+            root,
+            fail_requirement="nanoarrow",
+            failure_output="synthetic `ir` failure for nanoarrow\n",
+        )
+        installed, _ = fixture_r_libraries(env, root, ("consoleambient",))
+        env["R_LIBS"] = str(installed)
         with McpClient(
             binary, execution.serve("-c", "cache=host"), env, root
         ) as client:
             client.transcript.append(
                 {
-                    "scenario": "Required R infrastructure cannot be installed.",
-                    "fixture": "The ir wrapper rejects nanoarrow, including in the required-only declaration.",
+                    "scenario": "A fresh named session starts while R package preparation is unavailable.",
+                    "fixture": "The ir wrapper rejects nanoarrow in both default and explicit declarations.",
                 }
             )
             client.initialize_and_list_tools()
             result = client.send(
-                python="raise AssertionError('must not execute')",
+                session="mre",
+                python="1 + 1",
                 timeout_ms=int(client.response_timeout * 1_000),
+            )
+            assert not result.get("isError"), result
+            assert last_tool_text(client).splitlines()[-1] == "2", result
+            client.expect(
+                "[1] TRUE\n",
+                session="mre",
+                r="retained <- consoleambient::fixture(); retained",
+            )
+            manifest = client.send(session="mre", requirements={"action": "get"})
+            assert not manifest.get("isError"), manifest
+            accepted = manifest["structuredContent"]
+            assert json.loads(last_tool_text(client)) == accepted
+            assert accepted["requirements"]["r"] == [], accepted
+            assert accepted["requirements"]["duckdb"] == [], accepted
+            result = client.send(
+                session="mre",
+                requirements={"r": ["nanoarrow"]},
+                python="should_be_withheld = True",
             )
             assert result.get("isError"), result
             assert "synthetic `ir` failure for nanoarrow" in last_result_text(client)
-            assert "skipping default" not in last_result_text(client)
+            client.expect(
+                "False\n", session="mre", python="'should_be_withheld' in globals()"
+            )
+            # A later R library can prepare packages while the original worker
+            # still owns any DuckDB build loaded from its installed libraries.
+            Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
+            client.expect("[prepared]", session="mre", requirements={"r": ["jsonlite"]})
+            result = client.send(session="mre", requirements={"duckdb": ["sqlite"]})
+            assert result.get("isError") and "restart" in last_result_text(client), (
+                result
+            )
             return client.finish()
 
 

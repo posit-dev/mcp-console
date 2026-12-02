@@ -169,8 +169,7 @@ class WindowsResolver(unittest.TestCase):
 
     def test_resolves_r_through_ir_subcommand(self):
         resolver = self.resolver("R")
-        self.assertEqual(resolver.run(1, "Bootstrap")["result"], {"Ok": None})
-        prepared = resolver.run(2, {"R": {"requirements": ["jsonlite"]}})
+        prepared = resolver.run(1, {"R": {"requirements": ["jsonlite"]}})
         result = prepared["result"]["Ok"]
         self.assertEqual(result["library"], str(self.library))
         self.assertEqual(result["requirements"], ["jsonlite"])
@@ -583,10 +582,7 @@ class WindowsResolverMaterialization(unittest.TestCase):
             ).strip()
         self.environment["R_HOME"] = r_home
         resolver = self.resolver("R")
-        self.assertEqual(
-            resolver.run(1, "Bootstrap", timeout=180)["result"], {"Ok": None}
-        )
-        prepared = resolver.run(2, {"R": {"requirements": ["jsonlite"]}}, timeout=180)
+        prepared = resolver.run(1, {"R": {"requirements": ["jsonlite"]}}, timeout=180)
         result = prepared["result"]["Ok"]
         self.assertTrue(
             (Path(result["library"]) / "jsonlite/DESCRIPTION").is_file(), result
