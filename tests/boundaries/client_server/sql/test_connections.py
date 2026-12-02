@@ -1553,9 +1553,9 @@ def test_optional_sql_warmup_failure_preserves_runtime(
         (False, "metadata-error"),
         (False, "system-exit"),
     ):
-        python_fallback = with_r and behavior == "error"
+        installed_python = with_r and behavior == "error"
         with startup_sql_client(
-            binary, execution, with_r, behavior, python_duckdb=python_fallback
+            binary, execution, with_r, behavior, python_duckdb=installed_python
         ) as (client, _, _):
             # Startup may yield during dependency preparation. Inspect warmup
             # diagnostics only after the submitted cell completes.
@@ -1597,8 +1597,9 @@ def test_optional_sql_warmup_failure_preserves_runtime(
                 client.expect(python="_console.sql_connection(None)")
             client.send(sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            if python_fallback:
-                client.expect("[(42,)]\n", python="_console.sql_last_result()['rows']")
+            if installed_python:
+                # Managed R still owns extension preparation for this catalog.
+                client.expect(r="stopifnot(DBI::dbIsValid(.console$sql_connection()))")
             client.finish()
     return [{"optional_sql_warmup_failure_preserves_runtime_and_later_sql": True}]
 
