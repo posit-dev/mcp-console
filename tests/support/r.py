@@ -150,6 +150,19 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
     return selected
 
 
+def isolate_r_library(
+    directory: Path, environment: dict[str, str], *, exclude: set[str]
+) -> None:
+    """Keep the installed R runtime while hiding packages from its .Library."""
+    library = isolated_r_home(directory, environment) / "library"
+    installed = library.resolve()
+    library.unlink()
+    library.mkdir()
+    for package in installed.iterdir():
+        if package.name not in exclude:
+            (library / package.name).symlink_to(package)
+
+
 def reference_r_error(environment: dict[str, str], source: str) -> str:
     result = subprocess.run(
         [

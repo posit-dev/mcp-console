@@ -1,0 +1,139 @@
+---
+scenario: >-
+  A fresh named session starts while R package preparation is unavailable.
+fixture: >-
+  The ir wrapper rejects nanoarrow in both default and explicit
+  declarations.
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: mre
+  python: 1 + 1
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        2
+  isError: false
+---
+send:
+  session: mre
+  r: retained <- consoleambient::fixture(); retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] TRUE
+  isError: false
+---
+send:
+  session: mre
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [
+              "numpy",
+              "pandas",
+              "matplotlib",
+              "plotnine"
+            ],
+            "duckdb": [],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [
+              "DBI",
+              "duckdb",
+              "jsonlite",
+              "nanoarrow",
+              "pillar",
+              "reticulate",
+              "tibble",
+              "utf8"
+            ],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python:
+        - numpy
+        - pandas
+        - matplotlib
+        - plotnine
+      duckdb: []
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r:
+        - DBI
+        - duckdb
+        - jsonlite
+        - nanoarrow
+        - pillar
+        - reticulate
+        - tibble
+        - utf8
+      python: []
+  isError: false
+---
+send:
+  session: mre
+  requirements:
+    r:
+      - nanoarrow
+  python: should_be_withheld = True
+result:
+  content:
+    - type: text
+      text: >-
+        R package resolution failed with exit status: 1: synthetic `ir` failure
+        for nanoarrow
+  isError: true
+---
+send:
+  session: mre
+  python: "'should_be_withheld' in globals()"
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false
+---
+send:
+  session: mre
+  requirements:
+    r:
+      - jsonlite
+result:
+  content:
+    - type: text
+      text: "[prepared]"
+  isError: false
+---
+send:
+  session: mre
+  requirements:
+    duckdb:
+      - sqlite
+result:
+  content:
+    - type: text
+      text: >-
+        DuckDB extension preparation requires a managed R environment; restart
+        with compatible requirements
+  isError: true

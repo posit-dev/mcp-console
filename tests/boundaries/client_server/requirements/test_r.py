@@ -42,39 +42,81 @@ def named_requirement_error(requirement: str) -> str:
     )
 
 
+def unsupported_ir_environment(workspace: Path) -> tuple[dict[str, str], Path]:
+    environment, _ = r_test_environment()
+    environment["RETICULATE_PYTHON"] = ""
+    fake_bin = workspace / "bin"
+    fake_bin.mkdir()
+    fake_ir = fake_bin / "ir"
+    fake_ir.write_text(
+        code(r"""
+            #!/bin/sh
+
+            set -eu
+            if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+              printf 'ir 0.3.0\n'
+              exit 0
+            fi
+            printf 'started\n' > "$MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"
+            exit 97
+            """),
+        encoding="utf-8",
+    )
+    fake_ir.chmod(0o755)
+    path = environment.get("PATH")
+    assert path is not None, "PATH is required"
+    environment["PATH"] = os.pathsep.join((str(fake_bin), path))
+    run_marker = workspace / "unsupported-ir-ran"
+    environment["MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"] = str(run_marker)
+    return environment, run_marker
+
+
+@requires(POSIX, R)
+@executions(DIRECT)
+def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Transcript:
+    records = []
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        environment, run_marker = unsupported_ir_environment(workspace)
+        for mode in ("explicit", "fixed", "implicit"):
+            with McpClient(
+                binary,
+                execution.serve(
+                    "-c",
+                    f"r.resolution={mode}",
+                    "-c",
+                    "r.packages=[]",
+                    "-c",
+                    f"python={sys.executable}",
+                ),
+                environment,
+                workspace,
+            ) as client:
+                client.initialize_and_list_tools()
+                result = client.send(session="old-ir", python="1 + 1")
+                message = last_result_text(client)
+                assert "requires `ir` 0.4.0 or later; found `ir` 0.3.0" in message, (
+                    result
+                )
+                assert not run_marker.exists(), "unsupported ir ran package resolution"
+                if mode == "implicit":
+                    assert (
+                        not result.get("isError") and message.splitlines()[-1] == "2"
+                    ), result
+                else:
+                    assert result.get("isError"), result
+                records.append({"mode": mode, **client.transcript[-1]})
+    return records
+
+
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
 def test_rejects_unsupported_ir_version(
     binary: Path, execution: Execution
 ) -> Transcript:
-    environment, _ = r_test_environment()
-    environment["RETICULATE_PYTHON"] = ""
-
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary).resolve()
-        fake_bin = workspace / "bin"
-        fake_bin.mkdir()
-        fake_ir = fake_bin / "ir"
-        fake_ir.write_text(
-            code(r"""
-                #!/bin/sh
-
-                set -eu
-                if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-                  printf 'ir 0.3.0\n'
-                  exit 0
-                fi
-                printf 'started\n' > "$MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"
-                exit 97
-                """),
-            encoding="utf-8",
-        )
-        fake_ir.chmod(0o755)
-        path = environment.get("PATH")
-        assert path is not None, "PATH is required"
-        environment["PATH"] = os.pathsep.join((str(fake_bin), path))
-        run_marker = workspace / "unsupported-ir-ran"
-        environment["MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"] = str(run_marker)
+        environment, run_marker = unsupported_ir_environment(workspace)
         zod = Path(__file__).resolve().parents[3] / "fixtures" / "zod"
 
         client = McpClient(

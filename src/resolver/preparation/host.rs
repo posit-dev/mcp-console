@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use super::{Discovery, Input, Mode, Operation, Output, Selections};
+use super::{Discovery, Input, Mode, Operation, Output, RLibraryFallback, Selections};
 #[cfg(unix)]
 use crate::process_io::{Io, duplicate};
 use crate::resolver::{self, ResolverControlOutcome, ResolverStopHandle};
@@ -13,6 +13,7 @@ struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    /// Cached only after the selected R preparation tools pass validation.
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
     rscript: Option<PathBuf>,
@@ -126,32 +127,25 @@ impl Context {
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )
             .map_err(|error| error.to_string()),
-            Operation::Bootstrap => {
-                let bootstrap = self
-                    .bootstrap
-                    .as_ref()
-                    .ok_or("dynamic environment resolution is unavailable")?;
-                // Capture choices once; a failed selected bootstrap remains an error.
-                if self.r.is_none() {
-                    self.r = Some(bootstrap.prepare(&mut self.python, on_started)?);
-                }
-                Ok(serde_json::Value::Null)
-            }
             Operation::R {
                 requirements,
                 defaults,
+                fallback,
             } => {
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-                let (r, _) = resolver::defaults::resolve(
-                    "R package",
-                    requirements,
-                    defaults,
-                    |requirements, started| {
-                        resolver::resolve_r_with(configuration, requirements, started)
-                    },
-                    on_started,
-                    report,
-                )?;
+                let prepared = self.prepare_r(requirements, defaults, on_started, report);
+                let r = match (prepared, fallback) {
+                    (Ok(r), _) => Some(r),
+                    (
+                        Err(resolver::defaults::Failure::Unavailable(error)),
+                        RLibraryFallback::UseInstalled { require_tooling },
+                    ) if !require_tooling || self.r.is_some() => {
+                        report(format!(
+                            "Using installed R libraries after package preparation failed: {error}\n"
+                        ))?;
+                        None
+                    }
+                    (Err(error), _) => return Err(error.into()),
+                };
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }
             Operation::ResolveRStandalone { requirements } => {
@@ -204,16 +198,6 @@ impl Context {
             Operation::InspectPython { executable } => {
                 serde_json::to_value(crate::python::inspect_native(&executable, on_started)?)
                     .map_err(|error| error.to_string())
-            }
-            Operation::Uv { r } => {
-                let r = r.on_host(self.rscript.as_ref().expect("managed R has an Rscript"));
-                if let Some(uv) = self.python.selected_uv() {
-                    return serde_json::to_value(uv).map_err(|error| error.to_string());
-                }
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-                let uv = configuration.resolve_uv(&r, &self.python, on_started)?;
-                self.python.set_resolved_uv(uv.clone());
-                serde_json::to_value(uv).map_err(|error| error.to_string())
             }
             Operation::Duckdb {
                 r,
@@ -274,6 +258,47 @@ impl Context {
         }
     }
 
+    fn prepare_r(
+        &mut self,
+        requirements: Vec<String>,
+        defaults: Vec<String>,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+        report: &dyn Fn(String) -> Result<(), String>,
+    ) -> Result<resolver::ManagedR, resolver::defaults::Failure> {
+        use resolver::defaults::{Failure, attempt};
+        let configuration = match &self.r {
+            Some(r) => r,
+            None => {
+                let bootstrap = self.bootstrap.as_ref().ok_or_else(|| {
+                    Failure::Operation("dynamic environment resolution is unavailable".into())
+                })?;
+                let selected = attempt(on_started, |started| {
+                    bootstrap.prepare(&mut self.python, started)
+                })
+                .map_err(|failure| {
+                    // Python still needs a successful reticulate bootstrap if
+                    // it is the only source of uv for both package managers.
+                    if bootstrap.needs_ambient_uv() && self.managed_python && !self.python.has_uv()
+                    {
+                        Failure::Operation(failure.into())
+                    } else {
+                        failure
+                    }
+                })?;
+                self.r.insert(selected)
+            }
+        };
+        resolver::defaults::resolve(
+            "R package",
+            requirements,
+            defaults,
+            |requirements, started| resolver::resolve_r_with(configuration, requirements, started),
+            on_started,
+            report,
+        )
+        .map(|(r, _)| r)
+    }
+
     fn prepare_uv(
         &mut self,
         r: Option<&resolver::ManagedR>,
@@ -283,9 +308,8 @@ impl Context {
             return Err("managed Python requirements are disabled because the session uses a user-selected Python environment".into());
         }
         if !self.python.has_uv() {
-            let r = r.ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
-            let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-            let uv = configuration.resolve_uv(r, &self.python, on_started)?;
+            let rscript = self.rscript.as_ref().ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
+            let uv = resolver::managed_r::resolve_uv(rscript, r, &self.python, on_started)?;
             self.python.set_resolved_uv(uv);
         }
         Ok(())

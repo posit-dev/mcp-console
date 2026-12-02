@@ -23,6 +23,7 @@ from support.normalization import code
 from support.python import python_script_header
 from support.native import LOADER_VARIABLE, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
+from support.resolvers import recording_ir_environment
 from support.requirements import (
     NATIVE_FIXTURES,
     POSIX,
@@ -482,6 +483,38 @@ def test_missing_r_does_not_skip_requested_packages(
         assert "requested startup packages require R" in result.stdout, result
         assert "SKIP (not installed)" not in result.stdout, result
         assert "All checks passed" not in result.stdout, result
+        return [
+            {
+                "exit_code": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            }
+        ]
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_reports_r_cache_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        environment, _ = recording_ir_environment(
+            workspace, fail_requirement="nanoarrow"
+        )
+        result = warmup(
+            binary,
+            workspace,
+            execution,
+            "-c",
+            "languages=[r]",
+            "-c",
+            f"python={sys.executable}",
+            environment=environment,
+        )
+        assert result.returncode == 1, result
+        assert "R: FAIL\n" in result.stdout, result
+        assert "synthetic `ir` failure for nanoarrow" in result.stdout, result
         return [
             {
                 "exit_code": result.returncode,

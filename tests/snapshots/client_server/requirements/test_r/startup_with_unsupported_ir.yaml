@@ -1,0 +1,34 @@
+---
+mode: explicit
+send:
+  session: old-ir
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0]
+  isError: true
+---
+mode: fixed
+send:
+  session: old-ir
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0]
+  isError: true
+---
+mode: implicit
+send:
+  session: old-ir
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0
+        2
+  isError: false

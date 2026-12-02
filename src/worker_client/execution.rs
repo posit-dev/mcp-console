@@ -556,6 +556,8 @@ impl Client {
             if let Some(environment) = environment.as_mut() {
                 // An external `--worker` must apply its first managed R layer before
                 // loading DuckDB; arbitrary preloaded namespaces are not tracked.
+                environment.started_with_installed_r = environment.r.is_none()
+                    && matches!(environment.r_resolver, RResolver::Configured(_));
                 environment.duckdb_r_targets = environment.r.iter().cloned().collect();
             }
             *worker = WorkerState::Running(running);
