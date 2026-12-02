@@ -94,7 +94,7 @@ Discovery happens when the connection opens and does not require a tool named `s
 
 ## Work with the session
 
-The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox permissions](SANDBOX.md), and [recordings and reports](RECORDING.md).
+The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox capabilities](SANDBOX.md), and [recordings and reports](RECORDING.md).
 These describe the same workbench your agent uses from Python.
 
 <span id="results-and-lifetime"></span> <span id="interrupt-a-wait-or-stop-execution"></span>

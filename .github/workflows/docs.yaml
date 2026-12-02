@@ -10,6 +10,7 @@ on:
       - pyproject.toml
       - great-docs.yml
       - tests/website.py
+      - tests/website_navbar.py
       - scripts/preview-site
       - scripts/render-site
       - tests/snapshots/cli/interface/test_help/**
@@ -26,6 +27,7 @@ on:
       - pyproject.toml
       - great-docs.yml
       - tests/website.py
+      - tests/website_navbar.py
       - scripts/preview-site
       - scripts/render-site
       - tests/snapshots/cli/interface/test_help/**
@@ -69,8 +71,16 @@ jobs:
             any::pkgdown
       - name: Check website pages and links
         run: python tests/website.py
+      - name: Get repository counts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repository=$(gh repo view "$GITHUB_REPOSITORY" --json stargazerCount,forkCount)
+          echo "MCP_CONSOLE_SITE_REPOSITORY=$repository" >> "$GITHUB_ENV"
       - name: Render website
         run: scripts/render-site
+      - name: Check navbar in Chrome
+        run: uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:

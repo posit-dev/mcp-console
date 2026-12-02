@@ -7,7 +7,7 @@ This walkthrough uses Python; you don't need to install R or create a Console co
 
 ## Install
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to run Console with `uvx`, without a separate Console installation.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to run [Console](https://pypi.org/project/mcp-console/) with `uvx`, without a separate Console installation.
 Console prepares Python and its packages for you, so the first setup can take longer while they download.
 
 If you also want to use R, [install it separately](CLIENTS.md#r-python-and-sql).
