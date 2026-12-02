@@ -113,6 +113,7 @@ pub(crate) fn resolve_r_with(
 pub(crate) fn resolve_duckdb_extensions(
     _managed_r: &ManagedR,
     _extensions: &[String],
+    _build: Option<&super::RDuckdbBuild>,
     _on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(), String> {
     Err("DuckDB extension preparation is supported only on macOS".to_string())

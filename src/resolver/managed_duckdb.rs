@@ -9,14 +9,17 @@ const MANAGED_DUCKDB_EXTENSION_RESOLVER_SOURCE: &str = include_str!("programs/du
 #[derive(Serialize)]
 struct ResolverInput<'a> {
     extensions: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<&'a crate::resolver::RDuckdbBuild>,
 }
 
 pub(crate) fn resolve_duckdb_extensions(
     managed_r: &super::ManagedR,
     extensions: &[String],
+    build: Option<&crate::resolver::RDuckdbBuild>,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(), String> {
-    let input = serde_json::to_vec(&ResolverInput { extensions })
+    let input = serde_json::to_vec(&ResolverInput { extensions, build })
         .expect("DuckDB extension resolver input should serialize as JSON");
 
     let rscript = managed_r.rscript();

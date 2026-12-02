@@ -769,9 +769,17 @@ fn handle_semantic_event(
             callbacks.fail_python_activation()?;
             Ok(())
         }
-        RelayEvent::RuntimeInitialized { interrupted } => {
-            callbacks.finish_bootstrap(operation, interrupted)
-        }
+        RelayEvent::RuntimeInitialized {
+            interrupted,
+            python_sql_fallback,
+            r_sql_build,
+        } => callbacks.finish_bootstrap(
+            operation,
+            commands,
+            interrupted,
+            python_sql_fallback,
+            r_sql_build,
+        ),
         RelayEvent::RInitialization { complete } => {
             callbacks.generation.r_initialization(complete);
             Ok(())

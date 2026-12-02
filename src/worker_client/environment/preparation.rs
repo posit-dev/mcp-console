@@ -86,6 +86,7 @@ impl Client {
             };
             self.ensure_generation(generation)?;
             let delta = RequirementDelta::calculate(&environment, requirements)?;
+            delta.check_extension_policy(&environment)?;
             if delta.is_empty() {
                 return Ok(PrepareResult::Prepared);
             }
@@ -108,7 +109,12 @@ impl Client {
         match environment.try_lock() {
             Ok(environment) => {
                 self.ensure_generation(generation)?;
-                if RequirementDelta::calculate(&environment, requirements.clone())?.is_empty() {
+                let delta = RequirementDelta::calculate(&environment, requirements.clone())?;
+                if delta.is_empty()
+                    && (self.has_live_worker()?
+                        || matches!(intent, PreparationIntent::Standalone)
+                        || !self.needs_sql_provider(&requirements, &environment))
+                {
                     return Ok(PrepareResult::Prepared);
                 }
             }
@@ -124,6 +130,22 @@ impl Client {
             .worker
             .lock()
             .map_err(|_| "worker lock poisoned".to_string())?;
+        // Bootstrap only the accepted baseline. This call retains its complete
+        // request and bundled stdin until the actual worker authorizes preparation.
+        let starting_for_provider = if !matches!(intent, PreparationIntent::Standalone)
+            && !matches!(*worker, WorkerState::Running(_))
+        {
+            let environment = environment
+                .lock()
+                .map_err(|_| "worker environment lock poisoned")?;
+            self.needs_sql_provider(&requirements, &environment)
+        } else {
+            false
+        };
+        if starting_for_provider {
+            self.start_ordinary_worker(&mut worker, generation)
+                .map_err(|failure| failure.message)?;
+        }
         // A worker with R must finish bootstrap before replacement can be
         // selected: suspending callbacks does not prevent native R startup.
         // Python-only workers retain replacement of a blocked bootstrap.
@@ -163,7 +185,27 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
+        let _environment_preparation = match environment_preparation {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                drop(environment);
+                return self.fail_running_preparation(&mut worker, generation, true, error, false);
+            }
+        };
         let delta = RequirementDelta::calculate(&environment, requirements)?;
+        if let Err(error) = delta.check_extension_policy(&environment) {
+            if starting_for_provider && matches!(intent, PreparationIntent::BeforeEvaluation) {
+                return Ok(self.failed_preparation_response(error));
+            }
+            return Err(error);
+        }
+        // Keep the catalog that authorized an extension-only replacement.
+        // A changed R or Python manifest can still require a new worker.
+        if starting_for_provider
+            && (!delta.restart_required || (!delta.r_changed && delta.python_candidate.is_none()))
+        {
+            replace_default = false;
+        }
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
         }
@@ -184,19 +226,6 @@ impl Client {
             }
         }
         let includes_r = delta.r_changed;
-        let _environment_preparation = match environment_preparation {
-            Ok(reservation) => reservation,
-            Err(error) => {
-                drop(environment);
-                return self.fail_running_preparation(
-                    &mut worker,
-                    generation,
-                    true,
-                    error,
-                    includes_r,
-                );
-            }
-        };
         if (!delta.restart_required || stopped_named)
             && self.requirement_change_state(generation)? == RequirementChangeState::RestartRequired
         {
@@ -213,6 +242,7 @@ impl Client {
             let RequirementDelta {
                 duckdb_extensions,
                 duckdb_changed,
+                duckdb_defaults,
                 python_additions,
                 python_candidate,
                 restart_required: _,
@@ -220,9 +250,6 @@ impl Client {
                 r_changed,
                 ..
             } = delta;
-            if duckdb_changed && environment.started_with_installed_r {
-                return Err("DuckDB extension preparation requires a managed R environment; restart with compatible requirements".into());
-            }
             let managed_r = if r_changed {
                 match self.resolve_managed_r(generation, &environment.r_resolver, r_requirements) {
                     Ok(managed_r) => Some(managed_r),
@@ -234,46 +261,56 @@ impl Client {
             } else {
                 None
             };
-            if self.0.python_only && duckdb_changed && python_candidate.is_none() {
-                let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
-                    &environment,
-                    &extensions,
-                    &[],
-                ) {
-                    return self.finish_environment_resolution_failure(generation, intent, failure);
-                }
-            } else if !self.0.python_only
-                && !duckdb_extensions.is_empty()
-                && (duckdb_changed || managed_r.is_some())
-            {
-                let mut targets = Vec::new();
-                if duckdb_changed {
-                    targets.extend(environment.duckdb_r_targets.iter().cloned());
-                }
-                if let Some(managed_r) = managed_r.as_ref() {
-                    push_duckdb_r_target(&mut targets, managed_r.clone());
-                }
-                let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) =
-                    self.resolve_duckdb_extensions(generation, &targets, &duckdb_extensions, &[])
+            let python_extensions = environment.uses_python_for_extensions();
+            let extensions = duckdb_extensions.into_iter().collect::<Vec<_>>();
+            let accepted_extensions =
+                if python_extensions && duckdb_changed && python_candidate.is_none() {
+                    self.resolve_python_duckdb_extensions_for_environment(
+                        generation,
+                        &environment,
+                        &extensions,
+                        &duckdb_defaults,
+                    )
+                } else if !python_extensions
+                    && !extensions.is_empty()
+                    && (duckdb_changed || managed_r.is_some())
                 {
+                    let mut targets = Vec::new();
+                    if duckdb_changed {
+                        targets.extend(environment.duckdb_r_targets.iter().cloned());
+                    }
+                    if let Some(managed_r) = managed_r.as_ref() {
+                        push_duckdb_r_target(&mut targets, managed_r.clone());
+                    }
+                    self.resolve_duckdb_extensions(
+                        generation,
+                        &targets,
+                        environment.installed_r_sql_build.as_ref(),
+                        &extensions,
+                        &duckdb_defaults,
+                    )
+                } else {
+                    Ok(extensions)
+                };
+            let accepted_extensions = match accepted_extensions {
+                Ok(accepted) => accepted,
+                Err(failure) => {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
-            }
-            let python_packages = if python_candidate.is_some() {
-                python_additions.into_iter().collect()
-            } else {
-                Vec::new()
             };
-            let duckdb_candidate = duckdb_changed.then_some(duckdb_extensions);
-            if python_packages.is_empty() && managed_r.is_none() {
+            let python = python_candidate
+                .filter(|_| !python_additions.is_empty())
+                .map(|candidate| (python_additions.into_iter().collect(), candidate));
+            let duckdb_candidate =
+                duckdb_changed.then(|| accepted_extensions.into_iter().collect());
+            if python.is_none() && managed_r.is_none() {
                 if let Some(duckdb_candidate) = duckdb_candidate {
                     self.commit_locked_duckdb_environment(
                         generation,
                         &mut environment,
                         duckdb_candidate,
+                        action,
+                        call_id,
                     )?;
                 }
                 return Ok(PrepareResult::Prepared);
@@ -282,10 +319,10 @@ impl Client {
             return self.prepare_running(
                 generation,
                 worker,
-                python_packages,
-                python_candidate,
+                python,
                 managed_r,
                 duckdb_candidate,
+                python_extensions,
             );
         }
 
@@ -333,6 +370,46 @@ impl Client {
             }
             LifecycleState::Restarting { .. } => Err("worker is restarting".to_string()),
             LifecycleState::ShuttingDown { .. } => Err("worker is shutting down".to_string()),
+        }
+    }
+
+    /// Only the built-in default catalog can switch to Python during bootstrap.
+    /// An early removal can skip bootstrap when both providers authorize it.
+    pub(in crate::worker_client) fn needs_sql_provider(
+        &self,
+        requirements: &Requirements,
+        environment: &Environment,
+    ) -> bool {
+        if self.0.python_only
+            || self.0.startup_source.is_some()
+            || !self
+                .0
+                .languages
+                .is_some_and(|languages| languages.enables(crate::cell::Language::Sql))
+        {
+            return false;
+        }
+        if !requirements.duckdb.is_empty() {
+            return true;
+        }
+        let action = requirements.action;
+        let current = environment.declaration().duckdb;
+        match action {
+            super::RequirementsAction::Set
+                if !current.is_empty() || !environment.pending_duckdb_defaults.is_empty() =>
+            {
+                !environment
+                    .startup
+                    .r_resolution
+                    .permits_deliberate_changes()
+                    || !environment
+                        .startup
+                        .python
+                        .resolution
+                        .permits_deliberate_changes()
+            }
+            super::RequirementsAction::Reset => current != environment.startup_declaration().duckdb,
+            _ => false,
         }
     }
 
@@ -386,6 +463,8 @@ impl Client {
         generation: &WorkerGeneration,
         environment: &mut Environment,
         duckdb_extensions: BTreeSet<String>,
+        action: super::RequirementsAction,
+        call_id: Option<u64>,
     ) -> Result<(), String> {
         let lifecycle = self
             .0
@@ -396,6 +475,7 @@ impl Client {
             LifecycleState::Ready if lifecycle.generation.is(generation) => {
                 environment.duckdb_extensions = duckdb_extensions;
                 self.publish_requirements(environment);
+                self.record_requirements(action, call_id, environment);
                 Ok(())
             }
             LifecycleState::Ready => {
@@ -410,18 +490,20 @@ impl Client {
         &self,
         generation: &WorkerGeneration,
         mut worker: std::sync::MutexGuard<'_, WorkerState>,
-        python_packages: Vec<String>,
-        python_candidate: Option<crate::worker_protocol::PythonRequirementManifest>,
+        python: Option<(
+            Vec<String>,
+            crate::worker_protocol::PythonRequirementManifest,
+        )>,
         managed_r: Option<crate::resolver::ManagedR>,
         duckdb_extensions: Option<BTreeSet<String>>,
+        python_extensions: bool,
     ) -> Result<PrepareResult, String> {
         self.ensure_generation(generation)?;
         let WorkerState::Running(running) = &mut *worker else {
             return Err("worker state changed during requirement preparation".to_string());
         };
         let includes_r = managed_r.is_some();
-        let includes_python = !python_packages.is_empty();
-        if includes_python {
+        if let Some((packages, candidate)) = python {
             // The live worker has not accepted `managed_r` yet. Its Python
             // activation commits independently if that later R update fails,
             // so nested resolution uses the retained R environment.
@@ -472,11 +554,10 @@ impl Client {
                 Ok(PreparationOutcome::Completed(Ok(())))
             });
             let result = running.prepare_python(
-                python_packages,
-                python_candidate.expect("Python additions retain their admitted candidate"),
+                packages,
+                candidate,
                 includes_r,
-                self.0
-                    .python_only
+                python_extensions
                     .then(|| duckdb_extensions.clone())
                     .flatten(),
                 commit,
@@ -548,11 +629,6 @@ impl Client {
                 }
                 PreparationOutcome::DiscardedByReplacement => Err(preparation_cancelled(true)),
             };
-        }
-        if !includes_python
-            && let Err(error) = self.commit_running_environment(generation, None, duckdb_extensions)
-        {
-            return self.fail_running_preparation(&mut worker, generation, true, error, includes_r);
         }
         Ok(PrepareResult::Prepared)
     }

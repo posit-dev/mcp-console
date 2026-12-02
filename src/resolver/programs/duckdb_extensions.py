@@ -1,4 +1,4 @@
-"""Install validated extension names with the selected managed Python DuckDB."""
+"""Install validated extensions with a resolver-owned Python DuckDB."""
 
 import json
 import os
@@ -40,6 +40,24 @@ with TemporaryDirectory(prefix="mcp-console-duckdb-builtins-") as builtin_direct
     )
     connection.execute("SET enable_progress_bar = false")
     try:
+        if expected := request.get("build"):
+            from importlib.metadata import version
+
+            library_version, source_id = connection.execute(
+                "PRAGMA version"
+            ).fetchone()[:2]
+            actual = {
+                "package_version": version("duckdb"),
+                "library_version": library_version,
+                "source_id": source_id,
+                "platform": connection.execute("PRAGMA platform").fetchone()[0],
+            }
+            if actual != expected:
+                raise SystemExit(
+                    f"DuckDB extension installer ({actual['library_version']}) does not match "
+                    f"the running Python SQL provider ({expected['library_version']}); "
+                    "restart with compatible requirements"
+                )
         builtin_extensions = {
             name
             for (name,) in connection.execute(

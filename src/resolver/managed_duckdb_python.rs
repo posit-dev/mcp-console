@@ -11,6 +11,8 @@ const SOURCE: &str = include_str!("programs/duckdb_extensions.py");
 struct ResolverInput<'a> {
     extensions: &'a [String],
     extension_directory: &'a Path,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<&'a super::PythonDuckdbBuild>,
 }
 
 pub(crate) fn python_duckdb_available(
@@ -30,11 +32,13 @@ pub(crate) fn resolve_python_duckdb_extensions(
     managed_python: &super::ManagedPython,
     extensions: &[String],
     extension_directory: &Path,
+    build: Option<&super::PythonDuckdbBuild>,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(), String> {
     let input = serde_json::to_vec(&ResolverInput {
         extensions,
         extension_directory,
+        build,
     })
     .expect("DuckDB extension resolver input should serialize as JSON");
     run(managed_python, input, on_started).map(|_| ())

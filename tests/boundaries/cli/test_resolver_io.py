@@ -398,8 +398,10 @@ def test_stdin_failure_retires_live_materializer_and_preserves_diagnostic(
                             "operation": {
                                 "DuckdbPython": {
                                     "python": {
-                                        "python": str(uv),
-                                        "requirements": {"packages": []},
+                                        "Managed": {
+                                            "python": str(uv),
+                                            "requirements": {"packages": []},
+                                        },
                                     },
                                     "extensions": ["x" * 512_000],
                                     "extension_directory": str(root),
@@ -627,8 +629,10 @@ def inherited_output(
                     request = {
                         "DuckdbPython": {
                             "python": {
-                                "python": str(uv),
-                                "requirements": {"packages": []},
+                                "Managed": {
+                                    "python": str(uv),
+                                    "requirements": {"packages": []},
+                                },
                             },
                             "extensions": ["x" * 512_000],
                             "extension_directory": str(root),

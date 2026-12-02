@@ -60,6 +60,27 @@ def r_duckdb_snapshot_environment() -> dict[str, str]:
     return environment
 
 
+def installed_r_duckdb_library(environment: dict[str, str]) -> Path:
+    """Materialize the selected real DuckDB as an installed library for a worker."""
+    library = Path(
+        subprocess.check_output(
+            [
+                shutil.which("ir"),
+                "run",
+                "--isolated",
+                "--with",
+                "duckdb",
+                "-e",
+                "cat(.libPaths()[1L])",
+            ],
+            env=environment,
+            text=True,
+        )
+    )
+    assert (library / "duckdb").is_dir()
+    return library
+
+
 def r_duckdb_view_environment() -> dict[str, str]:
     """Use DuckDB 2.0.0 for views that resolve R data frames."""
     environment, _ = r_test_environment()

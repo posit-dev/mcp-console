@@ -14,9 +14,9 @@ send:
 result:
   content:
     - type: text
-      text: >-
-        [R package resolution failed with exit status: 1: synthetic `ir` failure
-        for nanoarrow]
+      text: |-
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        [R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow]
   isError: true
 ---
 send:
@@ -26,6 +26,5 @@ result:
   content:
     - type: text
       text: |
-        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
         2
   isError: false

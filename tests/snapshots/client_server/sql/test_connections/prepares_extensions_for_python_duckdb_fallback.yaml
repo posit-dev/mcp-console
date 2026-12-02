@@ -1,0 +1,89 @@
+---
+scenario: >-
+  Prepare DuckDB extensions with the managed Python fallback in a named
+  session.
+fixture: >-
+  R lacks duckdb, ir rejects nanoarrow, and the extension directory starts
+  empty.
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: fallback
+  requirements:
+    duckdb:
+      - fts
+  sql: >-
+    SET autoinstall_known_extensions = false; LOAD fts; CREATE TABLE
+    retained AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        [output produced while idle]
+        Count
+        -----
+        1
+  isError: false
+---
+send:
+  session: fallback
+  requirements:
+    duckdb:
+      - excel
+  sql: LOAD excel; SELECT answer FROM retained
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  session: fallback
+  python: |
+    from pathlib import Path
+
+    con = _console.sql_connection()
+    (version,) = con.execute("SELECT version()").fetchone()
+    for extension in ("fts", "excel"):
+        (location,) = con.execute(
+            "SELECT install_path FROM duckdb_extensions() WHERE extension_name = ?",
+            [extension],
+        ).fetchone()
+        expected = Path("extensions").resolve() / version
+        assert Path(location).resolve().is_relative_to(expected), (location, expected)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: fallback
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [stopped]
+  isError: false
+---
+send:
+  session: fallback
+  sql: >-
+    SET autoinstall_known_extensions = false; LOAD fts; LOAD excel; SELECT
+    42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        [starting new worker]
+        answer
+        ------
+        42
+  isError: false

@@ -858,6 +858,7 @@ impl Client {
         let action = requirements.action;
         let call_id = requirements.call_id;
         let delta = RequirementDelta::calculate(&environment, requirements)?;
+        delta.check_extension_policy(&environment)?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
                 drop(environment);
@@ -991,6 +992,11 @@ impl Client {
             .startup_permitted
             .store(true, std::sync::atomic::Ordering::Release);
         if matches!(launch, RestartLaunch::OnNextSend) {
+            // A stopped named session can select its next worker before a cell
+            // or startup input consumes that worker's replacement eligibility.
+            if self.0.session_kind == super::SessionKind::Named {
+                self.mark_worker_unused();
+            }
             response.push_notice("stopped");
             return Ok(WorkerReplacement {
                 response,

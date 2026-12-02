@@ -125,6 +125,7 @@ impl WorkerOperationState {
         &self,
         interrupted: bool,
         admitted: Option<&Evaluation>,
+        commit: impl FnOnce(),
     ) -> Result<(), String> {
         let mut state = self.lock()?;
         if !matches!(state.bootstrap, Bootstrap::Running) {
@@ -148,6 +149,7 @@ impl WorkerOperationState {
         if interrupted && let Some(evaluation) = admitted {
             let _ = evaluation.admission.interrupt(|| Ok(()))?;
         }
+        commit();
         state.bootstrap = if interrupted {
             Bootstrap::Interrupted
         } else {

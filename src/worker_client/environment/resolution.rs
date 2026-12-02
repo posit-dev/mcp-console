@@ -2,7 +2,6 @@ use super::super::lifecycle::WorkerGeneration;
 use super::super::{Client, RResolver};
 use super::requirements::RequirementDelta;
 use super::state::{Environment, PythonEnvironment};
-
 use crate::resolver::preparation::RLibraryFallback;
 
 enum PythonPreparation<'a> {
@@ -59,6 +58,7 @@ impl Client {
         self.ensure_startup(generation)
             .map_err(EnvironmentResolutionFailure::Operation)?;
         let RequirementDelta {
+            action,
             duckdb_extensions,
             duckdb_changed,
             python_additions: _,
@@ -71,10 +71,9 @@ impl Client {
             duckdb_defaults,
         } = delta;
         let mut environment = environment.clone();
-        let python_only = environment
-            .local_runtime
-            .as_ref()
-            .is_some_and(crate::local_runtime::Selection::python_only);
+        if action == super::RequirementsAction::Set {
+            environment.pending_duckdb_defaults.clear();
+        }
         let python_changed = python_candidate.is_some();
         let early_resolver = match &environment.r_resolver {
             RResolver::Pending(setup) => Some(&setup.python_resolver),
@@ -129,13 +128,7 @@ impl Client {
         } else {
             None
         };
-        // After fallback, even an empty R declaration needs a managed library
-        // to prepare the replacement worker's extensions.
-        let prepare_r = r_changed
-            || (!duckdb_extensions.is_empty()
-                && environment.r.is_none()
-                && matches!(environment.r_resolver, RResolver::Configured(_)));
-        if prepare_r {
+        if r_changed {
             environment.r = self.prepare_r_library(
                 generation,
                 &environment.r_resolver,
@@ -144,21 +137,6 @@ impl Client {
                 fallback,
             )?;
         }
-        let duckdb_extensions = if pending && environment.r.is_none() {
-            // A startup fallback has no managed library to prepare optional extensions.
-            Default::default()
-        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || prepare_r) {
-            self.resolve_duckdb_extensions(
-                generation,
-                environment.r.as_slice(),
-                &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
-                &duckdb_defaults,
-            )?
-            .into_iter()
-            .collect()
-        } else {
-            duckdb_extensions
-        };
         if let Some(candidate) = python_candidate {
             let mut resolver = match pending_python {
                 Some(resolver) => resolver,
@@ -205,24 +183,93 @@ impl Client {
                 }
             }
             environment.python = Some(PythonEnvironment::Managed { selected, resolver });
+            if environment.sql_provider.python_fallback().is_some() {
+                environment.sql_provider = super::SqlProvider::PythonCandidate;
+            }
         }
-        let duckdb_extensions =
-            if python_only && !duckdb_extensions.is_empty() && (duckdb_changed || python_changed) {
+        let extensions = duckdb_extensions.into_iter().collect::<Vec<_>>();
+        let accepted = if extensions.is_empty() {
+            Vec::new()
+        } else if environment.uses_python_for_extensions() {
+            if duckdb_changed || python_changed {
                 self.resolve_python_duckdb_extensions_for_environment(
                     generation,
                     &environment,
-                    &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
+                    &extensions,
                     &duckdb_defaults,
                 )?
-                .into_iter()
-                .collect()
             } else {
-                duckdb_extensions
-            };
+                extensions
+            }
+        } else if pending && environment.r.is_none() {
+            // Only optional defaults can reach this point without a prepared R
+            // library. Try them if the worker actually opens Python DuckDB.
+            environment.pending_duckdb_defaults = duckdb_defaults;
+            Vec::new()
+        } else if duckdb_changed || r_changed {
+            let accepted = self.resolve_duckdb_extensions(
+                generation,
+                environment.r.as_slice(),
+                None,
+                &extensions,
+                &duckdb_defaults,
+            )?;
+            if pending {
+                environment.pending_duckdb_defaults = accepted
+                    .iter()
+                    .filter(|name| duckdb_defaults.contains(name))
+                    .cloned()
+                    .collect();
+            }
+            accepted
+        } else {
+            extensions
+        };
         self.ensure_startup(generation)
             .map_err(EnvironmentResolutionFailure::Operation)?;
-        environment.duckdb_extensions = duckdb_extensions;
+        environment.duckdb_extensions = accepted.into_iter().collect();
         Ok(environment)
+    }
+
+    /// The worker has opened its default catalog. Settle any provider change
+    /// before the first queued cell can use a requested extension.
+    pub(in crate::worker_client) fn reconcile_fallback_extensions(
+        &self,
+        generation: &WorkerGeneration,
+        environment: &mut Environment,
+        fallback: Option<&crate::resolver::PythonDuckdbBuild>,
+    ) -> Result<(), EnvironmentResolutionFailure> {
+        let defaults = std::mem::take(&mut environment.pending_duckdb_defaults);
+        let mut extensions = environment.duckdb_extensions.clone();
+        if fallback.is_some() {
+            extensions.extend(defaults.iter().cloned());
+        }
+        let extensions = extensions.into_iter().collect::<Vec<_>>();
+        if !extensions.is_empty() {
+            let prepared = if let Some(build) = fallback {
+                let target = environment
+                    .python_duckdb_target(Some(build))
+                    .map_err(EnvironmentResolutionFailure::Operation)?;
+                self.resolve_duckdb_for_python_provider(generation, target, &extensions, &defaults)
+            } else if environment.r.is_none() {
+                if extensions.iter().any(|ext| !defaults.contains(ext)) {
+                    return Err(EnvironmentResolutionFailure::Host(
+                        "DuckDB extension preparation requires a managed R environment".into(),
+                    ));
+                }
+                Ok(Vec::new())
+            } else {
+                self.resolve_duckdb_extensions(
+                    generation,
+                    environment.r.as_slice(),
+                    environment.installed_r_sql_build.as_ref(),
+                    &extensions,
+                    &defaults,
+                )
+            };
+            environment.duckdb_extensions = prepared?.into_iter().collect();
+        }
+        Ok(())
     }
 
     /// Resolve and inspect the complete candidate while the accepted running
@@ -274,20 +321,15 @@ impl Client {
         )
         .map_err(|error| EnvironmentResolutionFailure::Host(error.to_string()))?;
 
-        if !extensions.is_empty()
-            && environment
-                .local_runtime
-                .as_ref()
-                .and_then(|runtime| runtime.duckdb_extension_directory())
-                .is_some()
-        {
-            self.resolve_python_duckdb_extensions(
+        if !extensions.is_empty() && environment.uses_python_for_extensions() {
+            self.resolve_duckdb_for_python_provider(
                 generation,
-                &candidate,
-                resolver,
+                crate::resolver::preparation::DuckdbPython::Managed {
+                    python: candidate.clone(),
+                    build: environment.sql_provider.python_fallback().cloned(),
+                },
                 &extensions.iter().cloned().collect::<Vec<_>>(),
                 &[],
-                environment.local_runtime.as_ref(),
             )?;
         }
         Ok((candidate, inspected))
@@ -457,6 +499,7 @@ impl Client {
         &self,
         generation: &WorkerGeneration,
         managed_r: &[crate::resolver::ManagedR],
+        build: Option<&crate::resolver::RDuckdbBuild>,
         extensions: &[String],
         defaults: &[String],
     ) -> Result<Vec<String>, EnvironmentResolutionFailure> {
@@ -480,6 +523,7 @@ impl Client {
             let result = crate::resolver::execution::resolve_duckdb_extensions(
                 local.as_ref(),
                 managed_r,
+                build,
                 extensions,
                 defaults,
                 |handle| {
@@ -503,49 +547,46 @@ impl Client {
         extensions: &[String],
         defaults: &[String],
     ) -> Result<Vec<String>, EnvironmentResolutionFailure> {
-        let (selected, resolver) = environment
-            .python
-            .as_ref()
-            .ok_or_else(|| {
-                EnvironmentResolutionFailure::Operation(
-                    "managed Python environment is unavailable".to_string(),
-                )
-            })?
-            .managed_parts()
+        let target = environment
+            .python_duckdb_target(environment.sql_provider.python_fallback())
             .map_err(EnvironmentResolutionFailure::Operation)?;
-        self.resolve_python_duckdb_extensions(
-            generation,
-            selected,
-            resolver,
-            extensions,
-            defaults,
-            environment.local_runtime.as_ref(),
-        )
+        self.resolve_duckdb_for_python_provider(generation, target, extensions, defaults)
     }
 
-    fn resolve_python_duckdb_extensions(
+    pub(super) fn resolve_duckdb_for_python_provider(
         &self,
         generation: &WorkerGeneration,
-        selected: &crate::resolver::ManagedPython,
-        resolver: &crate::resolver::execution::PythonConfiguration,
+        provider: crate::resolver::preparation::DuckdbPython,
         extensions: &[String],
         defaults: &[String],
-        runtime: Option<&crate::local_runtime::Selection>,
     ) -> Result<Vec<String>, EnvironmentResolutionFailure> {
-        let extension_directory = runtime
-            .and_then(crate::local_runtime::Selection::duckdb_extension_directory)
-            .ok_or_else(|| {
-                EnvironmentResolutionFailure::Operation(
-                    "DuckDB extension preparation requires an absolute HOME at server startup"
-                        .to_string(),
-                )
-            })?;
+        let extension_directory =
+            self.0
+                .duckdb_extension_directory
+                .as_deref()
+                .ok_or_else(|| {
+                    EnvironmentResolutionFailure::Operation(
+                        "DuckDB extension preparation requires an absolute HOME at server startup"
+                            .to_string(),
+                    )
+                })?;
         self.ensure_startup(generation)
             .map_err(EnvironmentResolutionFailure::Operation)?;
+        let preparation = self
+            .0
+            .resolver_preparation
+            .lock()
+            .expect("preparation lock")
+            .clone()
+            .ok_or_else(|| {
+                EnvironmentResolutionFailure::Operation(
+                    "DuckDB resolver has no preparation owner".into(),
+                )
+            })?;
         let mut stop_handle = None;
         let result = crate::resolver::execution::resolve_python_duckdb_extensions(
-            resolver,
-            selected,
+            &preparation,
+            provider,
             extensions,
             defaults,
             extension_directory,

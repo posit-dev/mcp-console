@@ -126,12 +126,19 @@ impl Coordinator {
         if startup_complete && complete && languages.enables(Language::R) && super::r_available() {
             super::ensure_r().map_err(io::Error::other)?;
         }
-        if !startup_configured
+        let sql = if !startup_configured
             && complete
             && languages.enables(Language::Sql)
             && !core::bootstrap_interrupted()
         {
-            self.sql.initialize().map_err(io::Error::other)?;
+            self.sql.initialize().map_err(io::Error::other)?
+        } else {
+            Default::default()
+        };
+        // A later interrupt withholds the pending cell, but a catalog that
+        // finished opening still owns SQL and its extension installations.
+        if sql.python_fallback.is_some() {
+            crate::python::configure_native_sql().map_err(io::Error::other)?;
         }
         self.r.finish_graphics().map_err(io::Error::other)?;
         // Acknowledge late signals before publishing the bootstrap receipt.
@@ -145,8 +152,11 @@ impl Coordinator {
         if let Some(message) = take_worker_failure() {
             return Err(io::Error::other(message).into());
         }
-        self.writer
-            .send(&WorkerMessage::RuntimeInitialized { interrupted })?;
+        self.writer.send(&WorkerMessage::RuntimeInitialized {
+            interrupted,
+            python_sql_fallback: sql.python_fallback,
+            r_sql_build: sql.installed_r,
+        })?;
         Ok(())
     }
 

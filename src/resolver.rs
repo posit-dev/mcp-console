@@ -15,6 +15,26 @@ pub(crate) struct ResolverTerminalReport {
 
 mod environment;
 pub(crate) use environment::{ManagedPython, ManagedR};
+
+/// Identifies the worker's DuckDB build without trusting its Python environment
+/// as an executable or a source of code for extension preparation.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PythonDuckdbBuild {
+    pub(crate) package_version: String,
+    pub(crate) library_version: String,
+    pub(crate) source_id: String,
+    pub(crate) platform: String,
+}
+/// The DuckDB extension ABI reported by an open R connection.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RDuckdbBuild {
+    pub(crate) library_version: String,
+    pub(crate) source_id: String,
+    pub(crate) platform: String,
+}
+
 pub(crate) mod cache;
 pub(crate) mod execution;
 pub(crate) mod preparation;

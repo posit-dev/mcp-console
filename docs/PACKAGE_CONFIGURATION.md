@@ -38,7 +38,6 @@ R features that need a package use the version installed there.
 Console records only the packages and extensions it prepared.
 An installation warmup reports a failure if it cannot prepare the managed R library.
 An explicit package or DuckDB extension request must succeed before its cell runs.
-If the worker started with installed R libraries, restart with a managed R library before preparing DuckDB extensions.
 Extensions built into the selected DuckDB need no download.
 
 ## Choose when packages may be prepared {#dependency-resolution-policies}
@@ -72,7 +71,9 @@ python:
 ```
 
 For preinstalled-only Python, select an [existing environment](RUNTIME_CONFIGURATION.md#use-an-existing-environment).
-DuckDB extension preparation follows its managed provider's policy.
+DuckDB extension requests follow the resolution policy of the runtime that owns the default connection.
+An extension request bundled with the first cell can wait for Console to select that runtime.
+For a named session with no worker yet, send a cell before requesting extensions separately if you need the Python fallback.
 These policies control Console's preparation; they do not restrict arbitrary installer code or grant network access.
 The [`send` reference](API.md#requirements) owns live-request admission, automatic resolution, and restart rules.
 

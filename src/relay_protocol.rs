@@ -81,6 +81,10 @@ pub(crate) enum RelayEvent {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        python_sql_fallback: Option<crate::resolver::PythonDuckdbBuild>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        r_sql_build: Option<crate::resolver::RDuckdbBuild>,
     },
     RInitialization {
         complete: bool,
@@ -185,9 +189,15 @@ impl From<WorkerMessage> for RelayEvent {
             WorkerMessage::Priority { request_id, event } => Self::Priority { request_id, event },
             WorkerMessage::CellStarted => Self::CellStarted,
             WorkerMessage::Ready => Self::Ready,
-            WorkerMessage::RuntimeInitialized { interrupted } => {
-                Self::RuntimeInitialized { interrupted }
-            }
+            WorkerMessage::RuntimeInitialized {
+                interrupted,
+                python_sql_fallback,
+                r_sql_build,
+            } => Self::RuntimeInitialized {
+                interrupted,
+                python_sql_fallback,
+                r_sql_build,
+            },
             WorkerMessage::RInitialization { complete } => Self::RInitialization { complete },
             WorkerMessage::ConsoleOutput { data } => Self::ConsoleOutput { data },
             WorkerMessage::ConsoleDiagnostic { data } => Self::ConsoleDiagnostic { data },

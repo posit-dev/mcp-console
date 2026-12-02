@@ -14,6 +14,44 @@ pub(crate) enum RequirementsAction {
     Reset,
 }
 
+impl RequirementsAction {
+    pub(super) fn check(
+        self,
+        policy: crate::settings::Resolution,
+        language: &str,
+    ) -> Result<(), String> {
+        let (permitted, operation) = match self {
+            Self::Add => (
+                policy.permits_deliberate_changes(),
+                "requirements.action=add",
+            ),
+            Self::Set => (
+                policy.permits_deliberate_changes(),
+                "requirements.action=set",
+            ),
+            Self::Reset => (policy.prepares_startup(), "requirements.action=reset"),
+            Self::Get => unreachable!("inspection does not calculate candidates"),
+        };
+        if permitted {
+            Ok(())
+        } else {
+            Err(policy.denial(language, operation))
+        }
+    }
+
+    pub(super) fn check_extensions(
+        self,
+        environment: &Environment,
+        python_provider: bool,
+    ) -> Result<(), String> {
+        if python_provider {
+            self.check(environment.startup.python.resolution, "Python")
+        } else {
+            self.check(environment.startup.r_resolution, "R")
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Requirements {
     pub(crate) call_id: Option<u64>,
@@ -98,6 +136,7 @@ pub(crate) fn validate_r_requirements(requirements: &[String]) -> Result<(), Str
 }
 
 pub(in crate::worker_client) struct RequirementDelta {
+    pub(super) action: RequirementsAction,
     pub(super) restart_required: bool,
     pub(super) duckdb_extensions: BTreeSet<String>,
     pub(super) duckdb_changed: bool,
@@ -173,7 +212,7 @@ impl RequirementDelta {
 
         let duckdb_additions = duckdb.into_iter().collect::<BTreeSet<_>>();
         let duckdb_changed = !duckdb_additions.is_subset(&environment.duckdb_extensions);
-        let duckdb_extensions = environment
+        let duckdb_extensions: BTreeSet<_> = environment
             .duckdb_extensions
             .union(&duckdb_additions)
             .cloned()
@@ -200,8 +239,11 @@ impl RequirementDelta {
             ensure_managed_python_available(environment)?;
         }
         let (r_requirements, r_changed) = merge_r_requirements(environment, r);
+        // An initial fallback has no R library for the extension installer.
+        let r_changed = r_changed || (duckdb_changed && environment.needs_r_for_extensions());
 
         let delta = Self {
+            action,
             restart_required,
             duckdb_extensions,
             duckdb_changed,
@@ -248,18 +290,22 @@ impl RequirementDelta {
             Default::default()
         };
         let delta = Self {
+            action,
             restart_required: true,
-            duckdb_changed: materialize && (candidate.duckdb != current.duckdb || pending),
+            duckdb_changed: (materialize && (candidate.duckdb != current.duckdb || pending))
+                || (action == RequirementsAction::Set
+                    && !environment.pending_duckdb_defaults.is_empty()),
+            r_changed: materialize
+                && (pending
+                    || candidate.r != current.r
+                    || (!candidate.duckdb.is_empty() && environment.needs_r_for_extensions())
+                    || (environment.custom_worker && environment.r.is_none())),
             duckdb_extensions: candidate.duckdb.into_iter().collect(),
             python_additions: Default::default(),
             python_candidate: (materialize
                 && manages_python
                 && (pending || python != current.python_manifest()))
             .then_some(python),
-            r_changed: materialize
-                && (pending
-                    || candidate.r != current.r
-                    || (environment.custom_worker && environment.r.is_none())),
             r_requirements: candidate.r,
             r_defaults: if environment.startup.r.is_none() {
                 defaults.r
@@ -283,47 +329,32 @@ impl RequirementDelta {
         action: RequirementsAction,
     ) -> Result<(), String> {
         let current = environment.declaration();
-        let operation = match action {
-            RequirementsAction::Add => "requirements.action=add",
-            RequirementsAction::Set => "requirements.action=set",
-            RequirementsAction::Reset => "requirements.action=reset",
-            RequirementsAction::Get => unreachable!("inspection does not calculate candidates"),
-        };
         // Bootstrap/materialization flags are not logical declaration changes.
         let r_changed = self.r_requirements != current.r;
         let python_changed = self
             .python_candidate
             .as_ref()
             .is_some_and(|candidate| *candidate != current.python_manifest());
-        let extensions_changed =
-            self.duckdb_extensions.iter().cloned().collect::<Vec<_>>() != current.duckdb;
-        let python_provider = environment
-            .local_runtime
-            .as_ref()
-            .is_some_and(crate::local_runtime::Selection::python_only);
-        for (changed, policy, language) in [
-            (
-                r_changed || (extensions_changed && !python_provider),
-                environment.startup.r_resolution,
-                "R",
-            ),
-            (
-                python_changed || (extensions_changed && python_provider),
-                environment.startup.python.resolution,
-                "Python",
-            ),
-        ] {
-            // Reset replays captured startup intent, including skipped defaults.
-            let permitted = match action {
-                RequirementsAction::Reset => policy.prepares_startup(),
-                RequirementsAction::Add | RequirementsAction::Set => {
-                    policy.permits_deliberate_changes()
-                }
-                RequirementsAction::Get => unreachable!("inspection does not calculate candidates"),
-            };
-            if changed && !permitted {
-                return Err(policy.denial(language, operation));
-            }
+        if r_changed {
+            action.check(environment.startup.r_resolution, "R")?;
+        }
+        if python_changed {
+            action.check(environment.startup.python.resolution, "Python")?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::worker_client) fn check_extension_policy(
+        &self,
+        environment: &Environment,
+    ) -> Result<(), String> {
+        if self
+            .duckdb_extensions
+            .iter()
+            .ne(environment.declaration().duckdb.iter())
+        {
+            self.action
+                .check_extensions(environment, environment.uses_python_for_extensions())?;
         }
         Ok(())
     }

@@ -117,8 +117,8 @@ result:
 send:
   session: mre
   requirements:
-    r:
-      - jsonlite
+    duckdb:
+      - sqlite
 result:
   content:
     - type: text
@@ -127,13 +127,21 @@ result:
 ---
 send:
   session: mre
-  requirements:
-    duckdb:
-      - sqlite
+  r: |
+    con <- .console$sql_connection()
+    directory <- DBI::dbGetQuery(
+      con,
+      "SELECT current_setting('extension_directory') AS path"
+    )$path
+    stopifnot(
+      retained,
+      identical(normalizePath(directory), normalizePath("extensions"))
+    )
+    invisible(DBI::dbExecute(con, "LOAD sqlite"))
+    cat("loaded sqlite in retained session\n")
 result:
   content:
     - type: text
-      text: >-
-        DuckDB extension preparation requires a managed R environment; restart
-        with compatible requirements
-  isError: true
+      text: |
+        loaded sqlite in retained session
+  isError: false

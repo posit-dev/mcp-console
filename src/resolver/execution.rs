@@ -90,6 +90,7 @@ pub(crate) fn inspect_native(
 pub(crate) fn resolve_duckdb_extensions(
     preparation: Option<&Preparation>,
     managed_r: &ManagedR,
+    build: Option<&super::RDuckdbBuild>,
     extensions: &[String],
     defaults: &[String],
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
@@ -98,6 +99,7 @@ pub(crate) fn resolve_duckdb_extensions(
     preparation.call(
         Operation::Duckdb {
             r: managed_r.clone(),
+            build: build.cloned(),
             extensions: extensions.to_vec(),
             defaults: defaults.to_vec(),
         },
@@ -106,16 +108,16 @@ pub(crate) fn resolve_duckdb_extensions(
 }
 
 pub(crate) fn resolve_python_duckdb_extensions(
-    configuration: &PythonConfiguration,
-    python: &ManagedPython,
+    preparation: &Preparation,
+    python: super::preparation::DuckdbPython,
     extensions: &[String],
     defaults: &[String],
     extension_directory: &std::path::Path,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
-    configuration.preparation.call(
+    preparation.call(
         Operation::DuckdbPython {
-            python: python.clone(),
+            python,
             extensions: extensions.to_vec(),
             defaults: defaults.to_vec(),
             extension_directory: extension_directory.to_path_buf(),

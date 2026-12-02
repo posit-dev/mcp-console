@@ -40,6 +40,25 @@ base::local({
     )
   }
 
+  if (!is.null(input$build)) {
+    version <- DBI::dbGetQuery(connection, "PRAGMA version")
+    actual <- list(
+      library_version = version$library_version,
+      source_id = version$source_id,
+      platform = DBI::dbGetQuery(connection, "PRAGMA platform")$platform
+    )
+    if (!identical(actual, input$build)) {
+      stop(
+        "DuckDB extension installer (",
+        actual$library_version,
+        ") does not match the running R SQL provider (",
+        input$build$library_version,
+        "); restart with compatible requirements",
+        call. = FALSE
+      )
+    }
+  }
+
   builtin_extensions <- DBI::dbGetQuery(
     connection,
     paste(

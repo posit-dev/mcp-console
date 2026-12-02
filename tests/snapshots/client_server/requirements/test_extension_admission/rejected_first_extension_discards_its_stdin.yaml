@@ -1,0 +1,31 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: candidate
+  requirements:
+    duckdb:
+      - fts
+  python: raise AssertionError('rejected source')
+  stdin: |
+    rejected line
+result:
+  content:
+    - type: text
+      text: >-
+        [R requirements cannot change under r.resolution=disabled
+        (requirements.action=add)]
+  isError: true
+---
+send:
+  session: candidate
+  python: print(input())
+  stdin: |
+    accepted line
+result:
+  content:
+    - type: text
+      text: |
+        [input requested: ""]
+        accepted line
+  isError: false

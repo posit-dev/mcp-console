@@ -28,13 +28,71 @@ pub(in crate::worker_client) struct Environment {
     pub(in crate::worker_client) local_runtime: Option<crate::local_runtime::Selection>,
     pub(in crate::worker_client) custom_worker: bool,
     pub(in crate::worker_client) duckdb_extensions: BTreeSet<String>,
-    /// The running R worker could have loaded DuckDB from its installed libraries.
-    pub(in crate::worker_client) started_with_installed_r: bool,
+    /// Optional defaults to try once the worker has opened its default catalog.
+    pub(in crate::worker_client) pending_duckdb_defaults: Vec<String>,
+    pub(in crate::worker_client) sql_provider: SqlProvider,
+    pub(in crate::worker_client) installed_r_sql_build: Option<crate::resolver::RDuckdbBuild>,
     /// R libraries that may have supplied DuckDB in the current worker generation.
     pub(in crate::worker_client) duckdb_r_targets: Vec<crate::resolver::ManagedR>,
     pub(in crate::worker_client) python: Option<PythonEnvironment>,
     pub(in crate::worker_client) r: Option<crate::resolver::ManagedR>,
     pub(in crate::worker_client) r_resolver: super::super::RResolver,
+}
+
+impl Environment {
+    pub(super) fn uses_python_for_extensions(&self) -> bool {
+        matches!(
+            self.sql_provider,
+            SqlProvider::PythonFallback(_) | SqlProvider::PythonCandidate
+        ) || self
+            .local_runtime
+            .as_ref()
+            .is_some_and(crate::local_runtime::Selection::python_only)
+    }
+
+    pub(super) fn python_duckdb_target(
+        &self,
+        fallback: Option<&crate::resolver::PythonDuckdbBuild>,
+    ) -> Result<crate::resolver::preparation::DuckdbPython, String> {
+        use crate::resolver::preparation::DuckdbPython;
+        if let Some(python) = self.python.as_ref().and_then(PythonEnvironment::managed) {
+            return Ok(DuckdbPython::Managed {
+                python: python.clone(),
+                build: fallback.cloned(),
+            });
+        }
+        fallback
+            .cloned()
+            .map(DuckdbPython::Matching)
+            .ok_or_else(|| {
+                "DuckDB extension preparation requires a selected Python provider".to_string()
+            })
+    }
+
+    pub(super) fn needs_r_for_extensions(&self) -> bool {
+        !self.uses_python_for_extensions()
+            && self.r.is_none()
+            && matches!(self.r_resolver, super::super::RResolver::Configured(_))
+    }
+}
+
+#[derive(Clone, Default, PartialEq)]
+pub(in crate::worker_client) enum SqlProvider {
+    #[default]
+    Default,
+    /// A replacement has prepared extensions with its proposed interpreter.
+    /// Its new catalog must confirm the actual provider before the first cell.
+    PythonCandidate,
+    PythonFallback(crate::resolver::PythonDuckdbBuild),
+}
+
+impl SqlProvider {
+    pub(super) fn python_fallback(&self) -> Option<&crate::resolver::PythonDuckdbBuild> {
+        match self {
+            Self::PythonFallback(build) => Some(build),
+            Self::Default | Self::PythonCandidate => None,
+        }
+    }
 }
 
 /// Effective configuration intent stays independent of later accepted declarations.

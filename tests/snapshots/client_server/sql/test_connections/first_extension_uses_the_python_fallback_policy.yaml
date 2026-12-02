@@ -1,0 +1,26 @@
+---
+!same-as fixed MCP initialization for this execution mode
+---
+send:
+  session: policy
+  requirements:
+    duckdb:
+      - fts
+  python: from pathlib import Path; Path('cell-ran').touch()
+result:
+  content:
+    - type: text
+      text: |-
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        [Python requirements cannot change under python.managed.resolution=fixed (requirements.action=add)]
+  isError: true
+---
+send:
+  session: policy
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false
