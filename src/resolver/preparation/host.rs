@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use super::{Discovery, Input, Mode, Operation, Output, Selections};
+use super::{Discovery, Input, Mode, Operation, Output, RLibraryFallback, Selections};
 #[cfg(unix)]
 use crate::process_io::{Io, duplicate};
 use crate::resolver::{self, ResolverControlOutcome, ResolverStopHandle};
@@ -13,6 +13,7 @@ struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    /// Cached only after the selected R preparation tools pass validation.
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
     rscript: Option<PathBuf>,
@@ -131,17 +132,19 @@ impl Context {
                 defaults,
                 fallback,
             } => {
-                let r = match self.prepare_r(requirements, defaults, on_started, report) {
-                    Ok(r) => Some(r),
-                    Err(resolver::defaults::Failure::Unavailable(error))
-                        if matches!(fallback, super::RLibraryFallback::UseInstalled) =>
-                    {
+                let prepared = self.prepare_r(requirements, defaults, on_started, report);
+                let r = match (prepared, fallback) {
+                    (Ok(r), _) => Some(r),
+                    (
+                        Err(resolver::defaults::Failure::Unavailable(error)),
+                        RLibraryFallback::UseInstalled { require_tooling },
+                    ) if !require_tooling || self.r.is_some() => {
                         report(format!(
                             "Using installed R libraries after package preparation failed: {error}\n"
                         ))?;
                         None
                     }
-                    Err(error) => return Err(error.into()),
+                    (Err(error), _) => return Err(error.into()),
                 };
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }

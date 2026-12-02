@@ -17,8 +17,13 @@ from support.execution import DIRECT, Execution, executions
 from support.normalization import code, normalize_python_resolution_error
 from support.records import Transcript
 from support.requirements import POSIX, R, SQL, command, requires
-from support.resolvers import recording_ir_environment, recording_uv_environment
-from support.resolvers import preseeded_duckdb_python
+from support.resolvers import (
+    ir_requirements,
+    ir_run_records,
+    preseeded_duckdb_python,
+    recording_ir_environment,
+    recording_uv_environment,
+)
 from support.r import (
     installed_r_duckdb_library,
     r_duckdb_snapshot_environment,
@@ -549,6 +554,90 @@ def test_disabled_r_prepares_and_can_clear_python_duckdb_defaults(
             assert manifest["structuredContent"]["requirements"]["duckdb"] == [], (
                 manifest
             )
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"), command("uv"))
+@executions(DIRECT)
+def test_first_set_requires_extensions_even_when_it_matches_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                "r.packages=[]",
+                "-c",
+                "python.managed.packages=[]",
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(
+                session="first",
+                requirements={"action": "set", "duckdb": ["icu", "json", "sqlite"]},
+                python="from pathlib import Path; Path('cell-ran').touch()",
+                timeout_ms=int(client.response_timeout * 1_000),
+            )
+            assert not (root / "cell-ran").exists(), result
+            assert result.get("isError"), result
+            assert "synthetic `ir` failure for nanoarrow" in last_result_text(client)
+            client.expect(None, session="first", python="1 + 1")
+            assert last_tool_text(client).endswith("2\n")
+            return client.finish()
+
+
+@requires(POSIX, R, SQL, command("ir"), command("uv"))
+@executions(DIRECT)
+def test_reset_prepares_missing_r_library_for_extensions(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, record = recording_ir_environment(
+            root,
+            fail_requirement="nanoarrow",
+            failure_output="synthetic `ir` failure for nanoarrow\n",
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                "r.packages=[]",
+                "-c",
+                "python.managed.packages=[]",
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            assert inspect(client)["requirements"]["duckdb"] == []
+            client.expect(None, python="1 + 1")
+            assert last_tool_text(client).endswith("2\n")
+            attempts = len(ir_run_records(record))
+            Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
+            client.expect(
+                None,
+                control="restart",
+                requirements={"action": "reset"},
+                sql="SET autoinstall_known_extensions=false; LOAD sqlite; SELECT 42 AS answer",
+            )
+            assert "42" in last_tool_text(client)
+            retried = ir_run_records(record)[attempts:]
+            assert any("nanoarrow" in ir_requirements(run) for run in retried), retried
+            assert inspect(client)["requirements"]["duckdb"] == [
+                "icu",
+                "json",
+                "sqlite",
+            ]
             return client.finish()
 
 

@@ -54,7 +54,7 @@ An OS-level sandbox enforces limits on file and network access.
 
 The default `read_only` sandbox profile lets the agent's code read your files but prevents it from editing them or connecting to the network.
 You can customize these permissions to allow writes to selected paths, block reads from selected paths, and control network access with domain allowlists or denylists.
-See [Sandbox and trust](SANDBOX.md) for the defaults and how to adapt them to your work.
+See [Sandbox and capabilities](SANDBOX.md) for the defaults and how to adapt them to your work.
 
 <span id="run-commands-in-a-sandbox"></span>
 

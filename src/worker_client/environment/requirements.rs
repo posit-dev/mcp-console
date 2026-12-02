@@ -273,8 +273,11 @@ impl RequirementDelta {
             }
             .normalized()
         };
-        let changed = candidate != current;
         let pending = matches!(environment.r_resolver, super::super::RResolver::Pending(_));
+        // A pending declaration describes startup intent. An explicit set must
+        // prepare its requirements even when they equal those startup defaults.
+        let materialize =
+            candidate != current || (pending && requirements.action == RequirementsAction::Set);
         let python = candidate.python_manifest();
         let manages_python = environment.manages_python();
         if python != current.python_manifest() && !manages_python {
@@ -289,17 +292,17 @@ impl RequirementDelta {
         let delta = Self {
             action,
             restart_required: true,
-            duckdb_changed: (changed && (candidate.duckdb != current.duckdb || pending))
+            duckdb_changed: (materialize && (candidate.duckdb != current.duckdb || pending))
                 || (action == RequirementsAction::Set
                     && !environment.pending_duckdb_defaults.is_empty()),
-            r_changed: changed
+            r_changed: materialize
                 && (pending
                     || candidate.r != current.r
                     || (!candidate.duckdb.is_empty() && environment.needs_r_for_extensions())
                     || (environment.custom_worker && environment.r.is_none())),
             duckdb_extensions: candidate.duckdb.into_iter().collect(),
             python_additions: Default::default(),
-            python_candidate: (changed
+            python_candidate: (materialize
                 && manages_python
                 && (pending || python != current.python_manifest()))
             .then_some(python),

@@ -1,7 +1,7 @@
-# Sandbox permissions
+# Sandbox configuration
 
 Use this reference to choose which files code can read or change, which network connections it can make, and where it can write temporary files.
-For an introduction to the trust model, read [Sandbox and trust](SANDBOX.md).
+For an overview of what sandboxed code can access, read [Sandbox and capabilities](SANDBOX.md).
 For command-line examples, see [Run commands in a sandbox](SANDBOX_COMMAND.md).
 [Configuration files](CONFIGURATION.md) explains where to put these settings and how files and command-line overrides combine.
 

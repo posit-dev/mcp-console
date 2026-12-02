@@ -170,10 +170,7 @@ impl ClientConfiguration {
         )?;
         if discovery.selections.r_home.is_some()
             && !discovery.managed
-            && matches!(
-                r_settings.resolution,
-                crate::settings::Resolution::Explicit | crate::settings::Resolution::Fixed
-            )
+            && r_settings.resolution.requires_r_tooling()
         {
             let error = format!(
                 "r.resolution={} requires R startup preparation support",

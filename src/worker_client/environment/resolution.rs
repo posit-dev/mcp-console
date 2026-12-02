@@ -96,9 +96,11 @@ impl Client {
         };
         // A package explicitly requested at startup (including a built-in default)
         // must be prepared before the cell can run. Only initial defaults may
-        // use the selected R installation without accepting a managed library.
+        // use installed R in an ordinary session. Installation warmup needs
+        // the managed library itself to populate the cache.
         let pending = matches!(environment.r_resolver, RResolver::Pending(_));
         let fallback = if pending
+            && !crate::warmup::trusted_preparation()
             && r_requirements
                 .iter()
                 .all(|package| r_defaults.contains(package))
@@ -106,7 +108,9 @@ impl Client {
                 .iter()
                 .all(|extension| duckdb_defaults.contains(extension))
         {
-            RLibraryFallback::UseInstalled
+            RLibraryFallback::UseInstalled {
+                require_tooling: environment.startup.r_resolution.requires_r_tooling(),
+            }
         } else {
             RLibraryFallback::RequireManaged
         };

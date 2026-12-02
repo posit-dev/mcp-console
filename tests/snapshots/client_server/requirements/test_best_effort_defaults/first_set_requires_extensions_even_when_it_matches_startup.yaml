@@ -1,0 +1,31 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: first
+  requirements:
+    action: set
+    duckdb:
+      - icu
+      - json
+      - sqlite
+  python: from pathlib import Path; Path('cell-ran').touch()
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: synthetic `ir` failure
+        for nanoarrow]
+  isError: true
+---
+send:
+  session: first
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        2
+  isError: false

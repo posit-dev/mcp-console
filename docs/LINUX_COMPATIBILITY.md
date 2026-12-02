@@ -65,7 +65,7 @@ Individual-file write roots can be rejected, and missing write roots are skipped
 Create intended writable directories first.
 Console does not create permanent placeholders, grant parents, or switch backends to work around native limits.
 
-[Sandbox permissions](SANDBOX_CONFIGURATION.md#filesystem) owns path precedence and metadata protection.
+[Sandbox configuration](SANDBOX_CONFIGURATION.md#filesystem) owns path precedence and metadata protection.
 
 ## Validation
 
