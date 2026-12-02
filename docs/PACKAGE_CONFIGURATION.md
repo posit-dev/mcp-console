@@ -32,10 +32,11 @@ See [accepted requirement input](API.md#accepted-requirement-input) for R refere
 | DuckDB  | `icu`, `json`, `sqlite`, when the managed provider is available                                  |
 
 Convenience defaults are best-effort: Console reports and skips each failed default, then continues.
-If Console cannot prepare the R packages for its bridge and SQL adapters at startup, it reports the failure and uses the selected R installation's existing libraries.
+If a session cannot prepare the R packages for its bridge and SQL adapters at startup, it reports the failure and uses the selected R installation's existing libraries.
 Python can still run with its selected interpreter.
 R features that need a package use the version installed there.
 Console records only the packages and extensions it prepared.
+An installation warmup reports a failure if it cannot prepare the managed R library.
 An explicit package or DuckDB extension request must succeed before its cell runs.
 If the worker started with installed R libraries, restart with a managed R library before preparing DuckDB extensions.
 Extensions built into the selected DuckDB need no download.
