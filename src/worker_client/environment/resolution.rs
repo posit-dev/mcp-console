@@ -127,7 +127,13 @@ impl Client {
         } else {
             None
         };
-        if r_changed {
+        // After fallback, even an empty R declaration needs a managed library
+        // to prepare the replacement worker's extensions.
+        let prepare_r = r_changed
+            || (!duckdb_extensions.is_empty()
+                && environment.r.is_none()
+                && matches!(environment.r_resolver, RResolver::Configured(_)));
+        if prepare_r {
             environment.r = self.prepare_r_library(
                 generation,
                 &environment.r_resolver,
@@ -139,7 +145,7 @@ impl Client {
         let duckdb_extensions = if pending && environment.r.is_none() {
             // A startup fallback has no managed library to prepare optional extensions.
             Default::default()
-        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || r_changed) {
+        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || prepare_r) {
             self.resolve_duckdb_extensions(
                 generation,
                 environment.r.as_slice(),
