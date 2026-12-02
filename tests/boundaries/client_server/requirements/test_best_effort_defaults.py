@@ -434,6 +434,42 @@ def test_failed_r_runtime_preparation_keeps_python_and_installed_r_usable(
 
 @requires(POSIX, R, command("ir"), command("uv"))
 @executions(DIRECT)
+def test_first_set_requires_extensions_even_when_it_matches_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                "r.packages=[]",
+                "-c",
+                "python.managed.packages=[]",
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(
+                session="first",
+                requirements={"action": "set", "duckdb": ["icu", "json", "sqlite"]},
+                python="from pathlib import Path; Path('cell-ran').touch()",
+                timeout_ms=int(client.response_timeout * 1_000),
+            )
+            assert not (root / "cell-ran").exists(), result
+            assert result.get("isError"), result
+            assert "synthetic `ir` failure for nanoarrow" in last_result_text(client)
+            client.expect(None, session="first", python="1 + 1")
+            assert last_tool_text(client).endswith("2\n")
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"), command("uv"))
+@executions(DIRECT)
 def test_configured_r_default_stays_required(
     binary: Path, execution: Execution
 ) -> Transcript:
