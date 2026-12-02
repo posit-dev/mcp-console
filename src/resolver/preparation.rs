@@ -43,7 +43,9 @@ pub(crate) struct Discovery {
 pub(crate) enum RLibraryFallback {
     #[default]
     RequireManaged,
-    UseInstalled,
+    UseInstalled {
+        require_tooling: bool,
+    },
 }
 
 #[derive(Deserialize, Serialize)]

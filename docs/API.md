@@ -326,7 +326,8 @@ A bare requirements object `{}` is invalid; `{"action":"set"}` intentionally cle
 Changed `set` or `reset` needs explicit restart while a live worker retains user code or nonempty input.
 A stopped named session can prepare a changed declaration, including `set` or `reset`, without launching a worker.
 An unused prewarmed worker can be replaced automatically after successful preparation.
-Unchanged requirements do not wait for bootstrap.
+Repeating a prepared declaration does not wait for bootstrap.
+An initial `set` prepares every entry it names, even when the declaration matches the configured startup defaults.
 When R is available, changed requirements wait for runtime bootstrap to finish; supply any requested startup input before changing requirements.
 Configured session startup code and failed/interrupted native R startup end that exception.
 An explicitly requested restart still occurs for unchanged requirements.

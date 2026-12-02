@@ -97,9 +97,11 @@ impl Client {
         };
         // A package explicitly requested at startup (including a built-in default)
         // must be prepared before the cell can run. Only initial defaults may
-        // use the selected R installation without accepting a managed library.
+        // use installed R in an ordinary session. Installation warmup needs
+        // the managed library itself to populate the cache.
         let pending = matches!(environment.r_resolver, RResolver::Pending(_));
         let fallback = if pending
+            && !crate::warmup::trusted_preparation()
             && r_requirements
                 .iter()
                 .all(|package| r_defaults.contains(package))
@@ -107,7 +109,9 @@ impl Client {
                 .iter()
                 .all(|extension| duckdb_defaults.contains(extension))
         {
-            RLibraryFallback::UseInstalled
+            RLibraryFallback::UseInstalled {
+                require_tooling: environment.startup.r_resolution.requires_r_tooling(),
+            }
         } else {
             RLibraryFallback::RequireManaged
         };
@@ -125,7 +129,13 @@ impl Client {
         } else {
             None
         };
-        if r_changed {
+        // After fallback, even an empty R declaration needs a managed library
+        // to prepare the replacement worker's extensions.
+        let prepare_r = r_changed
+            || (!duckdb_extensions.is_empty()
+                && environment.r.is_none()
+                && matches!(environment.r_resolver, RResolver::Configured(_)));
+        if prepare_r {
             environment.r = self.prepare_r_library(
                 generation,
                 &environment.r_resolver,
@@ -137,7 +147,7 @@ impl Client {
         let duckdb_extensions = if pending && environment.r.is_none() {
             // A startup fallback has no managed library to prepare optional extensions.
             Default::default()
-        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || r_changed) {
+        } else if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || prepare_r) {
             self.resolve_duckdb_extensions(
                 generation,
                 environment.r.as_slice(),

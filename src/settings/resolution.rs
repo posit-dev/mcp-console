@@ -27,6 +27,10 @@ impl TryFrom<String> for Resolution {
 }
 
 impl Resolution {
+    pub(crate) fn requires_r_tooling(self) -> bool {
+        matches!(self, Self::Explicit | Self::Fixed)
+    }
+
     pub(crate) fn prepares_startup(self) -> bool {
         self != Self::Disabled
     }
