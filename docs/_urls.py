@@ -107,9 +107,12 @@ for path in pages:
             widget["data-stars"] = str(repository["stargazerCount"])
             widget["data-forks"] = str(repository["forkCount"])
         repo_link.wrap(widget)
-        css_path = posixpath.relpath("repository-widget.css", posixpath.dirname(source))
+        directory = posixpath.dirname(source)
+        css_path = posixpath.relpath("repository-widget.css", directory)
+        disclosure_script = posixpath.relpath("repository-disclosure.js", directory)
         soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
         soup.head.append(soup.new_tag("script", src=widget_script, defer=""))
+        soup.head.append(soup.new_tag("script", src=disclosure_script, defer=""))
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:
