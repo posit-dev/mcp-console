@@ -858,6 +858,10 @@ def test_uses_reticulate_managed_uv_for_python_resolution(
             "--python",
         ], tool_arguments
         assert tool_arguments[tool_arguments.index("--python") + 1] == "3.12.9"
+        # The resolver's interpreter probe must exclude PYTHONPATH and user-site
+        # hooks when it records the path to the prepared executable.
+        probe = tool_arguments[tool_arguments.index("--") + 1 :]
+        assert probe[:3] == ["python", "-I", "-c"], probe
         return client.finish()
 
 
@@ -1068,6 +1072,8 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
     with tempfile.TemporaryDirectory() as temporary_directory, ExitStack() as cleanup:
         temporary = Path(temporary_directory)
         fake_python = temporary / "python"
+        tool_run_python = temporary / "tool-run-python"
+        tool_run_python.symlink_to(fake_python)
         block_tool_run = temporary / "block-tool-run"
         tool_run_started = FifoCheckpoint.create(temporary / "tool-run-started")
         cleanup.callback(tool_run_started.close)
@@ -1088,7 +1094,8 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
                 def main() -> None:
                     arguments = sys.argv[1:]
                     blocked = Path(os.environ["MCP_CONSOLE_TEST_BLOCK_TOOL_RUN"])
-                    if arguments and arguments[0] == "-c":
+                    if Path(sys.argv[0]).name == "tool-run-python":
+                        assert arguments[:2] == ["-I", "-c"] and len(arguments) == 4
                         if blocked.exists():
                             # Block SIGINT before publishing readiness, so an
                             # early interrupt stays pending for sigwait().
@@ -1103,7 +1110,7 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
                             ) as release:
                                 assert release.read(1) == b"1"
                         Path(arguments[-1]).write_text(
-                            os.environ["MCP_CONSOLE_TEST_UV_PYTHON"],
+                            str(Path(sys.argv[0]).with_name("python")),
                             encoding="utf-8",
                         )
                         return
@@ -1137,7 +1144,7 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
             binary,
             execution,
             temporary,
-            resolver_python=fake_python,
+            resolver_python=tool_run_python,
             extra_environment={
                 "MCP_CONSOLE_TEST_BLOCK_TOOL_RUN": str(block_tool_run),
                 "MCP_CONSOLE_TEST_TOOL_RUN_STARTED": str(tool_run_started.path),

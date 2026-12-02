@@ -233,7 +233,7 @@ where
         command.arg("--with").arg(package);
     }
     command
-        .args(["--", "python", "-c", PYTHON_PATH_SOURCE])
+        .args(["--", "python", "-I", "-c", PYTHON_PATH_SOURCE])
         .arg(output_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
