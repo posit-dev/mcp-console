@@ -30,7 +30,7 @@ from support.resolvers import (
     bare_runtime_environment,
     send_and_collect_runtime_python_resolution,
 )
-from support.r import install_r_startup, r_test_environment
+from support.r import install_r_startup, isolate_r_library, r_test_environment
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_environment import bootstrap_diagnostic
 
@@ -105,6 +105,10 @@ def deferred_selection_client(
                 }}
                 """),
         )
+        if os.name == "posix":
+            # The interactive startup restores the original package paths.
+            # The noninteractive resolver must not discover reticulate there.
+            isolate_r_library(directory, environment, exclude={"reticulate"})
         environment = bare_runtime_environment(environment, library)
         if os.name == "nt":
             # Windows eagerly inspects a PATH Python in bare R sessions. This

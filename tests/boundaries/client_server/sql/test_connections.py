@@ -20,7 +20,11 @@ from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
-from support.r import isolated_r_home, r_duckdb_snapshot_environment, r_test_environment
+from support.r import (
+    isolate_r_library,
+    r_duckdb_snapshot_environment,
+    r_test_environment,
+)
 from support.resolvers import bare_runtime_environment, preseeded_duckdb_python
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
@@ -28,14 +32,7 @@ from support.suites import run_this_suite
 
 
 def r_without_duckdb(root: Path, env: dict[str, str]) -> None:
-    home = isolated_r_home(root, env)
-    library = home / "library"
-    original = library.resolve()
-    library.unlink()
-    library.mkdir()
-    for package in original.iterdir():
-        if package.name not in {"duckdb", "reticulate"}:
-            (library / package.name).symlink_to(package)
+    isolate_r_library(root, env, exclude={"duckdb", "reticulate"})
     env.update(R_LIBS="NULL", R_LIBS_USER="NULL", R_LIBS_SITE="NULL")
 
 
