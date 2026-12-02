@@ -1,0 +1,89 @@
+---
+scenario: R is available without DuckDB. Python has DuckDB installed.
+fixture: >-
+  The selected R installation omits duckdb and R package preparation is
+  disabled.
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: stopifnot(!nzchar(system.file(package = 'duckdb'))); 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        [1] 2
+  isError: false
+---
+send:
+  sql: CREATE TABLE fallback_catalog AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Count
+        -----
+        1
+  isError: false
+---
+send:
+  python: |
+    import sqlite3
+
+    managed = _console.sql_connection()
+    assert managed.execute("SELECT answer FROM fallback_catalog").fetchone() == (42,)
+    custom = sqlite3.connect(":memory:")
+    _console.sql_connection(custom)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: .console$sql_connection(NULL)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: _console.sql_connection() is managed
+result:
+  content:
+    - type: text
+      text: |
+        True
+  isError: false
+---
+send:
+  python: |
+    _console.sql_connection(custom)
+    _console.sql_connection(None)
+    assert _console.sql_connection() is managed
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT answer FROM fallback_catalog
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  python: _console.sql_last_result()['rows']
+result:
+  content:
+    - type: text
+      text: |
+        [(42,)]
+  isError: false

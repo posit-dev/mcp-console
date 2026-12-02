@@ -94,7 +94,7 @@ Bridge attachment must use the running interpreter.
 Late R initialization can mutate the process environment while native threads exist; this remains [open work](TODO.md#runtime-and-resource-limits).
 
 SQL connections and retained results stay in their owning runtime.
-Actual R capability selects the default managed provider independently of language visibility or initialization order.
+Default SQL startup tries the R provider first when R is available, then an installed Python provider if the R connection could not open.
 Attaching a runtime must not replace a user-selected connection.
 Providers retain bounded preview rows and one native result, fetch on demand, and invalidate before cleanup or connection replacement.
 Driver buffering and conversion details belong in [the SQL implementations](../src/sql/), including the managed DuckDB Arrow adapter in [bridge.R](../src/sql/bridge.R).

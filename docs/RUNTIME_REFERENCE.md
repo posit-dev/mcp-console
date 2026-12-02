@@ -112,7 +112,15 @@ Ordinary Python does not need to attach reticulate, and R can run without Python
 ## SQL and DuckDB
 
 Managed SQL uses one in-memory DuckDB connection and persistent catalog.
-R owns the default through DBI when available; otherwise Python owns it through DB-API.
+The default session warms up SQL in the background while the client can already discover tools and submit a cell.
+Named sessions warm up when their worker starts.
+Console first tries to open R DuckDB through DBI.
+If that provider is missing or its connection fails to open, Console tries DuckDB already installed in the selected Python environment.
+An existing Python selected by configuration or by `RETICULATE_PYTHON` at launch can provide SQL even when Python cells are disabled.
+The runtime that opens the default keeps its catalog for the session.
+With R installed, `requirements.duckdb` prepares extensions for R DuckDB.
+A Python fallback connection can use extensions available to its own DuckDB installation.
+A query error is reported by that runtime.
 No setup cell is required.
 Missing optional providers can be prepared on demand in managed sessions.
 A user-selected connection can provide SQL without DuckDB.

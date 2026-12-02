@@ -56,10 +56,16 @@ pub(crate) struct Bridge {
 impl Bridge {
     pub(crate) fn initialize(&self) -> Result<(), String> {
         if crate::worker::r_available() {
-            self.r_backend()?.initialize_managed()
-        } else {
-            crate::python::initialize_managed_sql()
+            match self.r_backend()?.initialize_managed()? {
+                r_dbi::ManagedStartup::Ready => return Ok(()),
+                r_dbi::ManagedStartup::Interrupted => {
+                    crate::worker::record_bootstrap_interrupt();
+                    return Ok(());
+                }
+                r_dbi::ManagedStartup::Unavailable => {}
+            }
         }
+        crate::python::initialize_managed_sql()
     }
 
     pub(crate) fn initialize_r_source(&self, source: &str) -> Result<bool, String> {

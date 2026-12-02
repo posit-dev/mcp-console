@@ -61,8 +61,41 @@ pub(crate) use reticulate::configure_worker_environment as configure_r_environme
 thread_local! {
     static ADAPTER: std::cell::RefCell<Option<std::rc::Rc<reticulate::Adapter>>> = const { std::cell::RefCell::new(None) };
 }
-static SELECTION: std::sync::OnceLock<crate::local_runtime::WorkerSelection> =
-    std::sync::OnceLock::new();
+struct LaunchSelection {
+    python: Option<LaunchPython>,
+    automatic_python_resolution: bool,
+}
+
+enum LaunchPython {
+    Inspected(crate::local_runtime::Python),
+    Explicit(Result<std::path::PathBuf, String>),
+}
+
+impl LaunchPython {
+    fn initialize(&self) -> Result<bool, String> {
+        match self {
+            Self::Inspected(python) => startup::initialize_native(&python.selected, python.managed),
+            Self::Explicit(path) => {
+                let selected = path
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|path| crate::worker::inspect_python(path));
+                match selected {
+                    Ok(selected) => startup::initialize_native(&selected, false),
+                    Err(error) => {
+                        crate::worker::emit_output(
+                            crate::worker_protocol::ConsoleChannel::Diagnostic,
+                            format!("Error: {error}\n").as_bytes(),
+                        );
+                        Ok(false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+static SELECTION: std::sync::OnceLock<LaunchSelection> = std::sync::OnceLock::new();
 
 pub(crate) fn attach_r_adapter() -> Result<(), String> {
     if let Some(manifest) = requirements::retained_manifest() {
@@ -112,25 +145,7 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
     if !crate::worker::r_initialized()
         && let Some(python) = &selection.python
     {
-        return startup::initialize_native(&python.selected, python.managed);
-    }
-    if !crate::worker::r_initialized()
-        && let Some(explicit) = std::env::var_os("RETICULATE_PYTHON")
-            .filter(|value| !value.is_empty() && value != "managed")
-    {
-        let selected = match explicit_executable(&explicit)
-            .and_then(|path| crate::worker::inspect_python(&path))
-        {
-            Ok(selected) => selected,
-            Err(error) => {
-                crate::worker::emit_output(
-                    crate::worker_protocol::ConsoleChannel::Diagnostic,
-                    format!("Error: {error}\n").as_bytes(),
-                );
-                return Ok(false);
-            }
-        };
-        return startup::initialize_native(&selected, false);
+        return python.initialize();
     }
     // R declarations and selection callbacks genuinely require R. Only an
     // unresolved compatibility selection enters this path.
@@ -161,8 +176,18 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
 impl Runtime {
     pub(crate) fn new(selection: crate::local_runtime::WorkerSelection) -> Result<Self, String> {
         requirements::configure()?;
+        // Capture the explicit interpreter before native R startup can change
+        // RETICULATE_PYTHON, PATH, or the working directory. Inspect it on use.
+        let python = selection.python.map(LaunchPython::Inspected).or_else(|| {
+            std::env::var_os("RETICULATE_PYTHON")
+                .filter(|value| !value.is_empty() && value != "managed")
+                .map(|value| LaunchPython::Explicit(explicit_executable(&value)))
+        });
         SELECTION
-            .set(selection)
+            .set(LaunchSelection {
+                python,
+                automatic_python_resolution: selection.automatic_python_resolution,
+            })
             .map_err(|_| "runtime capabilities already configured")?;
         Ok(Self {
             next_evaluation_id: 1,
@@ -219,10 +244,35 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
 }
 
 pub(crate) fn initialize_managed_sql() -> Result<(), String> {
-    if ensure_initialized()? && library::runtime_configured()? {
-        library::initialize_managed_sql()?;
+    let ready = if crate::worker::r_available() && !library::runtime_configured()? {
+        // The R provider failed to open. Only try the Python environment
+        // selected before worker launch; bare R needs no Python discovery.
+        let Some(python) = SELECTION
+            .get()
+            .and_then(|selection| selection.python.as_ref())
+        else {
+            return Ok(());
+        };
+        // Native R startup may already have initialized CPython. Adopt it
+        // through the existing selection path before touching libpython.
+        let attached = harp::parse_eval_base(
+            r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+        )
+        .and_then(bool::try_from)
+        .map_err(|error| error.to_string())?;
+        if attached {
+            ensure_initialized()?
+        } else {
+            python.initialize()?
+        }
+    } else {
+        ensure_initialized()?
+    };
+    if ready && library::runtime_configured()? {
+        library::initialize_managed_sql()
+    } else {
+        Ok(())
     }
-    Ok(())
 }
 
 pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {
@@ -234,6 +284,10 @@ pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {
 
 pub(crate) fn take_sql_restore_request() -> Result<bool, String> {
     library::take_sql_restore_request()
+}
+
+pub(crate) fn restore_python_sql_default() -> Result<bool, String> {
+    library::restore_python_sql_default()
 }
 
 pub(crate) fn has_selected_sql_connection() -> Result<bool, String> {

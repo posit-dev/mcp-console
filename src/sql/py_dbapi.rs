@@ -37,6 +37,14 @@ pub extern "C-unwind" fn mcp_console_sql_has_python_connection() -> harp::Result
 
 #[allow(clippy::result_large_err)]
 #[harp::register]
+pub extern "C-unwind" fn mcp_console_sql_restore_python_default() -> harp::Result<SEXP> {
+    let restored =
+        crate::python::restore_python_sql_default().map_err(|error| harp::anyhow!("{error}"))?;
+    Ok(harp::object::RObject::from(restored).sexp)
+}
+
+#[allow(clippy::result_large_err)]
+#[harp::register]
 pub extern "C-unwind" fn mcp_console_sql_r_connection_selected() -> harp::Result<SEXP> {
     let selected =
         crate::python::r_sql_connection_selected().map_err(|error| harp::anyhow!("{error}"))?;

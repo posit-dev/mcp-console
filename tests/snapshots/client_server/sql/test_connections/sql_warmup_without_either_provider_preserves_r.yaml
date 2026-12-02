@@ -1,0 +1,14 @@
+---
+scenario: Eager SQL startup has no available managed provider.
+fixture: R is installed without duckdb or reticulate and no Python is selected.
+---
+!same-as configured-r-sql MCP initialization for this execution mode
+---
+send:
+  r: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        [1] 2
+  isError: false
