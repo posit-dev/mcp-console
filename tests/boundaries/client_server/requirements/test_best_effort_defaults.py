@@ -16,8 +16,13 @@ from support.execution import DIRECT, Execution, executions
 from support.normalization import normalize_python_resolution_error
 from support.records import Transcript
 from support.requirements import POSIX, R, SQL, command, requires
-from support.resolvers import recording_ir_environment, recording_uv_environment
-from support.resolvers import preseeded_duckdb_python
+from support.resolvers import (
+    ir_requirements,
+    ir_run_records,
+    preseeded_duckdb_python,
+    recording_ir_environment,
+    recording_uv_environment,
+)
 from support.r import r_test_environment
 from boundaries.client_server.sql.test_catalog import extension_failure_environment
 
@@ -475,7 +480,7 @@ def test_reset_prepares_missing_r_library_for_extensions(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        env, _ = recording_ir_environment(
+        env, record = recording_ir_environment(
             root,
             fail_requirement="nanoarrow",
             failure_output="synthetic `ir` failure for nanoarrow\n",
@@ -497,6 +502,7 @@ def test_reset_prepares_missing_r_library_for_extensions(
             assert inspect(client)["requirements"]["duckdb"] == []
             client.expect(None, python="1 + 1")
             assert last_tool_text(client).endswith("2\n")
+            attempts = len(ir_run_records(record))
             Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
             client.expect(
                 None,
@@ -505,6 +511,8 @@ def test_reset_prepares_missing_r_library_for_extensions(
                 sql="SET autoinstall_known_extensions=false; LOAD sqlite; SELECT 42 AS answer",
             )
             assert "42" in last_tool_text(client)
+            retried = ir_run_records(record)[attempts:]
+            assert any("nanoarrow" in ir_requirements(run) for run in retried), retried
             assert inspect(client)["requirements"]["duckdb"] == [
                 "icu",
                 "json",
