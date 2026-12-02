@@ -50,26 +50,36 @@ pub(crate) fn attach_r() -> Result<(), String> {
 /// in CPython. Rust chooses the active provider for each SQL cell without
 /// converting connection objects or result rows between the runtimes.
 pub(crate) struct Bridge {
-    managed_r: bool,
     startup_failure: Option<String>,
 }
 
+#[derive(Default)]
+pub(crate) struct Startup {
+    pub(crate) installed_r: Option<crate::resolver::RDuckdbBuild>,
+    pub(crate) python_fallback: Option<crate::resolver::PythonDuckdbBuild>,
+}
+
 impl Bridge {
-    pub(crate) fn initialize(&self) -> Result<(), String> {
+    pub(crate) fn initialize(&self) -> Result<Startup, String> {
         if crate::worker::r_available() {
             match self.r_backend()?.initialize_managed()? {
-                r_dbi::ManagedStartup::Ready => return Ok(()),
+                r_dbi::ManagedStartup::Ready(installed_r) => {
+                    return Ok(Startup {
+                        installed_r,
+                        python_fallback: None,
+                    });
+                }
                 r_dbi::ManagedStartup::Interrupted => {
                     crate::worker::record_bootstrap_interrupt();
-                    return Ok(());
+                    return Ok(Startup::default());
                 }
-                // A prepared R library owns the session's extension installs.
-                // Switching that catalog to another engine could strand them.
-                r_dbi::ManagedStartup::Unavailable if self.managed_r => return Ok(()),
                 r_dbi::ManagedStartup::Unavailable => {}
             }
         }
-        crate::python::initialize_managed_sql()
+        Ok(Startup {
+            installed_r: None,
+            python_fallback: crate::python::initialize_managed_sql()?,
+        })
     }
 
     pub(crate) fn initialize_r_source(&self, source: &str) -> Result<bool, String> {
@@ -78,7 +88,6 @@ impl Bridge {
 
     pub(crate) fn new() -> Self {
         Self {
-            managed_r: std::env::var_os("MCP_CONSOLE_R_LIBRARY").is_some(),
             startup_failure: None,
         }
     }

@@ -11,7 +11,23 @@ result:
   isError: false
 ---
 send:
-  sql: SELECT 42 AS answer
+  sql: >-
+    SELECT ends_with(current_setting('extension_directory'),
+    '/resolver-extensions') AS selected_cache
+result:
+  content:
+    - type: text
+      text: |
+        selected_cache
+        --------------
+        True
+  isError: false
+---
+send:
+  requirements:
+    duckdb:
+      - fts
+  sql: SET autoinstall_known_extensions = false; LOAD fts; SELECT 42 AS answer
 result:
   content:
     - type: text

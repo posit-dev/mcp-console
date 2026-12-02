@@ -456,7 +456,13 @@ Arbitrary startup-hook effects are not rolled back.
 
 #### DuckDB extension preparation
 
-Preparation uses the selected engine's installation and signature checks.
+Preparation uses the default DuckDB engine's installation and signature checks.
+If R DuckDB could not open and Python DuckDB opened the default connection, new extension requests target that Python build.
+When the default connection uses an installed R library or the Python fallback, the extension installer must match the running engine's version, source revision, and platform.
+Python fallback also requires the same DuckDB distribution version, including during live Python requirement additions.
+For user-selected Python, Console prepares the installer in a separate managed environment.
+If the available installer and the running catalog differ, preparation reports the mismatch before installing the extension.
+Restart with compatible requirements to use a different engine.
 An extension-only addition does not replace a SQL connection or catalog.
 A Python replacement that retains extension requirements must also supply a usable DuckDB provider; include `duckdb` explicitly when needed.
 
@@ -473,6 +479,8 @@ Explicit requests include MCP `add` / `set` changes and managed Python declarati
 Unchanged declarations remain no-ops; under `fixed`, `reset` can retry skipped startup defaults.
 
 A mixed request is checked as a whole before preparation.
+If the first cell needs to change extensions and the choice of SQL provider matters, Console starts the worker with its existing requirements and checks the request against the provider that opens the catalog.
+The cell and its bundled input wait for that check and the ensuing preparation.
 `set` cannot omit a locked language to clear it, and `reset` or restart cannot unlock a policy.
 Changing a policy requires a new server connection.
 DuckDB extension preparation follows its managed provider's policy; selecting another SQL connection does not grant preparation authority.

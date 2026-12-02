@@ -193,8 +193,11 @@ impl Selection {
             .map(|name| (*name).to_string())
             .collect::<Vec<_>>();
         let extensions = crate::resolver::execution::resolve_python_duckdb_extensions(
-            resolver,
-            managed,
+            &resolver.preparation,
+            crate::resolver::preparation::DuckdbPython::Managed {
+                python: managed.clone(),
+                build: None,
+            },
             &extensions,
             &extensions,
             directory,

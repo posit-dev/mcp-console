@@ -1,0 +1,74 @@
+---
+scenario: >-
+  The first default-session cell requests a Python addition and a
+  forbidden DuckDB extension.
+fixture: R discovery waits until the default session has admitted the cell.
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  requirements:
+    python:
+      - six
+    duckdb:
+      - fts
+  python: from pathlib import Path; Path('cell-ran').touch()
+result:
+  content:
+    - type: text
+      text: >-
+        [R requirements cannot change under r.resolution=disabled
+        (requirements.action=add)]
+  isError: true
+---
+send:
+  session: default
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: "[worker evaluation is already being polled]"
+  isError: true
+---
+send:
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false
+---
+send:
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [],
+            "duckdb": [],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python: []
+      duckdb: []
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r: []
+      python: []
+  isError: false

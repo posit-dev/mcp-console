@@ -90,18 +90,31 @@ base::local(
             !nzchar(system.file(package = "DBI")) ||
               !nzchar(system.file(package = "duckdb"))
           ) {
-            return(0L)
+            return("unavailable")
           }
-          ensure_managed_connection()
-          1L
+          con <- ensure_managed_connection()
+          # An installed R library can supply a different engine from the
+          # resolver's next managed library. Identify the actual open catalog.
+          if (
+            nzchar(Sys.getenv("MCP_CONSOLE_R_LIBRARY")) ||
+              Sys.getenv("MCP_CONSOLE_DYNAMIC_ENVIRONMENT_RESOLUTION") != "1"
+          ) {
+            return("ready")
+          }
+          version <- DBI::dbGetQuery(con, "PRAGMA version")
+          c(
+            version$library_version,
+            version$source_id,
+            DBI::dbGetQuery(con, "PRAGMA platform")$platform
+          )
         },
         interrupt = function(condition) {
           cat("\n")
-          -1L
+          "interrupted"
         },
         error = function(condition) {
           cat("Error: ", conditionMessage(condition), "\n", sep = "")
-          0L
+          "unavailable"
         }
       )
     }

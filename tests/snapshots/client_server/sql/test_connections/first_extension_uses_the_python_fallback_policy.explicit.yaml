@@ -1,0 +1,26 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: policy
+  requirements:
+    duckdb:
+      - fts
+  python: from pathlib import Path; Path('cell-ran').touch()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: policy
+  sql: SET autoinstall_known_extensions=false; LOAD fts
+result:
+  content:
+    - type: text
+      text: |
+        Success
+        -------
+        [0 rows]
+  isError: false

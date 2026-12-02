@@ -1,0 +1,36 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    con <- .console$sql_connection()
+    stopifnot(DBI::dbGetQuery(con, "PRAGMA version")$library_version == "v2.0.0")
+result:
+  content:
+    - type: text
+      text: >
+        Using installed R libraries after package preparation failed: R package
+        resolution failed with exit status: 1: fixture ir unavailable
+  isError: false
+---
+send:
+  requirements:
+    duckdb:
+      - fts
+  r: ran <- TRUE
+result:
+  content:
+    - type: text
+      text: |-
+        DuckDB extension resolution failed with exit status: 1: Error: DuckDB extension installer (v1.5.6) does not match the running R SQL provider (v2.0.0); restart with compatible requirements
+        Execution halted
+  isError: true
+---
+send:
+  r: "!exists('ran') && identical(con, .console$sql_connection())"
+result:
+  content:
+    - type: text
+      text: |
+        [1] TRUE
+  isError: false

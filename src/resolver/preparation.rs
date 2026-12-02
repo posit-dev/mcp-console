@@ -46,6 +46,17 @@ pub(crate) enum RLibraryFallback {
     UseInstalled,
 }
 
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) enum DuckdbPython {
+    Managed {
+        #[serde(flatten)]
+        python: ManagedPython,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        build: Option<crate::resolver::PythonDuckdbBuild>,
+    },
+    Matching(crate::resolver::PythonDuckdbBuild),
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
@@ -81,12 +92,14 @@ pub(crate) enum Operation {
     },
     Duckdb {
         r: ManagedR,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        build: Option<crate::resolver::RDuckdbBuild>,
         extensions: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         defaults: Vec<String>,
     },
     DuckdbPython {
-        python: ManagedPython,
+        python: DuckdbPython,
         extensions: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         defaults: Vec<String>,

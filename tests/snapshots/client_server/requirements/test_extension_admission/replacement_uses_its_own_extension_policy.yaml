@@ -1,0 +1,121 @@
+---
+scenario: >-
+  The replacement switches from a Python DuckDB connection to an R
+  connection.
+fixture: The R profile makes the first named worker's R DuckDB constructor fail.
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        [1] 2
+  isError: false
+---
+send:
+  session: candidate
+  python: _console.sql_connection().execute('SELECT 42').fetchall()
+result:
+  content:
+    - type: text
+      text: |
+        Error: error in evaluating the argument 'drv' in selecting a method for function 'dbConnect': fixture disabled the R connection
+        [(42,)]
+  isError: false
+---
+send:
+  session: candidate
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [stopped]
+  isError: false
+---
+send:
+  session: candidate
+  requirements:
+    duckdb:
+      - fts
+  r: file.create('cell-ran')
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        R requirements cannot change under r.resolution=fixed (requirements.action=add)
+  isError: true
+---
+send:
+  session: candidate
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [],
+            "duckdb": [
+              "icu",
+              "json",
+              "sqlite"
+            ],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [
+              "DBI",
+              "duckdb",
+              "jsonlite",
+              "nanoarrow",
+              "pillar",
+              "reticulate",
+              "tibble",
+              "utf8"
+            ],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python: []
+      duckdb:
+        - icu
+        - json
+        - sqlite
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r:
+        - DBI
+        - duckdb
+        - jsonlite
+        - nanoarrow
+        - pillar
+        - reticulate
+        - tibble
+        - utf8
+      python: []
+  isError: false
+---
+send:
+  session: candidate
+  r: inherits(.console$sql_connection(), 'duckdb_connection')
+result:
+  content:
+    - type: text
+      text: |
+        [1] TRUE
+  isError: false

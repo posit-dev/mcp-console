@@ -84,7 +84,7 @@ impl Environment {
             },
             python: python.packages,
             python_version: python.python_version,
-            duckdb: if managed_r {
+            duckdb: if managed_r || self.sql_provider.python_fallback().is_some() {
                 super::super::DEFAULT_DUCKDB_EXTENSIONS
                     .iter()
                     .map(|s| (*s).into())

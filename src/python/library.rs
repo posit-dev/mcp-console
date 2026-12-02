@@ -823,7 +823,8 @@ pub(super) fn r_sql_connection_selected() -> Result<bool, String> {
     })
 }
 
-pub(super) fn initialize_managed_sql() -> Result<(), String> {
+pub(super) fn initialize_managed_sql() -> Result<Option<crate::resolver::PythonDuckdbBuild>, String>
+{
     api()?.with_gil(|api| {
         // The GIL covers the call, exception inspection, and reference release.
         unsafe {
@@ -835,20 +836,21 @@ pub(super) fn initialize_managed_sql() -> Result<(), String> {
                 api.display_pending_exception();
                 if interrupted {
                     crate::worker::record_bootstrap_interrupt();
-                    return Ok(());
+                    return Ok(None);
                 }
                 return Err(python_function_error(
                     c"_mcp_console_sql",
                     c"initialize_managed_connection",
                 ));
             }
+            let response = services::response_text(result);
             (api.dec_ref)(result);
-            Ok(())
+            serde_json::from_str(&response?).map_err(|error| error.to_string())
         }
     })
 }
 
-pub(super) fn configure_native_sql() -> Result<(), String> {
+pub(crate) fn configure_native_sql() -> Result<(), String> {
     api()?.with_gil(|api| api.call_unit(c"_mcp_console_sql", c"enable_native"))
 }
 

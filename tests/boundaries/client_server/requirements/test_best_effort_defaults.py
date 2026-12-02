@@ -1,6 +1,7 @@
 """Built-in convenience defaults must not block unrelated evaluation."""
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -13,13 +14,18 @@ from boundaries.client_server.requirements.test_r_automatic import fixture_r_lib
 from support.assertions import last_result_text, last_tool_text
 from support.client import McpClient
 from support.execution import DIRECT, Execution, executions
-from support.normalization import normalize_python_resolution_error
+from support.normalization import code, normalize_python_resolution_error
 from support.records import Transcript
-from support.requirements import POSIX, R, command, requires
+from support.requirements import POSIX, R, SQL, command, requires
 from support.resolvers import recording_ir_environment, recording_uv_environment
 from support.resolvers import preseeded_duckdb_python
-from support.r import r_test_environment
+from support.r import (
+    installed_r_duckdb_library,
+    r_duckdb_snapshot_environment,
+    r_test_environment,
+)
 from boundaries.client_server.sql.test_catalog import extension_failure_environment
+from boundaries.client_server.sql.test_connections import r_without_duckdb
 
 
 @requires(POSIX, R, command("ir"), command("uv"))
@@ -381,8 +387,14 @@ def test_failed_r_runtime_preparation_keeps_python_and_installed_r_usable(
             fail_requirement="nanoarrow",
             failure_output="synthetic `ir` failure for nanoarrow\n",
         )
+        env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(root / "extensions")
         installed, _ = fixture_r_libraries(env, root, ("consoleambient",))
-        env["R_LIBS"] = str(installed)
+        # The recovered resolver must supply the same build as the running catalog.
+        pinned = r_duckdb_snapshot_environment()
+        env["IR_EXCLUDE_NEWER"] = pinned["IR_EXCLUDE_NEWER"]
+        env["R_LIBS"] = os.pathsep.join(
+            (str(installed), str(installed_r_duckdb_library(pinned)))
+        )
         with McpClient(
             binary, execution.serve("-c", "cache=host"), env, root
         ) as client:
@@ -421,13 +433,121 @@ def test_failed_r_runtime_preparation_keeps_python_and_installed_r_usable(
             client.expect(
                 "False\n", session="mre", python="'should_be_withheld' in globals()"
             )
-            # A later R library can prepare packages while the original worker
-            # still owns any DuckDB build loaded from its installed libraries.
             Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
-            client.expect("[prepared]", session="mre", requirements={"r": ["jsonlite"]})
-            result = client.send(session="mre", requirements={"duckdb": ["sqlite"]})
-            assert result.get("isError") and "restart" in last_result_text(client), (
-                result
+            client.expect(
+                "[prepared]", session="mre", requirements={"duckdb": ["sqlite"]}
+            )
+            client.expect(
+                "loaded sqlite in retained session\n",
+                session="mre",
+                # fmt: r
+                r=code(r"""
+                    con <- .console$sql_connection()
+                    directory <- DBI::dbGetQuery(
+                      con,
+                      "SELECT current_setting('extension_directory') AS path"
+                    )$path
+                    stopifnot(
+                      retained,
+                      identical(normalizePath(directory), normalizePath("extensions"))
+                    )
+                    invisible(DBI::dbExecute(con, "LOAD sqlite"))
+                    cat("loaded sqlite in retained session\n")
+                    """),
+            )
+            return client.finish()
+
+
+@requires(POSIX, R, SQL, command("ir"), command("uv"))
+@executions(DIRECT)
+def test_python_fallback_prepares_default_extensions_after_r_preparation_fails(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        r_without_duckdb(root, env)
+        env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(root / "extensions")
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "cache=host", "-c", 'python.managed.packages=["duckdb"]'
+            ),
+            env,
+            root,
+        ) as client:
+            client.transcript.append(
+                {
+                    "scenario": "Python DuckDB prepares the default extensions when R cannot supply the catalog.",
+                    "fixture": "R lacks duckdb, ir rejects nanoarrow, and the extension directory starts empty.",
+                }
+            )
+            client.initialize_and_list_tools()
+            client.expect(None, python="1 + 1")
+            assert last_tool_text(client).endswith("2\n")
+            accepted = inspect(client)
+            assert accepted["requirements"]["duckdb"] == ["icu", "json", "sqlite"], (
+                accepted
+            )
+            client.expect(
+                None,
+                sql="SET autoinstall_known_extensions = false; LOAD sqlite; SELECT 42 AS answer",
+            )
+            assert "42" in last_tool_text(client)
+            return client.finish()
+
+
+@requires(POSIX, R, SQL, command("uv"))
+@executions(DIRECT)
+def test_disabled_r_prepares_and_can_clear_python_duckdb_defaults(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(root / "extensions")
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", 'python.managed.packages=["duckdb"]'
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.initialize_and_list_tools()
+            session = "defaults"
+            client.expect("2\n", session=session, python="1 + 1")
+            manifest = client.send(session=session, requirements={"action": "get"})
+            assert manifest["structuredContent"]["requirements"]["duckdb"] == [
+                "icu",
+                "json",
+                "sqlite",
+            ], manifest
+            client.expect(
+                None,
+                session=session,
+                sql="SET autoinstall_known_extensions = false; LOAD sqlite; SELECT 42 AS answer",
+            )
+            assert "42" in last_tool_text(client)
+            client.expect(
+                None,
+                session=session,
+                control="restart",
+                requirements={"action": "set", "python": ["duckdb"], "duckdb": []},
+            )
+            client.expect(None, session=session, python="1 + 1")
+            manifest = client.send(session=session, requirements={"action": "get"})
+            assert manifest["structuredContent"]["requirements"]["duckdb"] == [], (
+                manifest
+            )
+            # A declaration can also be selected before a named worker exists.
+            session = "cleared-before-startup"
+            client.expect(
+                "2\n",
+                session=session,
+                python="1 + 1",
+                requirements={"action": "set", "python": ["duckdb"], "duckdb": []},
+            )
+            manifest = client.send(session=session, requirements={"action": "get"})
+            assert manifest["structuredContent"]["requirements"]["duckdb"] == [], (
+                manifest
             )
             return client.finish()
 

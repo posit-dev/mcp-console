@@ -213,6 +213,10 @@ pub(crate) enum WorkerMessage {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        python_sql_fallback: Option<crate::resolver::PythonDuckdbBuild>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        r_sql_build: Option<crate::resolver::RDuckdbBuild>,
     },
     RInitialization {
         complete: bool,

@@ -168,6 +168,13 @@ impl Bridge {
             .map_err(|error| format!("{} bridge returned {error}", self.language))
     }
 
+    pub(crate) fn call0_strings(&self, function: &CStr) -> Result<Vec<String>, String> {
+        self.call0(function, |value| {
+            Vec::<String>::try_from(harp::object::RObject::view(value))
+                .map_err(|error| error.to_string())
+        })
+    }
+
     pub(crate) fn call0_integer(&self, function: &CStr) -> Result<c_int, String> {
         self.call0(function, |value| Ok(unsafe { libr::Rf_asInteger(value) }))
     }

@@ -16,7 +16,7 @@ pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<
 pub(super) struct Backend(crate::r_bridge::Bridge);
 
 pub(super) enum ManagedStartup {
-    Ready,
+    Ready(Option<crate::resolver::RDuckdbBuild>),
     Unavailable,
     Interrupted,
 }
@@ -31,12 +31,20 @@ impl Backend {
     }
 
     pub(super) fn initialize_managed(&self) -> Result<ManagedStartup, String> {
-        match crate::r_environment::without_automatic_resolution(|| {
-            self.0.call0_integer(c"initialize_managed_connection")
-        })? {
-            1 => Ok(ManagedStartup::Ready),
-            0 => Ok(ManagedStartup::Unavailable),
-            -1 => Ok(ManagedStartup::Interrupted),
+        let result = crate::r_environment::without_automatic_resolution(|| {
+            self.0.call0_strings(c"initialize_managed_connection")
+        })?;
+        match result.as_slice() {
+            [status] if status == "ready" => Ok(ManagedStartup::Ready(None)),
+            [status] if status == "unavailable" => Ok(ManagedStartup::Unavailable),
+            [status] if status == "interrupted" => Ok(ManagedStartup::Interrupted),
+            [library_version, source_id, platform] => {
+                Ok(ManagedStartup::Ready(Some(crate::resolver::RDuckdbBuild {
+                    library_version: library_version.clone(),
+                    source_id: source_id.clone(),
+                    platform: platform.clone(),
+                })))
+            }
             _ => Err("SQL DBI bridge returned an invalid initialization result".into()),
         }
     }

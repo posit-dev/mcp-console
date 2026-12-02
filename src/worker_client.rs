@@ -358,14 +358,13 @@ impl Client {
 
     pub(crate) fn configure(&self, configuration: ClientConfiguration) {
         assert!(self.0.configuration.set(configuration).is_ok());
+        self.mark_worker_unused();
+    }
+
+    fn mark_worker_unused(&self) {
+        // Only built-in workers have a controller-selected language set.
         self.0.unused_default.store(
-            self.0.startup_source.is_none()
-                && self.0.environment.as_ref().is_some_and(|environment| {
-                    !environment
-                        .lock()
-                        .expect("worker environment lock")
-                        .custom_worker
-                }),
+            self.0.languages.is_some() && self.0.startup_source.is_none(),
             Ordering::Release,
         );
     }
@@ -477,11 +476,27 @@ impl Client {
             // An already admitted declaration selects the initial candidate through
             // the same transaction the evaluator uses after readiness.
             if let Some(active) = self.current_evaluation()? {
-                let requirements = active
-                    .initial_requirements
-                    .lock()
-                    .map_err(|_| "initial requirements lock poisoned".to_string())?
-                    .take();
+                let requirements = {
+                    let mut pending = active
+                        .initial_requirements
+                        .lock()
+                        .map_err(|_| "initial requirements lock poisoned".to_string())?;
+                    let environment = self
+                        .0
+                        .environment
+                        .as_ref()
+                        .expect("a configured session has an environment")
+                        .lock()
+                        .map_err(|_| "worker environment lock poisoned".to_string())?;
+                    if pending
+                        .as_ref()
+                        .is_some_and(|request| self.needs_sql_provider(request, &environment))
+                    {
+                        None
+                    } else {
+                        pending.take()
+                    }
+                };
                 if let Some(requirements) = requirements {
                     if let Err(error) = self
                         .validate_language(active.language)
@@ -552,16 +567,83 @@ impl WorkerCallbacks {
     fn finish_bootstrap(
         &self,
         operation: &events::WorkerOperationState,
+        commands: &platform::RelayCommandSender,
         interrupted: bool,
+        python_sql_fallback: Option<crate::resolver::PythonDuckdbBuild>,
+        r_sql_build: Option<crate::resolver::RDuckdbBuild>,
     ) -> Result<(), String> {
+        let owns_worker = |lifecycle: &LifecycleControl| {
+            lifecycle.generation.is(&self.generation)
+                && !matches!(
+                    lifecycle.state,
+                    lifecycle::LifecycleState::ShuttingDown { .. }
+                )
+                && lifecycle
+                    .worker_connection()
+                    .is_some_and(|worker| worker.owns_commands(commands))
+        };
+        let lock_lifecycle = || {
+            self.client
+                .0
+                .lifecycle
+                .lock()
+                .map_err(|_| "worker lifecycle lock poisoned".to_string())
+        };
+        let prepared = if operation.is_bootstrapping()? {
+            let accepted = self
+                .client
+                .0
+                .environment
+                .as_ref()
+                .ok_or("worker environment unavailable")?
+                .lock()
+                .map_err(|_| "worker environment lock poisoned")?;
+            let provider = python_sql_fallback.clone().map_or(
+                environment::SqlProvider::Default,
+                environment::SqlProvider::PythonFallback,
+            );
+            let provider_changed =
+                accepted.sql_provider != provider || accepted.installed_r_sql_build != r_sql_build;
+            if (!accepted.pending_duckdb_defaults.is_empty() || provider_changed)
+                && owns_worker(&*lock_lifecycle()?)
+            {
+                let mut candidate = accepted.clone();
+                candidate.installed_r_sql_build = r_sql_build;
+                if interrupted || !provider_changed {
+                    candidate.pending_duckdb_defaults.clear();
+                } else {
+                    self.client
+                        .reconcile_fallback_extensions(
+                            &self.generation,
+                            &mut candidate,
+                            python_sql_fallback.as_ref(),
+                        )
+                        .map_err(|failure| failure.into_message())?;
+                }
+                candidate.sql_provider = provider;
+                Some((accepted, candidate))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         // Keep the receipt cutoff atomic with cell publication, including an
         // evaluator that has not attached to the worker operation yet.
         let active = self.client.evaluation()?;
+        let lifecycle = lock_lifecycle()?;
         let evaluation = active
             .as_ref()
             .filter(|active| active.evaluation.admission.generation.is(&self.generation))
             .map(|active| active.evaluation.as_ref());
-        let result = operation.finish_bootstrap(interrupted, evaluation);
+        let result = operation.finish_bootstrap(interrupted, evaluation, || {
+            if let Some((mut accepted, candidate)) = prepared
+                && owns_worker(&lifecycle)
+            {
+                *accepted = candidate;
+                self.client.publish_requirements(&accepted);
+            }
+        });
         self.client.0.admission_changed.notify_waiters();
         result
     }

@@ -1,0 +1,63 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: candidate
+  requirements:
+    python:
+      - six
+    duckdb:
+      - fts
+  python: from pathlib import Path; Path('cell-ran').touch()
+result:
+  content:
+    - type: text
+      text: >-
+        [R requirements cannot change under r.resolution=disabled
+        (requirements.action=add)]
+  isError: true
+---
+send:
+  session: candidate
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [],
+            "duckdb": [],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python: []
+      duckdb: []
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r: []
+      python: []
+  isError: false
+---
+send:
+  session: candidate
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false

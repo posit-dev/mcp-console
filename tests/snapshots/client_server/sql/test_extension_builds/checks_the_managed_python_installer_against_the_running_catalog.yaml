@@ -1,0 +1,128 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: |
+    con = _console.sql_connection()
+    print(con.execute("PRAGMA version").fetchone()[0])
+result:
+  content:
+    - type: text
+      text: |
+        skipping default DuckDB extension `icu`: DuckDB extension resolution failed with exit status: 1: DuckDB extension installer (v2.0.0) does not match the running Python SQL provider (v1.5.6); restart with compatible requirements
+        skipping default DuckDB extension `json`: DuckDB extension resolution failed with exit status: 1: DuckDB extension installer (v2.0.0) does not match the running Python SQL provider (v1.5.6); restart with compatible requirements
+        skipping default DuckDB extension `sqlite`: DuckDB extension resolution failed with exit status: 1: DuckDB extension installer (v2.0.0) does not match the running Python SQL provider (v1.5.6); restart with compatible requirements
+        v1.5.6
+  isError: false
+---
+send:
+  requirements:
+    duckdb:
+      - fts
+  python: ran = True
+result:
+  content:
+    - type: text
+      text: >-
+        DuckDB extension resolution failed with exit status: 1: DuckDB extension
+        installer (v2.0.0) does not match the running Python SQL provider
+        (v1.5.6); restart with compatible requirements
+  isError: true
+---
+send:
+  python: "'ran' not in globals() and con is _console.sql_connection()"
+result:
+  content:
+    - type: text
+      text: |
+        True
+  isError: false
+---
+send:
+  requirements:
+    python:
+      - six
+    duckdb:
+      - fts
+  python: ran = True
+result:
+  content:
+    - type: text
+      text: >-
+        DuckDB extension resolution failed with exit status: 1: DuckDB extension
+        installer (v2.0.0) does not match the running Python SQL provider
+        (v1.5.6); restart with compatible requirements
+  isError: true
+---
+send:
+  python: "'ran' not in globals() and con is _console.sql_connection()"
+result:
+  content:
+    - type: text
+      text: |
+        True
+  isError: false
+---
+send:
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [
+              "duckdb==2.0.0"
+            ],
+            "duckdb": [],
+            "python_version": [
+              "3.14"
+            ],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python:
+        - duckdb==2.0.0
+      duckdb: []
+      python_version:
+        - "3.14"
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r: []
+      python: []
+  isError: false
+---
+send:
+  control: restart
+  requirements:
+    action: set
+    python:
+      - duckdb==2.0.0
+      - six
+    duckdb:
+      - fts
+  python: |
+    con = _console.sql_connection()
+    assert con.execute("PRAGMA version").fetchone()[0] == "v2.0.0"
+    con.execute("SET autoinstall_known_extensions = false; LOAD fts")
+    print("loaded fts after restart")
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        loaded fts after restart
+        [done]
+  isError: false

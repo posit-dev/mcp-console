@@ -432,31 +432,47 @@ def _ensure_managed_connection():
     return _managed_connection
 
 
-def initialize_managed_connection() -> None:
+def initialize_managed_connection() -> str:
     try:
         import importlib.metadata
         import importlib.util
 
         specification = importlib.util.find_spec("duckdb")
         if specification is None or not specification.submodule_search_locations:
-            return
+            return "null"
         try:
             distribution = importlib.metadata.distribution("duckdb")
         except importlib.metadata.PackageNotFoundError:
-            return
+            return "null"
         path = _os.path.realpath(distribution.locate_file("duckdb"))
         # A workspace package can shadow an installed optional provider. Bootstrap
         # must not execute that candidate or enter managed missing-import resolution.
         if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
             path
         ]:
-            return
-        _runtime.without_automatic_resolution(_ensure_managed_connection)
-        enable_native()
+            return "null"
+        connection = _runtime.without_automatic_resolution(_ensure_managed_connection)
+        if not _native_enabled:
+            # Return the build of the engine that opened the fallback catalog.
+            # Preparation can match these values without loading worker code.
+            import json
+
+            version, source_id, *_ = connection.execute("PRAGMA version").fetchone()
+            (platform,) = connection.execute("PRAGMA platform").fetchone()
+            build = {
+                "package_version": distribution.version,
+                "library_version": version,
+                "source_id": source_id,
+                "platform": platform,
+            }
+            if not all(isinstance(value, str) and value for value in build.values()):
+                raise ValueError("Cannot identify the installed DuckDB build")
+            return json.dumps(build)
     except KeyboardInterrupt:
         raise
     except BaseException:
         _traceback.print_exc()
+    return "null"
 
 
 def _select_native_connection():

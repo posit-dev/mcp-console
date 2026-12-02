@@ -198,6 +198,7 @@ impl Context {
             }
             Operation::Duckdb {
                 r,
+                build,
                 extensions,
                 defaults,
             } => {
@@ -210,7 +211,12 @@ impl Context {
                         if extensions.is_empty() {
                             return Ok(());
                         }
-                        resolver::resolve_duckdb_extensions(&r, &extensions, started)
+                        resolver::resolve_duckdb_extensions(
+                            &r,
+                            &extensions,
+                            build.as_ref(),
+                            started,
+                        )
                     },
                     on_started,
                     report,
@@ -229,9 +235,51 @@ impl Context {
                 defaults,
                 extension_directory,
             } => {
-                if !matches!(self.mode, Mode::PythonOnly) || !self.managed_python {
-                    return Err("Python-backed DuckDB preparation requires managed Python".into());
-                }
+                let (python, build) = match python {
+                    super::DuckdbPython::Managed { python, build }
+                        if matches!(self.mode, Mode::PythonOnly | Mode::R)
+                            && self.managed_python =>
+                    {
+                        (python, build)
+                    }
+                    super::DuckdbPython::Matching(build) if matches!(self.mode, Mode::R) => {
+                        // The selected environment can be worker-writable. Only
+                        // its release number enters the trusted package resolver.
+                        let version: pep440_rs::Version = build
+                            .package_version
+                            .parse()
+                            .map_err(|_| "invalid DuckDB Python package version")?;
+                        let requirements = crate::worker_protocol::PythonRequirementManifest {
+                            packages: vec![format!("duckdb=={version}")],
+                            ..Default::default()
+                        };
+                        let installer = resolver::defaults::attempt(on_started, |started| {
+                            self.resolve_uv(None, started)?;
+                            resolver::resolve_python_manifest_for_host(
+                                requirements,
+                                &self.python,
+                                None,
+                                started,
+                            )
+                        });
+                        let installer = match installer {
+                            Ok(installer) => installer,
+                            Err(resolver::defaults::Failure::Unavailable(error))
+                                if extensions.iter().all(|name| defaults.contains(name)) =>
+                            {
+                                report(format!("skipping default DuckDB extensions: {error}\n"))?;
+                                return Ok(serde_json::json!([]));
+                            }
+                            Err(error) => return Err(error.into()),
+                        };
+                        (installer, Some(build))
+                    }
+                    _ => {
+                        return Err(
+                            "DuckDB extension preparation has no matching Python provider".into(),
+                        );
+                    }
+                };
                 let (_, accepted) = resolver::defaults::resolve(
                     "DuckDB extension",
                     extensions,
@@ -244,6 +292,7 @@ impl Context {
                             &python,
                             &extensions,
                             &extension_directory,
+                            build.as_ref(),
                             started,
                         )
                     },
@@ -304,6 +353,14 @@ impl Context {
         if !self.managed_python {
             return Err("managed Python requirements are disabled because the session uses a user-selected Python environment".into());
         }
+        self.resolve_uv(r, on_started)
+    }
+
+    fn resolve_uv(
+        &mut self,
+        r: Option<&resolver::ManagedR>,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<(), String> {
         if !self.python.has_uv() {
             let rscript = self.rscript.as_ref().ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
             let uv = resolver::managed_r::resolve_uv(rscript, r, &self.python, on_started)?;

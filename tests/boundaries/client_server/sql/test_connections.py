@@ -25,7 +25,11 @@ from support.r import (
     r_duckdb_snapshot_environment,
     r_test_environment,
 )
-from support.resolvers import bare_runtime_environment, preseeded_duckdb_python
+from support.resolvers import (
+    bare_runtime_environment,
+    preseeded_duckdb_python,
+    recording_ir_environment,
+)
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
@@ -140,9 +144,18 @@ def test_sql_uses_python_selected_by_reticulate_python(
             profile = root / "profile.R"
             profile.write_text('Sys.setenv(RETICULATE_PYTHON = "changed-in-profile")\n')
             env["R_PROFILE_USER"] = str(profile)
+            env.pop("MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", None)
+            extensions = root / "resolver-extensions"
             with McpClient(
                 binary,
-                execution.serve("-c", "r.resolution=disabled"),
+                execution.serve(
+                    "-c",
+                    "r.resolution=disabled",
+                    "-c",
+                    "cache=host",
+                    "-c",
+                    f"resolver.environment.MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY={extensions}",
+                ),
                 env,
                 root,
                 use_r_startup_files=True,
@@ -152,7 +165,17 @@ def test_sql_uses_python_selected_by_reticulate_python(
                     "[1] TRUE\n",
                     r='identical(Sys.getenv("RETICULATE_PYTHON"), "changed-in-profile")',
                 )
-                client.expect("answer\n------\n42\n", sql="SELECT 42 AS answer")
+                client.expect(
+                    "selected_cache\n--------------\nTrue\n",
+                    sql="SELECT ends_with(current_setting('extension_directory'), '/resolver-extensions') AS selected_cache",
+                )
+                client.expect(
+                    None,
+                    requirements={"duckdb": ["fts"]},
+                    sql="SET autoinstall_known_extensions = false; LOAD fts; SELECT 42 AS answer",
+                )
+                assert "42" in last_tool_text(client), client.transcript[-1]
+                assert list(extensions.glob("*/*/fts.duckdb_extension"))
                 transcripts[languages] = client.finish()
     return TranscriptWithCompanions(
         transcripts["r,sql"],
@@ -184,6 +207,156 @@ def test_sql_warmup_without_either_provider_preserves_r(
             client.initialize_and_list_tools()
             client.expect("[1] 2\n", r="1 + 1")
             return client.finish()
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(DIRECT)
+def test_prepares_extensions_for_python_duckdb_fallback(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts = {}
+    for python in ("managed", "existing"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+            r_without_duckdb(root, env)
+            if python == "managed":
+                python_config = 'python.managed.packages=["duckdb"]'
+            else:
+                preseeded_duckdb_python(root)
+                python_config = "python=provider/bin/python"
+                site = next((root / "provider/lib").glob("python*/site-packages"))
+                with (site / "sitecustomize.py").open("a") as stream:
+                    stream.write(
+                        # fmt: python
+                        code("""
+                            import os
+                            from pathlib import Path
+
+                            if marker := os.environ.get("MCP_CONSOLE_TEST_PREPARATION_MARKER"):
+                                Path(marker).touch()
+                            """)
+                    )
+            extensions = root / "extensions"
+            env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(extensions)
+            marker = root / "selected-python-ran-in-preparation"
+            with McpClient(
+                binary,
+                execution.serve(
+                    "-c",
+                    "cache=host",
+                    "-c",
+                    python_config,
+                    "-c",
+                    f"resolver.environment.MCP_CONSOLE_TEST_PREPARATION_MARKER={marker}",
+                ),
+                env,
+                root,
+            ) as client:
+                client.transcript.append(
+                    {
+                        "scenario": f"Prepare DuckDB extensions with the {python} Python fallback in a named session.",
+                        "fixture": "R lacks duckdb, ir rejects nanoarrow, and the extension directory starts empty.",
+                    }
+                )
+                client.initialize_and_list_tools()
+                session = "fallback"
+                client.expect(
+                    None,
+                    session=session,
+                    requirements={"duckdb": ["fts"]},
+                    sql="SET autoinstall_known_extensions = false; LOAD fts; CREATE TABLE retained AS SELECT 42 AS answer",
+                )
+                assert len(list(extensions.glob("*/*/fts.duckdb_extension"))) == 1
+                client.expect(
+                    None,
+                    session=session,
+                    requirements={"duckdb": ["excel"]},
+                    sql="LOAD excel; SELECT answer FROM retained",
+                )
+                assert "42" in last_tool_text(client)
+                client.expect(
+                    session=session,
+                    # fmt: python
+                    python=code("""
+                        from pathlib import Path
+
+                        con = _console.sql_connection()
+                        (version,) = con.execute("SELECT version()").fetchone()
+                        for extension in ("fts", "excel"):
+                            (location,) = con.execute(
+                                "SELECT install_path FROM duckdb_extensions() WHERE extension_name = ?",
+                                [extension],
+                            ).fetchone()
+                            expected = Path("extensions").resolve() / version
+                            assert Path(location).resolve().is_relative_to(expected), (location, expected)
+                        """),
+                )
+                client.expect(None, session=session, control="restart")
+                client.expect(
+                    None,
+                    session=session,
+                    sql="SET autoinstall_known_extensions = false; LOAD fts; LOAD excel; SELECT 42 AS answer",
+                )
+                assert "42" in last_tool_text(client)
+                assert not marker.exists(), (
+                    "preparation imported the selected Python's sitecustomize"
+                )
+                transcripts[python + ".yaml"] = McpTranscript(client.finish())
+    return TranscriptWithCompanions(
+        transcripts.pop("managed.yaml").transcript, transcripts
+    )
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(DIRECT)
+def test_first_extension_uses_the_python_fallback_policy(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts = {}
+    for r_policy, python_policy in (("implicit", "fixed"), ("disabled", "explicit")):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+            r_without_duckdb(root, env)
+            extensions = root / "extensions"
+            env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(extensions)
+            args = execution.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                f"r.resolution={r_policy}",
+                "-c",
+                'python.managed.packages=["duckdb"]',
+                "-c",
+                f"python.managed.resolution={python_policy}",
+            )
+            with McpClient(binary, args, env, root) as client:
+                client.initialize_and_list_tools()
+                result = client.send(
+                    session="policy",
+                    requirements={"duckdb": ["fts"]},
+                    python="from pathlib import Path; Path('cell-ran').touch()",
+                )
+                if python_policy == "fixed":
+                    assert result.get(
+                        "isError"
+                    ) and "python.managed.resolution=fixed" in str(result), result
+                    assert not list(extensions.rglob("fts.duckdb_extension"))
+                    assert not (root / "cell-ran").exists()
+                    client.expect("2\n", session="policy", python="1 + 1")
+                else:
+                    assert (root / "cell-ran").is_file(), client.transcript[-1]
+                    assert list(extensions.rglob("fts.duckdb_extension"))
+                    client.expect(
+                        None,
+                        session="policy",
+                        sql="SET autoinstall_known_extensions=false; LOAD fts",
+                    )
+                transcripts[python_policy + ".yaml"] = McpTranscript(client.finish())
+    return TranscriptWithCompanions(
+        transcripts.pop("fixed.yaml").transcript, transcripts
+    )
 
 
 @requires(R, SQL)
@@ -1553,9 +1726,9 @@ def test_optional_sql_warmup_failure_preserves_runtime(
         (False, "metadata-error"),
         (False, "system-exit"),
     ):
-        installed_python = with_r and behavior == "error"
+        python_fallback = with_r and behavior == "error"
         with startup_sql_client(
-            binary, execution, with_r, behavior, python_duckdb=installed_python
+            binary, execution, with_r, behavior, python_duckdb=python_fallback
         ) as (client, _, _):
             # Startup may yield during dependency preparation. Inspect warmup
             # diagnostics only after the submitted cell completes.
@@ -1597,9 +1770,8 @@ def test_optional_sql_warmup_failure_preserves_runtime(
                 client.expect(python="_console.sql_connection(None)")
             client.send(sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            if installed_python:
-                # Managed R still owns extension preparation for this catalog.
-                client.expect(r="stopifnot(DBI::dbIsValid(.console$sql_connection()))")
+            if python_fallback:
+                client.expect("[(42,)]\n", python="_console.sql_last_result()['rows']")
             client.finish()
     return [{"optional_sql_warmup_failure_preserves_runtime_and_later_sql": True}]
 

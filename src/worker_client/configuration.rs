@@ -82,7 +82,9 @@ impl ClientConfiguration {
                 local_runtime: None,
                 custom_worker: true,
                 duckdb_extensions: Default::default(),
-                started_with_installed_r: false,
+                sql_provider: Default::default(),
+                pending_duckdb_defaults: Vec::new(),
+                installed_r_sql_build: None,
                 duckdb_r_targets: Vec::new(),
                 python: None,
                 r: None,
@@ -380,6 +382,19 @@ impl ClientConfiguration {
                 });
             }
         }
+        // R preparation may be disabled even though the worker can open a
+        // Python DuckDB catalog. Its startup defaults belong to that provider.
+        let pending_duckdb_defaults = if !python_only
+            && startup.r_resolution == crate::settings::Resolution::Disabled
+            && languages.enables(crate::cell::Language::Sql)
+        {
+            super::DEFAULT_DUCKDB_EXTENSIONS
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut configuration = Self::with_arguments(
             program,
             vec![
@@ -394,7 +409,9 @@ impl ClientConfiguration {
                 local_runtime,
                 custom_worker: false,
                 duckdb_extensions,
-                started_with_installed_r: false,
+                sql_provider: Default::default(),
+                pending_duckdb_defaults,
+                installed_r_sql_build: None,
                 duckdb_r_targets: Vec::new(),
                 python,
                 r,

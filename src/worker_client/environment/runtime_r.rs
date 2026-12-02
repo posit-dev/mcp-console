@@ -83,7 +83,7 @@ impl Client {
         let managed = self
             .resolve_managed_r(&generation, &environment.r_resolver, requirements)
             .map_err(RuntimeRResolutionFailure::from)?;
-        if !environment.duckdb_extensions.is_empty() {
+        if !environment.uses_python_for_extensions() && !environment.duckdb_extensions.is_empty() {
             let extensions = environment
                 .duckdb_extensions
                 .iter()
@@ -92,6 +92,7 @@ impl Client {
             self.resolve_duckdb_extensions(
                 &generation,
                 std::slice::from_ref(&managed),
+                environment.installed_r_sql_build.as_ref(),
                 &extensions,
                 &[],
             )

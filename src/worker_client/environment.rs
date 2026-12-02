@@ -13,4 +13,4 @@ pub(crate) use requirements::validate_r_requirements;
 pub(crate) use requirements::{Requirements, RequirementsAction};
 pub(super) use runtime_r::RuntimeRResolutionFailure;
 pub(super) use state::StartupRequirements;
-pub(super) use state::{Environment, PythonEnvironment};
+pub(super) use state::{Environment, PythonEnvironment, SqlProvider};
