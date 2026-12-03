@@ -153,13 +153,7 @@ class WebsiteTests(unittest.TestCase):
                 "--to",
                 "html",
             ],
-            env={
-                **os.environ,
-                "QUARTO_PYTHON": "python",
-                "MCP_CONSOLE_SITE_REPOSITORY": json.dumps(
-                    {"stargazerCount": 42, "forkCount": 7}
-                ),
-            },
+            env={**os.environ, "QUARTO_PYTHON": "python"},
             capture_output=True,
             text=True,
             timeout=180,
@@ -261,7 +255,7 @@ class WebsiteTests(unittest.TestCase):
                     linked_file(path, links["For agents"]), self.site / "llms.txt"
                 )
 
-    def test_navbar_has_great_docs_repository_widget(self) -> None:
+    def test_navbar_links_to_repository(self) -> None:
         repo = "https://github.com/posit-dev/mcp-console"
         for name in (
             "index.html",
@@ -271,15 +265,8 @@ class WebsiteTests(unittest.TestCase):
             with self.subTest(page=name):
                 soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
                 navbar = soup.select_one("nav.navbar")
-                self.assertNotIn("Star on GitHub", navbar.get_text(" ", strip=True))
-                widget = navbar.select_one("#repository-widget")
-                self.assertIsNotNone(widget)
-                self.assertEqual(widget["data-url"], repo)
-                self.assertEqual(widget["data-stars"], "42")
-                self.assertEqual(widget["data-forks"], "7")
-                self.assertEqual(widget.select_one("a[href]")["href"].rstrip("/"), repo)
-                self.assertEqual(
-                    len(soup.select('script[src$="/repository-widget.js"]')), 1
+                self.assertIn(
+                    repo, [a["href"].rstrip("/") for a in navbar.select("a[href]")]
                 )
 
     def test_agent_index_links_to_guides_and_package_indexes(self) -> None:

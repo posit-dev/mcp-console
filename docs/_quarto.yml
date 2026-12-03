@@ -20,8 +20,6 @@ project:
     - "!python/**/*.md"
     - "!templates/"
   resources:
-    - repository-widget.css
-    - repository-disclosure.js
     - llms.txt
     - python/objects.json
     - python/index.md
