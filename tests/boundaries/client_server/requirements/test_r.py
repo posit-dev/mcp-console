@@ -23,7 +23,7 @@ from support.checkpoints import checkpoint_evidence
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_process_diagnostic
 from support.r import r_test_environment
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.snapshots import platform_snapshots
 from support.resolvers import (
     checkpoint_uv_environment,
@@ -73,8 +73,10 @@ def unsupported_ir_environment(workspace: Path) -> tuple[dict[str, str], Path]:
 
 @requires(POSIX, R)
 @executions(DIRECT)
-def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Transcript:
-    records = []
+def test_startup_with_unsupported_ir(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, Transcript] = {}
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
         environment, run_marker = unsupported_ir_environment(workspace)
@@ -92,6 +94,7 @@ def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Tran
                 environment,
                 workspace,
             ) as client:
+                client.transcript.append({"r.resolution": mode, "ir_version": "0.3.0"})
                 client.initialize_and_list_tools()
                 result = client.send(session="old-ir", python="1 + 1")
                 message = last_result_text(client)
@@ -105,8 +108,14 @@ def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Tran
                     ), result
                 else:
                     assert result.get("isError"), result
-                records.append({"mode": mode, **client.transcript[-1]})
-    return records
+                transcripts[mode] = client.finish()
+    return TranscriptWithCompanions(
+        transcripts.pop("implicit"),
+        {
+            f"{mode}.yaml": McpTranscript(records)
+            for mode, records in transcripts.items()
+        },
+    )
 
 
 @requires(POSIX)
