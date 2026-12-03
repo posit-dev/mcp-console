@@ -27,23 +27,25 @@ UTF8_LOCALE = (
 )
 
 
+def _selected_rscript(environment: dict[str, str]) -> Path:
+    name = "Rscript.exe" if os.name == "nt" else "Rscript"
+    return Path(environment["R_HOME"]) / "bin" / name
+
+
 def r_test_environment() -> tuple[dict[str, str], Path]:
     environment = os.environ.copy()
     # Keep personal startup code out of isolated fixture libraries.
     for name in ("R_ENVIRON", "R_ENVIRON_USER", "R_PROFILE", "R_PROFILE_USER"):
         environment[name] = os.devnull
-    if r_home := environment.get("R_HOME"):
-        home = Path(r_home)
-    else:
+    if not environment.get("R_HOME"):
         output = subprocess.run(
             [shutil.which("R") or "R", "RHOME"],
             check=True,
             capture_output=True,
             text=True,
         )
-        home = Path(output.stdout.strip())
-        environment["R_HOME"] = str(home)
-    return environment, home / "bin" / ("Rscript.exe" if os.name == "nt" else "Rscript")
+        environment["R_HOME"] = output.stdout.strip()
+    return environment, _selected_rscript(environment)
 
 
 def r_duckdb_snapshot_environment() -> dict[str, str]:
@@ -67,6 +69,8 @@ def installed_r_duckdb_library(environment: dict[str, str]) -> Path:
             [
                 shutil.which("ir"),
                 "run",
+                "--rscript",
+                _selected_rscript(environment),
                 "--isolated",
                 "--with",
                 "duckdb",
@@ -96,11 +100,7 @@ def install_r_startup(
     directory: Path, environment: dict[str, str], source: str
 ) -> Path:
     """Install the shared interactive startup package with a case-specific script."""
-    rscript = (
-        Path(environment["R_HOME"])
-        / "bin"
-        / ("Rscript.exe" if os.name == "nt" else "Rscript")
-    )
+    rscript = _selected_rscript(environment)
     libraries = subprocess.check_output(
         [rscript, "--vanilla", "-e", "writeLines(.libPaths())"],
         env=environment,
@@ -186,13 +186,7 @@ def isolate_r_library(
 
 def reference_r_error(environment: dict[str, str], source: str) -> str:
     result = subprocess.run(
-        [
-            Path(environment["R_HOME"])
-            / "bin"
-            / ("Rscript.exe" if os.name == "nt" else "Rscript"),
-            "--vanilla",
-            "-",
-        ],
+        [_selected_rscript(environment), "--vanilla", "-"],
         input=source,
         env=environment,
         stdout=subprocess.PIPE,
