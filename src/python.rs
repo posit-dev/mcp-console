@@ -156,7 +156,14 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
             return python.initialize();
         }
         // With no Python selection, optional bootstrap leaves bare R usable.
-        return Ok(crate::worker::bootstrapping());
+        if crate::worker::bootstrapping() {
+            return Ok(true);
+        }
+        crate::worker::emit_output(
+            crate::worker_protocol::ConsoleChannel::Diagnostic,
+            b"Error: No Python interpreter was selected and reticulate is unavailable.\n",
+        );
+        return Ok(false);
     }
     let adapter = adapter().ok_or("R selection adapter is unavailable")?;
     let selected = match adapter.select(crate::worker::bootstrapping())? {
