@@ -86,7 +86,7 @@ impl Adapter {
 
     pub(super) fn ensure_initialized(&self) -> Result<bool, String> {
         if !self.completed.get() {
-            let Selection::Selected(selected) = self.select(false)? else {
+            let Selection::Selected(selected) = self.select("select_for_bridge")? else {
                 return Ok(false);
             };
             if let Err(error) = super::initialize_selected(&selected) {
@@ -107,13 +107,16 @@ impl Adapter {
         Ok(self.completed.get())
     }
 
-    pub(super) fn select(&self, optional: bool) -> Result<Selection, String> {
-        // Discovery and serialization share the existing R interrupt boundary.
-        let source = if optional {
+    pub(super) fn select_for_python(&self, optional: bool) -> Result<Selection, String> {
+        self.select(if optional {
             "select_optional"
         } else {
             "select"
-        };
+        })
+    }
+
+    fn select(&self, source: &str) -> Result<Selection, String> {
+        // Discovery and serialization share the existing R interrupt boundary.
         let Some(selected) = self.bridge.evaluate_completed_string(source)? else {
             return Ok(Selection::Incomplete);
         };

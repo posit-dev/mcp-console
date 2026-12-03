@@ -143,7 +143,7 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
     if crate::worker::r_initialized() || (materialized.is_none() && selection.python.is_none()) {
         crate::worker::ensure_r()?;
         let adapter = adapter().ok_or("R selection adapter is unavailable")?;
-        match adapter.select(crate::worker::bootstrapping())? {
+        match adapter.select_for_python(crate::worker::bootstrapping())? {
             reticulate::Selection::Selected(selected) => {
                 return startup::initialize_native(&selected, adapter.managed);
             }

@@ -49,7 +49,11 @@ def test_selected_python_preserves_started_r_without_reticulate(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        env, _ = recording_ir_environment(
+            root,
+            fail_requirement="nanoarrow",
+            failure_output="synthetic `ir` failure for nanoarrow\n",
+        )
         library = installed_r_library(env, "duckdb")
         isolate_r_library(root, env, exclude={"reticulate"})
         env.update(
@@ -97,9 +101,20 @@ def test_selected_python_preserves_started_r_without_reticulate(
             )
             client.expect(
                 "[1] 42\n",
-                r='DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer',
+                # fmt: r
+                r=code("""
+                    Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_SELECTED_PYTHON"))
+                    stopifnot(!nzchar(system.file(package = "reticulate")))
+                    r_answer <- DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
+                    r_answer
+                    """),
             )
             client.expect("42\n", python="answer + 40")
+            Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
+            client.transcript.append(
+                {"fixture": "The R package resolver is available again."}
+            )
+            client.expect("42\n", python="r.r_answer")
             return client.finish()
 
 

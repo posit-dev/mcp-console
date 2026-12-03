@@ -38,7 +38,11 @@ result:
   isError: false
 ---
 send:
-  r: DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
+  r: |
+    Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_SELECTED_PYTHON"))
+    stopifnot(!nzchar(system.file(package = "reticulate")))
+    r_answer <- DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
+    r_answer
 result:
   content:
     - type: text
@@ -48,6 +52,17 @@ result:
 ---
 send:
   python: answer + 40
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+fixture: The R package resolver is available again.
+---
+send:
+  python: r.r_answer
 result:
   content:
     - type: text
