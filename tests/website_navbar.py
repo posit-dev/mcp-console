@@ -43,6 +43,18 @@ def test_navbar_link_opens_repository(
     expect(page).to_have_url(repository)
 
 
+def test_pkgdown_mobile_navbar_can_select_auto_theme(page: Page, site_url: str) -> None:
+    page.set_viewport_size({"width": 667, "height": 375})
+    page.emulate_media(color_scheme="light")
+    page.goto(site_url + "/r/reference/console_tools/")
+    navbar = page.get_by_role("navigation", name="Site navigation")
+    navbar.get_by_role("button", name="Toggle navigation").click()
+    # Wait for Bootstrap to finish expanding the navbar before opening the menu.
+    navbar.locator(".navbar-collapse.show").get_by_role("button", name="Light").click()
+    navbar.get_by_role("button", name="Auto").click()
+    expect(navbar.get_by_role("button", name="Auto", expanded=False)).to_be_visible()
+
+
 def test_pkgdown_badge_fits_in_navbar(page: Page, site_url: str) -> None:
     page.set_viewport_size({"width": 1440, "height": 800})
     page.goto(site_url + "/r/reference/console_tools/")
