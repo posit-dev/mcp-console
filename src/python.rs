@@ -138,11 +138,10 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
         .get()
         .ok_or("Python capability is not configured")?;
     let materialized = requirements::materialized();
-    if materialized.is_none() && selection.python.is_none() {
-        // Unresolved selections need R's declarations and discovery callbacks.
+    // An existing R runtime can have failed native startup. Check its status
+    // before Python selection enters R, even with a selected interpreter.
+    if crate::worker::r_initialized() || (materialized.is_none() && selection.python.is_none()) {
         crate::worker::ensure_r()?;
-    }
-    if crate::worker::r_initialized() {
         let adapter = adapter().ok_or("R selection adapter is unavailable")?;
         match adapter.select(crate::worker::bootstrapping())? {
             reticulate::Selection::Selected(selected) => {
