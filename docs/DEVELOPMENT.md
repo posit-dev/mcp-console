@@ -99,25 +99,17 @@ pak::pak(c("pkgdown", "local::r"))
 scripts/preview-site
 scripts/render-site
 uv run --no-project --with-requirements docs/requirements.txt python tests/website.py
+uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
 ```
 
 The first two commands prepare Python documentation tools through uv and write to `docs/_site`.
 Extra arguments go to Quarto; for example, `scripts/preview-site --port 3604 --no-browser`.
 On Windows invoke either script with `uv run --no-project --isolated --with-requirements docs/requirements.txt python`.
 The website test renders a fresh temporary copy and checks navigation, titles, search, and local links/anchors, including both package references.
+The Chrome tests use the output of `scripts/render-site` to check the GitHub links and Posit badge in the navbar.
 
 Edit Python docstrings and R roxygen sources for generated API changes.
 Site configuration lives in `docs/_quarto.yml`, `great-docs.yml`, and `r/_pkgdown.yml`.
-The Quarto and pkgdown navbars use the same Great Docs repository widget.
-The documentation workflow supplies its star and fork counts through `MCP_CONSOLE_SITE_REPOSITORY`, using the JSON output of `gh repo view --json stargazerCount,forkCount`.
-Local renders can omit this variable or set it to preview the counts.
-The Chrome tests exercise the navbar on a rendered site with counts.
-
-```sh
-MCP_CONSOLE_SITE_REPOSITORY='{"stargazerCount":42,"forkCount":7}' scripts/render-site
-uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
-```
-
 Generated sources, inventories, downloads, and HTML remain ignored.
 
 | Site component                                                 | Owner                                                                               |
