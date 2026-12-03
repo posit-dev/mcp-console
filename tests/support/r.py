@@ -177,6 +177,23 @@ def isolate_r_library(
     directory: Path, environment: dict[str, str], *, exclude: set[str]
 ) -> None:
     """Keep the installed R runtime while hiding packages from its .Library."""
+    if os.name == "nt":
+        home = Path(environment["R_HOME"])
+        if not any((home / "library" / package).is_dir() for package in exclude):
+            return
+        # Windows Rterm derives its home from its executable. Copy the
+        # installation without the excluded packages so Rscript and embedded
+        # R use the same private .Library without requiring symlink privileges.
+        selected = shutil.copytree(
+            home,
+            directory / "R",
+            ignore=lambda path, names: (
+                exclude if Path(path) == home / "library" else ()
+            ),
+        )
+        environment.update(R_HOME=str(selected), RHOME=str(selected))
+        return
+
     library = isolated_r_home(directory, environment) / "library"
     installed = library.resolve()
     library.unlink()

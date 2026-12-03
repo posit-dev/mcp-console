@@ -473,7 +473,7 @@ def bare_runtime_environment(
 
 def environment_without_r_preparation(directory: Path) -> dict[str, str]:
     """Remove resolver executables and the installed reticulate bootstrap."""
-    if os.name == "posix" and R.available:
+    if R.available:
         environment, _ = r_test_environment()
         isolate_r_library(directory, environment, exclude={"reticulate"})
     else:

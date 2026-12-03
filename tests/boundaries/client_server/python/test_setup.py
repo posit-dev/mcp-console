@@ -230,10 +230,9 @@ def deferred_selection_client(
                 }}
                 """),
         )
-        if os.name == "posix":
-            # The interactive startup restores the original package paths.
-            # The noninteractive resolver must not discover reticulate there.
-            isolate_r_library(directory, environment, exclude={"reticulate"})
+        # The interactive startup restores the original package paths.
+        # The noninteractive resolver must not discover reticulate there.
+        isolate_r_library(directory, environment, exclude={"reticulate"})
         environment = bare_runtime_environment(environment, library)
         if os.name == "nt":
             # Windows eagerly inspects a PATH Python in bare R sessions. This

@@ -333,9 +333,8 @@ def interrupted_initialization(
                 startup_state <- 41L
                     """),
             )
-            if os.name == "posix":
-                # Only the interactive R startup restores the reticulate library.
-                isolate_r_library(root, r_environment, exclude={"reticulate"})
+            # Only the interactive R startup restores the reticulate library.
+            isolate_r_library(root, r_environment, exclude={"reticulate"})
             environment = bare_runtime_environment(r_environment, library)
             if os.name == "nt":
                 environment["PATH"] = os.pathsep.join(
