@@ -1,0 +1,45 @@
+---
+fixture: The installed copy of reticulate is missing its shared library.
+---
+config:
+  startup:
+    language: r
+    code: .console$sql_connection(DBI::dbConnect(duckdb::duckdb()))
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(
+      identical(
+        find.package("reticulate"),
+        file.path(getwd(), "library", "reticulate")
+      ),
+      !isNamespaceLoaded("reticulate")
+    )
+    retained <- 6 * 7
+    retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  r: retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

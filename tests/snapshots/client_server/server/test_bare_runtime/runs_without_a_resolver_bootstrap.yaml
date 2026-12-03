@@ -2,7 +2,24 @@
 !same-as MCP initialization for this execution mode
 ---
 send:
-  r: 1 + 1
+  r: retained <- 2L
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: open("python-ran", "w").close()
+result:
+  content:
+    - type: text
+      text: |
+        Error: No Python interpreter was selected and reticulate is unavailable.
+  isError: false
+---
+send:
+  r: retained
 result:
   content:
     - type: text

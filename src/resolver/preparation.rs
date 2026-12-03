@@ -39,6 +39,15 @@ pub(crate) struct Discovery {
     pub local_has_uv: Option<bool>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(crate) enum RLibraryFallback {
+    #[default]
+    RequireManaged,
+    UseInstalled {
+        require_tooling: bool,
+    },
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
@@ -46,11 +55,12 @@ pub(crate) enum Operation {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,
     },
-    Bootstrap,
     ResolveRStandalone {
         requirements: Vec<String>,
     },
     R {
+        #[serde(default)]
+        fallback: RLibraryFallback,
         requirements: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         defaults: Vec<String>,
@@ -70,9 +80,6 @@ pub(crate) enum Operation {
     },
     InspectPython {
         executable: std::path::PathBuf,
-    },
-    Uv {
-        r: ManagedR,
     },
     Duckdb {
         r: ManagedR,

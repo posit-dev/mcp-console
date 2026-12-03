@@ -32,8 +32,15 @@ See [accepted requirement input](API.md#accepted-requirement-input) for R refere
 | DuckDB  | `icu`, `json`, `sqlite`, when the managed provider is available                                  |
 
 Convenience defaults are best-effort: Console reports and skips each failed default, then continues.
-Runtime infrastructure, including the R/Python bridge and SQL adapters, remains required.
-Explicitly requested DuckDB extensions are also required; extensions built into the selected DuckDB need no download.
+If a session cannot prepare the R packages for its bridge and SQL adapters at startup, it reports the failure and uses the selected R installation's existing libraries.
+Python can still run with its selected interpreter.
+R features that need a package use the version installed there.
+Console records only the packages and extensions it prepared.
+A warmup that selects an R package resolver fails if the resolver cannot prepare the managed R library.
+With the default `implicit` policy and no resolver available, `R: OK` confirms that the installed R passed the runtime check.
+An explicit package or DuckDB extension request must succeed before its cell runs.
+If the worker started with installed R libraries, restart with a managed R library before preparing DuckDB extensions.
+Extensions built into the selected DuckDB need no download.
 
 ## Choose when packages may be prepared {#dependency-resolution-policies}
 
@@ -216,7 +223,9 @@ Without R, managed Python requires `uv` on the launch PATH; there is no managed 
 An existing Python environment bypasses managed preparation.
 
 With R, preparation prefers PATH `ir` (at least 0.4.0), then `uv tool run --from r-lib-ir ir`, with reticulate bootstrap when available.
-An unavailable bootstrap can leave a bare R runtime; a selected bootstrap that fails is an error.
+The `explicit` and `fixed` R policies require working preparation tools even when `r.packages` is empty.
+If automatic package restoration fails, Console can use installed R libraries as described under [default packages](#default-startup-packages).
+Managed Python still needs a working uv executable.
 `RETICULATE_UV` affects R-backed Python preparation only.
 Windows compatibility adaptations are documented beside [managed Python preparation](../src/resolver/managed_python.rs) and [resolver sandbox setup](../src/resolver/sandbox.rs).
 

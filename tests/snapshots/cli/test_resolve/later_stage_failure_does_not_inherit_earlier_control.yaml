@@ -16,7 +16,10 @@ messages:
   - Completed:
       id: 1
       result:
-        Ok: ~
+        Ok:
+          library: <fixture R library>
+          r_libs: <fixture R library bytes>
+          requirements: []
       control: ~
       confirmed: true
   - Controlled:

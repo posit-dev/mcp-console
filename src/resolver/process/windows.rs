@@ -80,7 +80,10 @@ pub(crate) fn resolver_command(program: &Path) -> Command {
     command
 }
 
-pub(crate) fn spawn_resolver(command: &mut Command) -> io::Result<Child> {
+pub(crate) fn spawn_resolver(
+    command: &mut Command,
+    resolver: &super::ResolverProcess,
+) -> io::Result<Child> {
     // SAFETY: every successful handle creation is immediately adopted. No
     // resolver thread runs until assignment to this kill-on-close Job succeeds.
     unsafe {
@@ -119,7 +122,7 @@ pub(crate) fn spawn_resolver(command: &mut Command) -> io::Result<Child> {
             return Err(io::Error::last_os_error());
         }
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-        let mut process = command.spawn()?;
+        let mut process = resolver.spawn_child(command)?;
         let start = (|| {
             if AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) == 0 {
                 return Err(io::Error::last_os_error());
