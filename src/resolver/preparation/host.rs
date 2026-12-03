@@ -150,7 +150,12 @@ impl Context {
             }
             Operation::ResolveRStandalone { requirements } => {
                 let r = if let Some(configuration) = &self.r {
-                    resolver::resolve_r_with(configuration, requirements, on_started)?
+                    resolver::resolve_r_with(
+                        configuration,
+                        requirements,
+                        &resolver::process::ResolverProcess::new(),
+                        on_started,
+                    )?
                 } else {
                     resolver::resolve_r(requirements, on_started, |configuration| {
                         self.r = Some(configuration);
@@ -172,13 +177,14 @@ impl Context {
                     "Python package",
                     requirements.packages.clone(),
                     defaults,
-                    |packages, started| {
+                    |packages, process, started| {
                         let mut requirements = requirements.clone();
                         requirements.packages = packages;
                         resolver::resolve_python_manifest_for_host(
                             requirements,
                             &self.python,
                             selected_python.as_deref(),
+                            process,
                             started,
                         )
                     },
@@ -209,11 +215,11 @@ impl Context {
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
-                        resolver::resolve_duckdb_extensions(&r, &extensions, started)
+                        resolver::resolve_duckdb_extensions(&r, &extensions, process, started)
                     },
                     on_started,
                     report,
@@ -239,7 +245,7 @@ impl Context {
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
@@ -247,6 +253,7 @@ impl Context {
                             &python,
                             &extensions,
                             &extension_directory,
+                            process,
                             started,
                         )
                     },
@@ -272,8 +279,8 @@ impl Context {
                 let bootstrap = self.bootstrap.as_ref().ok_or_else(|| {
                     Failure::Operation("dynamic environment resolution is unavailable".into())
                 })?;
-                let selected = attempt(on_started, |started| {
-                    bootstrap.prepare(&mut self.python, started)
+                let selected = attempt(on_started, |process, started| {
+                    bootstrap.prepare(&mut self.python, process, started)
                 })
                 .map_err(|failure| {
                     // Python still needs a successful reticulate bootstrap if
@@ -292,7 +299,9 @@ impl Context {
             "R package",
             requirements,
             defaults,
-            |requirements, started| resolver::resolve_r_with(configuration, requirements, started),
+            |requirements, process, started| {
+                resolver::resolve_r_with(configuration, requirements, process, started)
+            },
             on_started,
             report,
         )

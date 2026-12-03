@@ -1,8 +1,8 @@
 //! Built-in convenience defaults may fail independently of required preparation.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 
-use super::ResolverStopHandle;
+use super::process::{ResolverProcess, ResolverStopHandle};
 
 pub(super) enum Failure {
     Unavailable(String),
@@ -17,24 +17,26 @@ impl From<Failure> for String {
     }
 }
 
-/// Only a retired, uncontrolled resolver can release a stage for fallback.
+/// A failed spawn or confirmed retirement can release an uncontrolled stage for fallback.
 pub(super) fn attempt<T>(
     on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    prepare: impl FnOnce(&dyn Fn(ResolverStopHandle) -> Result<(), String>) -> Result<T, String>,
+    prepare: impl FnOnce(
+        &ResolverProcess,
+        &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<T, String>,
 ) -> Result<T, Failure> {
-    let handle = RefCell::new(None::<ResolverStopHandle>);
+    let process = ResolverProcess::new();
+    let handle = process.stop_handle();
     let registration_failed = Cell::new(false);
-    let result = prepare(&|started| {
-        *handle.borrow_mut() = Some(started.clone());
+    let result = prepare(&process, &|started| {
         let result = on_started(started);
         registration_failed.set(registration_failed.get() || result.is_err());
         result
     });
     result.map_err(|error| {
         if !registration_failed.get()
-            && handle.borrow().as_ref().is_some_and(|handle| {
-                handle.cleanup_confirmed() && handle.control_outcome().is_none()
-            })
+            && handle.cleanup_confirmed()
+            && handle.control_outcome().is_none()
         {
             Failure::Unavailable(error)
         } else {
@@ -49,12 +51,17 @@ pub(super) fn resolve<T>(
     defaults: Vec<String>,
     mut prepare: impl FnMut(
         Vec<String>,
+        &ResolverProcess,
         &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<T, String>,
     on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     report: &dyn Fn(String) -> Result<(), String>,
 ) -> Result<(T, Vec<String>), Failure> {
-    let mut prepare = |requirements| attempt(on_started, |started| prepare(requirements, started));
+    let mut prepare = |requirements| {
+        attempt(on_started, |process, started| {
+            prepare(requirements, process, started)
+        })
+    };
     match prepare(requirements.clone()) {
         Ok(value) => return Ok((value, requirements)),
         Err(Failure::Unavailable(_)) if !defaults.is_empty() => {}

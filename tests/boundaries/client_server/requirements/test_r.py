@@ -72,6 +72,37 @@ def unsupported_ir_environment(workspace: Path) -> tuple[dict[str, str], Path]:
 
 
 @requires(POSIX, R)
+@executions(DIRECT, SANDBOXED)
+def test_optional_r_resolver_cannot_start(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        resolver = workspace / "ir"
+        resolver.touch(mode=0o644)
+        environment, _ = r_test_environment()
+        environment["PATH"] = os.pathsep.join((str(workspace), environment["PATH"]))
+        with McpClient(
+            binary,
+            execution.serve("-c", "r.packages=[]", "-c", f"python={sys.executable}"),
+            environment,
+            workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(session="no-exec", python="6 * 7")
+            message = last_result_text(client)
+            assert not result.get("isError") and message.splitlines()[-1] == "42", (
+                result
+            )
+            assert (
+                "Using installed R libraries" in message
+                and "Permission denied" in message
+            ), result
+            client.expect("[1] 42\n", session="no-exec", r="6 * 7")
+            return client.finish()
+
+
+@requires(POSIX, R)
 @executions(DIRECT)
 def test_startup_with_unsupported_ir(
     binary: Path, execution: Execution
