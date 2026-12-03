@@ -155,18 +155,14 @@ def test_unloadable_reticulate_preserves_r_and_selected_python(
             damaged / "reticulate",
             ignore=shutil.ignore_patterns("libs"),
         )
+        env = bare_runtime_environment(env, damaged)
         env["R_LIBS"] = os.pathsep.join((str(damaged), str(library)))
         config = configure(
             root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
         )
         with McpClient(
             binary,
-            execution.serve(
-                "-c",
-                "r.resolution=disabled",
-                "-c",
-                f"python={json.dumps(sys.executable)}",
-            ),
+            execution.serve("-c", f"python={json.dumps(sys.executable)}"),
             env,
             root,
         ) as client:
