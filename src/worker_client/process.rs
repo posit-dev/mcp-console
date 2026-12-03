@@ -316,12 +316,9 @@ impl WorkerRuntime {
         if let Some(managed_r) = managed_r {
             managed_r.configure_worker(&mut command)?;
         }
-        // Managed Python carries its prepared cache in the runtime selection.
-        // Managed R and custom workers need the startup-captured cache;
-        // a custom worker may accept its first R layer after launch.
-        if (!builtin || managed_r.is_some())
-            && let Some(directory) = duckdb_extension_directory
-        {
+        // R can open DuckDB from installed libraries before or without a
+        // managed R layer. Its catalog must use the resolver's captured cache.
+        if dynamic_resolution && let Some(directory) = duckdb_extension_directory {
             command.env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY, directory);
         }
         command.env(
