@@ -142,12 +142,11 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
         // Unresolved selections need R's declarations and discovery callbacks.
         crate::worker::ensure_r()?;
     }
+    // Loading reticulate can run user hooks. Adapter::select owns their interrupt boundary.
     let select_with_r = crate::worker::r_initialized()
-        && crate::r_environment::without_automatic_resolution(|| {
-            harp::parse_eval_base(r#"requireNamespace("reticulate", quietly = TRUE)"#)
-                .and_then(bool::try_from)
-        })
-        .map_err(|error| error.to_string())?;
+        && harp::parse_eval_base(r#"length(find.package("reticulate", quiet = TRUE)) != 0L"#)
+            .and_then(bool::try_from)
+            .map_err(|error| error.to_string())?;
     if !select_with_r {
         if let Some(candidate) = materialized {
             return startup::initialize_native(&candidate.selected, true);

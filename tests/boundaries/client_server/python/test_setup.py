@@ -854,6 +854,44 @@ def test_partial_attachment_requires_restart(
         return client.finish()
 
 
+@requires(R, SQL)
+@executions(DIRECT, SANDBOXED)
+def test_interrupt_while_loading_reticulate_preserves_r(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        # Stop after R starts, before optional Python bootstrap.
+        config = configure(workspace, "r", 'stop("deferred Python startup")')
+        with McpClient(binary, execution.serve(), os.environ, workspace) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                None,
+                # fmt: r
+                r=code("""
+                    retained <- 41L
+                    stopifnot(!isNamespaceLoaded("reticulate"))
+                    pause_load <- TRUE
+                    setHook(packageEvent("reticulate", "onLoad"), function(...) {
+                      if (pause_load) {
+                        pause_load <<- FALSE
+                        readline("loading reticulate> ")
+                      }
+                    })
+                    """),
+            )
+            assert "deferred Python startup" in last_result_text(client)
+            client.expect(
+                '[input requested: "loading reticulate> "]\n[waiting for stdin]',
+                python="raise AssertionError('interrupted cell ran')",
+            )
+            client.send(control="interrupt")
+            client.expect("[1] 41\n", r="retained")
+            client.expect("42\n", python="6 * 7")
+            return client.finish()
+
+
 @executions(DIRECT, SANDBOXED)
 def test_retries_selection_after_interrupt(
     binary: Path, execution: Execution
