@@ -28,17 +28,22 @@ def site_url() -> Iterator[str]:
 
 
 @pytest.mark.parametrize("path", ["/", "/r/reference/console_tools/"])
-@pytest.mark.parametrize("width", [1440, 667], ids=["desktop", "mobile"])
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(1440, 375), (667, 375), (320, 180)],
+    ids=["desktop", "mobile", "400pct-zoom"],
+)
 def test_navbar_link_opens_repository(
-    page: Page, site_url: str, path: str, width: int
+    page: Page, site_url: str, path: str, width: int, height: int
 ) -> None:
     repository = re.compile(r"^https://github\.com/posit-dev/mcp-console/?$")
     page.route(repository, lambda route: route.fulfill(body="Repository"))
-    page.set_viewport_size({"width": width, "height": 375})
+    page.set_viewport_size({"width": width, "height": height})
     page.goto(site_url + path)
     navbar = page.locator("nav.navbar")
-    if width == 667:
+    if width < 992:
         navbar.get_by_role("button", name="Toggle navigation").click()
+        navbar = navbar.locator(".navbar-collapse.show")
     navbar.get_by_role("link", name="GitHub").click()
     expect(page).to_have_url(repository)
 
