@@ -86,8 +86,15 @@ impl Adapter {
 
     pub(super) fn ensure_initialized(&self) -> Result<bool, String> {
         if !self.completed.get() {
-            let Selection::Selected(selected) = self.select("select_for_bridge")? else {
-                return Ok(false);
+            let selected = match self.select("select_for_bridge")? {
+                Selection::Selected(selected) => selected,
+                Selection::AdapterUnavailable => {
+                    return Err(
+                        "installed reticulate lacks the hooks required for this R/Python bridge"
+                            .into(),
+                    );
+                }
+                Selection::Incomplete | Selection::NoInterpreter => return Ok(false),
             };
             if let Err(error) = super::initialize_selected(&selected) {
                 self.cancel_selection()?;

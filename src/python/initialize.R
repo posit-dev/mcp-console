@@ -214,6 +214,9 @@ base::local(
     }
 
     state$selected_python <- function(optional = FALSE) {
+      if (is.null(namespace)) {
+        return("adapter_unavailable")
+      }
       # Extend a fresh selection's cleanup through serialization. A cached
       # selection may already belong to a running interpreter.
       pending <- is.null(selected) &&
@@ -333,7 +336,34 @@ base::local(
     }
 
     install_python_initializer <- function(...) {
-      namespace <<- asNamespace("reticulate")
+      candidate <- asNamespace("reticulate")
+      # Both installers replace namespace bindings. Check their targets before
+      # changing any of them, including when native startup loaded reticulate.
+      hooks <- c(
+        "py",
+        "initialize_python",
+        "ensure_python_initialized",
+        "use_python",
+        "py_inject_hooks",
+        "install_interrupt_handlers"
+      )
+      if (!is.na(state$managed)) {
+        hooks <- c(
+          hooks,
+          "uv_get_or_create_env",
+          "resolve_python_version",
+          "py_reqs_transition"
+        )
+      }
+      if (
+        !all(hooks %in% names(candidate)) || !bindingIsActive("py", candidate)
+      ) {
+        return(invisible())
+      }
+      if (!is.na(state$managed)) {
+        state$install_managed_python()
+      }
+      namespace <<- candidate
       globals <<- get(".globals", envir = namespace)
       if (
         .Platform$OS.type == "windows" &&

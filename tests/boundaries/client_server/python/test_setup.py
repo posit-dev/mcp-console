@@ -193,6 +193,58 @@ def test_unloadable_reticulate_preserves_r_and_selected_python(
             return client.finish()
 
 
+@requires(R, SQL, command("ir"), command("uv"))
+@executions(DIRECT, SANDBOXED)
+def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = r_test_environment()
+        # This snapshot has reticulate 1.46, before the managed requirements hook.
+        library = installed_r_library(
+            env | {"IR_EXCLUDE_NEWER": "2026-08-31"}, "duckdb", "reticulate"
+        )
+        profile = root / ".Rprofile"
+        profile.write_text('invisible(loadNamespace("reticulate"))\n')
+        env.update(R_LIBS=str(library), R_PROFILE_USER=str(profile))
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "r.resolution=disabled", "-c", "python.managed.packages=[]"
+            ),
+            env,
+            root,
+            use_r_startup_files=True,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The R startup profile loads reticulate 1.46.0 before Console initializes managed Python."
+                }
+            )
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect("42\n", python="7 * 6")
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code("""
+                    stopifnot(getNamespaceVersion("reticulate") == "1.46.0")
+                    retained <- 7L * 6L
+                    retained
+                    """),
+            )
+            client.expect(None, python="r.retained")
+            assert "installed reticulate lacks the hooks required" in last_result_text(
+                client
+            )
+            client.expect("[1] 42\n", r="retained")
+            return client.finish()
+
+
 @contextmanager
 def deferred_selection_client(
     binary: Path, serve: tuple[str, ...], *, r_requirements: tuple[str, ...] = ()

@@ -1,0 +1,52 @@
+---
+fixture: >-
+  The R startup profile loads reticulate 1.46.0 before Console initializes
+  managed Python.
+---
+config:
+  startup:
+    language: r
+    code: .console$sql_connection(DBI::dbConnect(duckdb::duckdb()))
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: 7 * 6
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  r: |
+    stopifnot(getNamespaceVersion("reticulate") == "1.46.0")
+    retained <- 7L * 6L
+    retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: r.retained
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<mcp-console:python:e2>", line 1, in <module>
+        RuntimeError: installed reticulate lacks the hooks required for this R/Python bridge
+  isError: false
+---
+send:
+  r: retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
