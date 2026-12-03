@@ -39,7 +39,6 @@ result:
 ---
 send:
   r: |
-    Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_SELECTED_PYTHON"))
     stopifnot(!nzchar(system.file(package = "reticulate")))
     r_answer <- DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
     r_answer
@@ -60,6 +59,26 @@ result:
   isError: false
 ---
 fixture: The R package resolver is available again.
+---
+send:
+  r: |
+    setwd("after-startup")
+    tryCatch(reticulate::py_config(), error = conditionMessage)
+result:
+  content:
+    - type: text
+      text: >
+        [1] "Python is already initialized with another selection; restart
+        required"
+  isError: false
+---
+send:
+  r: Sys.setenv(RETICULATE_PYTHON = "python-bin/python")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
 ---
 send:
   python: r.r_answer

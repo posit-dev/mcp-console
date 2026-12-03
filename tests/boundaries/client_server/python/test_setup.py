@@ -54,13 +54,16 @@ def test_selected_python_preserves_started_r_without_reticulate(
             fail_requirement="nanoarrow",
             failure_output="synthetic `ir` failure for nanoarrow\n",
         )
+        (root / "python-bin").mkdir()
+        (root / "python-bin/python").symlink_to(sys.executable)
+        (root / "after-startup").mkdir()
         library = installed_r_library(env, "duckdb")
         isolate_r_library(root, env, exclude={"reticulate"})
         env.update(
             R_LIBS=str(library),
             R_LIBS_USER="NULL",
             R_LIBS_SITE="NULL",
-            RETICULATE_PYTHON=sys.executable,
+            RETICULATE_PYTHON="python-bin/python",
             MCP_CONSOLE_TEST_SELECTED_PYTHON=sys.executable,
         )
         # fmt: r
@@ -103,7 +106,6 @@ def test_selected_python_preserves_started_r_without_reticulate(
                 "[1] 42\n",
                 # fmt: r
                 r=code("""
-                    Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_SELECTED_PYTHON"))
                     stopifnot(!nzchar(system.file(package = "reticulate")))
                     r_answer <- DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
                     r_answer
@@ -114,6 +116,15 @@ def test_selected_python_preserves_started_r_without_reticulate(
             client.transcript.append(
                 {"fixture": "The R package resolver is available again."}
             )
+            client.expect(
+                '[1] "Python is already initialized with another selection; restart required"\n',
+                # fmt: r
+                r=code("""
+                    setwd("after-startup")
+                    tryCatch(reticulate::py_config(), error = conditionMessage)
+                    """),
+            )
+            client.expect(r='Sys.setenv(RETICULATE_PYTHON = "python-bin/python")')
             client.expect("42\n", python="r.r_answer")
             return client.finish()
 
