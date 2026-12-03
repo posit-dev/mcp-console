@@ -62,8 +62,11 @@ def r_duckdb_snapshot_environment() -> dict[str, str]:
     return environment
 
 
-def installed_r_duckdb_library(environment: dict[str, str]) -> Path:
-    """Materialize the selected real DuckDB as an installed library for a worker."""
+def installed_r_library(environment: dict[str, str], *packages: str) -> Path:
+    """Prepare real packages to supply as an installed R library to a worker."""
+    requirements = []
+    for package in packages:
+        requirements.extend(("--with", package))
     library = Path(
         subprocess.check_output(
             [
@@ -72,8 +75,7 @@ def installed_r_duckdb_library(environment: dict[str, str]) -> Path:
                 "--rscript",
                 _selected_rscript(environment),
                 "--isolated",
-                "--with",
-                "duckdb",
+                *requirements,
                 "-e",
                 "cat(.libPaths()[1L])",
             ],
@@ -81,7 +83,7 @@ def installed_r_duckdb_library(environment: dict[str, str]) -> Path:
             text=True,
         )
     )
-    assert (library / "duckdb").is_dir()
+    assert all((library / package).is_dir() for package in packages)
     return library
 
 

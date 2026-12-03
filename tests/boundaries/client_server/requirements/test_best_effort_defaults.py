@@ -23,7 +23,7 @@ from support.resolvers import (
     recording_ir_environment,
     recording_uv_environment,
 )
-from support.r import installed_r_duckdb_library, r_test_environment
+from support.r import installed_r_library, r_test_environment
 from boundaries.client_server.sql.test_catalog import extension_failure_environment
 
 
@@ -445,7 +445,7 @@ def test_installed_r_fallback_uses_the_captured_duckdb_directory(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
-        env["R_LIBS"] = str(installed_r_duckdb_library(env))
+        env["R_LIBS"] = str(installed_r_library(env, "duckdb"))
         env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(root / "extensions")
         with McpClient(
             binary,

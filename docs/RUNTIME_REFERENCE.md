@@ -108,7 +108,7 @@ Evaluated declarations can authorize preparation under managed Python's `explici
 The [`send` reference](API.md#python-declarations-from-r) owns acceptance, live changes, and restart requirements.
 
 Ordinary Python does not need to attach reticulate, and R can run without Python.
-If R starts without reticulate, Python cells can still use the interpreter selected at launch.
+If R has started and cannot load reticulate, Python cells can still use the interpreter selected at launch.
 
 ## SQL and DuckDB
 

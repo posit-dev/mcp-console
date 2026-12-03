@@ -33,7 +33,7 @@ from support.resolvers import (
 )
 from support.r import (
     install_r_startup,
-    installed_r_duckdb_library,
+    installed_r_library,
     isolate_r_library,
     r_test_environment,
 )
@@ -50,7 +50,7 @@ def test_selected_python_preserves_started_r_without_reticulate(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
-        library = installed_r_duckdb_library(env)
+        library = installed_r_library(env, "duckdb")
         isolate_r_library(root, env, exclude={"reticulate"})
         env.update(
             R_LIBS=str(library),
@@ -123,6 +123,63 @@ def startup_client(
         with McpClient(binary, execution.serve(*arguments), environment) as client:
             client.initialize_and_list_tools()
             yield client
+
+
+@requires(R, SQL, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_unloadable_reticulate_preserves_r_and_selected_python(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "duckdb", "reticulate")
+        damaged = root / "library"
+        shutil.copytree(
+            library / "reticulate",
+            damaged / "reticulate",
+            ignore=shutil.ignore_patterns("libs"),
+        )
+        env["R_LIBS"] = os.pathsep.join((str(damaged), str(library)))
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                f"python={json.dumps(sys.executable)}",
+            ),
+            env,
+            root,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The installed copy of reticulate is missing its shared library."
+                }
+            )
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code(r"""
+                    stopifnot(
+                      identical(
+                        find.package("reticulate"),
+                        file.path(getwd(), "library", "reticulate")
+                      ),
+                      !isNamespaceLoaded("reticulate")
+                    )
+                    retained <- 6 * 7
+                    retained
+                    """),
+            )
+            client.expect("42\n", python="6 * 7")
+            client.expect("[1] 42\n", r="retained")
+            return client.finish()
 
 
 @contextmanager

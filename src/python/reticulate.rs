@@ -17,7 +17,8 @@ pub(super) struct Adapter {
 
 pub(super) enum Selection {
     Selected(Box<NativePython>),
-    Unavailable,
+    AdapterUnavailable,
+    NoInterpreter,
     Incomplete,
 }
 
@@ -116,13 +117,16 @@ impl Adapter {
         let Some(selected) = self.bridge.evaluate_completed_string(source)? else {
             return Ok(Selection::Incomplete);
         };
+        if selected == "adapter_unavailable" {
+            return Ok(Selection::AdapterUnavailable);
+        }
         if selected.is_empty() {
             return Ok(Selection::Incomplete);
         }
         serde_json::from_str::<Option<NativePython>>(&selected)
             .map(|selected| match selected {
                 Some(selected) => Selection::Selected(Box::new(selected)),
-                None => Selection::Unavailable,
+                None => Selection::NoInterpreter,
             })
             .map_err(|error| format!("invalid selected Python configuration: {error}"))
     }

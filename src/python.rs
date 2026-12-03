@@ -142,38 +142,33 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
         // Unresolved selections need R's declarations and discovery callbacks.
         crate::worker::ensure_r()?;
     }
-    // Loading reticulate can run user hooks. Adapter::select owns their interrupt boundary.
-    let select_with_r = crate::worker::r_initialized()
-        && harp::parse_eval_base(r#"length(find.package("reticulate", quiet = TRUE)) != 0L"#)
-            .and_then(bool::try_from)
-            .map_err(|error| error.to_string())?;
-    if !select_with_r {
-        if let Some(candidate) = materialized {
-            return startup::initialize_native(&candidate.selected, true);
+    if crate::worker::r_initialized() {
+        let adapter = adapter().ok_or("R selection adapter is unavailable")?;
+        match adapter.select(crate::worker::bootstrapping())? {
+            reticulate::Selection::Selected(selected) => {
+                return startup::initialize_native(&selected, adapter.managed);
+            }
+            // Optional discovery can complete without selecting an interpreter.
+            reticulate::Selection::NoInterpreter => return Ok(true),
+            reticulate::Selection::Incomplete => return Ok(false),
+            reticulate::Selection::AdapterUnavailable => {}
         }
-        if let Some(python) = &selection.python {
-            return python.initialize();
-        }
-        // With no Python selection, optional bootstrap leaves bare R usable.
-        if crate::worker::bootstrapping() {
-            return Ok(true);
-        }
-        crate::worker::emit_output(
-            crate::worker_protocol::ConsoleChannel::Diagnostic,
-            b"Error: No Python interpreter was selected and reticulate is unavailable.\n",
-        );
-        return Ok(false);
     }
-    let adapter = adapter().ok_or("R selection adapter is unavailable")?;
-    let selected = match adapter.select(crate::worker::bootstrapping())? {
-        reticulate::Selection::Selected(selected) => selected,
-        // Discovery ran its ordinary callbacks and found no interpreter. This
-        // completes optional bootstrap; an actual Python cell still reports
-        // the selection error through the ordinary, required path.
-        reticulate::Selection::Unavailable => return Ok(true),
-        reticulate::Selection::Incomplete => return Ok(false),
-    };
-    startup::initialize_native(&selected, adapter.managed)
+    if let Some(candidate) = materialized {
+        return startup::initialize_native(&candidate.selected, true);
+    }
+    if let Some(python) = &selection.python {
+        return python.initialize();
+    }
+    // With no Python selection, optional bootstrap leaves bare R usable.
+    if crate::worker::bootstrapping() {
+        return Ok(true);
+    }
+    crate::worker::emit_output(
+        crate::worker_protocol::ConsoleChannel::Diagnostic,
+        b"Error: No Python interpreter was selected and reticulate is unavailable.\n",
+    );
+    Ok(false)
 }
 
 impl Runtime {

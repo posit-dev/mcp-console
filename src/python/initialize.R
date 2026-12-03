@@ -214,6 +214,13 @@ base::local(
     }
 
     state$selected_python <- function(optional = FALSE) {
+      # Probe only installed libraries. A load error leaves native Python usable;
+      # interrupts propagate to the selection boundary without starting Python.
+      if (
+        !requireNamespace("reticulate", quietly = TRUE, lib.loc = .libPaths())
+      ) {
+        return("adapter_unavailable")
+      }
       # Extend a fresh selection's cleanup through serialization. A cached
       # selection may already belong to a running interpreter.
       pending <- is.null(selected) &&
