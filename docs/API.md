@@ -471,7 +471,8 @@ Downloads, builds, and cache writes can remain after failed preparation; accepte
 
 The [configured package policies](CONFIGURATION.md#dependency-resolution-policies) apply independently to R and managed Python.
 Explicit requests include MCP `add` / `set` changes and managed Python declarations through `reticulate::py_require()`.
-Unchanged declarations remain no-ops; under `fixed`, `reset` can retry skipped startup defaults.
+Repeating an already-prepared declaration is a no-op.
+Under `fixed`, `reset` can retry skipped startup defaults.
 
 A mixed request is checked as a whole before preparation.
 `set` cannot omit a locked language to clear it, and `reset` or restart cannot unlock a policy.
