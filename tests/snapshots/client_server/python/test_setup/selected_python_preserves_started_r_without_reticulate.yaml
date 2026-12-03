@@ -1,0 +1,56 @@
+---
+config:
+  startup:
+    language: r
+    code: |
+      Sys.setenv(RETICULATE_PYTHON = "changed-by-r-startup")
+      con <- DBI::dbConnect(duckdb::duckdb())
+      .console$sql_connection(con)
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(!nzchar(system.file(package = "reticulate")))
+    DBI::dbExecute(con, "CREATE TEMP TABLE retained AS SELECT 42 AS answer")
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution failed with exit status: 1: synthetic `ir` failure for nanoarrow
+        [output produced while idle]
+        [1] 1
+  isError: false
+---
+send:
+  python: |
+    import os
+    import sys
+
+    assert os.path.samefile(sys.executable, os.environ["MCP_CONSOLE_TEST_SELECTED_PYTHON"])
+    answer = 1 + 1
+    answer
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false
+---
+send:
+  r: DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: answer + 40
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

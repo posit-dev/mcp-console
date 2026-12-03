@@ -61,8 +61,41 @@ pub(crate) use reticulate::configure_worker_environment as configure_r_environme
 thread_local! {
     static ADAPTER: std::cell::RefCell<Option<std::rc::Rc<reticulate::Adapter>>> = const { std::cell::RefCell::new(None) };
 }
-static SELECTION: std::sync::OnceLock<crate::local_runtime::WorkerSelection> =
-    std::sync::OnceLock::new();
+struct LaunchSelection {
+    python: Option<LaunchPython>,
+    automatic_python_resolution: bool,
+}
+
+enum LaunchPython {
+    Inspected(crate::local_runtime::Python),
+    Explicit(Result<std::path::PathBuf, String>),
+}
+
+impl LaunchPython {
+    fn initialize(&self) -> Result<bool, String> {
+        match self {
+            Self::Inspected(python) => startup::initialize_native(&python.selected, python.managed),
+            Self::Explicit(path) => {
+                let selected = path
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|path| crate::worker::inspect_python(path));
+                match selected {
+                    Ok(selected) => startup::initialize_native(&selected, false),
+                    Err(error) => {
+                        crate::worker::emit_output(
+                            crate::worker_protocol::ConsoleChannel::Diagnostic,
+                            format!("Error: {error}\n").as_bytes(),
+                        );
+                        Ok(false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+static SELECTION: std::sync::OnceLock<LaunchSelection> = std::sync::OnceLock::new();
 
 pub(crate) fn attach_r_adapter() -> Result<(), String> {
     if let Some(manifest) = requirements::retained_manifest() {
@@ -101,50 +134,29 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
     if library::runtime_configured()? {
         return Ok(true);
     }
-    if !crate::worker::r_initialized()
-        && let Some(candidate) = requirements::materialized()
-    {
-        return startup::initialize_native(&candidate.selected, true);
-    }
     let selection = SELECTION
         .get()
         .ok_or("Python capability is not configured")?;
-    if !crate::worker::r_initialized()
-        && let Some(python) = &selection.python
-    {
-        return startup::initialize_native(&python.selected, python.managed);
+    let materialized = requirements::materialized();
+    if materialized.is_none() && selection.python.is_none() {
+        // Unresolved selections need R's declarations and discovery callbacks.
+        crate::worker::ensure_r()?;
     }
-    if !crate::worker::r_initialized()
-        && let Some(explicit) = std::env::var_os("RETICULATE_PYTHON")
-            .filter(|value| !value.is_empty() && value != "managed")
-    {
-        let selected = match explicit_executable(&explicit)
-            .and_then(|path| crate::worker::inspect_python(&path))
-        {
-            Ok(selected) => selected,
-            Err(error) => {
-                crate::worker::emit_output(
-                    crate::worker_protocol::ConsoleChannel::Diagnostic,
-                    format!("Error: {error}\n").as_bytes(),
-                );
-                return Ok(false);
-            }
-        };
-        return startup::initialize_native(&selected, false);
-    }
-    // R declarations and selection callbacks genuinely require R. Only an
-    // unresolved compatibility selection enters this path.
-    crate::worker::ensure_r()?;
-    if crate::worker::bootstrapping() {
-        // A bare R library can genuinely lack the Python selection adapter.
-        // Its advertised Python field is not an installed runtime capability;
-        // eager startup must leave ordinary R cells usable in that session.
-        let available = harp::parse_eval_base(r#"requireNamespace("reticulate", quietly = TRUE)"#)
-            .and_then(bool::try_from)
-            .map_err(|error| error.to_string())?;
-        if !available {
-            return Ok(true);
+    let select_with_r = crate::worker::r_initialized()
+        && crate::r_environment::without_automatic_resolution(|| {
+            harp::parse_eval_base(r#"requireNamespace("reticulate", quietly = TRUE)"#)
+                .and_then(bool::try_from)
+        })
+        .map_err(|error| error.to_string())?;
+    if !select_with_r {
+        if let Some(candidate) = materialized {
+            return startup::initialize_native(&candidate.selected, true);
         }
+        if let Some(python) = &selection.python {
+            return python.initialize();
+        }
+        // With no Python selection, optional bootstrap leaves bare R usable.
+        return Ok(crate::worker::bootstrapping());
     }
     let adapter = adapter().ok_or("R selection adapter is unavailable")?;
     let selected = match adapter.select(crate::worker::bootstrapping())? {
@@ -161,8 +173,18 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
 impl Runtime {
     pub(crate) fn new(selection: crate::local_runtime::WorkerSelection) -> Result<Self, String> {
         requirements::configure()?;
+        // Capture the explicit interpreter before native R startup can change
+        // RETICULATE_PYTHON, PATH, or the working directory. Inspect it on use.
+        let python = selection.python.map(LaunchPython::Inspected).or_else(|| {
+            std::env::var_os("RETICULATE_PYTHON")
+                .filter(|value| !value.is_empty() && value != "managed")
+                .map(|value| LaunchPython::Explicit(explicit_executable(&value)))
+        });
         SELECTION
-            .set(selection)
+            .set(LaunchSelection {
+                python,
+                automatic_python_resolution: selection.automatic_python_resolution,
+            })
             .map_err(|_| "runtime capabilities already configured")?;
         Ok(Self {
             next_evaluation_id: 1,

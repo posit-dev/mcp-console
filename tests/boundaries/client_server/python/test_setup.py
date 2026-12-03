@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, R, SQL, command, requires
 from support.assertions import (
     assert_exact_interleaving,
     last_result_text,
@@ -28,11 +28,79 @@ from support.records import Transcript
 from support.snapshots import execution_snapshots
 from support.resolvers import (
     bare_runtime_environment,
+    recording_ir_environment,
     send_and_collect_runtime_python_resolution,
 )
-from support.r import install_r_startup, r_test_environment
+from support.r import (
+    install_r_startup,
+    installed_r_duckdb_library,
+    isolate_r_library,
+    r_test_environment,
+)
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_environment import bootstrap_diagnostic
+from boundaries.client_server.sql.test_startup import captured_configuration, configure
+
+
+@requires(POSIX, R, SQL, command("ir"))
+@executions(DIRECT)
+def test_selected_python_preserves_started_r_without_reticulate(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        library = installed_r_duckdb_library(env)
+        isolate_r_library(root, env, exclude={"reticulate"})
+        env.update(
+            R_LIBS=str(library),
+            R_LIBS_USER="NULL",
+            R_LIBS_SITE="NULL",
+            RETICULATE_PYTHON=sys.executable,
+            MCP_CONSOLE_TEST_SELECTED_PYTHON=sys.executable,
+        )
+        # fmt: r
+        startup = code("""
+            Sys.setenv(RETICULATE_PYTHON = "changed-by-r-startup")
+            con <- DBI::dbConnect(duckdb::duckdb())
+            .console$sql_connection(con)
+            """)
+        config = configure(root, "r", startup)
+        with McpClient(
+            binary, execution.serve("-c", "cache=host"), env, root
+        ) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                None,
+                # fmt: r
+                r=code("""
+                    stopifnot(!nzchar(system.file(package = "reticulate")))
+                    DBI::dbExecute(con, "CREATE TEMP TABLE retained AS SELECT 42 AS answer")
+                    """),
+            )
+            output = last_result_text(client)
+            assert "Using installed R libraries" in output and "nanoarrow" in output, (
+                output
+            )
+            client.expect(
+                "2\n",
+                # fmt: python
+                python=code("""
+                    import os
+                    import sys
+
+                    assert os.path.samefile(sys.executable, os.environ["MCP_CONSOLE_TEST_SELECTED_PYTHON"])
+                    answer = 1 + 1
+                    answer
+                    """),
+            )
+            client.expect(
+                "[1] 42\n",
+                r='DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer',
+            )
+            client.expect("42\n", python="answer + 40")
+            return client.finish()
 
 
 @contextmanager
@@ -105,6 +173,10 @@ def deferred_selection_client(
                 }}
                 """),
         )
+        if os.name == "posix":
+            # The interactive startup restores the original package paths.
+            # The noninteractive resolver must not discover reticulate there.
+            isolate_r_library(directory, environment, exclude={"reticulate"})
         environment = bare_runtime_environment(environment, library)
         if os.name == "nt":
             # Windows eagerly inspects a PATH Python in bare R sessions. This
