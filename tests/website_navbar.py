@@ -34,7 +34,8 @@ def test_repository_actions_fit_short_screens(
     page.goto(site_url + path)
     navbar = page.locator("nav.navbar")
     navbar.get_by_role("button", name="Toggle navigation").click()
-    widget = navbar.locator("#repository-widget")
+    # Scrolling during Bootstrap's opening transition is lost when it finishes.
+    widget = navbar.locator(".navbar-collapse.show #repository-widget")
     widget.get_by_role("button").click()
     for name in ("Add a Star", "Create a Fork"):
         action = widget.locator("a").filter(has_text=name)
