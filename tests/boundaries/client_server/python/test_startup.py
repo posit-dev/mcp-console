@@ -24,7 +24,10 @@ from support.requirements import (
     requires,
 )
 from support.r import install_r_startup, r_test_environment
-from support.resolvers import bare_runtime_environment
+from support.resolvers import (
+    bare_runtime_environment,
+    environment_without_r_preparation,
+)
 from support.python import isolated_python
 from support.linux_sandbox import retain_system_bwrap
 from support.suites import run_this_suite
@@ -35,7 +38,10 @@ from boundaries.client_server.python.test_without_r import (
 
 def selected_python(directory: Path, python: Path) -> dict[str, str]:
     retain_system_bwrap(directory)
-    environment = bare_runtime_environment(os.environ.copy(), directory / "r-library")
+    # Some callers use directory itself as a PATH with no R executable.
+    runtime = directory / "runtime"
+    runtime.mkdir()
+    environment = environment_without_r_preparation(runtime)
     environment["RETICULATE_PYTHON"] = str(python)
     return environment
 
