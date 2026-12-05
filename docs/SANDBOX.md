@@ -61,8 +61,9 @@ Console loads global and project configuration when it starts.
 A project configuration can select executables, supply credentials, and widen permissions; global settings are not an upper limit.
 Use `--no-project-config` for an unfamiliar project until you have reviewed and authorized its configuration.
 
-When Console inherits permissions from Codex, it trusts the client to set its permissions.
-This includes disabling both the session and package-preparation sandboxes when the client supplies full access.
+When Console inherits permissions from Codex, full access from that client can disable both the session and package-preparation sandboxes.
+A trusted launcher can set a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) for both.
+An active ceiling rejects full access and caps the permissions that client and project settings can grant.
 
 Exact settings: [Inherited permissions](SANDBOX_CONFIGURATION.md#inherit-permissions-from-codex).
 See [Configuration precedence](CONFIGURATION.md#files-and-precedence) for how files and launch options combine.

@@ -365,12 +365,17 @@ def duckdb_cache(
 
 @requires(SANDBOX)
 def test_default_resolver_permissions(binary: Path) -> Transcript:
-    return permissions(binary, tailored=False)
+    return permissions(binary, ceiling_source=None)
 
 
 @requires(SANDBOX)
 def test_retains_tailored_resolver_policy(binary: Path) -> Transcript:
-    return permissions(binary, tailored=True)
+    return permissions(binary, ceiling_source="environment")
+
+
+@requires(SANDBOX)
+def test_retains_permission_ceiling_file_for_preparation(binary: Path) -> Transcript:
+    return permissions(binary, ceiling_source="file")
 
 
 @requires(SANDBOX)
@@ -649,7 +654,7 @@ def test_cold_r_cache_resolution(binary: Path) -> Transcript:
         return [{"cold_ir_cache": True, "resolved_r_package": "utf8"}]
 
 
-def permissions(binary: Path, *, tailored: bool) -> Transcript:
+def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
     from contextlib import ExitStack
 
     with ExitStack() as stack:
@@ -699,8 +704,9 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                 raise AssertionError("resolver reached a disallowed download host")
             approved = os.environ.get("RESOLVER_TEST_APPROVED")
             if approved:
+                assert protected in Path(os.environ["TMPDIR"]).parents
                 Path(approved).joinpath("created").write_text("custom grant")
-                assert "TEST_LIMITS" not in os.environ
+                assert "TEST_CEILING" not in os.environ
                 try:
                     Path(approved, "private", "record").read_text()
                 except (PermissionError, FileNotFoundError):
@@ -738,7 +744,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
         )
         config = root / ".agents/console/config.yaml"
         arguments = ("serve", "-c", "cache=host")
-        if tailored:
+        if ceiling_source:
 
             class Origin(BaseHTTPRequestHandler):
                 def do_GET(self):
@@ -759,10 +765,19 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             env["RESOLVER_TEST_ALLOWED_URL"] = f"http://127.0.0.1:{origin.server_port}/"
             approved = root / "approved"
             approved.mkdir()
+            worker_temp = root / "worker temp"
+            worker_temp.mkdir()
             (approved / "private").mkdir()
             (approved / "private/record").write_text("private input")
-            env["TEST_LIMITS"] = "filesystem: {deny: [./approved/private]}"
-            arguments += ("--limits-env", "TEST_LIMITS")
+            payload = "filesystem: {deny: [./approved/private]}"
+            resolver_environment = {"RESOLVER_TEST_APPROVED": str(approved)}
+            if ceiling_source == "file":
+                (root / "ceiling.yaml").write_text(payload, encoding="utf-8")
+                arguments += ("--sandbox-permission-ceiling", "ceiling.yaml")
+            else:
+                env["TEST_CEILING"] = payload
+                resolver_environment["TEST_CEILING"] = "ordinary value"
+                arguments += ("--sandbox-permission-ceiling-env", "TEST_CEILING")
             excluded = root / "excluded-cache"
             excluded.mkdir()
             env["IR_CACHE_DIR"] = str(excluded)
@@ -770,12 +785,13 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             config.write_text(
                 json.dumps(
                     {
+                        "sandbox": {
+                            "tempdir": {"managed": {"parent": str(worker_temp)}}
+                        },
                         "resolver": {
-                            "environment": {
-                                "RESOLVER_TEST_APPROVED": str(approved),
-                                "TEST_LIMITS": "ordinary value",
-                            },
+                            "environment": resolver_environment,
                             "sandbox": {
+                                "tempdir": {"managed": {"parent": str(protected)}},
                                 "filesystem": {
                                     "read_only": ["/"],
                                     "read_write": ["uv-cache", "approved"],
@@ -792,13 +808,15 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                                     }
                                 },
                             },
-                        }
+                        },
                     }
                 )
             )
         with McpClient(binary, arguments, env, root) as client:
             client.initialize_and_list_tools()
-            if tailored:
+            if ceiling_source == "file":
+                (root / "ceiling.yaml").unlink()
+            if ceiling_source:
                 config.write_text(
                     "resolver: {proxy: {domains: {example.com: allow}}}\n"
                 )
@@ -808,20 +826,27 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             )
             client.send(python="import six; print(six.__name__)")
             assert last_tool_text(client).endswith("six\n"), last_tool_text(client)
-            if tailored:
+            if ceiling_source:
                 client.send(control="restart")
                 client.send(python="import six; print(six.__name__)")
                 assert last_tool_text(client).endswith("six\n"), last_tool_text(client)
+                client.expect(
+                    lambda output: worker_temp in Path(output.strip()).parents,
+                    python="import tempfile; print(tempfile.gettempdir())",
+                )
             client.finish()
         assert not (protected / "denied").exists()
         result = json.loads((cache / "probe.json").read_text())
-        if tailored:
+        if ceiling_source:
+            assert list(protected.iterdir()) == [protected / "readable"]
+            assert list(worker_temp.iterdir()) == []
             assert (approved / "created").read_text() == "custom grant"
             assert not (excluded / "denied").exists()
             result.update(
                 custom_write=True,
                 replaced_cache_grants=True,
                 custom_download_host=True,
+                worker_and_resolver_temp_cleaned=True,
                 captured_policy=True,
                 launcher_deny_within_custom_grant=True,
             )

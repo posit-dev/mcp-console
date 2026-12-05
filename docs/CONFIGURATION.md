@@ -207,9 +207,8 @@ See [tool presentation](TOOL_CONFIGURATION.md), [database startup](RUNTIME_CONFI
 
 ## Files and precedence
 
-Trusted launchers can supply mandatory sandbox limits separately with `serve --limits-env NAME` or `sandbox --limits-env NAME`.
-These limits do not participate in the configuration merging below.
-See [mandatory limits](SANDBOX_CONFIGURATION.md#mandatory-limits) for the document shape, execution scope, and native support.
+On `serve` and `sandbox`, a trusted launcher can set a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) with `--sandbox-permission-ceiling <PATH>` or `--sandbox-permission-ceiling-env <NAME>`.
+After merging the configuration sources below, Console grants only the requested permissions that also satisfy the ceiling.
 
 When Console starts, it reads configuration from these sources, in order:
 

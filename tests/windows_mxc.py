@@ -142,13 +142,13 @@ class WindowsMxc(unittest.TestCase):
             self.assertNotIn("USER CODE RAN", output)
 
     @requires_mxc(BINARY)
-    def test_filesystem_limits_cover_directory_junctions(self):
+    def test_filesystem_ceiling_covers_directory_junctions(self):
         # fmt: python
         program = code("""
             import os
             from pathlib import Path
 
-            assert "TEST_LIMITS" not in os.environ
+            assert "TEST_CEILING" not in os.environ
             Path("public.txt").write_text("permitted")
             for directory in ("Protected", "Alias"):
                 secret = Path(directory, "nested", "secret.txt")
@@ -185,14 +185,14 @@ class WindowsMxc(unittest.TestCase):
                     BINARY,
                     "sandbox",
                     "--no-config",
-                    "--limits-env",
-                    "Test_Limits",
+                    "--sandbox-permission-ceiling-env",
+                    "Test_Ceiling",
                     "-c",
                     "sandbox.profile=workspace",
                     "--writable-root",
                     "Protected/nested",
                     "-c",
-                    'environment={test_limits: "ordinary value"}',
+                    'environment={test_ceiling: "ordinary value"}',
                     "--",
                     sys.executable,
                     "-I",
@@ -203,7 +203,7 @@ class WindowsMxc(unittest.TestCase):
                 env=os.environ
                 | {
                     "MCP_CONSOLE_HOME": str(root / "home"),
-                    "TEST_LIMITS": json.dumps({"filesystem": {"deny": ["./aLIas"]}}),
+                    "TEST_CEILING": json.dumps({"filesystem": {"deny": ["./aLIas"]}}),
                 },
                 check=False,
                 capture_output=True,
@@ -215,14 +215,13 @@ class WindowsMxc(unittest.TestCase):
             self.assertEqual(secret.read_text(), "private")
 
     @requires_mxc(BINARY)
-    def test_launcher_network_limits(self):
+    def test_launcher_network_ceiling(self):
         # fmt: python
         program = code("""
             import os
             import socket
             import sys
 
-            assert "TEST_LIMITS" not in os.environ
             assert os.environ.get("CODEX_NETWORK_PROXY_ACTIVE") != "1"
             try:
                 with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
@@ -231,14 +230,19 @@ class WindowsMxc(unittest.TestCase):
                 print("blocked")
             """)
         with workspace() as root, host_tcp_ports() as ports:
-            for network, limits, outcome in (
+            for network, ceiling, outcome in (
                 ("enabled", {}, "connected"),
                 ("enabled", {"domains": {"allow": []}}, "blocked"),
                 ("{proxy: {}}", {"domains": {"allow": []}}, "blocked"),
                 (
+                    '{proxy: {domains: {deny: ["*"]}}}',
+                    {"domains": {"allow": []}},
+                    "invalid value for network.denied_domains: *",
+                ),
+                (
                     "enabled",
                     {"domains": {"deny": ["example.org"]}},
-                    "selective domain limits",
+                    "Windows MXC with an enabled network or managed proxy",
                 ),
                 (
                     "enabled",
@@ -246,14 +250,17 @@ class WindowsMxc(unittest.TestCase):
                     "cannot prohibit socket binding",
                 ),
             ):
-                with self.subTest(network=network, limits=limits):
+                with self.subTest(network=network, ceiling=ceiling):
+                    (root / "ceiling.json").write_text(
+                        json.dumps({"network": ceiling}), encoding="utf-8"
+                    )
                     result = subprocess.run(
                         [
                             BINARY,
                             "sandbox",
                             "--no-config",
-                            "--limits-env",
-                            "TEST_LIMITS",
+                            "--sandbox-permission-ceiling",
+                            "ceiling.json",
                             "-c",
                             f"sandbox.network={network}",
                             "--",
@@ -267,7 +274,6 @@ class WindowsMxc(unittest.TestCase):
                         env=os.environ
                         | {
                             "MCP_CONSOLE_HOME": str(root / "home"),
-                            "TEST_LIMITS": json.dumps({"network": limits}),
                         },
                         capture_output=True,
                         text=True,

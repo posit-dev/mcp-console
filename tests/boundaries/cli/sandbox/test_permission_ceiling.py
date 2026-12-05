@@ -1,4 +1,4 @@
-"""Trusted limits constrain the final policy independently of user configuration."""
+"""The permission ceiling constrains the final policy independently of user configuration."""
 
 import json
 import os
@@ -16,30 +16,40 @@ from support.sandbox_configuration import host_tcp_ports
 from support.suites import run_this_suite
 
 
-def test_invalid_limits_fail_before_launch(binary: Path) -> Transcript:
+def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcript:
     records = []
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        for name, payload in (
-            ("missing variable", None),
-            ("invalid YAML", "filesystem: ["),
-            ("unknown field", '{"filesystem":{"allow":["."]}}'),
-            ("path glob", '{"filesystem":{"deny":["./private/*"]}}'),
-            ("empty path", '{"filesystem":{"deny":[""]}}'),
-            ("domain URL", '{"network":{"domains":{"allow":["https://example.com"]}}}'),
-            ("binding type", '{"network":{"allow_local_binding":"auto"}}'),
+        file_source = ["--sandbox-permission-ceiling", "ceiling.yaml"]
+        env_source = ["--sandbox-permission-ceiling-env", "TEST_CEILING"]
+        for name, source, payload in (
+            ("missing file", file_source, None),
+            ("invalid YAML file", file_source, "filesystem: [private-value"),
+            ("missing variable", env_source, None),
+            ("invalid YAML variable", env_source, "filesystem: [private-value"),
+            ("unknown field", file_source, '{"filesystem":{"allow":["."]}}'),
+            ("path glob", file_source, '{"filesystem":{"deny":["./private/*"]}}'),
+            ("empty path", file_source, '{"filesystem":{"deny":[""]}}'),
+            (
+                "domain URL",
+                env_source,
+                '{"network":{"domains":{"allow":["https://example.com"]}}}',
+            ),
+            ("binding type", env_source, '{"network":{"allow_local_binding":"auto"}}'),
+            ("file and environment", file_source + env_source, "{}"),
         ):
             environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
-            environment.pop("TEST_LIMITS", None)
-            if payload is not None:
-                environment["TEST_LIMITS"] = payload
+            environment.pop("TEST_CEILING", None)
+            if payload is not None and "--sandbox-permission-ceiling" in source:
+                (root / "ceiling.yaml").write_text(payload, encoding="utf-8")
+            if payload is not None and "--sandbox-permission-ceiling-env" in source:
+                environment["TEST_CEILING"] = payload
             result = subprocess.run(
                 [
                     binary,
                     "sandbox",
                     "--no-config",
-                    "--limits-env",
-                    "TEST_LIMITS",
+                    *source,
                     "--",
                     sys.executable,
                     "-c",
@@ -52,22 +62,33 @@ def test_invalid_limits_fail_before_launch(binary: Path) -> Transcript:
                 timeout=15,
             )
             assert result.returncode != 0 and result.stdout == "", (name, result)
-            assert "limits" in result.stderr.lower(), (name, result)
+            assert "ceiling" in result.stderr.lower(), (name, result)
+            assert "private-value" not in result.stderr
+            if name == "file and environment":
+                assert all(
+                    flag in result.stderr for flag in (file_source[0], env_source[0])
+                )
             records.append(
-                {"case": name, "exit_code": result.returncode, "stderr": result.stderr}
+                {
+                    "case": name,
+                    "exit_code": result.returncode,
+                    "stderr": result.stderr.replace(str(root), "<workspace>"),
+                }
             )
     return records
 
 
-def test_limits_reject_launch_paths_that_cannot_preserve_them(
+def test_permission_ceiling_rejects_unsupported_launch_paths(
     binary: Path,
 ) -> Transcript:
     records = []
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
+        (root / "ceiling.yaml").write_text(
+            "filesystem: {deny: [./private]}", encoding="utf-8"
+        )
         environment = os.environ | {
             "MCP_CONSOLE_HOME": str(root / "home"),
-            "TEST_LIMITS": '{"filesystem":{"deny":["./private"]}}',
             "TEST_RUNNER": "{}",
         }
         for arguments in (
@@ -83,9 +104,18 @@ def test_limits_reject_launch_paths_that_cannot_preserve_them(
                 "-c",
                 "print('workload started')",
             ],
+            [
+                "sandbox",
+                "--settings-env",
+                "TEST_RUNNER",
+                "--",
+                sys.executable,
+                "-c",
+                "print('workload started')",
+            ],
         ):
             result = subprocess.run(
-                [binary, "--limits-env", "TEST_LIMITS", *arguments],
+                [binary, "--sandbox-permission-ceiling", "ceiling.yaml", *arguments],
                 cwd=root,
                 env=environment,
                 input="",
@@ -94,7 +124,7 @@ def test_limits_reject_launch_paths_that_cannot_preserve_them(
                 timeout=15,
             )
             assert result.returncode != 0 and result.stdout == "", (arguments, result)
-            assert "limits" in result.stderr.lower(), (arguments, result)
+            assert "ceiling" in result.stderr.lower(), (arguments, result)
             records.append(
                 {
                     "arguments": arguments[:-3] if "--" in arguments else arguments,
@@ -105,18 +135,68 @@ def test_limits_reject_launch_paths_that_cannot_preserve_them(
     return records
 
 
-def test_limits_reject_reserved_transport_and_trusted_warmup(
+def test_ordinary_configuration_cannot_set_or_clear_the_permission_ceiling(
+    binary: Path,
+) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / "ceiling.yaml").write_text(
+            "filesystem: {deny: [./private]}", encoding="utf-8"
+        )
+        for value, source in (
+            ("{filesystem: {deny: [./private]}}", []),
+            ("null", ["--sandbox-permission-ceiling", "ceiling.yaml"]),
+        ):
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--no-config",
+                    *source,
+                    "-c",
+                    f"sandbox.permission_ceiling={value}",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    "print('workload started')",
+                ],
+                cwd=root,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert result.returncode != 0 and not result.stdout, result
+            assert "unknown field `permission_ceiling`" in result.stderr, result
+            records.append(
+                {
+                    "value": value,
+                    "exit_code": result.returncode,
+                    "stderr": result.stderr,
+                }
+            )
+    return records
+
+
+def test_permission_ceiling_rejects_reserved_transport_and_trusted_warmup(
     binary: Path,
 ) -> Transcript:
     records = []
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         for name, variable, extra in (
-            ("reserved transport", "MCP_CONSOLE_LIMITS", {}),
-            ("trusted warmup", "TEST_LIMITS", {"MCP_CONSOLE_TRUSTED_WARMUP": "1"}),
+            ("reserved transport", "MCP_CONSOLE_CEILING", {}),
+            ("trusted warmup", "TEST_CEILING", {"MCP_CONSOLE_TRUSTED_WARMUP": "1"}),
         ):
             result = subprocess.run(
-                [binary, "serve", "--no-config", "--limits-env", variable],
+                [
+                    binary,
+                    "serve",
+                    "--no-config",
+                    "--sandbox-permission-ceiling-env",
+                    variable,
+                ],
                 cwd=root,
                 env=os.environ
                 | {
@@ -130,7 +210,7 @@ def test_limits_reject_reserved_transport_and_trusted_warmup(
                 timeout=15,
             )
             assert result.returncode != 0 and result.stdout == "", (name, result)
-            assert "limits" in result.stderr.lower(), (name, result)
+            assert "ceiling" in result.stderr.lower(), (name, result)
             records.append(
                 {"case": name, "exit_code": result.returncode, "stderr": result.stderr}
             )
@@ -138,7 +218,7 @@ def test_limits_reject_reserved_transport_and_trusted_warmup(
 
 
 @requires(SANDBOX)
-def test_empty_limits_preserve_access_and_consume_the_transport(
+def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
     binary: Path,
 ) -> Transcript:
     # fmt: python
@@ -146,11 +226,11 @@ def test_empty_limits_preserve_access_and_consume_the_transport(
         import os
         from pathlib import Path
 
-        assert "TEST_LIMITS" not in os.environ
+        assert "TEST_CEILING" not in os.environ
         assert os.environ["ORDINARY_VALUE"] == "retained"
         assert Path("ordinary").read_text() == "before"
         Path("ordinary").write_text("after")
-        print("ordinary access retained; limits transport absent")
+        print("ordinary access retained; ceiling variable absent")
         """)
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -160,8 +240,8 @@ def test_empty_limits_preserve_access_and_consume_the_transport(
                 binary,
                 "sandbox",
                 "--no-config",
-                "--limits-env",
-                "TEST_LIMITS",
+                "--sandbox-permission-ceiling-env",
+                "TEST_CEILING",
                 "-c",
                 "sandbox.profile=workspace",
                 "-c",
@@ -169,7 +249,7 @@ def test_empty_limits_preserve_access_and_consume_the_transport(
                 "-c",
                 "inherit_environment=false",
                 "-c",
-                'environment={TEST_LIMITS: "reintroduced", ORDINARY_VALUE: "retained"}',
+                'environment={TEST_CEILING: "reintroduced", ORDINARY_VALUE: "retained"}',
                 "--",
                 sys.executable,
                 "-c",
@@ -177,13 +257,13 @@ def test_empty_limits_preserve_access_and_consume_the_transport(
             ],
             cwd=root,
             env=os.environ
-            | {"MCP_CONSOLE_HOME": str(root / "home"), "TEST_LIMITS": "{}"},
+            | {"MCP_CONSOLE_HOME": str(root / "home"), "TEST_CEILING": "{}"},
             capture_output=True,
             text=True,
             timeout=30,
         )
         assert (result.returncode, result.stderr) == (0, ""), result
-        assert result.stdout == "ordinary access retained; limits transport absent\n", (
+        assert result.stdout == "ordinary access retained; ceiling variable absent\n", (
             result
         )
         assert (root / "ordinary").read_text() == "after"
@@ -191,7 +271,7 @@ def test_empty_limits_preserve_access_and_consume_the_transport(
 
 
 @requires(SANDBOX)
-def test_limits_close_descendant_grants_and_retain_user_denials(
+def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
     binary: Path,
 ) -> Transcript:
     # fmt: python
@@ -199,7 +279,7 @@ def test_limits_close_descendant_grants_and_retain_user_denials(
         import os
         from pathlib import Path
 
-        assert "TEST_LIMITS" not in os.environ
+        assert "TEST_CEILING" not in os.environ
         assert "TEST_CONFIG" not in os.environ
         Path("public/created").write_text("permitted")
         for name in ("protected/child/secret", "user-secret"):
@@ -221,10 +301,9 @@ def test_limits_close_descendant_grants_and_retain_user_denials(
         (root / "user-secret").write_text("user denial")
         (root / "public").mkdir()
         config = {
-            "environment": {"TEST_LIMITS": "ordinary settings cannot reintroduce it"},
             "sandbox": {
                 "profile": "workspace",
-                # This case isolates filesystem composition; network caps have
+                # This case isolates filesystem composition; the network ceiling has
                 # their own regression below.
                 "network": "enabled",
                 "filesystem": {
@@ -234,26 +313,64 @@ def test_limits_close_descendant_grants_and_retain_user_denials(
                 },
             },
         }
+        policy = root / "launcher"
+        policy.mkdir()
+        payload = "filesystem:\n  deny: [./protected]\n"
+        (policy / "ceiling.yaml").write_text(payload, encoding="utf-8")
+        (policy / "ceiling.json").write_text(
+            json.dumps({"filesystem": {"deny": ["./protected"]}}), encoding="utf-8"
+        )
         selected = root / "ordinary.json"
-        selected.write_text(json.dumps(config))
+        selected.write_text(json.dumps(config), encoding="utf-8")
         for source, arguments in (
-            ("file", ["--config-file", str(selected)]),
-            ("environment", ["--config-env", "TEST_CONFIG"]),
+            (
+                "YAML file",
+                [
+                    "--config-file",
+                    str(selected),
+                    "--sandbox-permission-ceiling",
+                    "launcher/ceiling.yaml",
+                ],
+            ),
+            (
+                "JSON file",
+                [
+                    "--config-env",
+                    "TEST_CONFIG",
+                    "--sandbox-permission-ceiling",
+                    "launcher/ceiling.json",
+                ],
+            ),
+            (
+                "environment",
+                [
+                    "--config-env",
+                    "TEST_CONFIG",
+                    "--sandbox-permission-ceiling-env",
+                    "TEST_CEILING",
+                ],
+            ),
         ):
-            environment = os.environ | {
-                "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_LIMITS": "filesystem:\n  deny: [./protected]\n",
-            }
+            environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
             environment.pop("TEST_CONFIG", None)
-            if source == "environment":
+            environment.pop("TEST_CEILING", None)
+            if "--config-env" in arguments:
                 environment["TEST_CONFIG"] = json.dumps(config)
+            if source == "environment":
+                environment["TEST_CEILING"] = payload
+                environment["TEST_CONFIG"] = json.dumps(
+                    config
+                    | {
+                        "environment": {
+                            "TEST_CEILING": "ordinary settings cannot reintroduce it"
+                        }
+                    }
+                )
             result = subprocess.run(
                 [
                     binary,
                     "sandbox",
                     *arguments,
-                    "--limits-env",
-                    "TEST_LIMITS",
                     "--writable-root",
                     "protected/child",
                     "-c",
@@ -281,7 +398,7 @@ def test_limits_close_descendant_grants_and_retain_user_denials(
 
 
 @requires(SANDBOX)
-def test_limits_follow_symlink_grants_into_protected_subtrees(
+def test_permission_ceiling_follows_symlink_grants_into_protected_subtrees(
     binary: Path,
 ) -> Transcript:
     # fmt: python
@@ -309,8 +426,8 @@ def test_limits_follow_symlink_grants_into_protected_subtrees(
                 binary,
                 "sandbox",
                 "--no-config",
-                "--limits-env",
-                "TEST_LIMITS",
+                "--sandbox-permission-ceiling-env",
+                "TEST_CEILING",
                 "--writable-root",
                 "alias/child",
                 "-c",
@@ -326,7 +443,7 @@ def test_limits_follow_symlink_grants_into_protected_subtrees(
             env=os.environ
             | {
                 "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_LIMITS": '{"filesystem":{"deny":["./protected"]}}',
+                "TEST_CEILING": '{"filesystem":{"deny":["./protected"]}}',
             },
             capture_output=True,
             text=True,
@@ -339,7 +456,7 @@ def test_limits_follow_symlink_grants_into_protected_subtrees(
 
 
 @requires(SANDBOX)
-def test_binding_limit_denies_servers_and_preserves_outbound_connections(
+def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
     binary: Path,
 ) -> Transcript:
     # fmt: python
@@ -349,7 +466,7 @@ def test_binding_limit_denies_servers_and_preserves_outbound_connections(
         import socket
         import sys
 
-        assert "TEST_LIMITS" not in os.environ
+        assert "TEST_CEILING" not in os.environ
         for operation in (
             lambda sock: sock.bind(("127.0.0.1", 0)),
             lambda sock: sock.listen(1),
@@ -360,7 +477,7 @@ def test_binding_limit_denies_servers_and_preserves_outbound_connections(
                 except OSError as error:
                     assert error.errno == errno.EPERM, error
                 else:
-                    raise AssertionError("mandatory binding limit was reopened")
+                    raise AssertionError("binding ceiling was reopened")
         with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
             pass
         print("bind and listen denied; ordinary outbound connection retained")
@@ -372,8 +489,8 @@ def test_binding_limit_denies_servers_and_preserves_outbound_connections(
                 binary,
                 "sandbox",
                 "--no-config",
-                "--limits-env",
-                "TEST_LIMITS",
+                "--sandbox-permission-ceiling-env",
+                "TEST_CEILING",
                 "-c",
                 "sandbox.network=enabled",
                 "--",
@@ -386,7 +503,7 @@ def test_binding_limit_denies_servers_and_preserves_outbound_connections(
             env=os.environ
             | {
                 "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_LIMITS": "network: {allow_local_binding: false}",
+                "TEST_CEILING": "network: {allow_local_binding: false}",
             },
             capture_output=True,
             text=True,
@@ -400,7 +517,7 @@ def test_binding_limit_denies_servers_and_preserves_outbound_connections(
 
 
 @requires(SANDBOX)
-def test_network_limits_force_filtering_without_enabling_network(
+def test_network_ceiling_forces_filtering_without_enabling_network(
     binary: Path,
 ) -> Transcript:
     # fmt: python
@@ -412,7 +529,7 @@ def test_network_limits_force_filtering_without_enabling_network(
         import sys
         from urllib.parse import urlsplit
 
-        assert "TEST_LIMITS" not in os.environ
+        assert "TEST_CEILING" not in os.environ
         filtered = sys.argv[1] == "filtered"
         assert (os.environ.get("CODEX_NETWORK_PROXY_ACTIVE") == "1") == filtered
         proxy_ports = set()
@@ -433,7 +550,7 @@ def test_network_limits_force_filtering_without_enabling_network(
         except OSError:
             pass
         else:
-            raise AssertionError("direct connection bypassed network limits")
+            raise AssertionError("direct connection escaped the network ceiling")
         print(
             "filtered denial; direct route closed" if filtered else "network remains disabled"
         )
@@ -442,7 +559,7 @@ def test_network_limits_force_filtering_without_enabling_network(
     with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
         root = Path(temporary).resolve()
         for name, network, domains, filtered in (
-            ("enabled with empty cap", "enabled", {"allow": []}, True),
+            ("enabled with empty ceiling allowlist", "enabled", {"allow": []}, True),
             (
                 "enabled with deny",
                 "enabled",
@@ -465,7 +582,7 @@ def test_network_limits_force_filtering_without_enabling_network(
             environment.update(
                 {
                     "MCP_CONSOLE_HOME": str(root / "home"),
-                    "TEST_LIMITS": json.dumps({"network": {"domains": domains}}),
+                    "TEST_CEILING": json.dumps({"network": {"domains": domains}}),
                 }
             )
             result = subprocess.run(
@@ -473,8 +590,8 @@ def test_network_limits_force_filtering_without_enabling_network(
                     binary,
                     "sandbox",
                     "--no-config",
-                    "--limits-env",
-                    "TEST_LIMITS",
+                    "--sandbox-permission-ceiling-env",
+                    "TEST_CEILING",
                     "-c",
                     f"sandbox.network={json.dumps(network)}",
                     "--",

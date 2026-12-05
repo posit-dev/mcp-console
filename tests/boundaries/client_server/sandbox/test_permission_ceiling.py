@@ -1,4 +1,4 @@
-"""Mandatory filesystem limits survive ordinary worker replacement."""
+"""The filesystem permission ceiling survives ordinary worker replacement."""
 
 import json
 import os
@@ -20,7 +20,7 @@ from support.requirements import PROCESS_EVENTS, SANDBOX, requires
 from support.suites import run_this_suite
 
 
-def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
+def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
     sensitive = {
         "filesystem": {"deny": ["private-project"]},
         "network": {"domains": {"allow": ["private.example.invalid"]}},
@@ -28,7 +28,7 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
     records = []
     with TemporaryDirectory() as directory:
         workspace = Path(directory)
-        for profile, network, limits in [
+        for profile, network, ceiling in [
             ("workspace", "enabled", sensitive),
             ("inherit_codex", "enabled", sensitive),
             ("workspace", "enabled", {"network": {"allow_local_binding": True}}),
@@ -52,8 +52,8 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
                 (
                     "serve",
                     "--no-config",
-                    "--limits-env",
-                    "PRIVATE_POLICY",
+                    "--sandbox-permission-ceiling-env",
+                    "PRIVATE_CEILING",
                     *worker,
                     "-c",
                     "cache=host",
@@ -64,17 +64,17 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
                     "-c",
                     "sandbox.tempdir=read_only",
                 ),
-                os.environ | {"PRIVATE_POLICY": json.dumps(limits)},
+                os.environ | {"PRIVATE_CEILING": json.dumps(ceiling)},
                 workspace,
                 recording_receipts=False,
             ) as client:
                 client.initialize_and_list_tools()
                 description = client.transcript[-1]["result"]["tools"][0]["description"]
                 empty_allowlist = (
-                    limits["network"].get("domains", {}).get("allow") == []
+                    ceiling["network"].get("domains", {}).get("allow") == []
                 )
-                active = limits == sensitive or empty_allowlist
-                assert ("mandatory limits" in description) == active, description
+                active = ceiling == sensitive or empty_allowlist
+                assert ("permission ceiling" in description) == active, description
                 assert ("can directly access the network" in description) == (
                     not active
                 )
@@ -88,7 +88,7 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
                 for private in (
                     "private-project",
                     "private.example.invalid",
-                    "PRIVATE_POLICY",
+                    "PRIVATE_CEILING",
                 ):
                     assert private not in description
                 records.append(
@@ -107,7 +107,7 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
                     )["result"]
                     assert result["isError"], result
                     error = result["content"][0]["text"]
-                    assert "sandbox limits require sandboxing" in error, error
+                    assert "permission ceiling requires sandboxing" in error, error
                     assert not (workspace / "ran").exists()
                     records[-1]["full_access_error"] = error
                     _, stderr = client.finish_with_standard_error(
@@ -123,14 +123,27 @@ def test_describes_mandatory_limits_at_discovery(binary: Path) -> Transcript:
 # MCP recording receipts and lifecycle observation require the shared process
 # event facilities; hosts without them cannot establish a completed replacement.
 @requires(SANDBOX, PROCESS_EVENTS)
-def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Transcript:
+def test_retains_permission_ceiling_file_across_worker_replacement(
+    binary: Path,
+) -> Transcript:
+    return restart_with_ceiling(binary, source="file")
+
+
+@requires(SANDBOX, PROCESS_EVENTS)
+def test_retains_permission_ceiling_env_across_worker_replacement(
+    binary: Path,
+) -> Transcript:
+    return restart_with_ceiling(binary, source="environment")
+
+
+def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
     # fmt: python
     exercise = code(r"""
         import os
         from pathlib import Path
 
         assert "generation_marker" not in globals()
-        assert "TEST_LIMITS" not in os.environ
+        assert "TEST_CEILING" not in os.environ
         protected = Path("protected/child/secret")
         for operation in (protected.read_text, lambda: protected.write_text("escaped")):
             try:
@@ -141,8 +154,8 @@ def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Tra
                 raise AssertionError("ordinary grants reopened the protected file")
         _ = Path("public/probe").write_text("permitted")
         generation_marker = True
-        os.environ["TEST_LIMITS"] = "{}"
-        print("fresh worker retains filesystem limits and consumes the limits environment")
+        os.environ["TEST_CEILING"] = "{}"
+        print("fresh worker retains the filesystem permission ceiling")
         """)
     with TemporaryDirectory() as directory:
         workspace = Path(directory).resolve()
@@ -150,7 +163,16 @@ def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Tra
         tools.mkdir()
         environment = python_only_environment(tools)
         environment["MCP_CONSOLE_LANGUAGES"] = "python"
-        environment["TEST_LIMITS"] = "filesystem:\n  deny: [./protected]\n"
+        payload = "filesystem:\n  deny: [./protected]\n"
+        ceiling_file = workspace / "ceiling.yaml"
+        if source == "file":
+            ceiling_file.write_text(payload, encoding="utf-8")
+            ceiling = ("--sandbox-permission-ceiling", "ceiling.yaml")
+            ordinary_environment = {}
+        else:
+            environment["TEST_CEILING"] = payload
+            ceiling = ("--sandbox-permission-ceiling-env", "TEST_CEILING")
+            ordinary_environment = {"TEST_CEILING": "{}"}
         protected = workspace / "protected/child/secret"
         protected.parent.mkdir(parents=True)
         protected.write_text("protected")
@@ -163,7 +185,7 @@ def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Tra
                     "cache": "host",
                     "python": sys.executable,
                     "languages": ["python"],
-                    "environment": {"TEST_LIMITS": "{}"},
+                    "environment": ordinary_environment,
                     "sandbox": {
                         "profile": "workspace",
                         "filesystem": {"read_write": ["protected/child"], "deny": []},
@@ -179,8 +201,7 @@ def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Tra
         with McpClient(
             binary,
             SANDBOXED.serve(
-                "--limits-env",
-                "TEST_LIMITS",
+                *ceiling,
                 "--writable-root",
                 "protected/child",
                 "--writable-root",
@@ -192,13 +213,15 @@ def test_retains_limits_after_user_config_edits_and_restart(binary: Path) -> Tra
             workspace,
         ) as client:
             client.initialize_and_list_tools()
-            expected = "fresh worker retains filesystem limits and consumes the limits environment\n"
+            expected = "fresh worker retains the filesystem permission ceiling\n"
             client.expect(expected, python=exercise)
             assert protected.read_text() == "protected"
             assert (workspace / "public/probe").read_text() == "permitted"
 
-            # Editing user configuration cannot remove the captured mandatory
-            # policy when the server creates its replacement worker.
+            # Neither editing ordinary configuration nor removing the trusted
+            # file changes the ceiling captured at server startup.
+            if source == "file":
+                ceiling_file.unlink()
             config.write_text(
                 "sandbox: null\nresolver: {sandbox: null}\n", encoding="utf-8"
             )

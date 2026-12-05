@@ -7,9 +7,6 @@ Read [Sandbox and trust](SANDBOX.md) for the permission model, or [Sandbox permi
 
 ## Install
 
-For a managed integration, `--limits-env NAME` accepts a separate trusted policy ceiling alongside ordinary configuration.
-See [mandatory limits](SANDBOX_CONFIGURATION.md#mandatory-limits) for its schema and platform support.
-
 On [supported platforms](CLIENTS.md#supported-platforms), install Console with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
@@ -107,6 +104,16 @@ Relative paths use the directory where you launch Console, including paths writt
 For settings you want applied automatically, use Console's [global or project configuration files](CONFIGURATION.md#files-and-precedence).
 Command-line `-c` settings override matching file settings.
 [Environment variables](ENVIRONMENT.md#where-to-set-variables) covers variables supplied to the program.
+
+A trusted launcher can cap the permissions a command receives even when project settings or command-line overrides request more.
+Pass the ceiling file alongside the ordinary configuration.
+
+```sh
+mcp-console sandbox --config-file sandbox.yaml --sandbox-permission-ceiling /etc/mcp-console/ceiling.yaml -- python analysis.py
+```
+
+To supply the same document through the launch environment, use `--sandbox-permission-ceiling-env <NAME>` in place of the file option.
+See [sandbox permission ceilings](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) for the file format and platform support.
 
 ### Pass settings through an environment variable
 
