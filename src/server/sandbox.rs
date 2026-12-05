@@ -94,15 +94,19 @@ impl Configuration {
             Some(Policy::Permissions { .. }) | None => {}
         }
         crate::settings::permission_ceiling::require_enforcement(&self.policy, self.no_sandbox)?;
-        // Choose caches after inherited full access: sandbox-produced caches
-        // must never become inputs to a newly unsandboxed session.
-        crate::resolver::cache::configure(
-            self.cache.clone(),
-            self.no_sandbox,
-            python,
-            &mut self.resolver,
-            &mut self.policy,
-        )?;
+        // Preserve discovery for an unusable worker. Startup reports the route
+        // conflict before preparation, without creating dependency directories.
+        if crate::settings::permission_ceiling::NetworkRoute::for_settings(&self.policy).is_ok() {
+            // Choose caches after inherited full access: sandbox-produced caches
+            // must never become inputs to a newly unsandboxed session.
+            crate::resolver::cache::configure(
+                self.cache.clone(),
+                self.no_sandbox,
+                python,
+                &mut self.resolver,
+                &mut self.policy,
+            )?;
+        }
         if !self.no_sandbox {
             self.policy = crate::settings::materialize_sandbox(
                 self.policy,

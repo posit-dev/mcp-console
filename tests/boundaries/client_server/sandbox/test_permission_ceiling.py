@@ -48,7 +48,7 @@ def discover(
     ceiling: dict,
     *,
     profile: str = "workspace",
-    network: str = "enabled",
+    network: str | None = "enabled",
     resolver_network: str = "restricted",
 ) -> tuple[str, Transcript]:
     with TemporaryDirectory() as directory:
@@ -67,8 +67,7 @@ def discover(
             *worker,
             "-c",
             f"sandbox.profile={profile}",
-            "-c",
-            f"sandbox.network={network}",
+            *(("-c", f"sandbox.network={network}") if network is not None else ()),
             "-c",
             f"resolver.sandbox.network={resolver_network}",
         ) as client:
@@ -107,7 +106,9 @@ def test_describes_permission_ceiling_at_discovery(
         "filesystem": {"deny": ["private-project"]},
         "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
-    description, inherited = discover(binary, sensitive, profile="inherit_codex")
+    description, inherited = discover(
+        binary, sensitive, profile="inherit_codex", network=None
+    )
     assert (
         "Full access is incompatible with the sandbox permission ceiling" in description
     )
@@ -164,6 +165,12 @@ def test_describes_platform_network_ceiling_at_discovery(
     binding_description, binding = discover(
         binary, {"network": {"deny_local_binding": True}}
     )
+    inherited_description, inherited_binding = discover(
+        binary,
+        {"network": {"deny_local_binding": True}},
+        profile="inherit_codex",
+        network=None,
+    )
     if sys.platform == "win32":
         for found, error in [
             (
@@ -171,11 +178,13 @@ def test_describes_platform_network_ceiling_at_discovery(
                 "Windows MXC cannot enforce selective domain filtering with an enabled network or managed proxy",
             ),
             (binding_description, "Windows MXC cannot prohibit socket binding"),
+            (inherited_description, "Windows MXC cannot prohibit socket binding"),
         ]:
             assert found.endswith(
                 f"Evaluated code cannot start (sandbox permission ceiling: {error})."
             ), found
     else:
+        assert "The sandbox base comes from Codex metadata" in inherited_description
         assert "must use a proxy that filters network destinations" in description, (
             description
         )
@@ -184,7 +193,92 @@ def test_describes_platform_network_ceiling_at_discovery(
         )
         for found in (description, binding_description):
             assert "permission ceiling" in found and "workspace" in found, found
-    return TranscriptWithCompanions(selective, {"binding.yaml": McpTranscript(binding)})
+    return TranscriptWithCompanions(
+        selective,
+        {
+            "binding.yaml": McpTranscript(binding),
+            "inherited-binding.yaml": McpTranscript(inherited_binding),
+        },
+    )
+
+
+def test_rejects_worker_route_before_preparation(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    ceiling = {"network": {"domains": {"deny": ["private.example.invalid"]}}}
+    reason = "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy"
+    transcripts = {}
+    for kind in ("workspace", "inherit_codex", "custom"):
+        with TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            cache = workspace / "resolver-cache"
+            profile = "workspace" if kind == "custom" else kind
+            worker = (
+                ("--worker", "unused-worker", "-c", "languages=[r]")
+                if kind == "custom"
+                else (
+                    "-c",
+                    "languages=[python]",
+                    "-c",
+                    "python=" + json.dumps(sys.executable),
+                )
+            )
+            options = (
+                *worker,
+                "-c",
+                f"sandbox.profile={profile}",
+                "-c",
+                "sandbox.network={proxy: {allow_upstream_proxy: true}}",
+                "-c",
+                "resolver.sandbox.network=restricted",
+                "-c",
+                "cache=" + json.dumps({"directory": str(cache)}),
+                "-c",
+                "resolver.environment.UV_CACHE_DIR=" + json.dumps(str(cache / "uv")),
+            )
+            with discovery_client(binary, workspace, ceiling, *options) as listing:
+                listing.initialize_and_list_tools()
+                discovery = listing.finish()
+                assert not cache.exists()
+            with discovery_client(binary, workspace, ceiling, *options) as client:
+                client.initialize_and_list_tools()
+                assert client.transcript == discovery
+                description = client.transcript[-1]["result"]["tools"][0]["description"]
+                assert description.endswith(
+                    f"Evaluated code cannot start ({reason})."
+                ), description
+                # A locally selected network also overrides a captured client
+                # permission profile that requests restricted networking.
+                state = {
+                    "permissionProfile": {
+                        "type": "managed",
+                        "file_system": {"type": "restricted", "entries": []},
+                        "network": "restricted",
+                    }
+                }
+                result = (
+                    client.send(requirements={"r": ["stats"]})
+                    if kind == "custom"
+                    else send_with_state(client, state, python="print('worker ran')")[
+                        "result"
+                    ]
+                )
+                assert result["isError"], result
+                assert not cache.exists(), "preparation created its cache"
+                assert result["content"][0]["text"] == reason, result
+                transcript, stderr = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert stderr == reason + "\n", stderr
+                transcript.append({"stderr": stderr})
+                transcripts[kind] = transcript
+    return TranscriptWithCompanions(
+        transcripts["workspace"],
+        {
+            "inherited.yaml": McpTranscript(transcripts["inherit_codex"]),
+            "custom.yaml": McpTranscript(transcripts["custom"]),
+        },
+    )
 
 
 def test_reports_fixed_resolver_conflict_at_discovery(
@@ -207,8 +301,6 @@ def test_reports_fixed_resolver_conflict_at_discovery(
                 "python=" + json.dumps(sys.executable),
                 "-c",
                 f"sandbox.profile={profile}",
-                "-c",
-                "sandbox.network=restricted",
                 "-c",
                 f"resolver.sandbox.network={resolver_network}",
             ) as client:

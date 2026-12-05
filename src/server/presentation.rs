@@ -292,15 +292,12 @@ impl Profile {
         description.push_str("\n\n");
         description.push_str(sections::OUTPUT);
         description.push_str("\n\n");
-        if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
-            description.push_str(&format!("Runtime preparation cannot start ({reason})."));
-        } else {
-            description.push_str(&description_for_launch(
-                policy,
-                no_sandbox,
-                self.uses_client_profile,
-            ));
-        }
+        description.push_str(&description_for_launch(
+            policy,
+            no_sandbox,
+            self.uses_client_profile,
+            resolver,
+        ));
         description
     }
 
@@ -466,8 +463,18 @@ fn description_for_launch(
     policy: &SandboxSettings,
     no_sandbox: bool,
     uses_client_profile: bool,
+    resolver: Option<&SandboxSettings>,
 ) -> String {
     let ceiling = policy.get("permission_ceiling");
+    // Before client capture, an unspecified worker network is restricted. An
+    // error here is either unconditional or due to an explicit local override.
+    let route = match NetworkRoute::for_settings(policy) {
+        Ok(route) => route,
+        Err(reason) => return format!("Evaluated code cannot start ({reason})."),
+    };
+    if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
+        return format!("Runtime preparation cannot start ({reason}).");
+    }
     if uses_client_profile {
         let (full_access, preparation) = if ceiling.is_some() {
             (
@@ -487,10 +494,6 @@ fn description_for_launch(
     if no_sandbox {
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
-    let route = match NetworkRoute::for_settings(policy) {
-        Ok(route) => route,
-        Err(reason) => return format!("Evaluated code cannot start ({reason})."),
-    };
     let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let network_access = if domains
         .and_then(|domains| domains.get("allow_only"))
