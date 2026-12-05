@@ -71,7 +71,10 @@ Preparation and worker sandbox settings govern separate boundaries.
 
 Describe selected native permissions and concrete temporary/workspace write grants, including narrower read/deny rules.
 When the launcher sets a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling), describe how it restricts evaluated code and package preparation.
-If the fixed network settings conflict with the ceiling, report the launch error during discovery.
+Report a conflict between the ceiling and fixed network settings during discovery.
+The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
+Discovery reports a resolver conflict before that send.
+A custom worker skips this preparation.
 Keep the ceiling file, source variable, private paths, and domain lists out of the tool description.
 A read entry grants reads as well as narrowing writes; metadata protection is a default rather than a mandatory ceiling.
 Language visibility is not a security boundary.

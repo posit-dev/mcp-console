@@ -21,8 +21,35 @@ from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 
 
+def discovery_client(
+    binary: Path, workspace: Path, ceiling: dict, *options: str
+) -> McpClient:
+    return McpClient(
+        binary,
+        (
+            "serve",
+            "--no-config",
+            "--sandbox-permission-ceiling-env",
+            "PRIVATE_CEILING",
+            "-c",
+            "cache=host",
+            "-c",
+            "sandbox.tempdir=read_only",
+            *options,
+        ),
+        os.environ | {"PRIVATE_CEILING": json.dumps(ceiling)},
+        workspace,
+        recording_receipts=False,
+    )
+
+
 def discover(
-    binary: Path, ceiling: dict, *, profile: str = "workspace", network: str = "enabled"
+    binary: Path,
+    ceiling: dict,
+    *,
+    profile: str = "workspace",
+    network: str = "enabled",
+    resolver_network: str = "restricted",
 ) -> tuple[str, Transcript]:
     with TemporaryDirectory() as directory:
         workspace = Path(directory)
@@ -31,28 +58,19 @@ def discover(
         worker = (
             ["-c", "languages=[python]", "-c", "python=" + json.dumps(sys.executable)]
             if profile == "inherit_codex"
-            else ["--worker", "unused-worker"]
+            else ["--worker", "unused-worker", "-c", "languages=[r, python, sql]"]
         )
-        with McpClient(
+        with discovery_client(
             binary,
-            (
-                "serve",
-                "--no-config",
-                "--sandbox-permission-ceiling-env",
-                "PRIVATE_CEILING",
-                *worker,
-                "-c",
-                "cache=host",
-                "-c",
-                f"sandbox.profile={profile}",
-                "-c",
-                f"sandbox.network={network}",
-                "-c",
-                "sandbox.tempdir=read_only",
-            ),
-            os.environ | {"PRIVATE_CEILING": json.dumps(ceiling)},
             workspace,
-            recording_receipts=False,
+            ceiling,
+            *worker,
+            "-c",
+            f"sandbox.profile={profile}",
+            "-c",
+            f"sandbox.network={network}",
+            "-c",
+            f"resolver.sandbox.network={resolver_network}",
         ) as client:
             client.initialize_and_list_tools()
             description = client.transcript[-1]["result"]["tools"][0]["description"]
@@ -167,6 +185,62 @@ def test_describes_platform_network_ceiling_at_discovery(
         for found in (description, binding_description):
             assert "permission ceiling" in found and "workspace" in found, found
     return TranscriptWithCompanions(selective, {"binding.yaml": McpTranscript(binding)})
+
+
+def test_reports_fixed_resolver_conflict_at_discovery(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    ceiling = {"network": {"domains": {"deny": ["private.example.invalid"]}}}
+    resolver_network = "{proxy: {allow_upstream_proxy: true}}"
+    reason = "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy"
+    transcripts = {}
+    for profile in ("workspace", "inherit_codex"):
+        with TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            with discovery_client(
+                binary,
+                workspace,
+                ceiling,
+                "-c",
+                "languages=[python]",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+                "-c",
+                f"sandbox.profile={profile}",
+                "-c",
+                "sandbox.network=restricted",
+                "-c",
+                f"resolver.sandbox.network={resolver_network}",
+            ) as client:
+                client.initialize_and_list_tools()
+                description = client.transcript[-1]["result"]["tools"][0]["description"]
+                assert f"Runtime preparation cannot start ({reason})." in description, (
+                    description
+                )
+                result = client.send(python="print('worker ran')")
+                assert result["isError"], result
+                text = result["content"][0]["text"]
+                assert text == reason, text
+                transcript, stderr = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert stderr == reason + "\n", stderr
+                transcript.append({"stderr": stderr})
+                transcripts[profile] = transcript
+    description, custom = discover(
+        binary, ceiling, network="restricted", resolver_network=resolver_network
+    )
+    assert (
+        "cannot start" not in description
+        and "cannot directly access the network" in description
+    )
+    return TranscriptWithCompanions(
+        transcripts["workspace"],
+        {
+            "inherited.yaml": McpTranscript(transcripts["inherit_codex"]),
+            "custom.yaml": McpTranscript(custom),
+        },
+    )
 
 
 # MCP recording receipts and lifecycle observation require the shared process

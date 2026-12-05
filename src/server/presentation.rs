@@ -89,7 +89,7 @@ pub(crate) fn materialized_tool(
     };
     tool.instructions.get_or_insert_with(|| profile.summary());
     tool.description
-        .get_or_insert_with(|| profile.description(&profile.summary(), policy, no_sandbox));
+        .get_or_insert_with(|| profile.description(&profile.summary(), policy, no_sandbox, None));
     let mut schema = parameter_schema(languages);
     let fields = schema
         .get_mut("properties")
@@ -113,8 +113,7 @@ impl ConsoleServer {
         languages: Languages,
         builtin: bool,
         python: Option<&PythonChoice>,
-        policy: &SandboxSettings,
-        no_sandbox: bool,
+        sandbox: &super::SandboxConfiguration,
         uses_client_profile: bool,
         tool: &crate::settings::Tool,
     ) -> Result<(ToolRouter<Self>, String), String> {
@@ -139,7 +138,14 @@ impl ConsoleServer {
         send.attr.description = Some(
             tool.description
                 .clone()
-                .unwrap_or_else(|| profile.description(&profile.summary(), policy, no_sandbox))
+                .unwrap_or_else(|| {
+                    profile.description(
+                        &profile.summary(),
+                        &sandbox.policy,
+                        sandbox.no_sandbox,
+                        builtin.then_some(&sandbox.resolver),
+                    )
+                })
                 .into(),
         );
         let mut schema = parameter_schema(languages);
@@ -248,7 +254,13 @@ impl Profile {
         )
     }
 
-    fn description(&self, summary: &str, policy: &SandboxSettings, no_sandbox: bool) -> String {
+    fn description(
+        &self,
+        summary: &str,
+        policy: &SandboxSettings,
+        no_sandbox: bool,
+        resolver: Option<&SandboxSettings>,
+    ) -> String {
         let mut description = summary.to_string();
         description.push_str("\n\nSend one complete ");
         description.push_str(&self.languages.cell_fields());
@@ -280,11 +292,15 @@ impl Profile {
         description.push_str("\n\n");
         description.push_str(sections::OUTPUT);
         description.push_str("\n\n");
-        description.push_str(&description_for_launch(
-            policy,
-            no_sandbox,
-            self.uses_client_profile,
-        ));
+        if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
+            description.push_str(&format!("Runtime preparation cannot start ({reason})."));
+        } else {
+            description.push_str(&description_for_launch(
+                policy,
+                no_sandbox,
+                self.uses_client_profile,
+            ));
+        }
         description
     }
 

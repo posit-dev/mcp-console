@@ -76,17 +76,17 @@ impl ConsoleServer {
         if worker.is_none() && relay.is_some() {
             return Err("a custom relay requires a custom worker".into());
         }
+        let uses_client_profile = sandbox
+            .profile
+            .as_ref()
+            .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         // Presentation has no dependency on the client or its discovered capabilities.
         let (tool_router, instructions) = Self::configured_presentation(
             languages,
             worker.is_none(),
             python.as_ref(),
-            &sandbox.policy,
-            sandbox.no_sandbox,
-            sandbox
-                .profile
-                .as_ref()
-                .is_some_and(crate::settings::ProfileSelection::inherits_codex),
+            &sandbox,
+            uses_client_profile,
             &tool_settings,
         )?;
         let session_pool = crate::worker_client::SessionPool::new(
@@ -102,10 +102,6 @@ impl ConsoleServer {
             ),
         });
         let prelaunch = worker.is_none();
-        let uses_client_profile = sandbox
-            .profile
-            .as_ref()
-            .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
         let startup = startup::Startup::new(
