@@ -328,9 +328,11 @@ Omission and explicit `null` select `auto`; a later `null` replaces an earlier b
 Console resolves it after normal file and CLI layering and shows the effective boolean in `config resolve --full`.
 Unix resolvers enable it by default because installers need coordination and DNS.
 Console rejects explicit `false` when the selected policy cannot honor it.
-To keep local binding disabled on Windows, select proxy-free `network: restricted` instead.
-It affects private-address checks and native local socket access, including macOS loopback traffic and DNS.
+The binding setting affects private-address checks and native local socket access, including macOS loopback traffic and DNS.
 It does not expose a Linux network namespace to a host browser.
+
+On Windows, proxy-free `network: restricted` blocks connections to host and external destinations.
+A process can still bind a socket inside the sandbox, so Windows rejects a permission ceiling with `deny_local_binding: true`.
 
 Direct connections allowed by socket/local permissions do not pass through the proxy's HTTP-method filter.
 Limited mode therefore does not restrict every granted channel to GET/HEAD/OPTIONS.

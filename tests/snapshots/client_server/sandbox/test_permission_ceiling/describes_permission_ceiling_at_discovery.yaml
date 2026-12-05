@@ -70,9 +70,10 @@ result:
         configured fallback (default: read_only). Missing metadata is silent;
         malformed metadata warns on server stderr. Explicit Console permissions
         apply to the selected base. Full access is incompatible with the sandbox
-        permission ceiling. Reconnect to change client permissions. Package
-        preparation has separate permissions subject to the same ceiling. Use
-        only trusted dependencies.
+        permission ceiling. Network destinations must satisfy the domain rules
+        in the sandbox permission ceiling. Reconnect to change client
+        permissions. Package preparation has separate permissions subject to the
+        same ceiling. Use only trusted dependencies.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false

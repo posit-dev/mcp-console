@@ -113,6 +113,10 @@ def test_describes_permission_ceiling_at_discovery(
         "Full access is incompatible with the sandbox permission ceiling" in description
     )
     assert "Full access disables" not in description
+    assert (
+        "Network destinations must satisfy the domain rules in the sandbox permission ceiling."
+        in description
+    )
 
     description, unrestricted = discover(
         binary, {"network": {"deny_local_binding": False}}
@@ -130,6 +134,11 @@ def test_describes_permission_ceiling_at_discovery(
     )
     _, closed_from_proxy = discover(binary, empty_allowlist, network="{proxy: {}}")
     assert closed == closed_from_proxy
+    description, inherited_closed = discover(
+        binary, empty_allowlist, profile="inherit_codex", network=None
+    )
+    assert "Evaluated code cannot reach any network destinations." in description
+    assert "The sandbox base comes from Codex metadata" in description
 
     description, upstream = discover(
         binary, sensitive, network="{proxy: {allow_upstream_proxy: true}}"
@@ -143,6 +152,7 @@ def test_describes_permission_ceiling_at_discovery(
         {
             "no-op.yaml": McpTranscript(unrestricted),
             "empty-allowlist.yaml": McpTranscript(closed),
+            "inherited-empty-allowlist.yaml": McpTranscript(inherited_closed),
             "upstream.yaml": McpTranscript(upstream),
         },
     )
@@ -191,6 +201,10 @@ def test_describes_platform_network_ceiling_at_discovery(
         assert "can directly access the network" in binding_description, (
             binding_description
         )
+        for found in (binding_description, inherited_description):
+            assert "prohibits binding sockets and listening for connections" in found, (
+                found
+            )
         for found in (description, binding_description):
             assert "permission ceiling" in found and "workspace" in found, found
     return TranscriptWithCompanions(

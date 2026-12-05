@@ -63,11 +63,13 @@ result:
 
 
         Evaluated code can read host files subject to configured restrictions
-        and can directly access the network. Writable locations: workspace;
-        subject to more specific read/deny rules. Package preparation may
-        execute installation or build code with separate filesystem and network
-        permissions; use only trusted dependencies. The sandbox permission
-        ceiling bounds both evaluated code and package preparation.
+        and can directly access the network. The sandbox permission ceiling
+        prohibits binding sockets and listening for connections. Writable
+        locations: workspace; subject to more specific read/deny rules. Package
+        preparation may execute installation or build code with separate
+        filesystem and network permissions; use only trusted dependencies. The
+        sandbox permission ceiling bounds both evaluated code and package
+        preparation.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false

@@ -474,7 +474,25 @@ fn description_for_launch(
     if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
         return format!("Runtime preparation cannot start ({reason}).");
     }
+    let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
+    let no_destinations = domains
+        .and_then(|domains| domains["allow_only"].as_array())
+        .is_some_and(Vec::is_empty);
+    let binding_notice = if ceiling
+        .is_some_and(|ceiling| ceiling["network"]["deny_local_binding"] == true)
+    {
+        " The sandbox permission ceiling prohibits binding sockets and listening for connections."
+    } else {
+        ""
+    };
     if uses_client_profile {
+        let destination_notice = if no_destinations {
+            " Evaluated code cannot reach any network destinations."
+        } else if domains.is_some() {
+            " Network destinations must satisfy the domain rules in the sandbox permission ceiling."
+        } else {
+            ""
+        };
         let (full_access, preparation) = if ceiling.is_some() {
             (
                 "Full access is incompatible with the sandbox permission ceiling.",
@@ -487,18 +505,13 @@ fn description_for_launch(
             )
         };
         return format!(
-            "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. {full_access} Reconnect to change client permissions. {preparation}"
+            "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. {full_access}{destination_notice}{binding_notice} Reconnect to change client permissions. {preparation}"
         );
     }
     if no_sandbox {
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
-    let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
-    let network_access = if domains
-        .and_then(|domains| domains.get("allow_only"))
-        .and_then(Value::as_array)
-        .is_some_and(Vec::is_empty)
-    {
+    let network_access = if no_destinations {
         "cannot reach any network destinations"
     } else if matches!(route, NetworkRoute::FilterThroughProxy) {
         "must use a proxy that filters network destinations"
@@ -558,7 +571,7 @@ fn description_for_launch(
         ""
     };
     format!(
-        "Evaluated code can read host files subject to configured restrictions and {network_access}. {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}"
+        "Evaluated code can read host files subject to configured restrictions and {network_access}.{binding_notice} {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}"
     )
 }
 
