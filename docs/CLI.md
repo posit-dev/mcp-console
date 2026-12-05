@@ -117,6 +117,7 @@ For other clients, use the [stdio configuration example](CLIENTS.md#other-mcp-cl
 
 After registration, setup starts one background [`warmup`](#check-your-installation) against the first selected client's launch command and prints its PID and log path.
 It preserves the selected version and arguments and runs in `--directory`, or the current directory when omitted.
+If the registered server arguments include `--sandbox-permission-ceiling` or `--sandbox-permission-ceiling-env`, setup saves the registration and skips background warmup because warmup prepares dependencies with host permissions.
 Logs remain under [Console home](ENVIRONMENT.md#server-paths-and-executable-discovery) in `logs/warmup-*.log`.
 Setup returns immediately; warmup failures appear in the log without undoing registration, and launch failure prints a warning.
 If the selected release has no `send` tool, only discovery and shutdown are checked.
