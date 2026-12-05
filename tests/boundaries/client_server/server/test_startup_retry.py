@@ -458,44 +458,45 @@ def test_restart_repairs_missing_selected_python(
 
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
-def test_named_code_retries_missing_selected_python(
+def test_sessions_share_discovery_failure_until_restart(
     binary: Path, execution: Execution
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         python = root / "selected-python"
-        python.symlink_to(sys.executable)
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
         with McpClient(binary, execution.serve(), environment, root) as client:
             client.initialize_and_list_tools()
-            client.expect(python="default_value = 42")
-            python.unlink()
-            failure = client.send(session="alpha", python="rejected_cell = True")
+            failure = client.send(session="default", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
             python.symlink_to(sys.executable)
-            assert client.send(session="alpha") == failure
+            for session in ("alpha", "alpha", "beta", "gamma"):
+                assert (
+                    client.send(session=session, python="rejected_cell = True")
+                    == failure
+                )
             assert client.send(session="alpha", stdin="rejected input\n") == failure
+            client.expect(
+                "[runtime discovery retried]\n42\n[done]",
+                session="beta",
+                control="restart",
+                python="assert 'rejected_cell' not in globals(); 6 * 7",
+            )
             client.expect(
                 '[input requested: "retry> "]\naccepted input\n',
                 session="alpha",
                 # fmt: python
                 python=code("""
                     assert "rejected_cell" not in globals()
-                    answer = input("retry> ")
-                    print(answer)
+                    print(input("retry> "))
                     """),
                 stdin="accepted input\n",
             )
-            client.expect("42\n", python="default_value")
-            python.unlink()
-            failure = client.send(session="beta", python="rejected_cell = True")
-            assert failure.get("isError"), failure
-            assert "selected Python executable is not an absolute file" in str(failure)
-            python.symlink_to(sys.executable)
+            client.expect("42\n", session="default", python="6 * 7")
             client.expect(
-                "\n[stopped]",
+                "[worker stopped: in-memory state lost]\n[stopped]",
                 session="beta",
                 control="restart",
             )
@@ -510,6 +511,8 @@ def test_named_code_retries_missing_selected_python(
                 ],
                 "isError": False,
             }
+            # Gamma observed the failed attempt and never used the repaired one.
+            # Its old error must not make connection shutdown report a failure.
             return json.loads(
                 json.dumps(client.finish()).replace(str(root), "<workspace>")
             )
@@ -519,7 +522,9 @@ def test_named_code_retries_missing_selected_python(
 def test_restart_repairs_failed_r_discovery(binary: Path) -> Transcript:
     r_environment, _ = r_test_environment()
     with discovery_environment() as (environment, discovery):
-        with McpClient(binary, DIRECT.serve(), environment) as client:
+        with McpClient(
+            binary, DIRECT.serve("-c", "r.resolution=disabled"), environment
+        ) as client:
             discovery.wait("initial R discovery is blocked")
             client.initialize_and_list_tools()
             discovery.release()

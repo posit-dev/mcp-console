@@ -2,11 +2,16 @@
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
 ---
 send:
-  python: retained = 40
+  session: default
+  python: rejected = True
+  timeout_ms: 0
 result:
   content:
     - type: text
-      text: "[done]"
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
   isError: false
 ---
 send:
@@ -74,9 +79,10 @@ result:
 
         [elapsed: <elapsed>s since admission; no new output; phase: startup]
         [running; poll with an empty send]
-        [session: "default"; status: idle]
+        [session: "default"; status: starting]
 
-        [idle]
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
   isError: false
 ---
 send:
@@ -89,6 +95,28 @@ result:
         worker R home discovery failed with exit status: 17: fixture R discovery
         failed
   isError: true
+---
+send:
+  session: default
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
+---
+send:
+  control: restart
+  python: retained = 40
+result:
+  content:
+    - type: text
+      text: |-
+        [runtime discovery retried]
+        [done]
+  isError: false
 ---
 send:
   session: beta
