@@ -17,7 +17,8 @@ pub(in crate::worker_client) enum RuntimeRResolutionFailure {
 impl From<EnvironmentResolutionFailure> for RuntimeRResolutionFailure {
     fn from(failure: EnvironmentResolutionFailure) -> Self {
         match failure {
-            EnvironmentResolutionFailure::Host(message) => Self::Ordinary(message),
+            EnvironmentResolutionFailure::SharedPrelaunch(message)
+            | EnvironmentResolutionFailure::Host(message) => Self::Ordinary(message),
             EnvironmentResolutionFailure::Interrupted(_) => Self::Interrupted,
             EnvironmentResolutionFailure::Cancelled(message) => Self::Cancelled(message),
             EnvironmentResolutionFailure::Operation(message) => Self::Infrastructure(message),

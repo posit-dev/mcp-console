@@ -15,9 +15,9 @@ mod host;
 #[cfg(not(any(unix, windows)))]
 mod unsupported;
 #[cfg(any(unix, windows))]
-pub(crate) use client::Preparation;
+pub(crate) use client::{Preparation, Snapshot};
 #[cfg(not(any(unix, windows)))]
-pub(crate) use unsupported::Preparation;
+pub(crate) use unsupported::{Preparation, Snapshot};
 
 const LIMIT: usize = 1024 * 1024;
 
@@ -42,6 +42,10 @@ pub(crate) struct Discovery {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
+    Capture,
+    Adopt {
+        context: serde_json::Value,
+    },
     InspectR {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,
@@ -110,6 +114,9 @@ impl Mode {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 enum Input {
+    Resume {
+        context: serde_json::Value,
+    },
     Open {
         #[serde(default, skip_serializing_if = "Mode::is_r")]
         mode: Mode,

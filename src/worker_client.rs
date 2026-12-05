@@ -36,8 +36,8 @@ mod platform;
 mod platform;
 
 use crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS;
-pub(crate) use configuration::ClientConfiguration;
 use configuration::RResolver;
+pub(crate) use configuration::{ClientConfiguration, SessionConfiguration};
 pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
@@ -127,6 +127,13 @@ impl SendRequest {
 /// A cloneable handle to one session, including its startup.
 #[derive(Clone)]
 pub(crate) struct Client(Arc<ClientInner>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerLaunch {
+    Prelaunch,
+    Ordinary,
+    Restart,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKind {
@@ -395,7 +402,52 @@ impl Client {
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned")?;
         lifecycle.ensure_generation(generation)?;
-        Ok(self.0.startup_failed.swap(false, Ordering::AcqRel))
+        Ok(self.consume_startup_failure())
+    }
+
+    fn startup_packages(&self) -> Option<Arc<environment::StartupPackages>> {
+        self.0
+            .configuration
+            .get()?
+            .startup_packages
+            .lock()
+            .expect("startup packages lock")
+            .clone()
+    }
+
+    fn commit_prestart_environment(&self, target: &mut Environment, resolved: Environment) {
+        *target = resolved;
+        // An unchanged set/reset can carry pending startup into a new generation.
+        // Only a prepared session can retire its claim on the shared baseline.
+        if !matches!(target.r_resolver, RResolver::Pending(_)) {
+            self.0
+                .startup_packages
+                .lock()
+                .expect("startup packages lock")
+                .take();
+        }
+    }
+
+    fn consume_startup_failure(&self) -> bool {
+        self.0.startup_failed.swap(false, Ordering::AcqRel) || self.collect_eager_package_failure()
+    }
+
+    fn collect_eager_package_failure(&self) -> bool {
+        let Some(error) = self
+            .startup_packages()
+            .and_then(|packages| packages.take_eager_error())
+        else {
+            return false;
+        };
+        self.0.output.push_failure(SendFailure::from(error));
+        true
+    }
+
+    fn startup_failure_pending(&self) -> bool {
+        self.0.startup_failed.load(Ordering::Acquire)
+            || self
+                .startup_packages()
+                .is_some_and(|packages| packages.has_eager_error())
     }
 
     pub(crate) async fn ready(&self) -> Result<(), String> {
@@ -503,7 +555,7 @@ impl Client {
             if let Err(mut failure) = self.start_worker(
                 &mut worker,
                 generation.clone(),
-                false,
+                WorkerLaunch::Prelaunch,
                 |handle| self.register_stop_handle(generation, handle),
                 || Ok(()),
             ) {
@@ -522,8 +574,10 @@ impl Client {
                 if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
                     recording.startup_failed(&failure.message);
                 }
-                self.0.output.push_failure(failure);
-                self.0.startup_failed.store(true, Ordering::Release);
+                if !failure.shared_prelaunch {
+                    self.0.output.push_failure(failure);
+                    self.0.startup_failed.store(true, Ordering::Release);
+                }
             }
         }
     }

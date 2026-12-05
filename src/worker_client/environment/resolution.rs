@@ -8,10 +8,12 @@ enum PythonPreparation<'a> {
     Live(&'a std::path::Path),
 }
 
+#[derive(Clone)]
 pub(in crate::worker_client) enum EnvironmentResolutionFailure {
     Host(String),
     Interrupted(String),
     Cancelled(String),
+    SharedPrelaunch(String),
     Operation(String),
 }
 
@@ -21,8 +23,18 @@ impl EnvironmentResolutionFailure {
             Self::Host(message)
             | Self::Interrupted(message)
             | Self::Cancelled(message)
+            | Self::SharedPrelaunch(message)
             | Self::Operation(message) => message,
         }
+    }
+}
+
+impl From<EnvironmentResolutionFailure> for super::super::SendFailure {
+    fn from(failure: EnvironmentResolutionFailure) -> Self {
+        let shared_prelaunch = matches!(failure, EnvironmentResolutionFailure::SharedPrelaunch(_));
+        let mut output = Self::from(failure.into_message());
+        output.shared_prelaunch = shared_prelaunch;
+        output
     }
 }
 
@@ -49,6 +61,29 @@ fn classify_resolver_result<T>(
 
 impl Client {
     pub(in crate::worker_client) fn resolve_prestart_environment(
+        &self,
+        generation: &WorkerGeneration,
+        environment: &Environment,
+        delta: RequirementDelta,
+        launch: super::super::WorkerLaunch,
+    ) -> Result<Environment, EnvironmentResolutionFailure> {
+        if let RResolver::Pending(setup) = &environment.r_resolver
+            && delta.prepares_same_packages(
+                &RequirementDelta::calculate(environment, Default::default())
+                    .map_err(EnvironmentResolutionFailure::Operation)?,
+            )
+        {
+            return self
+                .startup_packages()
+                .expect("pending startup packages")
+                .resolve(self, generation, setup, launch, || {
+                    self.prepare_environment(generation, environment, delta)
+                });
+        }
+        self.prepare_environment(generation, environment, delta)
+    }
+
+    fn prepare_environment(
         &self,
         generation: &WorkerGeneration,
         environment: &Environment,

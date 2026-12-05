@@ -106,14 +106,13 @@ def test_reuses_prepared_startup_after_session_addition(
                 "requirements"
             ]["r"] == ["praise"]
             assert inspections.read_bytes() == b"1"
-            reset = client.send(
+            client.expect(
+                "[starting new worker]\n42\n[done]",
                 session="beta",
                 control="restart",
                 requirements={"action": "reset"},
                 python="6 * 7",
             )
-            assert not reset["isError"], reset
-            assert last_tool_text(client).endswith("42\n"), last_tool_text(client)
             assert ir_run_records(record) == runs
             return client.finish()
 

@@ -21,6 +21,7 @@ pub(crate) struct ClientConfiguration {
     pub(super) requirements_snapshot: Mutex<serde_json::Value>,
     pub(super) runtime_r_requirements: Vec<String>,
     pub(super) dynamic_resolution: bool,
+    pub(super) startup_packages: Mutex<Option<std::sync::Arc<super::environment::StartupPackages>>>,
     /// Immutable admission snapshot; preparation may hold the environment lock.
     pub(super) r_resolution: crate::settings::Resolution,
     pub(super) python_only: bool,
@@ -47,7 +48,85 @@ pub(super) struct BuiltinSetup {
     pub(super) configured_python: Option<OsString>,
 }
 
+/// Launch settings and discovered runtime choices captured before a session can change them.
+/// A named session resumes a private resolver under the original permissions.
+pub(crate) struct SessionConfiguration {
+    initial: ClientConfiguration,
+    resolver: Option<crate::resolver::preparation::Snapshot>,
+}
+
+impl SessionConfiguration {
+    pub(crate) fn resume(
+        &self,
+        diagnostics: crate::process_output::Diagnostics,
+    ) -> ClientConfiguration {
+        let preparation = self
+            .resolver
+            .as_ref()
+            .map(|resolver| resolver.resume(diagnostics));
+        self.initial.for_session(preparation)
+    }
+}
+
 impl ClientConfiguration {
+    pub(crate) fn session_configuration(
+        &self,
+        diagnostics: crate::process_output::Diagnostics,
+        started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<SessionConfiguration, String> {
+        let preparation = self.resolver_preparation.lock().expect("preparation lock");
+        let resolver = preparation
+            .as_ref()
+            .map(|preparation| {
+                preparation
+                    .snapshot(started)
+                    .map_err(|error| match preparation.close() {
+                        Ok(()) => error,
+                        Err(cleanup) => format!("{error}; {cleanup}"),
+                    })
+            })
+            .transpose()?;
+        let initial = self.for_session(
+            resolver
+                .as_ref()
+                .map(|resolver| resolver.resume(diagnostics)),
+        );
+        Ok(SessionConfiguration { initial, resolver })
+    }
+
+    fn for_session(&self, preparation: Option<crate::resolver::preparation::Preparation>) -> Self {
+        let mut environment = self
+            .environment
+            .as_ref()
+            .expect("initial environment")
+            .lock()
+            .expect("environment lock")
+            .clone();
+        if let Some(preparation) = &preparation {
+            environment.rebind_preparation(preparation);
+        }
+        let mut session = Self::with_arguments(
+            self.program.clone(),
+            self.arguments.clone(),
+            self.relay.clone(),
+            self.no_sandbox,
+            self.sandbox_settings.clone(),
+            environment,
+        );
+        session.startup_source = self.startup_source.clone();
+        session.resolver_settings = self.resolver_settings.clone();
+        session.duckdb_extension_directory = self.duckdb_extension_directory.clone();
+        session.resolver_preparation = Mutex::new(preparation);
+        session.languages = self.languages;
+        session.startup_packages = Mutex::new(
+            self.startup_packages
+                .lock()
+                .expect("startup packages lock")
+                .clone(),
+        );
+        session
+    }
+
     pub(crate) fn with_startup(
         mut self,
         startup: Option<crate::settings::startup::Startup>,
@@ -427,6 +506,8 @@ impl ClientConfiguration {
                 .as_ref()
                 .and_then(PythonEnvironment::managed)
                 .is_some();
+        let startup_packages =
+            matches!(environment.r_resolver, RResolver::Pending(_)).then(Default::default);
         Self {
             runtime: platform::WorkerRuntime,
             program,
@@ -448,6 +529,7 @@ impl ClientConfiguration {
             r_resolution: environment.startup.r_resolution,
             environment: Some(Mutex::new(environment)),
             dynamic_resolution,
+            startup_packages: Mutex::new(startup_packages),
             python_only,
             python_preparation,
             resolver_preparation: Mutex::new(None),

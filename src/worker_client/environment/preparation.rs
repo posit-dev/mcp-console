@@ -291,7 +291,12 @@ impl Client {
             );
         }
 
-        let resolved = match self.resolve_prestart_environment(generation, &environment, delta) {
+        let resolved = match self.resolve_prestart_environment(
+            generation,
+            &environment,
+            delta,
+            super::super::WorkerLaunch::Ordinary,
+        ) {
             Ok(resolved) => resolved,
             Err(failure) => {
                 return self.finish_environment_resolution_failure(generation, intent, failure);
@@ -320,7 +325,7 @@ impl Client {
         match lifecycle.state {
             LifecycleState::Ready if lifecycle.generation.is(generation) => {
                 lifecycle.processes.resolver = None;
-                *environment = resolved;
+                self.commit_prestart_environment(&mut environment, resolved);
                 self.record_accepted_python(&environment);
                 if stopped_named {
                     self.publish_replacement_requirements(&environment);

@@ -111,6 +111,19 @@ pub(in crate::worker_client) struct RequirementDelta {
 }
 
 impl RequirementDelta {
+    /// Admission can differ for calls that prepare the same effective manifest.
+    /// Keep explicitly required packages distinct from optional startup defaults.
+    pub(super) fn prepares_same_packages(&self, other: &Self) -> bool {
+        self.duckdb_extensions == other.duckdb_extensions
+            && self.duckdb_changed == other.duckdb_changed
+            && self.python_candidate == other.python_candidate
+            && self.r_requirements == other.r_requirements
+            && self.r_changed == other.r_changed
+            && self.r_defaults == other.r_defaults
+            && self.python_defaults == other.python_defaults
+            && self.duckdb_defaults == other.duckdb_defaults
+    }
+
     pub(in crate::worker_client) fn calculate(
         environment: &Environment,
         requirements: Requirements,

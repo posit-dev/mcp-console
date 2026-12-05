@@ -1,4 +1,4 @@
-//! Logical sessions retain independent startup, execution, and retirement owners.
+//! Logical sessions share discovery and own their workers through retirement.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

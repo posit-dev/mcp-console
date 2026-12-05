@@ -220,3 +220,18 @@ result:
         - utf8
       python: []
   isError: false
+---
+send:
+  session: beta
+  control: restart
+  requirements:
+    action: reset
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        42
+        [done]
+  isError: false
