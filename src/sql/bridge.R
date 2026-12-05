@@ -30,12 +30,10 @@ base::local(
       config$extension_directory <- Sys.getenv(
         "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
       )
-      parent <- if (identical(Sys.getenv("MCP_CONSOLE_MANAGED_TEMPDIR"), "1")) {
-        Sys.getenv("TMPDIR")
-      } else {
-        tempdir()
+      storage <- .Call("mcp_console_managed_duckdb_directory")
+      if (is.null(storage)) {
+        storage <- file.path(tempdir(), "mcp-console-duckdb")
       }
-      storage <- file.path(parent, "mcp-console-duckdb")
       config$secret_directory <- file.path(storage, "stored-secrets")
       config$temp_directory <- file.path(storage, "spill")
       connection <- DBI::dbConnect(

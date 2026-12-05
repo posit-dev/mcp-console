@@ -61,7 +61,7 @@ The [R API](https://posit-dev.github.io/mcp-console/r/reference/) documents the 
 
 ## Work with the session
 
-The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox permissions](SANDBOX.md), and [recordings and reports](RECORDING.md).
+The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox capabilities](SANDBOX.md), and [recordings and reports](RECORDING.md).
 These describe the same workbench your agent uses from R.
 
 [Build a data assistant](BUILD.md#build-a-data-assistant) shows how to change the descriptions, languages, and parameters the agent sees.

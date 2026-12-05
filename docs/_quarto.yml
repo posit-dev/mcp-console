@@ -20,6 +20,7 @@ project:
     - "!python/**/*.md"
     - "!templates/"
   resources:
+    - llms.txt
     - python/objects.json
     - python/index.md
     - python/reference/*.md
@@ -147,12 +148,17 @@ website:
       - href: https://github.com/posit-dev/mcp-console/blob/main/RELEASE.md
         text: Release procedure
   page-footer:
-    left: MCP Console · MIT License
+    left: >-
+      MCP Console · [MIT
+      License](https://github.com/posit-dev/mcp-console/blob/main/LICENSE) ·
+      [Supported by Posit](https://opensource.posit.co/)
     right:
       - text: Development
         href: DEVELOPMENT.md
       - text: Source
         href: https://github.com/posit-dev/mcp-console
+      - text: For agents
+        href: llms.txt
 
 filters:
   - _filters/python-reference.lua
@@ -163,6 +169,9 @@ execute:
 
 format:
   html:
+    include-in-header:
+      text: |
+        <script defer src="https://cdn.jsdelivr.net/gh/posit-dev/supported-by-posit@f501539c7f80f71b17659741734cc9cca33c0bf0/js/badge.min.js"></script>
     theme:
       light: [cosmo, theme.scss]
       dark: [cosmo, theme.scss, dark.scss]

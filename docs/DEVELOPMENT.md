@@ -99,12 +99,14 @@ pak::pak(c("pkgdown", "local::r"))
 scripts/preview-site
 scripts/render-site
 uv run --no-project --with-requirements docs/requirements.txt python tests/website.py
+uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
 ```
 
 The first two commands prepare Python documentation tools through uv and write to `docs/_site`.
 Extra arguments go to Quarto; for example, `scripts/preview-site --port 3604 --no-browser`.
 On Windows invoke either script with `uv run --no-project --isolated --with-requirements docs/requirements.txt python`.
 The website test renders a fresh temporary copy and checks navigation, titles, search, and local links/anchors, including both package references.
+The Chrome tests use the output of `scripts/render-site` to check the GitHub links and Posit badge in the navbar.
 
 Edit Python docstrings and R roxygen sources for generated API changes.
 Site configuration lives in `docs/_quarto.yml`, `great-docs.yml`, and `r/_pkgdown.yml`.

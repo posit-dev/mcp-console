@@ -84,8 +84,10 @@ class WebsiteTests(unittest.TestCase):
         shutil.copytree(
             ROOT / "docs",
             docs,
-            ignore=shutil.ignore_patterns(
-                ".quarto", "_site", "reference", "objects.json", "index.md", "llms*.txt"
+            ignore=lambda directory, _: (
+                {"reference", "objects.json", "index.md", "llms.txt", "llms-full.txt"}
+                if Path(directory) == ROOT / "docs/python"
+                else {".quarto", "_site"}
             ),
         )
         shutil.copytree(
@@ -231,6 +233,63 @@ class WebsiteTests(unittest.TestCase):
         for name in ("index.html", "getting-started/index.html"):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
+
+    def test_footers_link_to_posit_and_the_agent_index(self) -> None:
+        for name in (
+            "index.html",
+            "getting-started/index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                path = self.site / name
+                page = BeautifulSoup(path.read_text(), "html.parser")
+                links = {
+                    a.get_text(" ", strip=True): a["href"]
+                    for a in page.select("footer a[href]")
+                }
+                self.assertEqual(
+                    links["Supported by Posit"], "https://opensource.posit.co/"
+                )
+                self.assertEqual(
+                    linked_file(path, links["For agents"]), self.site / "llms.txt"
+                )
+
+    def test_navbar_links_to_repository(self) -> None:
+        repo = "https://github.com/posit-dev/mcp-console"
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                navbar = soup.select_one("nav.navbar")
+                self.assertIn(
+                    repo, [a["href"].rstrip("/") for a in navbar.select("a[href]")]
+                )
+
+    def test_agent_index_links_to_guides_and_package_indexes(self) -> None:
+        index = self.site / "llms.txt"
+        self.assertTrue(index.is_file(), "missing site-wide llms.txt")
+        text = index.read_text()
+        links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
+        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
+        for path in ("readme/", "python/llms.txt", "r/llms.txt"):
+            self.assertIn(base + path, links)
+        self.assert_published_links(links)
+        self.assertIn("docs/README.md", text)
+
+    def test_site_includes_posit_support_badge(self) -> None:
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                badges = soup.select('script[src*="/posit-dev/supported-by-posit"]')
+                self.assertEqual(len(badges), 1)
 
     def test_guides_detect_system_color_scheme(self) -> None:
         for name in (
@@ -436,7 +495,13 @@ class WebsiteTests(unittest.TestCase):
                     if link.get_text(strip=True)
                 ]
                 self.assertEqual(
-                    labels, ["Get started", "Guides", "Build", "Reference"]
+                    labels,
+                    [
+                        "Get started",
+                        "Guides",
+                        "Build",
+                        "Reference",
+                    ],
                 )
 
     def test_build_has_its_own_navigation_and_links_to_reference(self) -> None:
@@ -726,6 +791,9 @@ class WebsiteTests(unittest.TestCase):
 
     def test_home_title_has_one_introduction_and_description_metadata(self) -> None:
         soup = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
+        self.assertIsNone(
+            soup.select_one("details:has(summary:-soup-contains('Project'))")
+        )
         title = soup.select_one("#title-block-header")
         self.assertIsNotNone(title.select_one(".subtitle"))
         self.assertIsNone(title.select_one(".description"))
@@ -1051,6 +1119,7 @@ class WebsiteTests(unittest.TestCase):
             "SANDBOX": (
                 "application-policy-and-launch",
                 "policy-extensions-and-compatibility",
+                "configuration-is-part-of-the-trust-decision",
             ),
             "LINUX_COMPATIBILITY": ("validation",),
             "SEND_OPERATIONS": ("python-client-cancellation",),
@@ -1211,11 +1280,16 @@ class WebsiteTests(unittest.TestCase):
         )
         self.assertEqual(
             [
-                link.get_text(strip=True)
+                link.get_text(" ", strip=True)
                 for link in navbar.select(".nav-link")
                 if link.get_text(strip=True)
             ],
-            ["Get started", "Guides", "Reference", "Console documentation"],
+            [
+                "Get started",
+                "Guides",
+                "Reference",
+                "Console documentation",
+            ],
         )
         for name in (
             "r/index.html",

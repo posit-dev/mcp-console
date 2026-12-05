@@ -115,7 +115,7 @@ On Windows, use `bin\mcp-console.exe` with the same arguments.
 For an application-owned policy, replace `--no-config` with `--config-file` followed by the absolute path to the application's YAML file.
 Keep both the bundle and that policy file outside every directory the sandboxed program can modify, including any writable workspace.
 Omit both options when the application intends to honor global and project settings, which can widen filesystem and network permissions.
-See [Run commands in a sandbox](SANDBOX_COMMAND.md) and [Configuration is part of the trust decision](SANDBOX.md#configuration-is-part-of-the-trust-decision).
+See [Run commands in a sandbox](SANDBOX_COMMAND.md) and [Project settings can widen permissions](SANDBOX.md#project-settings-can-widen-permissions).
 
 The launcher requires no MCP server, `ir`, Python, pip, or uv.
 The target program uses its own runtime and dependencies.

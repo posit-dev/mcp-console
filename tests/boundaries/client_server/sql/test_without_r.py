@@ -14,7 +14,7 @@ from yaml12 import parse_yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, SQL, requires
+from support.requirements import LINUX_SANDBOX, NATIVE_FIXTURES, POSIX, SQL, requires
 from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.installation import installed_console
@@ -1236,6 +1236,13 @@ def test_sql_is_the_first_cell(binary: Path, execution: Execution) -> Transcript
             return client.finish()[3:]
 
 
+def _reported_worker_temporary_directory(client: McpClient) -> Path:
+    output = last_tool_text(client)
+    directory = Path(output.strip())
+    assert directory.is_absolute() and directory.is_dir(), output
+    return directory
+
+
 def _replace_paths(records: Transcript, paths: list[Path]) -> Transcript:
     for record in records:
         for content in record.get("result", {}).get("content", []):
@@ -1264,11 +1271,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
 
                     first_temporary = Path(os.environ["TMPDIR"])
                     assert "duckdb" in sys.modules
-                    assert not (first_temporary / "mcp-console-duckdb").exists()
+                    assert (first_temporary / "mcp-console-duckdb").is_dir()
                     print(first_temporary)
                     """)
             )
-            first_temporary = Path(last_tool_text(client).strip())
+            first_temporary = _reported_worker_temporary_directory(client)
             client.send(sql="CREATE TABLE state AS SELECT 41 AS value")
             client.send(
                 # fmt: python
@@ -1285,8 +1292,8 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     assert connection.execute(
                         "SELECT current_setting('python_enable_replacements')"
                     ).fetchone() == (False,)
-                    spill.mkdir(parents=True)
-                    secrets.mkdir(parents=True)
+                    spill.mkdir(exist_ok=True)
+                    secrets.mkdir(exist_ok=True)
                     (spill / "retired").touch()
                     (secrets / "retired").touch()
                     print("private DuckDB storage")
@@ -1303,11 +1310,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     from pathlib import Path
 
                     second_temporary = Path(os.environ["TMPDIR"])
-                    assert second_temporary != first_temporary
                     print(second_temporary)
                     """)
             )
-            second_temporary = Path(last_tool_text(client).strip())
+            second_temporary = _reported_worker_temporary_directory(client)
+            assert second_temporary != first_temporary
             client.send(sql="CREATE TABLE crash_state AS SELECT 42 AS value")
             client.send(python="import os; os._exit(47)")
             assert "status 47" in last_result_text(client)
@@ -1315,12 +1322,65 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
             assert "Error:" in last_tool_text(client)
             assert not second_temporary.exists(), "crashed worker storage remains"
             client.send(python="import os; print(os.environ['TMPDIR'])")
-            third_temporary = Path(last_tool_text(client).strip())
+            third_temporary = _reported_worker_temporary_directory(client)
+            assert third_temporary not in {first_temporary, second_temporary}
             records = client.finish()[3:]
             assert not third_temporary.exists(), "shutdown worker storage remains"
             return _replace_paths(
                 records, [first_temporary, second_temporary, third_temporary]
             )
+
+
+@requires(LINUX_SANDBOX, SQL)
+@executions(SANDBOXED)
+def test_duckdb_storage_preserves_utf8_parent_in_c_locale(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        parent = root / "café"
+        parent.mkdir()
+        expose_uv(root)
+        env = dict(
+            environment(root), LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0"
+        )
+        with sql_client(
+            binary,
+            execution,
+            env,
+            root,
+            arguments=(
+                "-c",
+                "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
+            ),
+        ) as client:
+            client.expect(
+                "DuckDB spills under the managed UTF-8 parent\n",
+                # fmt: python
+                python=code("""
+                    import os
+                    import sys
+
+                    assert sys.getfilesystemencoding() == "ascii"
+                    storage = os.environb[b"TMPDIR"] + b"/mcp-console-duckdb"
+                    connection = _console.sql_connection()
+                    spill = connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+                    assert spill.encode("utf-8") == storage + b"/spill"
+                    connection.execute("SET threads = 1")
+                    connection.execute("SET memory_limit = '16MB'")
+                    connection.execute(
+                        "CREATE TEMP TABLE spill_probe AS "
+                        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    )
+                    print("DuckDB spills under the managed UTF-8 parent")
+                    """),
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT 42 AS answer")
+            (storage,) = parent.glob("*/data/mcp-console-duckdb")
+            assert any(path.is_file() for path in (storage / "spill").iterdir())
+            records = client.finish()
+        assert not list(parent.iterdir())
+        return records
 
 
 @requires(POSIX, SQL)

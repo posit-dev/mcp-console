@@ -75,6 +75,9 @@ for path in pages:
     route = page_url(source)
     destination = route + "index.html" if not route or route.endswith("/") else route
     soup = BeautifulSoup(path.read_text(), "html.parser")
+    # pkgdown uses one footer at every depth. Keep its agent link inside the preview.
+    if agents := soup.select_one(f'footer a[href="{base}llms.txt"]'):
+        agents["href"] = posixpath.relpath("llms.txt", posixpath.dirname(source))
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:
