@@ -111,7 +111,6 @@ pub(crate) fn materialized_tool(
 impl ConsoleServer {
     pub(super) fn configured_presentation(
         languages: Languages,
-        builtin: bool,
         python: Option<&PythonChoice>,
         sandbox: &super::SandboxConfiguration,
         uses_client_profile: bool,
@@ -119,7 +118,7 @@ impl ConsoleServer {
     ) -> Result<(ToolRouter<Self>, String), String> {
         let profile = Profile {
             languages,
-            builtin,
+            builtin: sandbox.builtin_worker,
             timeout: tool.enabled("timeout_ms"),
             uses_client_profile,
             python: PythonSelection::capture(python),
@@ -143,7 +142,7 @@ impl ConsoleServer {
                         &profile.summary(),
                         &sandbox.policy,
                         sandbox.no_sandbox,
-                        builtin.then_some(&sandbox.resolver),
+                        sandbox.builtin_worker.then_some(&sandbox.resolver),
                     )
                 })
                 .into(),

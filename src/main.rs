@@ -301,6 +301,7 @@ fn run_server(
         return Err("r settings require the built-in worker and relay".into());
     }
     let sandbox = server::SandboxConfiguration {
+        builtin_worker: worker.is_none(),
         no_sandbox,
         profile,
         network_explicit,

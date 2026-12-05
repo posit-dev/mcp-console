@@ -291,26 +291,51 @@ def test_reports_fixed_resolver_conflict_at_discovery(
     for profile in ("workspace", "inherit_codex"):
         with TemporaryDirectory() as directory:
             workspace = Path(directory)
-            with discovery_client(
-                binary,
-                workspace,
-                ceiling,
+            # An installed R launcher is normally asked for RHOME. Record an
+            # invocation in the workspace, which the worker can write.
+            launcher = workspace / (
+                "selected-R.cmd" if os.name == "nt" else "selected-R"
+            )
+            marker = workspace / "r-inspected"
+            launcher.write_text(
+                "@echo off\necho RHOME>r-inspected\n"
+                if os.name == "nt"
+                else "#!/bin/sh\nprintf RHOME > r-inspected\n",
+                encoding="utf-8",
+            )
+            launcher.chmod(0o755)
+            cache = workspace / "resolver-cache"
+            options = (
                 "-c",
                 "languages=[python]",
                 "-c",
                 "python=" + json.dumps(sys.executable),
                 "-c",
+                "r.executable=" + json.dumps(str(launcher)),
+                "--writable-root",
+                str(workspace),
+                "-c",
                 f"sandbox.profile={profile}",
                 "-c",
                 f"resolver.sandbox.network={resolver_network}",
-            ) as client:
+                "-c",
+                "cache=" + json.dumps({"directory": str(cache)}),
+            )
+            with discovery_client(binary, workspace, ceiling, *options) as listing:
+                listing.initialize_and_list_tools()
+                discovery = listing.finish()
+                assert not marker.exists() and not cache.exists()
+            with discovery_client(binary, workspace, ceiling, *options) as client:
                 client.initialize_and_list_tools()
+                assert client.transcript == discovery
                 description = client.transcript[-1]["result"]["tools"][0]["description"]
                 assert f"Runtime preparation cannot start ({reason})." in description, (
                     description
                 )
                 result = client.send(python="print('worker ran')")
                 assert result["isError"], result
+                assert not marker.exists(), "resolver conflict allowed R inspection"
+                assert not cache.exists(), "resolver conflict created dependency caches"
                 text = result["content"][0]["text"]
                 assert text == reason, text
                 transcript, stderr = client.finish_with_standard_error(
