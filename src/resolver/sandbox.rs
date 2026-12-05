@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 use std::process::Command;
 
 pub(crate) fn command(settings: SandboxSettings, parent: u32) -> Result<Command, String> {
-    crate::settings::permission_ceiling::require_enforcement(&settings, false)?;
     let directory = super::cache::duckdb_extension_directory(&settings)?.ok_or(
         "resolver.environment: preparation requires an absolute HOME or MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY; configure one when inherit_environment is false",
     )?;

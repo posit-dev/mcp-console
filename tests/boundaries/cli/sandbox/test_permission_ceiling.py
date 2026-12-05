@@ -22,8 +22,10 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
         root = Path(temporary).resolve()
         file_source = ["--sandbox-permission-ceiling", "ceiling.yaml"]
         env_source = ["--sandbox-permission-ceiling-env", "TEST_CEILING"]
+        (root / "ceiling-directory").mkdir()
         for name, source, payload in (
             ("missing file", file_source, None),
+            ("directory", ["--sandbox-permission-ceiling", "ceiling-directory"], None),
             ("invalid YAML file", file_source, "filesystem: [private-value"),
             ("missing variable", env_source, None),
             ("invalid YAML variable", env_source, "filesystem: [private-value"),
@@ -68,6 +70,8 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             )
             assert result.returncode != 0 and result.stdout == "", (name, result)
             assert "ceiling" in result.stderr.lower(), (name, result)
+            if name == "directory":
+                assert "must be a regular file" in result.stderr, result
             assert "private-value" not in result.stderr
             records.append(
                 {
@@ -349,7 +353,8 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         """)
     records = []
     with TemporaryDirectory() as temporary:
-        root = Path(temporary).resolve()
+        root = Path(temporary).resolve() / "workspace"
+        root.mkdir()
         (root / "protected/child").mkdir(parents=True)
         (root / "protected/child/secret").write_text("protected")
         (root / "user-secret").write_text("user denial")
@@ -357,8 +362,7 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         config = {
             "sandbox": {
                 "profile": "workspace",
-                # This case isolates filesystem composition; the network ceiling has
-                # their own regression below.
+                # This case exercises filesystem permissions with the network enabled.
                 "network": "enabled",
                 "filesystem": {
                     "read_write": ["./protected/child", "./public"],
@@ -371,7 +375,9 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         policy.mkdir()
         payload = "filesystem:\n  deny: [./protected]\n"
         (policy / "ceiling.yaml").write_text(payload, encoding="utf-8")
-        (policy / "ceiling.json").write_text(
+        home = root.parent / "launcher home"
+        home.mkdir()
+        (home / "ceiling.json").write_text(
             json.dumps({"filesystem": {"deny": ["./protected"]}}), encoding="utf-8"
         )
         selected = root / "ordinary.json"
@@ -392,7 +398,7 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
                     "--config-env",
                     "TEST_CONFIG",
                     "--sandbox-permission-ceiling",
-                    "launcher/ceiling.json",
+                    "~/ceiling.json",
                 ],
             ),
             (
@@ -410,6 +416,8 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
             environment.pop("TEST_CEILING", None)
             if "--config-env" in arguments:
                 environment["TEST_CONFIG"] = json.dumps(config)
+            if source == "JSON file":
+                environment["HOME"] = str(home)
             if source == "environment":
                 environment["TEST_CEILING"] = payload
                 environment["TEST_CONFIG"] = json.dumps(

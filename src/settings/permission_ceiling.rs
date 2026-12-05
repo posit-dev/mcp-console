@@ -87,13 +87,19 @@ impl Captured {
         let (document, label, environment) = match source {
             Source::File(path) => {
                 let label = format!("sandbox permission ceiling file '{}'", path.display());
-                let document = std::fs::read_to_string(path).map_err(|error| {
+                let path = crate::console_paths::expand_home(path)
+                    .map_err(|error| format!("cannot resolve {label}: {error}"))?;
+                let read_error = |error: std::io::Error| {
                     if error.kind() == std::io::ErrorKind::NotFound {
                         format!("{label} was not found")
                     } else {
                         format!("cannot read {label}: {error}")
                     }
-                })?;
+                };
+                if !std::fs::metadata(&path).map_err(read_error)?.is_file() {
+                    return Err(format!("{label} must be a regular file"));
+                }
+                let document = std::fs::read_to_string(path).map_err(read_error)?;
                 (document, label, None)
             }
             Source::Environment(name) => {

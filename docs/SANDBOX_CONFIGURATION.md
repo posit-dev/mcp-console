@@ -25,6 +25,7 @@ A project configuration, `-c` override, or inherited client profile cannot raise
 Console's own configuration reads, cache-directory creation, and recording run outside those child sandboxes.
 
 Pass a YAML or JSON file to `serve` or `sandbox` with `--sandbox-permission-ceiling <PATH>`.
+The filename follows the usual [path rules](CONFIGURATION.md#paths), including leading `~` expansion, and must resolve to a regular file.
 
 ```sh
 mcp-console serve --sandbox-permission-ceiling /etc/mcp-console/ceiling.yaml
@@ -34,6 +35,8 @@ The authority setting the ceiling must control the file and the arguments that s
 Keep the file in a directory where the project and sandboxed workloads cannot change or replace it.
 
 The file is a mapping with optional `filesystem` and `network` fields at the top level.
+Use each key once.
+Console's YAML and JSON reader keeps the last occurrence of a repeated key.
 
 ```yaml
 filesystem:

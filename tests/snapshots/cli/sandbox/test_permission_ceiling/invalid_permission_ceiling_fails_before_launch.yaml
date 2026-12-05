@@ -4,6 +4,11 @@ exit_code: 1
 stderr: |
   sandbox permission ceiling file 'ceiling.yaml' was not found
 ---
+case: directory
+exit_code: 1
+stderr: |
+  sandbox permission ceiling file 'ceiling-directory' must be a regular file
+---
 case: invalid YAML file
 exit_code: 1
 stderr: >
