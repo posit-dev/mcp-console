@@ -46,6 +46,12 @@ stderr: >
   sandbox permission ceiling filesystem.deny[0]: expected a nonempty
   literal path without wildcards
 ---
+case: parent traversal
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: '..' path components are
+  not supported
+---
 case: domain URL
 exit_code: 1
 stderr: >

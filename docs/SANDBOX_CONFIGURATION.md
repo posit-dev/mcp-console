@@ -62,7 +62,8 @@ Start a new Console process to pick up changes.
 Both inputs accept the same mapping and resolve relative `filesystem.deny` paths against the launcher's working directory when it starts Console.
 In either example, `private` names the `private` directory under that working directory, even if the ceiling file lives in `/etc/mcp-console`.
 `~` uses the launch user's home.
-Denied paths must be nonempty literals.
+Denied paths must be nonempty literals without `..` components.
+To deny a symlink target's parent, supply the path to that parent directly.
 The runner resolves existing symlink prefixes, including when the final components do not yet exist.
 
 A filesystem deny closes the whole subtree, including narrower read/write grants, writable roots, and profile grants.
@@ -78,7 +79,7 @@ On Linux and macOS, an enabled network uses the managed proxy when the ceiling r
 A restricted network without a proxy stays restricted.
 
 On Linux and macOS, `deny_local_binding: true` prevents the workload from binding a socket or listening for connections.
-With only this restriction, ordinary outbound connections keep their original routing.
+With only this restriction, outbound connections keep their ordinary route, including access to private destinations permitted through a managed proxy.
 Omitting `deny_local_binding` or setting it to `false` preserves the ordinary binding policy.
 An empty mapping (`{}`) leaves all ordinary permissions in effect.
 
@@ -101,12 +102,13 @@ The runner reports native setup errors without retrying with weaker permissions.
 
 On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
 On Linux and macOS, the proxy checks requests for local destinations against the same domain rules, including when local binding is allowed.
+A domain-filtered proxy cannot use direct host Unix sockets or forward requests to an upstream proxy.
+Console rejects a requested upstream route because the managed proxy cannot enforce the ceiling on the upstream's choice of destination.
 
-On Windows, `network.domains.allow_only: []` disables host and external network access, including when the ordinary policy requests a managed proxy.
+On Windows, `network.domains.allow_only: []` disables host and external network access without starting the ordinary policy's proxy.
 Windows rejects selective domain filtering with an enabled network or managed proxy because MXC's host-loopback permission also makes other local services reachable.
 Windows also rejects `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
 
-A domain ceiling conflicts with direct host Unix-socket grants.
 Filesystem denies can be used independently on all three platforms.
 The native runner rejects externally enforced policies with an active ceiling and minimal-filesystem presets with filesystem denies because it cannot verify the resulting permissions.
 

@@ -2,6 +2,7 @@
 //! Ordinary configuration chooses permissions within it for each workload.
 
 mod network;
+pub(crate) use network::NetworkRoute;
 
 use std::path::{Component, Path};
 use std::process::Command;
@@ -138,6 +139,16 @@ impl Captured {
             let expanded = crate::console_paths::expand_home(Path::new(path)).map_err(|_| {
                 format!("sandbox permission ceiling filesystem.deny[{index}]: cannot expand home directory")
             })?;
+            // The runner normalizes absolute paths before resolving symlinks.
+            // A parent component after a symlink can name a different subtree.
+            if expanded
+                .components()
+                .any(|part| part == Component::ParentDir)
+            {
+                return Err(format!(
+                    "sandbox permission ceiling filesystem.deny[{index}]: '..' path components are not supported"
+                ));
+            }
             *path = std::path::absolute(expanded)
                 .map_err(|_| {
                     format!(
@@ -235,7 +246,8 @@ pub(crate) fn prepare_runner(
         command.env_remove(&name);
         scrub_environment(settings, &name);
     }
-    network::resolve(settings)
+    NetworkRoute::for_settings(settings)?.apply(settings);
+    Ok(())
 }
 
 fn scrub_environment(settings: &mut SandboxSettings, name: &str) {

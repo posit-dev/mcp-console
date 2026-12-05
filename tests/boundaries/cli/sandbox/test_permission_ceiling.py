@@ -32,6 +32,7 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             ("unknown field", file_source, '{"filesystem":{"allow":["."]}}'),
             ("path glob", file_source, '{"filesystem":{"deny":["./private/*"]}}'),
             ("empty path", file_source, '{"filesystem":{"deny":[""]}}'),
+            ("parent traversal", file_source, '{"filesystem":{"deny":["a/../b"]}}'),
             (
                 "domain URL",
                 env_source,
@@ -72,6 +73,8 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             assert "ceiling" in result.stderr.lower(), (name, result)
             if name == "directory":
                 assert "must be a regular file" in result.stderr, result
+            if name == "parent traversal":
+                assert ".." in result.stderr, result
             assert "private-value" not in result.stderr
             records.append(
                 {
@@ -81,6 +84,39 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
                 }
             )
     return records
+
+
+def test_domain_ceiling_rejects_upstream_proxy(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / "ceiling.yaml").write_text(
+            "network: {domains: {allow_only: [mirror.example]}}", encoding="utf-8"
+        )
+        result = subprocess.run(
+            [
+                binary,
+                "sandbox",
+                "--no-config",
+                "--sandbox-permission-ceiling",
+                "ceiling.yaml",
+                "-c",
+                "sandbox.network={proxy: {allow_upstream_proxy: true}}",
+                "--",
+                sys.executable,
+                "-c",
+                "print('workload started')",
+            ],
+            cwd=root,
+            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert result.returncode != 0 and result.stdout == "", result
+        assert (
+            "domain rules cannot be enforced with an upstream proxy" in result.stderr
+        ), result
+        return [{"exit_code": result.returncode, "stderr": result.stderr}]
 
 
 def test_conflicting_permission_ceiling_sources_fail_before_launch(
@@ -524,9 +560,11 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
     # fmt: python
     script = code(r"""
         import errno
+        import http.client
         import os
         import socket
         import sys
+        from urllib.parse import urlsplit
 
         assert "TEST_CEILING" not in os.environ
         denied = sys.argv[2] == "denied"
@@ -541,17 +579,36 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                     assert denied and error.errno == errno.EPERM, error
                 else:
                     assert not denied, "binding ceiling was reopened"
-        with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
-            pass
+        port = int(sys.argv[1])
+        if sys.argv[3] == "proxy":
+            proxy = urlsplit(os.environ["HTTP_PROXY"])
+            connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=3)
+            connection.set_tunnel("127.0.0.1", port)
+            connection.connect()
+            connection.close()
+        else:
+            with socket.create_connection(("127.0.0.1", port), timeout=3):
+                pass
         print(f"bind and listen {sys.argv[2]}; ordinary outbound connection retained")
         """)
     with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
         root = Path(temporary).resolve()
         records = []
-        for ceiling, outcome in (
-            ({}, "allowed"),
-            ({"deny_local_binding": False}, "allowed"),
-            ({"deny_local_binding": True}, "denied"),
+        proxy = (
+            '{proxy: {mode: full, domains: {allow: ["*"]}}, allow_local_binding: true}'
+        )
+        for network, ceiling, outcome, route in (
+            ("enabled", {}, "allowed", "direct"),
+            ("enabled", {"deny_local_binding": False}, "allowed", "direct"),
+            ("enabled", {"deny_local_binding": True}, "denied", "direct"),
+            (proxy, {}, "allowed", "proxy"),
+            (proxy, {"deny_local_binding": True}, "denied", "proxy"),
+            (
+                "enabled",
+                {"domains": {"allow_only": ["127.0.0.1"]}, "deny_local_binding": True},
+                "denied",
+                "proxy",
+            ),
         ):
             result = subprocess.run(
                 [
@@ -561,13 +618,14 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                     "--sandbox-permission-ceiling-env",
                     "TEST_CEILING",
                     "-c",
-                    "sandbox.network=enabled",
+                    f"sandbox.network={network}",
                     "--",
                     sys.executable,
                     "-c",
                     script,
                     str(ports[0]),
                     outcome,
+                    route,
                 ],
                 cwd=root,
                 env=os.environ
@@ -583,7 +641,13 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
             assert result.stdout == (
                 f"bind and listen {outcome}; ordinary outbound connection retained\n"
             ), result
-            records.append({"network_ceiling": ceiling, "stdout": result.stdout})
+            records.append(
+                {
+                    "network": network,
+                    "network_ceiling": ceiling,
+                    "stdout": result.stdout,
+                }
+            )
         return records
 
 
