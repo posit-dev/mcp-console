@@ -550,7 +550,7 @@ async fn handle(
         // Like MCP admission, install the independent startup owner before
         // yielding to recording or observing a control-socket disconnect.
         let started = (|| {
-            if session != "default" || matches!(request, Request::Create { .. }) {
+            if matches!(request, Request::Create { .. }) {
                 startup.retry_failed()?;
             }
             startup.start()

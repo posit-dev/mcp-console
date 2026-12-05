@@ -205,22 +205,17 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
     binary: Path,
 ) -> Transcript:
     with discovery_environment() as (environment, discovery):
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(
             binary, DIRECT.serve("-c", "sessions.max=2"), environment, discovery.root
         ) as client:
             client.initialize_and_list_tools()
-            client.expect(python="retained = 40")
-            hidden.rename(discovery.executable)
+            discovery.wait("default holds its slot while runtime discovery waits")
+            client.send(session="default", python="rejected = True", timeout_ms=0)
             accepted = client.send(
                 session="alpha", python="rejected = True", timeout_ms=0
             )
             assert accepted["isError"] is False, accepted
-            discovery.wait(
-                "alpha reserves the final slot while runtime discovery waits"
-            )
             competing = [
                 client.start_send(
                     session=name, python="raise AssertionError('ran')", timeout_ms=0
@@ -243,7 +238,7 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
                     {
                         "type": "text",
                         "text": '[session: "alpha"; status: starting]\n\n[running; poll with an empty send]\n'
-                        '[session: "default"; status: idle]\n\n[idle]',
+                        '[session: "default"; status: starting]\n\n[running; poll with an empty send]',
                     }
                 ],
                 "isError": False,
@@ -253,7 +248,13 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
             assert failed["isError"] is True, failed
             assert "fixture R discovery failed" in last_result_text(client)
             discovery.assert_retired()
-            discovery.executable.rename(hidden)
+            assert client.send(session="default", timeout_ms=60_000) == failed
+            discovery.executable.rename(discovery.executable.with_name("hidden-R"))
+            client.expect(
+                "[runtime discovery retried]\n[done]",
+                control="restart",
+                python="retained = 40",
+            )
             client.expect("42\n", session="beta", python="print(42)")
             assert_limit(
                 client, 2, session="alpha", python="raise AssertionError('ran')"
@@ -312,7 +313,7 @@ def test_default_keeps_its_slot_through_discovery_failure(binary: Path) -> Trans
 
 
 @requires(POSIX, NATIVE_FIXTURES, PROCESS_EVENTS)
-def test_unconfirmed_named_preparation_retains_capacity(binary: Path) -> Transcript:
+def test_unconfirmed_shared_discovery_blocks_replacement(binary: Path) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         environment = preparation_reap_environment(root, root / "missing-python")
@@ -331,39 +332,29 @@ def test_unconfirmed_named_preparation_retains_capacity(binary: Path) -> Transcr
         ):
             try:
                 client.initialize_and_list_tools()
-                for session in ("default", "alpha"):
-                    pending = client.start_send(session=session, python="print(42)")
-                    blocked.wait(f"{session} preparation cannot acknowledge closure")
-                    identity = capture_process_identity(
-                        int((root / "resolver-pid").read_text())
-                    )
-                    identities.append(identity)
-                    client.receive(pending)
-                    assert pending["result"]["isError"] is True, pending
-                    assert "retirement unconfirmed" in str(pending["result"]), pending
-                assert len(set(identities)) == 2, identities
-                assert live_processes(identities) == [
-                    identity[0] for identity in identities
-                ], identities
-                before = child_process_identities(
+                first = client.start_send(python="print(42)")
+                blocked.wait("discovery cannot acknowledge closure")
+                identity = capture_process_identity(
+                    int((root / "resolver-pid").read_text())
+                )
+                identities.append(identity)
+                client.receive(first)
+                failure = first["result"]
+                assert failure["isError"] is True, failure
+                assert "retirement unconfirmed" in str(failure), failure
+                for session in ("alpha", "beta"):
+                    assert client.send(session=session, python="print(42)") == failure
+                    rejected = client.send(session=session, control="restart")
+                    assert rejected["content"] == [
+                        {
+                            "type": "text",
+                            "text": "runtime discovery retry requires confirmed preparation cleanup",
+                        }
+                    ], rejected
+                assert child_process_identities(
                     capture_process_identity(client.process.pid)
-                )
-                assert set(before) == set(identities), before
-                assert_limit(
-                    client, 2, session="beta", python="raise AssertionError('ran')"
-                )
-                absent = client.send(session="beta", timeout_ms=0)
-                assert absent["isError"] is True, absent
-                assert 'unknown session "beta"' in last_result_text(client)
-                assert (
-                    child_process_identities(
-                        capture_process_identity(client.process.pid)
-                    )
-                    == before
-                ), "capacity rejection launched another preparation process"
-                assert live_processes(identities) == [
-                    identity[0] for identity in identities
-                ], identities
+                ) == (identity,), "a new session started a second preparation process"
+                assert live_processes(identities) == [identity[0]]
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )

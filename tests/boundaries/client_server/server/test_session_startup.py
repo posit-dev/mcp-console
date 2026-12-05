@@ -24,17 +24,14 @@ from boundaries.client_server.server.test_startup import wait_for_send_admission
 @requires(command("rustc"))
 def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
     with discovery_environment() as (environment, discovery):
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(binary, DIRECT.serve(), environment) as client:
             client.initialize_and_list_tools()
-            client.expect("42\n", python="42")
-            hidden.rename(discovery.executable)
+            discovery.wait("connection discovery is blocked before a named cell joins")
             pending = client.start_send(
                 session="alpha", python="raise AssertionError('cell executed')"
             )
-            discovery.wait("named runtime discovery is blocked after default is ready")
+            wait_for_send_admission(client, session="alpha")
             client.stdin.close()
             client.receive(pending)
             assert pending["result"]["isError"] is True, pending
@@ -53,8 +50,6 @@ def test_cancelled_aggregate_poll_releases_named_startup_observation(
 ) -> Transcript:
     with discovery_environment() as (environment, discovery), ExitStack() as resources:
         root = discovery.root
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
         environment["RETICULATE_PYTHON"] = sys.executable
         write_reached = resources.enter_context(
             closing(FifoCheckpoint.create(root / "write-reached"))
@@ -79,11 +74,9 @@ def test_cancelled_aggregate_poll_releases_named_startup_observation(
         )
         with McpClient(binary, DIRECT.serve(), environment, root) as client:
             client.initialize_and_list_tools()
-            client.expect("42\n", python="42")
-            hidden.rename(discovery.executable)
+            discovery.wait("connection discovery is blocked before a named cell joins")
             accepted = client.send(session="alpha", python="42", timeout_ms=0)
             assert accepted["isError"] is False, accepted
-            discovery.wait("named discovery stays blocked throughout cancellation")
             try:
                 for selection in ({"session": "alpha"}, {}):
                     previous_id = client.transcript[-1]["id"]

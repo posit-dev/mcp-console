@@ -81,15 +81,12 @@ def main() -> None:
         stream.write("\n")
 
     fail = os.environ.get("MCP_CONSOLE_TEST_IR_FAIL_REQUIREMENT")
-    if fail is not None and fail in arguments:
-        if failure := os.environ.get("MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"):
-            sys.stderr.buffer.write(Path(failure).read_bytes())
-        else:
-            print(f"synthetic `ir` failure for {fail}", file=sys.stderr)
-        raise SystemExit(1)
-
+    recovered = os.environ.get("MCP_CONSOLE_TEST_IR_RECOVERED")
+    fails = fail in arguments and not (recovered and Path(recovered).exists())
     block = os.environ.get("MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT")
-    if block is not None and block in arguments:
+    # Existing failure fixtures reject before the next resolver stage is gated.
+    # A recoverable outage can also block the failing attempt for its waiters.
+    if block is not None and block in arguments and (not fails or recovered):
         interrupted = os.environ.get("MCP_CONSOLE_TEST_IR_INTERRUPTED")
         if interrupted is not None:
             # Receive SIGINT synchronously, independent of Python callbacks
@@ -103,6 +100,13 @@ def main() -> None:
             notify(interrupted)
             raise SystemExit(128 + signum)
         wait(os.environ["MCP_CONSOLE_TEST_IR_RELEASE"])
+
+    if fails:
+        if failure := os.environ.get("MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"):
+            sys.stderr.buffer.write(Path(failure).read_bytes())
+        else:
+            print(f"synthetic `ir` failure for {fail}", file=sys.stderr)
+        raise SystemExit(1)
 
     if library := fixture_library(arguments):
         print(library, end="")

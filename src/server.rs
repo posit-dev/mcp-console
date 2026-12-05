@@ -278,7 +278,7 @@ impl ConsoleServer {
             transcript,
             call_id: call.id(),
         };
-        let (startup, _activation) = match request
+        let (startup, _activation, initial_restart) = match request
             .validate(true)
             .and_then(|()| self.sessions.select(&session, request.cell.is_some()))
             .and_then(|startup| {
@@ -296,8 +296,12 @@ impl ConsoleServer {
                         Some(crate::worker_client::SendControl::Restart)
                     ) && !worker.is_configured());
                 let activation = activating.then(|| worker.activate_session()).transpose()?;
+                let initial_restart = matches!(
+                    request.control,
+                    Some(crate::worker_client::SendControl::Restart)
+                ) && startup.retry_failed()?;
                 startup.start()?;
-                Ok((startup, activation))
+                Ok((startup, activation, initial_restart))
             }) {
             Ok(startup) => startup,
             Err(error) => {
@@ -363,16 +367,11 @@ impl ConsoleServer {
             result.structured_content = Some(snapshot);
             return Ok(result);
         }
-        let response = async {
-            let retry = matches!(
-                request.control,
-                Some(crate::worker_client::SendControl::Restart)
-            ) || (session != "default" && request.cell.is_some());
-            let initial_restart = retry && startup.retry_failed()?;
-            runtime.worker.send(request, initial_restart).await
-        }
-        .await
-        .unwrap_or_else(crate::worker_client::Response::tool_error);
+        let response = runtime
+            .worker
+            .send(request, initial_restart)
+            .await
+            .unwrap_or_else(crate::worker_client::Response::tool_error);
         Ok(response_to_tool_result(
             response,
             &call,

@@ -57,7 +57,9 @@ Restart or failure settles that request against its original worker connection.
 ## Startup and runtime ownership
 
 The server captures configuration once.
-New logical sessions use that captured configuration and connection authority, with independent startup, preparation, requirements, and worker owners.
+Runtime discovery and preparation of the configured startup requirements belong to the connection.
+Sessions that need the same startup environment join the pending attempt or reuse its completed result.
+Each session owns its worker, subsequent requirement changes, and resolver controls.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 
@@ -77,7 +79,8 @@ Early code can reserve the ordinary evaluation slot, but there is no cell queue 
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
-Initial discovery or preparation failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+A failed discovery attempt stays visible across session names until an explicit restart retries it after confirmed cleanup.
+If discovery succeeded but startup package preparation failed, a later cell can retry that preparation.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.
 A later successful stage cannot erase earlier missing cleanup evidence.
 

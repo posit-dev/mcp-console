@@ -1,0 +1,94 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: default
+  python: 1 + 1
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  python: 6 * 7
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  timeout_ms: 100
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  timeout_ms: 100
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: temporarily
+        unavailable package repository]
+  isError: true
+---
+send:
+  session: alpha
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: temporarily
+        unavailable package repository]
+  isError: true
+---
+send:
+  session: alpha
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: default
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false

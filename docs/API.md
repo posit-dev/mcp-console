@@ -178,16 +178,19 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 ### Server readiness
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
-A valid early cell can be accepted while the shared startup continues.
+Sessions on one connection share runtime discovery and preparation of their startup requirements.
+A valid early cell can be accepted while that work is in progress.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 
 An empty poll or requirements inspection can return `[worker starting]`.
 Standalone requirements wait for shared startup and preparation, including initial discovery, without a `timeout_ms` deadline.
 Once transport is ready, `[idle]` does not necessarily mean every interpreter startup hook has finished.
 
-After initial runtime discovery or preparation fails, fix the reported problem.
-The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
-Polls and input alone retain the failure until discovery succeeds.
+After initial discovery fails, fix the reported problem and use an explicit restart in the default session or an existing named session to retry it.
+Ordinary calls, including the first cell for a new name, report the discovery failure.
+If startup package preparation fails after discovery, cells waiting on that attempt receive its error.
+If it failed in the background before a cell arrived, the first ordinary cell or poll can collect the error.
+A later cell can retry preparation.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 

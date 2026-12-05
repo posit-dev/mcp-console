@@ -733,6 +733,7 @@ impl Client {
         let _activation = (!matches!(launch, RestartLaunch::OnNextSend))
             .then(|| self.activate_session())
             .transpose()?;
+        self.collect_eager_package_failure();
         let mut restart = if requirements.action == super::RequirementsAction::Add
             && requirements.python_version.is_empty()
             && requirements.exclude_newer.is_none()
@@ -867,8 +868,13 @@ impl Client {
             // activations. Keep the environment locked through generation change.
             environment.clone()
         } else {
-            self.resolve_prestart_environment(&generation, &environment, delta)
-                .map_err(|failure| failure.into_message())?
+            self.resolve_prestart_environment(
+                &generation,
+                &environment,
+                delta,
+                super::WorkerLaunch::Restart,
+            )
+            .map_err(|failure| failure.into_message())?
         };
 
         let restart = self.commit_environment_and_begin_restart(
@@ -920,7 +926,7 @@ impl Client {
             .take()
             .map(|active| active.evaluation.reserve_for_restart())
             .transpose()?;
-        *environment = resolved;
+        self.commit_prestart_environment(environment, resolved);
         self.record_accepted_python(environment);
         self.publish_replacement_requirements(environment);
         let (processes, deadline, generation) =
@@ -1016,7 +1022,7 @@ impl Client {
         if let Err(mut failure) = self.start_worker(
             &mut worker,
             generation,
-            false,
+            super::WorkerLaunch::Restart,
             |stop_handle| self.register_restart_stop_handle(stop_handle),
             || self.finish_restart(&completion_generation),
         ) {
@@ -1199,12 +1205,7 @@ impl Client {
             return Ok(None);
         }
         // An accepted cell owns its startup failure and the accompanying output.
-        if evaluation.is_some()
-            || !self
-                .0
-                .startup_failed
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
+        if evaluation.is_some() || !self.consume_startup_failure() {
             return Ok(None);
         }
         Ok(Some(self.0.output.take()))

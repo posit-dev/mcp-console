@@ -428,7 +428,7 @@ impl Client {
         self.start_worker(
             worker,
             generation.clone(),
-            true,
+            super::WorkerLaunch::Ordinary,
             |stop_handle| self.register_stop_handle(generation, stop_handle),
             || Ok(()),
         )
@@ -449,7 +449,7 @@ impl Client {
         &self,
         worker: &mut WorkerState,
         generation: WorkerGeneration,
-        announce_replacement: bool,
+        launch: super::WorkerLaunch,
         on_started: impl FnOnce(platform::WorkerShutdownHandle) -> Result<(), String>,
         on_ready: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), SendFailure> {
@@ -481,16 +481,15 @@ impl Client {
             {
                 let delta =
                     environment::RequirementDelta::calculate(environment, Requirements::default())?;
-                let prepared = self
-                    .resolve_prestart_environment(&generation, environment, delta)
-                    .map_err(|failure| SendFailure::from(failure.into_message()))?;
+                let prepared =
+                    self.resolve_prestart_environment(&generation, environment, delta, launch)?;
                 let lifecycle = self
                     .0
                     .lifecycle
                     .lock()
                     .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
                 lifecycle.ensure_startup(&generation)?;
-                **environment = prepared;
+                self.commit_prestart_environment(environment, prepared);
                 self.publish_requirements(environment);
             }
             let python = environment
@@ -538,7 +537,7 @@ impl Client {
                     .to_string()
                     .into());
             }
-            if replacing && announce_replacement {
+            if replacing && launch == super::WorkerLaunch::Ordinary {
                 self.0
                     .output
                     .push_notice_line(output::WORKER_STARTING_NOTICE);

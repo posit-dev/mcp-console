@@ -487,35 +487,32 @@ def test_aggregate_poll_omits_delivered_named_discovery_failure(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         python = root / "selected-python"
-        python.symlink_to(sys.executable)
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
         with McpClient(binary, execution.serve(), environment, root) as client:
             client.initialize_and_list_tools()
-            client.expect(python="default_value = 42")
-            python.unlink()
             failure = client.send(session="alpha", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
+            assert client.send(session="alpha", timeout_ms=0) == failure
+            python.symlink_to(sys.executable)
+            client.expect(
+                "[runtime discovery retried]\n[done]",
+                control="restart",
+                python="default_value = 42",
+            )
             active = {
                 "content": [{"type": "text", "text": "\n[idle]"}],
                 "isError": False,
             }
             assert client.send(timeout_ms=0) == active
             assert client.send(timeout_ms=0) == active
-            assert client.send(session="alpha", timeout_ms=0) == failure
             client.expect("42\n", python="default_value")
-            transcript, stderr = client.finish_with_standard_error(
-                expected_exit_status=1
-            )
-            assert (
-                stderr
-                == f"selected Python executable is not an absolute file: {python}\n"
+            client.expect(
+                "False\n", session="alpha", python="'rejected_cell' in globals()"
             )
             return json.loads(
-                json.dumps(transcript + [{"stderr": stderr}]).replace(
-                    str(root), "<workspace>"
-                )
+                json.dumps(client.finish()).replace(str(root), "<workspace>")
             )
 
 
