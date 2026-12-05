@@ -66,35 +66,16 @@ fn main() -> ExitCode {
         unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", architecture) };
     }
     let cli = cli::Cli::parse();
-    use settings::permission_ceiling::{Captured, Source};
-    // Global options can appear on either side of the subcommand. Check the
-    // combined selection before reading either source.
-    let source = match (
-        cli.sandbox_permission_ceiling.as_deref(),
-        cli.sandbox_permission_ceiling_env.as_deref(),
-    ) {
-        (Some(_), Some(_)) => {
-            return exit_with_error(
-                "--sandbox-permission-ceiling and --sandbox-permission-ceiling-env are mutually exclusive",
-            );
-        }
-        (Some(path), None) => Some(Source::File(path)),
-        (None, Some(name)) => Some(Source::Environment(name)),
-        (None, None) => None,
+    let source = match cli.permission_ceiling_source() {
+        Ok(source) => source,
+        Err(error) => return exit_with_error(error),
     };
-    let ceiling = if let Some(source) = source {
-        if !matches!(
-            &cli.command,
-            cli::Command::Serve { .. } | cli::Command::Sandbox { .. }
-        ) {
-            return exit_with_error("only serve and sandbox accept a sandbox permission ceiling");
-        }
-        match Captured::read(source) {
-            Ok(ceiling) => Some(ceiling),
-            Err(error) => return exit_with_error(error),
-        }
-    } else {
-        None
+    let ceiling = match source
+        .map(settings::permission_ceiling::Captured::read)
+        .transpose()
+    {
+        Ok(ceiling) => ceiling,
+        Err(error) => return exit_with_error(error),
     };
     let mut overrides = cli.overrides;
     match cli.command {
@@ -156,6 +137,7 @@ fn main() -> ExitCode {
             }
         }
         cli::Command::Serve {
+            permission_ceiling: _,
             worker,
             relay,
             control_socket,
@@ -195,6 +177,7 @@ fn main() -> ExitCode {
             Err(error) => exit_with_error(error),
         },
         cli::Command::Sandbox {
+            permission_ceiling: _,
             exit_with_parent,
             command,
             config_env,

@@ -176,6 +176,47 @@ def test_conflicting_permission_ceiling_sources_fail_before_launch(
         return records
 
 
+def test_repeated_ceiling_source_across_subcommand_fails_before_capture(
+    binary: Path,
+) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
+        environment.pop("FIRST_CEILING", None)
+        environment.pop("SECOND_CEILING", None)
+        for flag, first, second in (
+            ("--sandbox-permission-ceiling", "first.yaml", "second.yaml"),
+            ("--sandbox-permission-ceiling-env", "FIRST_CEILING", "SECOND_CEILING"),
+        ):
+            for command in ("serve", "sandbox"):
+                arguments = [flag, first, command, f"{flag}={second}"]
+                target = (
+                    ["--", sys.executable, "-c", "print('launched')"]
+                    if command == "sandbox"
+                    else []
+                )
+                result = subprocess.run(
+                    [binary, *arguments, "--no-config", *target],
+                    cwd=root,
+                    env=environment,
+                    input="",
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                assert result.returncode != 0 and not result.stdout, result
+                assert result.stderr == f"{flag} may only be supplied once\n", result
+                records.append(
+                    {
+                        "arguments": arguments,
+                        "exit_code": result.returncode,
+                        "stderr": result.stderr,
+                    }
+                )
+    return records
+
+
 def test_permission_ceiling_rejects_unsupported_launch_paths(
     binary: Path,
 ) -> Transcript:
@@ -323,8 +364,10 @@ def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
     # fmt: python
     script = code(r"""
         import os
+        import sys
         from pathlib import Path
 
+        assert sys.argv[1:] == ["--sandbox-permission-ceiling-env", "FORWARDED"]
         assert "TEST_CEILING" not in os.environ
         assert os.environ["ORDINARY_VALUE"] == "retained"
         assert Path("ordinary").read_text() == "before"
@@ -353,6 +396,8 @@ def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
                 sys.executable,
                 "-c",
                 script,
+                "--sandbox-permission-ceiling-env",
+                "FORWARDED",
             ],
             cwd=root,
             env=os.environ

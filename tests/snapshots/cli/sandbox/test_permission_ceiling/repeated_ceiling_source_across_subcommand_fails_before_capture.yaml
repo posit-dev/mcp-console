@@ -1,0 +1,36 @@
+---
+arguments:
+  - --sandbox-permission-ceiling
+  - first.yaml
+  - serve
+  - --sandbox-permission-ceiling=second.yaml
+exit_code: 1
+stderr: |
+  --sandbox-permission-ceiling may only be supplied once
+---
+arguments:
+  - --sandbox-permission-ceiling
+  - first.yaml
+  - sandbox
+  - --sandbox-permission-ceiling=second.yaml
+exit_code: 1
+stderr: |
+  --sandbox-permission-ceiling may only be supplied once
+---
+arguments:
+  - --sandbox-permission-ceiling-env
+  - FIRST_CEILING
+  - serve
+  - --sandbox-permission-ceiling-env=SECOND_CEILING
+exit_code: 1
+stderr: |
+  --sandbox-permission-ceiling-env may only be supplied once
+---
+arguments:
+  - --sandbox-permission-ceiling-env
+  - FIRST_CEILING
+  - sandbox
+  - --sandbox-permission-ceiling-env=SECOND_CEILING
+exit_code: 1
+stderr: |
+  --sandbox-permission-ceiling-env may only be supplied once

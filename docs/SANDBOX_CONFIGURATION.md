@@ -56,7 +56,8 @@ CONSOLE_CEILING='{"filesystem":{"deny":["private","~/.ssh"]}}' \
   mcp-console sandbox --sandbox-permission-ceiling-env CONSOLE_CEILING -- python analysis.py
 ```
 
-The file and environment options are mutually exclusive.
+Pass one source option, either before or after the subcommand.
+Console rejects repeated or mixed source options before reading any ceiling document.
 Console reads the selected document once at startup and applies that copy across worker restarts.
 Start a new Console process to pick up changes.
 Both inputs accept the same mapping and resolve relative `filesystem.deny` paths against the launcher's working directory when it starts Console.

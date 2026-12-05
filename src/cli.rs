@@ -3,6 +3,8 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::settings::permission_ceiling::Source;
+
 const PROJECT_CONFIG_HELP: &str = "\
 Skip launch-directory project configuration; still load global configuration and apply -c overrides.
 Automatic project configuration is trusted launcher input: it can select executables, child environments, and sandbox permissions. Trusting sandboxed code is not equivalent to trusting it to define the sandbox.
@@ -58,17 +60,62 @@ pub struct Cli {
     #[command(flatten)]
     pub overrides: ConfigOverrides,
 
-    /// Read the sandbox permission ceiling from a trusted YAML or JSON file.
-    /// It bounds the permissions requested for code and dependency preparation (serve and sandbox only).
-    #[arg(long, global = true, value_name = "PATH")]
-    pub sandbox_permission_ceiling: Option<PathBuf>,
-
-    /// Read the sandbox permission ceiling as YAML or JSON from a named environment variable (serve and sandbox only)
-    #[arg(long, global = true, value_name = "NAME")]
-    pub sandbox_permission_ceiling_env: Option<String>,
+    #[command(flatten)]
+    permission_ceiling: PermissionCeilingArgs,
 
     #[command(subcommand)]
     pub command: Command,
+}
+
+#[derive(Debug, Args)]
+pub struct PermissionCeilingArgs {
+    /// Read the sandbox permission ceiling from a trusted YAML or JSON file.
+    /// It bounds the permissions requested for code and dependency preparation (serve and sandbox only).
+    #[arg(long = "sandbox-permission-ceiling", value_name = "PATH")]
+    file: Option<PathBuf>,
+
+    /// Read the sandbox permission ceiling as YAML or JSON from a named environment variable (serve and sandbox only)
+    #[arg(long = "sandbox-permission-ceiling-env", value_name = "NAME")]
+    environment: Option<String>,
+}
+
+impl Cli {
+    pub fn permission_ceiling_source(&self) -> Result<Option<Source<'_>>, &'static str> {
+        // Clap propagates a global option's last value across subcommands.
+        // Keep these scopes separate until each supplied source is accounted for.
+        let local = match &self.command {
+            Command::Serve {
+                permission_ceiling, ..
+            }
+            | Command::Sandbox {
+                permission_ceiling, ..
+            } => Some(permission_ceiling),
+            _ => None,
+        };
+        let local_file = local.and_then(|args| args.file.as_deref());
+        let local_env = local.and_then(|args| args.environment.as_deref());
+        let root = &self.permission_ceiling;
+        if root.file.is_some() && local_file.is_some() {
+            return Err("--sandbox-permission-ceiling may only be supplied once");
+        }
+        if root.environment.is_some() && local_env.is_some() {
+            return Err("--sandbox-permission-ceiling-env may only be supplied once");
+        }
+        match (
+            root.file.as_deref().or(local_file),
+            root.environment.as_deref().or(local_env),
+        ) {
+            (Some(_), Some(_)) => Err(
+                "--sandbox-permission-ceiling and --sandbox-permission-ceiling-env are mutually exclusive",
+            ),
+            (None, None) => Ok(None),
+            _ if local.is_none() => {
+                Err("only serve and sandbox accept a sandbox permission ceiling")
+            }
+            (Some(path), None) => Ok(Some(Source::File(path))),
+            (None, Some(name)) => Ok(Some(Source::Environment(name))),
+        }
+    }
 }
 
 #[derive(Debug, Default, Args)]
@@ -189,6 +236,9 @@ pub enum Command {
         /// Replace the worker relay during development
         #[arg(long, hide = true, value_name = "PATH", requires = "worker")]
         relay: Option<PathBuf>,
+
+        #[command(flatten)]
+        permission_ceiling: PermissionCeilingArgs,
     },
 
     /// Run the internal R worker
@@ -259,6 +309,9 @@ pub enum Command {
             trailing_var_arg = true
         )]
         command: Vec<OsString>,
+
+        #[command(flatten)]
+        permission_ceiling: PermissionCeilingArgs,
     },
 }
 

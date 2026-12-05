@@ -135,7 +135,7 @@ stdout: |
   Create or inspect configuration without starting interpreters or preparing
   packages
 
-  Usage: mcp-console config [OPTIONS] <COMMAND>
+  Usage: mcp-console config <COMMAND>
 
   Commands:
     init     Create an annotated Console configuration with workspace permissions
@@ -143,15 +143,7 @@ stdout: |
     help     Print this message or the help of the given subcommand(s)
 
   Options:
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
-    -h, --help
-            Print help
+    -h, --help  Print help
 ---
 command: mcp-console config init --help
 stdout: |
@@ -160,27 +152,15 @@ stdout: |
   Usage: mcp-console config init [OPTIONS]
 
   Options:
-        --global
-            Create global configuration in Console home instead of the project
-            directory
-        --directory <PATH>
-            Existing project directory; defaults to the current directory without
-            searching Git parents
-    -c, --config <KEY=VALUE>
-            Override starter settings; repeat for ordered dotted KEY=VALUE
-            assignments
-        --dry-run
-            Print the destination and proposed contents without creating files or
-            directories
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
-    -h, --help
-            Print help
+        --global              Create global configuration in Console home instead
+                              of the project directory
+        --directory <PATH>    Existing project directory; defaults to the current
+                              directory without searching Git parents
+    -c, --config <KEY=VALUE>  Override starter settings; repeat for ordered dotted
+                              KEY=VALUE assignments
+        --dry-run             Print the destination and proposed contents without
+                              creating files or directories
+    -h, --help                Print help
 
   Starts with workspace permissions and commented examples for common settings.
   Apply -c settings after the starter permissions; other defaults remain implicit.
@@ -238,17 +218,8 @@ stdout: |
         --no-sandbox
             Resolve defaults for a subsequent serve --no-sandbox launch
 
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-
         --full
             Include all configuration defaults
-
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
 
         --editable
             Preserve authored tool settings and omit generated tool descriptions
@@ -259,7 +230,7 @@ stdout: |
 
         --format <FORMAT>
             Output format
-            
+
             [default: yaml]
             [possible values: yaml, json]
 
@@ -278,36 +249,24 @@ stdout: |
     [SERVE_ARGS]...  Additional arguments passed to mcp-console serve, after --
 
   Options:
-        --directory <PATH>
-            Write project configuration in PATH; defaults to global registration
-            when omitted
-        --no-uvx
-            Configure an absolute executable path; temporary uvx runs install
-            recorded direct sources with uv. Index installs must be persistent
-            first. Conflicts with --pin-version
-        --pin-version <VERSION>
-            Console version to resolve with uvx: exact version, current, or
-            latest; unpinned by default. Conflicts with --no-uvx
-        --name <NAME>
-            Server name in the client's configuration [default: console]
-        --no-auto-load
-            Keep the client's default tool discovery instead of loading Console
-            tools up front
-        --no-warmup
-            Skip the background runtime checks and cache warming after
-            configuration
-        --dry-run
-            Preview setup without writing files, installing, or starting
-            background warmup
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
-    -h, --help
-            Print help
+        --directory <PATH>       Write project configuration in PATH; defaults to
+                                 global registration when omitted
+        --no-uvx                 Configure an absolute executable path; temporary
+                                 uvx runs install recorded direct sources with uv.
+                                 Index installs must be persistent first.
+                                 Conflicts with --pin-version
+        --pin-version <VERSION>  Console version to resolve with uvx: exact
+                                 version, current, or latest; unpinned by default.
+                                 Conflicts with --no-uvx
+        --name <NAME>            Server name in the client's configuration
+                                 [default: console]
+        --no-auto-load           Keep the client's default tool discovery instead
+                                 of loading Console tools up front
+        --no-warmup              Skip the background runtime checks and cache
+                                 warming after configuration
+        --dry-run                Preview setup without writing files, installing,
+                                 or starting background warmup
+    -h, --help                   Print help
 
   Prints each configuration file and setting changed. Unrelated settings are
   preserved. Use --dry-run to preview or apply the changes manually.
@@ -365,20 +324,20 @@ stdout: |
             Override layered global and project configuration; repeat for ordered
             dotted KEY=VALUE assignments
 
+        --no-sandbox
+            Run evaluated code and dependency resolution with host permissions
+
+        --writable-root <PATH>
+            Allow writes to an additional path (temporary launch option)
+
         --sandbox-permission-ceiling <PATH>
             Read the sandbox permission ceiling from a trusted YAML or JSON file.
             It bounds the permissions requested for code and dependency
             preparation (serve and sandbox only)
 
-        --no-sandbox
-            Run evaluated code and dependency resolution with host permissions
-
         --sandbox-permission-ceiling-env <NAME>
             Read the sandbox permission ceiling as YAML or JSON from a named
             environment variable (serve and sandbox only)
-
-        --writable-root <PATH>
-            Allow writes to an additional path (temporary launch option)
 
     -h, --help
             Print help (see a summary with '-h')
@@ -432,21 +391,12 @@ stdout: |
         --no-sandbox
             Run evaluated code and dependency resolution with host permissions
 
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
-
         --writable-root <PATH>
             Allow writes to an additional path (temporary launch option)
 
         --timeout <SECONDS>
             Maximum seconds for server initialization and each language check
-            
+
             [default: 600]
 
     -h, --help
@@ -456,18 +406,10 @@ command: mcp-console worker --help
 stdout: |
   Run the internal R worker
 
-  Usage: mcp-console worker [OPTIONS]
+  Usage: mcp-console worker
 
   Options:
-        --sandbox-permission-ceiling <PATH>
-            Read the sandbox permission ceiling from a trusted YAML or JSON file.
-            It bounds the permissions requested for code and dependency
-            preparation (serve and sandbox only)
-        --sandbox-permission-ceiling-env <NAME>
-            Read the sandbox permission ceiling as YAML or JSON from a named
-            environment variable (serve and sandbox only)
-    -h, --help
-            Print help
+    -h, --help  Print help
 ---
 command: mcp-console sandbox
 exit_code: 2
@@ -530,6 +472,9 @@ stdout: |
             Use only this environment variable's YAML or JSON configuration, then
             apply -c overrides
 
+        --writable-root <PATH>
+            Allow writes to an additional path (temporary launch option)
+
         --sandbox-permission-ceiling <PATH>
             Read the sandbox permission ceiling from a trusted YAML or JSON file.
             It bounds the permissions requested for code and dependency
@@ -538,9 +483,6 @@ stdout: |
         --sandbox-permission-ceiling-env <NAME>
             Read the sandbox permission ceiling as YAML or JSON from a named
             environment variable (serve and sandbox only)
-
-        --writable-root <PATH>
-            Allow writes to an additional path (temporary launch option)
 
     -h, --help
             Print help (see a summary with '-h')
