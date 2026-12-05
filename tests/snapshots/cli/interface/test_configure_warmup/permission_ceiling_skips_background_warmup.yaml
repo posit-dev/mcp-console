@@ -1,0 +1,32 @@
+---
+source: file
+arguments:
+  - --sandbox-permission-ceiling
+  - client-only.yaml
+warmup: skipped
+---
+source: environment
+arguments:
+  - --sandbox-permission-ceiling-env=CLIENT_ONLY_CEILING
+warmup: skipped
+---
+arguments:
+  - --config-file=--sandbox-permission-ceiling
+report: Would start background warmup.
+---
+arguments:
+  - --future-option=--sandbox-permission-ceiling-env
+report: Would start background warmup.
+---
+arguments:
+  - --future-option
+  - --sandbox-permission-ceiling=client.yaml
+report: >-
+  Background warmup skipped. The registered server uses a sandbox
+  permission ceiling.
+---
+arguments:
+  - --
+  - --sandbox-permission-ceiling
+  - client.yaml
+report: Would start background warmup.

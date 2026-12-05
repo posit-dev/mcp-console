@@ -15,7 +15,7 @@ from support.normalization import code
 from support.installation import installed_console, native_console
 from support.windows_firewall import application_rules
 from support.windows_faults import mcp_startup_failure
-from support.sandbox_configuration import NATIVE_PROXY
+from support.sandbox_configuration import NATIVE_PROXY, host_tcp_ports
 from support.windows_mxc import mxc_requirement, requires_mxc
 from windows_sandbox import BINARY, workspace
 
@@ -140,6 +140,153 @@ class WindowsMxc(unittest.TestCase):
             output = (result.stdout + result.stderr).decode(errors="replace")
             self.assertIn(b"WINDOWS.html#native-sandbox", result.stderr)
             self.assertNotIn("USER CODE RAN", output)
+
+    @requires_mxc(BINARY)
+    def test_filesystem_ceiling_covers_directory_junctions(self):
+        # fmt: python
+        program = code("""
+            import os
+            from pathlib import Path
+
+            assert "TEST_CEILING" not in os.environ
+            Path("public.txt").write_text("permitted")
+            for directory in ("Protected", "Alias"):
+                secret = Path(directory, "nested", "secret.txt")
+                for mode in ("r", "w"):
+                    try:
+                        secret.open(mode).close()
+                    except (PermissionError, FileNotFoundError):
+                        pass
+                    else:
+                        raise AssertionError((secret, mode))
+            """)
+        with workspace() as root:
+            protected = root / "Protected"
+            (protected / "nested").mkdir(parents=True)
+            secret = protected / "nested/secret.txt"
+            secret.write_text("private")
+            subprocess.run(
+                [
+                    os.environ["COMSPEC"],
+                    "/d",
+                    "/c",
+                    "mklink",
+                    "/j",
+                    "Alias",
+                    "Protected",
+                ],
+                cwd=root,
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual((root / "ALIAS/nested/secret.txt").read_text(), "private")
+            result = subprocess.run(
+                [
+                    BINARY,
+                    "sandbox",
+                    "--no-config",
+                    "--sandbox-permission-ceiling-env",
+                    "Test_Ceiling",
+                    "-c",
+                    "sandbox.profile=workspace",
+                    "--writable-root",
+                    "Protected/nested",
+                    "-c",
+                    'environment={test_ceiling: "ordinary value"}',
+                    "--",
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    program,
+                ],
+                cwd=root,
+                env=os.environ
+                | {
+                    "MCP_CONSOLE_HOME": str(root / "home"),
+                    "TEST_CEILING": json.dumps({"filesystem": {"deny": ["./aLIas"]}}),
+                },
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "public.txt").read_text(), "permitted")
+            self.assertEqual(secret.read_text(), "private")
+
+    @requires_mxc(BINARY)
+    def test_launcher_network_ceiling(self):
+        # fmt: python
+        program = code("""
+            import os
+            import socket
+            import sys
+
+            assert os.environ.get("CODEX_NETWORK_PROXY_ACTIVE") != "1"
+            try:
+                with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
+                    print("connected")
+            except OSError:
+                print("blocked")
+            """)
+        with workspace() as root, host_tcp_ports() as ports:
+            environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
+            environment.pop("CODEX_NETWORK_PROXY_ACTIVE", None)
+            for network, ceiling, outcome in (
+                ("enabled", {}, "connected"),
+                ("enabled", {"deny_local_binding": False}, "connected"),
+                ("restricted", {"deny_local_binding": False}, "blocked"),
+                ("enabled", {"domains": {"allow_only": []}}, "blocked"),
+                ("{proxy: {}}", {"domains": {"allow_only": []}}, "blocked"),
+                (
+                    '{proxy: {domains: {deny: ["*"]}}}',
+                    {"domains": {"allow_only": []}},
+                    "invalid value for network.denied_domains: *",
+                ),
+                (
+                    "enabled",
+                    {"domains": {"deny": ["example.org"]}},
+                    "Windows MXC cannot enforce selective domain filtering",
+                ),
+                (
+                    "enabled",
+                    {"deny_local_binding": True},
+                    "cannot prohibit socket binding",
+                ),
+            ):
+                with self.subTest(network=network, ceiling=ceiling):
+                    (root / "ceiling.json").write_text(
+                        json.dumps({"network": ceiling}), encoding="utf-8"
+                    )
+                    result = subprocess.run(
+                        [
+                            BINARY,
+                            "sandbox",
+                            "--no-config",
+                            "--sandbox-permission-ceiling",
+                            "ceiling.json",
+                            "-c",
+                            f"sandbox.network={network}",
+                            "--",
+                            sys.executable,
+                            "-I",
+                            "-c",
+                            program,
+                            str(ports[0]),
+                        ],
+                        cwd=root,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    if outcome in ("connected", "blocked"):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), outcome)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn(outcome, result.stderr)
 
     @requires_mxc(BINARY)
     def test_proxy_launch(self):

@@ -1,0 +1,41 @@
+---
+network: enabled
+network_ceiling: {}
+stdout: |
+  bind and listen allowed; ordinary outbound connection retained
+---
+network: enabled
+network_ceiling:
+  deny_local_binding: false
+stdout: |
+  bind and listen allowed; ordinary outbound connection retained
+---
+network: enabled
+network_ceiling:
+  deny_local_binding: true
+stdout: |
+  bind and listen denied; ordinary outbound connection retained
+---
+network: >-
+  {proxy: {mode: full, domains: {allow: ["*"]}}, allow_local_binding:
+  true}
+network_ceiling: {}
+stdout: |
+  bind and listen allowed; ordinary outbound connection retained
+---
+network: >-
+  {proxy: {mode: full, domains: {allow: ["*"]}}, allow_local_binding:
+  true}
+network_ceiling:
+  deny_local_binding: true
+stdout: |
+  bind and listen denied; ordinary outbound connection retained
+---
+network: enabled
+network_ceiling:
+  domains:
+    allow_only:
+      - 127.0.0.1
+  deny_local_binding: true
+stdout: |
+  bind and listen denied; ordinary outbound connection retained

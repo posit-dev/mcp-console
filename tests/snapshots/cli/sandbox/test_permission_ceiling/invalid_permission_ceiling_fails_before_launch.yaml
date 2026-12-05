@@ -1,0 +1,81 @@
+---
+case: missing file
+exit_code: 1
+stderr: |
+  sandbox permission ceiling file 'ceiling.yaml' was not found
+---
+case: directory
+exit_code: 1
+stderr: |
+  sandbox permission ceiling file 'ceiling-directory' must be a regular file
+---
+case: invalid YAML file
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': expected one YAML or
+  JSON mapping
+---
+case: missing variable
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING' is
+  missing or is not valid UTF-8
+---
+case: invalid YAML variable
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': expected
+  one YAML or JSON mapping
+---
+case: unknown field
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
+  expected filesystem.deny, network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding
+---
+case: path glob
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: expected a nonempty
+  literal path without wildcards
+---
+case: empty path
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: expected a nonempty
+  literal path without wildcards
+---
+case: parent traversal
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: '..' path components are
+  not supported
+---
+case: domain URL
+exit_code: 1
+stderr: >
+  sandbox permission ceiling network.domains.allow_only[0]: expected a
+  hostname pattern or IP literal without a port; native rules do not
+  restrict destination ports or URL paths
+---
+case: binding type
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected filesystem.deny, network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding
+---
+case: ordinary allow key
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
+  expected filesystem.deny, network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding
+---
+case: ordinary binding key
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected filesystem.deny, network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding

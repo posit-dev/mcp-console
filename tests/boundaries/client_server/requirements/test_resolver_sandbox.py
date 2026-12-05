@@ -26,6 +26,7 @@ from support.python import python_script_header
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript
 from support.r import r_test_environment
+from support.snapshots import platform_snapshots
 from support.resolvers import r_library_cache_environment
 from boundaries.client_server.python.test_without_r import environment
 
@@ -365,12 +366,15 @@ def duckdb_cache(
 
 @requires(SANDBOX)
 def test_default_resolver_permissions(binary: Path) -> Transcript:
-    return permissions(binary, tailored=False)
+    return permissions(binary, ceiling_source=None)
 
 
 @requires(SANDBOX)
 def test_retains_tailored_resolver_policy(binary: Path) -> Transcript:
-    return permissions(binary, tailored=True)
+    from_file = permissions(binary, ceiling_source="file")
+    from_environment = permissions(binary, ceiling_source="environment")
+    assert from_file == from_environment
+    return from_file
 
 
 @requires(SANDBOX)
@@ -507,6 +511,61 @@ def test_omits_r_removed_by_resolver_environment(binary: Path) -> Transcript:
             )
             client.finish()
         return [{"ambient_r_removed": True, "python_prepared": True}]
+
+
+@platform_snapshots(
+    "win32",
+    reason="The Windows preparation process inherits server stderr; Unix forwards native diagnostics to the MCP result.",
+)
+def test_preparation_redacts_invalid_ceiling_hostnames(binary: Path) -> Transcript:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        ceiling = {
+            "network": {
+                "domains": {"deny": ["other.invalid", "private-mirror[12].invalid"]}
+            }
+        }
+        (root / "ceiling.json").write_text(json.dumps(ceiling), encoding="utf-8")
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "--no-config",
+                "--sandbox-permission-ceiling",
+                "ceiling.json",
+                "-c",
+                "languages=[python]",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+                "-c",
+                "cache=host",
+                "-c",
+                "sandbox.network=restricted",
+                "-c",
+                "resolver.sandbox.network=restricted",
+            ),
+            os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
+            root,
+            recording_receipts=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            failure = client.send(python="1 + 1")
+            assert failure.get("isError"), failure
+            message = last_result_text(client)
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            for output in (message, stderr):
+                assert (
+                    "private-mirror" not in output and "other.invalid" not in output
+                ), output
+            diagnostic = "network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]"
+            assert diagnostic in (stderr if os.name == "nt" else message), (
+                message,
+                stderr,
+            )
+            transcript.append({"stderr": stderr})
+            return transcript
 
 
 @requires(SANDBOX)
@@ -649,7 +708,7 @@ def test_cold_r_cache_resolution(binary: Path) -> Transcript:
         return [{"cold_ir_cache": True, "resolved_r_package": "utf8"}]
 
 
-def permissions(binary: Path, *, tailored: bool) -> Transcript:
+def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
     from contextlib import ExitStack
 
     with ExitStack() as stack:
@@ -701,6 +760,16 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             if approved:
                 assert protected in Path(os.environ["TMPDIR"]).parents
                 Path(approved).joinpath("created").write_text("custom grant")
+                if os.environ["CEILING_FIXTURE_SOURCE"] == "file":
+                    assert os.environ["TEST_CEILING"] == "ordinary value"
+                else:
+                    assert "TEST_CEILING" not in os.environ
+                try:
+                    Path(approved, "private", "record").read_text()
+                except (PermissionError, FileNotFoundError):
+                    pass
+                else:
+                    raise AssertionError("resolver read a directory denied by the launcher")
                 try:
                     Path(os.environ["IR_CACHE_DIR"]).joinpath("denied").write_text("excluded cache")
                 except OSError as error:
@@ -731,7 +800,8 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             RESOLVER_TEST_UV=real_uv,
         )
         config = root / ".agents/console/config.yaml"
-        if tailored:
+        arguments = ("serve", "-c", "cache=host")
+        if ceiling_source:
 
             class Origin(BaseHTTPRequestHandler):
                 def do_GET(self):
@@ -754,6 +824,19 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             approved.mkdir()
             worker_temp = root / "worker temp"
             worker_temp.mkdir()
+            (approved / "private").mkdir()
+            (approved / "private/record").write_text("private input")
+            payload = "filesystem: {deny: [./approved/private]}"
+            resolver_environment = {"RESOLVER_TEST_APPROVED": str(approved)}
+            env["CEILING_FIXTURE_SOURCE"] = ceiling_source
+            if ceiling_source == "file":
+                env["TEST_CEILING"] = "ordinary value"
+                (root / "ceiling.yaml").write_text(payload, encoding="utf-8")
+                arguments += ("--sandbox-permission-ceiling", "ceiling.yaml")
+            else:
+                env["TEST_CEILING"] = payload
+                resolver_environment["TEST_CEILING"] = "ordinary value"
+                arguments += ("--sandbox-permission-ceiling-env", "TEST_CEILING")
             excluded = root / "excluded-cache"
             excluded.mkdir()
             env["IR_CACHE_DIR"] = str(excluded)
@@ -765,7 +848,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                             "tempdir": {"managed": {"parent": str(worker_temp)}}
                         },
                         "resolver": {
-                            "environment": {"RESOLVER_TEST_APPROVED": str(approved)},
+                            "environment": resolver_environment,
                             "sandbox": {
                                 "tempdir": {"managed": {"parent": str(protected)}},
                                 "filesystem": {
@@ -788,9 +871,11 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                     }
                 )
             )
-        with McpClient(binary, ("serve", "-c", "cache=host"), env, root) as client:
+        with McpClient(binary, arguments, env, root) as client:
             client.initialize_and_list_tools()
-            if tailored:
+            if ceiling_source == "file":
+                (root / "ceiling.yaml").unlink()
+            if ceiling_source:
                 config.write_text(
                     "resolver: {proxy: {domains: {example.com: allow}}}\n"
                 )
@@ -800,7 +885,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             )
             client.send(python="import six; print(six.__name__)")
             assert last_tool_text(client).endswith("six\n"), last_tool_text(client)
-            if tailored:
+            if ceiling_source:
                 client.send(control="restart")
                 client.send(python="import six; print(six.__name__)")
                 assert last_tool_text(client).endswith("six\n"), last_tool_text(client)
@@ -811,7 +896,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             client.finish()
         assert not (protected / "denied").exists()
         result = json.loads((cache / "probe.json").read_text())
-        if tailored:
+        if ceiling_source:
             assert list(protected.iterdir()) == [protected / "readable"]
             assert list(worker_temp.iterdir()) == []
             assert (approved / "created").read_text() == "custom grant"
@@ -822,5 +907,6 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                 custom_download_host=True,
                 worker_and_resolver_temp_cleaned=True,
                 captured_policy=True,
+                launcher_deny_within_custom_grant=True,
             )
         return [result]

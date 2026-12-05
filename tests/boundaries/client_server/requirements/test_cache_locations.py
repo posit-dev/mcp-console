@@ -636,9 +636,16 @@ def cache_locations(
                 import os
                 import subprocess
                 import sys
+                import tempfile
                 from pathlib import Path
 
                 if "MCP_CONSOLE_LOCAL_RUNTIME" not in os.environ and "GIT_CACHE_PROBE_RUNNING" not in os.environ:
+                    if {source == "cli"!r}:
+                        assert "CACHE_TEST_CEILING" not in os.environ
+                        if sys.platform == "darwin":
+                            directory = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+                            with tempfile.NamedTemporaryFile(dir=directory) as temporary:
+                                temporary.write(b"resolver")
                     expected = json.loads(os.environ["CACHE_TEST_EXPECTED"])
                     for name, value in expected.items():
                         actual = Path(os.environ[name])
@@ -699,7 +706,15 @@ def cache_locations(
             if source == "direct":
                 arguments.append("--no-sandbox")
             elif source == "cli":
-                arguments.extend(["-c", "cache=host"])
+                env["CACHE_TEST_CEILING"] = "{}"
+                arguments.extend(
+                    [
+                        "-c",
+                        "cache=host",
+                        "--sandbox-permission-ceiling-env",
+                        "CACHE_TEST_CEILING",
+                    ]
+                )
             elif source == "path_cli":
                 settings["cache"] = "host"
                 config.write_text(json.dumps(settings))
@@ -722,6 +737,8 @@ def cache_locations(
                         import os
                         from pathlib import Path
 
+                        if {source == "cli"!r}:
+                            assert "CACHE_TEST_CEILING" not in os.environ
                         expected = json.loads(os.environ["CACHE_TEST_EXPECTED"])
                         # Extension preparation has its own cache coverage.
                         expected.pop("MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY")
