@@ -704,7 +704,10 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
             if approved:
                 assert protected in Path(os.environ["TMPDIR"]).parents
                 Path(approved).joinpath("created").write_text("custom grant")
-                assert "TEST_CEILING" not in os.environ
+                if os.environ["CEILING_FIXTURE_SOURCE"] == "file":
+                    assert os.environ["TEST_CEILING"] == "ordinary value"
+                else:
+                    assert "TEST_CEILING" not in os.environ
                 try:
                     Path(approved, "private", "record").read_text()
                 except (PermissionError, FileNotFoundError):
@@ -769,7 +772,9 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
             (approved / "private/record").write_text("private input")
             payload = "filesystem: {deny: [./approved/private]}"
             resolver_environment = {"RESOLVER_TEST_APPROVED": str(approved)}
+            env["CEILING_FIXTURE_SOURCE"] = ceiling_source
             if ceiling_source == "file":
+                env["TEST_CEILING"] = "ordinary value"
                 (root / "ceiling.yaml").write_text(payload, encoding="utf-8")
                 arguments += ("--sandbox-permission-ceiling", "ceiling.yaml")
             else:

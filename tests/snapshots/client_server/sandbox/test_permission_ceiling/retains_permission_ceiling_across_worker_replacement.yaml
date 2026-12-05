@@ -230,7 +230,10 @@ send:
     from pathlib import Path
 
     assert "generation_marker" not in globals()
-    assert "TEST_CEILING" not in os.environ
+    if os.environ["CEILING_FIXTURE_SOURCE"] == "file":
+        assert os.environ["TEST_CEILING"] == "ordinary value"
+    else:
+        assert "TEST_CEILING" not in os.environ
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:
@@ -267,7 +270,10 @@ send:
     from pathlib import Path
 
     assert "generation_marker" not in globals()
-    assert "TEST_CEILING" not in os.environ
+    if os.environ["CEILING_FIXTURE_SOURCE"] == "file":
+        assert os.environ["TEST_CEILING"] == "ordinary value"
+    else:
+        assert "TEST_CEILING" not in os.environ
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:

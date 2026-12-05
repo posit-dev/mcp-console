@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::ConsoleServer;
 use crate::cell::Languages;
+use crate::settings::permission_ceiling::NetworkRoute;
 use crate::settings::{PythonChoice, Resolution, SandboxSettings};
 
 /// Requested interface and preparation mode, never discovered runtime availability.
@@ -470,6 +471,10 @@ fn description_for_launch(
     if no_sandbox {
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
+    let route = match NetworkRoute::for_settings(policy) {
+        Ok(route) => route,
+        Err(reason) => return format!("Evaluated code cannot start ({reason})."),
+    };
     let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let network_access = if domains
         .and_then(|domains| domains.get("allow_only"))
@@ -477,13 +482,12 @@ fn description_for_launch(
         .is_some_and(Vec::is_empty)
     {
         "cannot reach any network destinations"
+    } else if matches!(route, NetworkRoute::FilterThroughProxy) {
+        "must use a proxy that filters network destinations"
     } else if policy.contains_key("proxy") {
         "can access the network subject to the launcher's proxy settings"
     } else {
         match policy.get("network").and_then(serde_json::Value::as_str) {
-            Some("enabled") if domains.is_some() => {
-                "must use a proxy that filters network destinations"
-            }
             Some("enabled") => "can directly access the network",
             Some("restricted") => "cannot directly access the network",
             _ => unreachable!("normalized worker network choice"),

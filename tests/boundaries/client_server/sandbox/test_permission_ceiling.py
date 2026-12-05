@@ -15,109 +15,158 @@ from boundaries.client_server.sandbox.test_codex_inheritance import send_with_st
 from support.client import McpClient
 from support.execution import SANDBOXED
 from support.normalization import code, normalize_recording
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import PROCESS_EVENTS, SANDBOX, requires
+from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 
 
-def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
+def discover(
+    binary: Path, ceiling: dict, *, profile: str = "workspace", network: str = "enabled"
+) -> tuple[str, Transcript]:
+    with TemporaryDirectory() as directory:
+        workspace = Path(directory)
+        # Fixed profiles only exercise discovery. An unused worker command
+        # keeps eager interpreter preparation out of that exchange.
+        worker = (
+            ["-c", "languages=[python]", "-c", "python=" + json.dumps(sys.executable)]
+            if profile == "inherit_codex"
+            else ["--worker", "unused-worker"]
+        )
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "--no-config",
+                "--sandbox-permission-ceiling-env",
+                "PRIVATE_CEILING",
+                *worker,
+                "-c",
+                "cache=host",
+                "-c",
+                f"sandbox.profile={profile}",
+                "-c",
+                f"sandbox.network={network}",
+                "-c",
+                "sandbox.tempdir=read_only",
+            ),
+            os.environ | {"PRIVATE_CEILING": json.dumps(ceiling)},
+            workspace,
+            recording_receipts=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            description = client.transcript[-1]["result"]["tools"][0]["description"]
+            for private in (
+                "private-project",
+                "private.example.invalid",
+                "PRIVATE_CEILING",
+            ):
+                assert private not in description, description
+            if profile == "inherit_codex":
+                result = send_with_state(
+                    client,
+                    {"permissionProfile": {"type": "disabled"}},
+                    python="from pathlib import Path; Path('ran').touch()",
+                )["result"]
+                assert result["isError"], result
+                error = result["content"][0]["text"]
+                assert "permission ceiling requires sandboxing" in error, error
+                assert not (workspace / "ran").exists()
+                transcript, stderr = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert stderr == error + "\n", (error, stderr)
+                transcript.append({"stderr": stderr})
+            else:
+                transcript = client.finish()
+            return description, transcript
+
+
+def test_describes_permission_ceiling_at_discovery(
+    binary: Path,
+) -> TranscriptWithCompanions:
     sensitive = {
         "filesystem": {"deny": ["private-project"]},
         "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
-    records = []
-    with TemporaryDirectory() as directory:
-        workspace = Path(directory)
-        for profile, network, ceiling in [
-            ("workspace", "enabled", sensitive),
-            ("inherit_codex", "enabled", sensitive),
-            ("workspace", "enabled", {"network": {"deny_local_binding": False}}),
-            ("workspace", "enabled", {"network": {"domains": {"allow_only": []}}}),
-            ("workspace", "{proxy: {}}", {"network": {"domains": {"allow_only": []}}}),
+    description, inherited = discover(binary, sensitive, profile="inherit_codex")
+    assert (
+        "Full access is incompatible with the sandbox permission ceiling" in description
+    )
+    assert "Full access disables" not in description
+
+    description, unrestricted = discover(
+        binary, {"network": {"deny_local_binding": False}}
+    )
+    assert (
+        "can directly access the network" in description and "workspace" in description
+    )
+    assert "permission ceiling" not in description
+
+    empty_allowlist = {"network": {"domains": {"allow_only": []}}}
+    description, closed = discover(binary, empty_allowlist)
+    assert (
+        "cannot reach any network destinations" in description
+        and "permission ceiling" in description
+    )
+    _, closed_from_proxy = discover(binary, empty_allowlist, network="{proxy: {}}")
+    assert closed == closed_from_proxy
+
+    description, upstream = discover(
+        binary, sensitive, network="{proxy: {allow_upstream_proxy: true}}"
+    )
+    assert description.endswith(
+        "Evaluated code cannot start ("
+        "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy)."
+    ), description
+    return TranscriptWithCompanions(
+        inherited,
+        {
+            "no-op.yaml": McpTranscript(unrestricted),
+            "empty-allowlist.yaml": McpTranscript(closed),
+            "upstream.yaml": McpTranscript(upstream),
+        },
+    )
+
+
+@platform_snapshots(
+    "win32",
+    reason="Windows MXC rejects selective destination filtering and deny_local_binding for enabled networking at discovery.",
+)
+def test_describes_platform_network_ceiling_at_discovery(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    description, selective = discover(
+        binary,
+        {
+            "filesystem": {"deny": ["private-project"]},
+            "network": {"domains": {"allow_only": ["private.example.invalid"]}},
+        },
+    )
+    binding_description, binding = discover(
+        binary, {"network": {"deny_local_binding": True}}
+    )
+    if sys.platform == "win32":
+        for found, error in [
+            (
+                description,
+                "Windows MXC cannot enforce selective domain filtering with an enabled network or managed proxy",
+            ),
+            (binding_description, "Windows MXC cannot prohibit socket binding"),
         ]:
-            # Discovery of a fixed profile needs no interpreter. The inherited
-            # profile checks admission of a real cell on its first send.
-            worker = (
-                [
-                    "-c",
-                    "languages=[python]",
-                    "-c",
-                    "python=" + json.dumps(sys.executable),
-                ]
-                if profile == "inherit_codex"
-                else ["--worker", "unused-worker"]
-            )
-            with McpClient(
-                binary,
-                (
-                    "serve",
-                    "--no-config",
-                    "--sandbox-permission-ceiling-env",
-                    "PRIVATE_CEILING",
-                    *worker,
-                    "-c",
-                    "cache=host",
-                    "-c",
-                    f"sandbox.profile={profile}",
-                    "-c",
-                    f"sandbox.network={network}",
-                    "-c",
-                    "sandbox.tempdir=read_only",
-                ),
-                os.environ | {"PRIVATE_CEILING": json.dumps(ceiling)},
-                workspace,
-                recording_receipts=False,
-            ) as client:
-                client.initialize_and_list_tools()
-                description = client.transcript[-1]["result"]["tools"][0]["description"]
-                empty_allowlist = (
-                    ceiling["network"].get("domains", {}).get("allow_only") == []
-                )
-                active = ceiling == sensitive or empty_allowlist
-                assert ("permission ceiling" in description) == active, description
-                assert ("can directly access the network" in description) == (
-                    not active
-                )
-                assert "Full access disables" not in description
-                if profile == "workspace":
-                    assert "workspace" in description
-                if empty_allowlist:
-                    assert "cannot reach any network destinations" in description, (
-                        description
-                    )
-                for private in (
-                    "private-project",
-                    "private.example.invalid",
-                    "PRIVATE_CEILING",
-                ):
-                    assert private not in description
-                records.append(
-                    {
-                        "profile": profile,
-                        "network": network,
-                        "active": active,
-                        "permissions": description.rsplit("\n\n", 1)[-1],
-                    }
-                )
-                if profile == "inherit_codex":
-                    result = send_with_state(
-                        client,
-                        {"permissionProfile": {"type": "disabled"}},
-                        python="from pathlib import Path; Path('ran').touch()",
-                    )["result"]
-                    assert result["isError"], result
-                    error = result["content"][0]["text"]
-                    assert "permission ceiling requires sandboxing" in error, error
-                    assert not (workspace / "ran").exists()
-                    records[-1]["full_access_error"] = error
-                    _, stderr = client.finish_with_standard_error(
-                        expected_exit_status=1
-                    )
-                    assert stderr == error + "\n", (error, stderr)
-                    records[-1]["stderr"] = stderr
-                else:
-                    client.finish()
-    return records
+            assert found.endswith(
+                f"Evaluated code cannot start (sandbox permission ceiling: {error})."
+            ), found
+    else:
+        assert "must use a proxy that filters network destinations" in description, (
+            description
+        )
+        assert "can directly access the network" in binding_description, (
+            binding_description
+        )
+        for found in (description, binding_description):
+            assert "permission ceiling" in found and "workspace" in found, found
+    return TranscriptWithCompanions(selective, {"binding.yaml": McpTranscript(binding)})
 
 
 # MCP recording receipts and lifecycle observation require the shared process
@@ -139,7 +188,10 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         from pathlib import Path
 
         assert "generation_marker" not in globals()
-        assert "TEST_CEILING" not in os.environ
+        if os.environ["CEILING_FIXTURE_SOURCE"] == "file":
+            assert os.environ["TEST_CEILING"] == "ordinary value"
+        else:
+            assert "TEST_CEILING" not in os.environ
         protected = Path("protected/child/secret")
         for operation in (protected.read_text, lambda: protected.write_text("escaped")):
             try:
@@ -159,9 +211,11 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         tools.mkdir()
         environment = python_only_environment(tools)
         environment["MCP_CONSOLE_LANGUAGES"] = "python"
+        environment["CEILING_FIXTURE_SOURCE"] = source
         payload = "filesystem:\n  deny: [./protected]\n"
         ceiling_file = workspace / "ceiling.yaml"
         if source == "file":
+            environment["TEST_CEILING"] = "ordinary value"
             ceiling_file.write_text(payload, encoding="utf-8")
             ceiling = ("--sandbox-permission-ceiling", "ceiling.yaml")
             ordinary_environment = {}
