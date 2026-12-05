@@ -230,6 +230,8 @@ class WindowsMxc(unittest.TestCase):
                 print("blocked")
             """)
         with workspace() as root, host_tcp_ports() as ports:
+            environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
+            environment.pop("CODEX_NETWORK_PROXY_ACTIVE", None)
             for network, ceiling, outcome in (
                 ("enabled", {}, "connected"),
                 ("enabled", {"deny_local_binding": False}, "connected"),
@@ -273,10 +275,7 @@ class WindowsMxc(unittest.TestCase):
                             str(ports[0]),
                         ],
                         cwd=root,
-                        env=os.environ
-                        | {
-                            "MCP_CONSOLE_HOME": str(root / "home"),
-                        },
+                        env=environment,
                         capture_output=True,
                         text=True,
                         timeout=30,
