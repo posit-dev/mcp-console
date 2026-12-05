@@ -67,7 +67,10 @@ To deny a symlink target's parent, supply the path to that parent directly.
 The runner resolves existing symlink prefixes, including when the final components do not yet exist.
 
 A filesystem deny closes the whole subtree, including narrower read/write grants, writable roots, and profile grants.
-Broader grants remain usable outside it.
+Broader grants remain usable outside it, with one exception for missing paths on Linux.
+Under a writable root, Linux masks the first missing component of a denied path for the duration of the launch.
+For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
+Create `output` before launch if its other children must remain writable.
 The runner also checks generated permissions.
 If required private storage intersects a denied path, setup fails before the workload starts.
 
