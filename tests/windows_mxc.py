@@ -232,21 +232,23 @@ class WindowsMxc(unittest.TestCase):
         with workspace() as root, host_tcp_ports() as ports:
             for network, ceiling, outcome in (
                 ("enabled", {}, "connected"),
-                ("enabled", {"domains": {"allow": []}}, "blocked"),
-                ("{proxy: {}}", {"domains": {"allow": []}}, "blocked"),
+                ("enabled", {"deny_local_binding": False}, "connected"),
+                ("restricted", {"deny_local_binding": False}, "blocked"),
+                ("enabled", {"domains": {"allow_only": []}}, "blocked"),
+                ("{proxy: {}}", {"domains": {"allow_only": []}}, "blocked"),
                 (
                     '{proxy: {domains: {deny: ["*"]}}}',
-                    {"domains": {"allow": []}},
+                    {"domains": {"allow_only": []}},
                     "invalid value for network.denied_domains: *",
                 ),
                 (
                     "enabled",
                     {"domains": {"deny": ["example.org"]}},
-                    "Windows MXC with an enabled network or managed proxy",
+                    "Windows MXC cannot enforce selective domain filtering",
                 ),
                 (
                     "enabled",
-                    {"allow_local_binding": False},
+                    {"deny_local_binding": True},
                     "cannot prohibit socket binding",
                 ),
             ):

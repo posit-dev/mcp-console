@@ -9,7 +9,7 @@ pub(super) fn resolve(settings: &mut SandboxSettings, ceiling: &Value) -> Result
         return Ok(());
     };
     let domains = network.get("domains");
-    let deny_binding = network["allow_local_binding"] == false;
+    let deny_binding = network["deny_local_binding"] == true;
     let enabled = settings
         .get("network")
         .is_some_and(|value| value == "enabled");
@@ -22,7 +22,7 @@ pub(super) fn resolve(settings: &mut SandboxSettings, ceiling: &Value) -> Result
             );
         }
         if domains
-            .and_then(|domains| domains["allow"].as_array())
+            .and_then(|domains| domains["allow_only"].as_array())
             .is_some_and(Vec::is_empty)
         {
             settings.insert("network".into(), "restricted".into());

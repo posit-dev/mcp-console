@@ -40,9 +40,9 @@ filesystem:
   deny: [private, ~/.ssh]
 network:
   domains:
-    allow: ["*.posit.co"]
+    allow_only: ["*.posit.co"]
     deny: [blocked.posit.co]
-  allow_local_binding: false
+  deny_local_binding: true
 ```
 
 A launcher that keeps the document in its environment can pass `--sandbox-permission-ceiling-env <NAME>` instead.
@@ -69,14 +69,14 @@ If required private storage intersects a denied path, setup fails before the wor
 
 A destination must pass both the ordinary policy and the ceiling.
 Each uses the existing hostname-pattern rules, and a matching deny in either policy blocks the destination.
-An omitted or `null` ceiling allowlist adds no restriction.
-An empty allowlist (`allow: []`) permits no destinations.
+An omitted or `null` `domains.allow_only` adds no destination restriction.
+An empty `domains.allow_only` list permits no destinations.
 On Linux and macOS, an enabled network uses the managed proxy when the ceiling requires destination filtering.
 A restricted network without a proxy stays restricted.
 
-On Linux and macOS, `allow_local_binding: false` prevents the workload from binding a socket or listening for connections.
+On Linux and macOS, `deny_local_binding: true` prevents the workload from binding a socket or listening for connections.
 With only this restriction, ordinary outbound connections keep their original routing.
-A value of `true` preserves the ordinary binding policy.
+Omitting `deny_local_binding` or setting it to `false` preserves the ordinary binding policy.
 An empty mapping (`{}`) leaves all ordinary permissions in effect.
 
 The launcher must control the arguments and environment used to start Console.
@@ -99,9 +99,9 @@ The runner reports native setup errors without retrying with weaker permissions.
 On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
 On Linux and macOS, the proxy checks requests for local destinations against the same domain rules, including when local binding is allowed.
 
-On Windows, `network.domains.allow: []` disables host and external network access, including when the ordinary policy requests a managed proxy.
+On Windows, `network.domains.allow_only: []` disables host and external network access, including when the ordinary policy requests a managed proxy.
 Windows rejects selective domain filtering with an enabled network or managed proxy because MXC's host-loopback permission also makes other local services reachable.
-Windows also rejects `allow_local_binding: false` because MXC permits a socket to bind inside the sandbox.
+Windows also rejects `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
 
 A domain ceiling conflicts with direct host Unix-socket grants.
 Filesystem denies can be used independently on all three platforms.

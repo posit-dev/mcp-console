@@ -58,13 +58,12 @@ struct Network {
         skip_serializing_if = "Domains::is_empty"
     )]
     domains: Domains,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    allow_local_binding: Option<bool>,
+    deny_local_binding: bool,
 }
 
 impl Network {
     fn is_empty(&self) -> bool {
-        self.domains.is_empty() && self.allow_local_binding != Some(false)
+        self.domains.is_empty() && !self.deny_local_binding
     }
 }
 
@@ -72,14 +71,14 @@ impl Network {
 #[serde(default, deny_unknown_fields)]
 struct Domains {
     #[serde(skip_serializing_if = "Option::is_none")]
-    allow: Option<Vec<String>>,
+    allow_only: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     deny: Vec<String>,
 }
 
 impl Domains {
     fn is_empty(&self) -> bool {
-        self.allow.is_none() && self.deny.is_empty()
+        self.allow_only.is_none() && self.deny.is_empty()
     }
 }
 
@@ -88,8 +87,13 @@ impl Captured {
         let (document, label, environment) = match source {
             Source::File(path) => {
                 let label = format!("sandbox permission ceiling file '{}'", path.display());
-                let document = std::fs::read_to_string(path)
-                    .map_err(|error| format!("cannot read {label}: {error}"))?;
+                let document = std::fs::read_to_string(path).map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        format!("{label} was not found")
+                    } else {
+                        format!("cannot read {label}: {error}")
+                    }
+                })?;
                 (document, label, None)
             }
             Source::Environment(name) => {
@@ -111,7 +115,7 @@ impl Captured {
         let value = crate::config::parse_document(&document)
             .map_err(|_| format!("{label}: expected one YAML or JSON mapping"))?;
         let mut ceiling: PermissionCeiling = serde_json::from_value(value).map_err(|_| {
-            format!("{label}: invalid fields or types; expected filesystem.deny, network.domains.allow/deny, and network.allow_local_binding")
+            format!("{label}: invalid fields or types; expected filesystem.deny, network.domains.allow_only, network.domains.deny, or network.deny_local_binding")
         })?;
         for (index, path) in ceiling.filesystem.deny.iter_mut().enumerate() {
             if path.is_empty()
@@ -144,8 +148,13 @@ impl Captured {
         }
         for (access, domains) in [
             (
-                "allow",
-                ceiling.network.domains.allow.as_deref().unwrap_or_default(),
+                "allow_only",
+                ceiling
+                    .network
+                    .domains
+                    .allow_only
+                    .as_deref()
+                    .unwrap_or_default(),
             ),
             ("deny", ceiling.network.domains.deny.as_slice()),
         ] {
@@ -220,9 +229,19 @@ pub(crate) fn prepare_runner(
         command.env_remove(&name);
         scrub_environment(settings, &name);
     }
-    if let Some(ceiling) = settings.remove("permission_ceiling") {
+    if let Some(mut ceiling) = settings.remove("permission_ceiling") {
         network::resolve(settings, &ceiling)?;
-        // The pinned runner calls its post-grant enforcement field `limits`.
+        // Lower only active restrictions into the native runner's wire format.
+        if let Some(network) = ceiling.get_mut("network").and_then(Value::as_object_mut) {
+            if network.remove("deny_local_binding") == Some(Value::Bool(true)) {
+                network.insert("allow_local_binding".into(), false.into());
+            }
+            if let Some(domains) = network.get_mut("domains").and_then(Value::as_object_mut)
+                && let Some(allowed) = domains.remove("allow_only")
+            {
+                domains.insert("allow".into(), allowed);
+            }
+        }
         settings.insert("limits".into(), ceiling);
     }
     Ok(())

@@ -370,12 +370,10 @@ def test_default_resolver_permissions(binary: Path) -> Transcript:
 
 @requires(SANDBOX)
 def test_retains_tailored_resolver_policy(binary: Path) -> Transcript:
-    return permissions(binary, ceiling_source="environment")
-
-
-@requires(SANDBOX)
-def test_retains_permission_ceiling_file_for_preparation(binary: Path) -> Transcript:
-    return permissions(binary, ceiling_source="file")
+    from_file = permissions(binary, ceiling_source="file")
+    from_environment = permissions(binary, ceiling_source="environment")
+    assert from_file == from_environment
+    return from_file
 
 
 @requires(SANDBOX)

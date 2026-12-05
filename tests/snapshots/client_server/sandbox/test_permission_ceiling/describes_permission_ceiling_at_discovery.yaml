@@ -8,7 +8,7 @@ permissions: >-
   locations: workspace; subject to more specific read/deny rules. Package
   preparation may execute installation or build code with separate
   filesystem and network permissions; use only trusted dependencies. The
-  launcher's mandatory limits apply to both evaluated code and package
+  sandbox permission ceiling bounds both evaluated code and package
   preparation.
 ---
 profile: inherit_codex
@@ -18,16 +18,16 @@ permissions: >-
   The sandbox base comes from Codex metadata on the first send, or the
   configured fallback (default: read_only). Missing metadata is silent;
   malformed metadata warns on server stderr. Explicit Console permissions
-  apply to the selected base. Full access is incompatible with the
-  launcher's mandatory limits. Reconnect to change client permissions.
-  Package preparation has separate permissions subject to the same limits.
-  Use only trusted dependencies.
+  apply to the selected base. Full access is incompatible with the sandbox
+  permission ceiling. Reconnect to change client permissions. Package
+  preparation has separate permissions subject to the same ceiling. Use
+  only trusted dependencies.
 full_access_error: >-
-  sandbox limits require sandboxing; --no-sandbox and inherited full
-  access are unavailable
+  a sandbox permission ceiling requires sandboxing; --no-sandbox and
+  inherited full access are unavailable
 stderr: >
-  sandbox limits require sandboxing; --no-sandbox and inherited full
-  access are unavailable
+  a sandbox permission ceiling requires sandboxing; --no-sandbox and
+  inherited full access are unavailable
 ---
 profile: workspace
 network: enabled
@@ -47,8 +47,8 @@ permissions: >-
   and cannot reach any network destinations. Writable locations:
   workspace; subject to more specific read/deny rules. Package preparation
   may execute installation or build code with separate filesystem and
-  network permissions; use only trusted dependencies. The launcher's
-  mandatory limits apply to both evaluated code and package preparation.
+  network permissions; use only trusted dependencies. The sandbox
+  permission ceiling bounds both evaluated code and package preparation.
 ---
 profile: workspace
 network: "{proxy: {}}"
@@ -58,5 +58,5 @@ permissions: >-
   and cannot reach any network destinations. Writable locations:
   workspace; subject to more specific read/deny rules. Package preparation
   may execute installation or build code with separate filesystem and
-  network permissions; use only trusted dependencies. The launcher's
-  mandatory limits apply to both evaluated code and package preparation.
+  network permissions; use only trusted dependencies. The sandbox
+  permission ceiling bounds both evaluated code and package preparation.

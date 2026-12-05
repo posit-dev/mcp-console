@@ -1,5 +1,9 @@
 ---
-source: file
+source: YAML file
+stdout: |
+  descendant grants capped; user denial retained; public write allowed
+---
+source: JSON file
 stdout: |
   descendant grants capped; user denial retained; public write allowed
 ---

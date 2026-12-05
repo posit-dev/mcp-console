@@ -1,0 +1,14 @@
+---
+network_ceiling: {}
+stdout: |
+  bind and listen allowed; ordinary outbound connection retained
+---
+network_ceiling:
+  deny_local_binding: false
+stdout: |
+  bind and listen allowed; ordinary outbound connection retained
+---
+network_ceiling:
+  deny_local_binding: true
+stdout: |
+  bind and listen denied; ordinary outbound connection retained

@@ -69,7 +69,7 @@ result:
         `"<writable-root 2>"`; subject to more specific read/deny rules. Package
         preparation may execute installation or build code with separate
         filesystem and network permissions; use only trusted dependencies. The
-        launcher's mandatory limits apply to both evaluated code and package
+        sandbox permission ceiling bounds both evaluated code and package
         preparation.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
@@ -230,7 +230,7 @@ send:
     from pathlib import Path
 
     assert "generation_marker" not in globals()
-    assert "TEST_LIMITS" not in os.environ
+    assert "TEST_CEILING" not in os.environ
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:
@@ -241,14 +241,13 @@ send:
             raise AssertionError("ordinary grants reopened the protected file")
     _ = Path("public/probe").write_text("permitted")
     generation_marker = True
-    os.environ["TEST_LIMITS"] = "{}"
-    print("fresh worker retains filesystem limits and consumes the limits environment")
+    os.environ["TEST_CEILING"] = "{}"
+    print("fresh worker retains the filesystem permission ceiling")
 result:
   content:
     - type: text
-      text: >
-        fresh worker retains filesystem limits and consumes the limits
-        environment
+      text: |
+        fresh worker retains the filesystem permission ceiling
   isError: false
 ---
 send:
@@ -268,7 +267,7 @@ send:
     from pathlib import Path
 
     assert "generation_marker" not in globals()
-    assert "TEST_LIMITS" not in os.environ
+    assert "TEST_CEILING" not in os.environ
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:
@@ -279,12 +278,11 @@ send:
             raise AssertionError("ordinary grants reopened the protected file")
     _ = Path("public/probe").write_text("permitted")
     generation_marker = True
-    os.environ["TEST_LIMITS"] = "{}"
-    print("fresh worker retains filesystem limits and consumes the limits environment")
+    os.environ["TEST_CEILING"] = "{}"
+    print("fresh worker retains the filesystem permission ceiling")
 result:
   content:
     - type: text
-      text: >
-        fresh worker retains filesystem limits and consumes the limits
-        environment
+      text: |
+        fresh worker retains the filesystem permission ceiling
   isError: false

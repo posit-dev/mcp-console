@@ -58,16 +58,9 @@ pub struct Cli {
     #[command(flatten)]
     pub overrides: ConfigOverrides,
 
-    /// Read the sandbox permission ceiling from a trusted YAML or JSON file (serve and sandbox only)
-    ///
-    /// The ceiling sets the maximum permissions ordinary configuration can grant
-    /// to evaluated code, standalone commands, and dependency preparation.
-    #[arg(
-        long,
-        global = true,
-        value_name = "PATH",
-        conflicts_with = "sandbox_permission_ceiling_env"
-    )]
+    /// Read the sandbox permission ceiling from a trusted YAML or JSON file.
+    /// It bounds the permissions requested for code and dependency preparation (serve and sandbox only).
+    #[arg(long, global = true, value_name = "PATH")]
     pub sandbox_permission_ceiling: Option<PathBuf>,
 
     /// Read the sandbox permission ceiling as YAML or JSON from a named environment variable (serve and sandbox only)

@@ -472,7 +472,7 @@ fn description_for_launch(
     }
     let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let network_access = if domains
-        .and_then(|domains| domains.get("allow"))
+        .and_then(|domains| domains.get("allow_only"))
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty)
     {

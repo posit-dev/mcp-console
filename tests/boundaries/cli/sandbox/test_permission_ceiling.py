@@ -33,10 +33,15 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             (
                 "domain URL",
                 env_source,
-                '{"network":{"domains":{"allow":["https://example.com"]}}}',
+                '{"network":{"domains":{"allow_only":["https://example.com"]}}}',
             ),
-            ("binding type", env_source, '{"network":{"allow_local_binding":"auto"}}'),
-            ("file and environment", file_source + env_source, "{}"),
+            ("binding type", env_source, '{"network":{"deny_local_binding":"auto"}}'),
+            ("ordinary allow key", file_source, '{"network":{"domains":{"allow":[]}}}'),
+            (
+                "ordinary binding key",
+                env_source,
+                '{"network":{"allow_local_binding":false}}',
+            ),
         ):
             environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
             environment.pop("TEST_CEILING", None)
@@ -64,10 +69,6 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             assert result.returncode != 0 and result.stdout == "", (name, result)
             assert "ceiling" in result.stderr.lower(), (name, result)
             assert "private-value" not in result.stderr
-            if name == "file and environment":
-                assert all(
-                    flag in result.stderr for flag in (file_source[0], env_source[0])
-                )
             records.append(
                 {
                     "case": name,
@@ -76,6 +77,58 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
                 }
             )
     return records
+
+
+def test_conflicting_permission_ceiling_sources_fail_before_launch(
+    binary: Path,
+) -> Transcript:
+    file_source = ["--sandbox-permission-ceiling", "ceiling.yaml"]
+    env_source = ["--sandbox-permission-ceiling-env", "TEST_CEILING"]
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        (root / "ceiling.yaml").write_text("{}", encoding="utf-8")
+        records = []
+        for arguments in (
+            [*file_source, "sandbox", *env_source],
+            [*env_source, "sandbox", *file_source],
+            ["sandbox", *file_source, *env_source],
+        ):
+            result = subprocess.run(
+                [
+                    binary,
+                    *arguments,
+                    "--no-config",
+                    "--writable-root",
+                    ".",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; Path('launched').touch(); print('launched')",
+                ],
+                cwd=root,
+                env=os.environ
+                | {"MCP_CONSOLE_HOME": str(root / "home"), "TEST_CEILING": "{}"},
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            assert (
+                result.returncode != 0
+                and not result.stdout
+                and not (root / "launched").exists()
+            ), result
+            assert all(
+                flag in result.stderr for flag in (file_source[0], env_source[0])
+            ), result
+            records.append(
+                {
+                    "arguments": arguments,
+                    "exit_code": result.returncode,
+                    "stderr": result.stderr,
+                }
+            )
+        return records
 
 
 def test_permission_ceiling_rejects_unsupported_launch_paths(
@@ -163,6 +216,7 @@ def test_ordinary_configuration_cannot_set_or_clear_the_permission_ceiling(
                 ],
                 cwd=root,
                 env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                check=False,
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -467,6 +521,7 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
         import sys
 
         assert "TEST_CEILING" not in os.environ
+        denied = sys.argv[2] == "denied"
         for operation in (
             lambda sock: sock.bind(("127.0.0.1", 0)),
             lambda sock: sock.listen(1),
@@ -475,45 +530,53 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                 try:
                     operation(sock)
                 except OSError as error:
-                    assert error.errno == errno.EPERM, error
+                    assert denied and error.errno == errno.EPERM, error
                 else:
-                    raise AssertionError("binding ceiling was reopened")
+                    assert not denied, "binding ceiling was reopened"
         with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
             pass
-        print("bind and listen denied; ordinary outbound connection retained")
+        print(f"bind and listen {sys.argv[2]}; ordinary outbound connection retained")
         """)
     with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
         root = Path(temporary).resolve()
-        result = subprocess.run(
-            [
-                binary,
-                "sandbox",
-                "--no-config",
-                "--sandbox-permission-ceiling-env",
-                "TEST_CEILING",
-                "-c",
-                "sandbox.network=enabled",
-                "--",
-                sys.executable,
-                "-c",
-                script,
-                str(ports[0]),
-            ],
-            cwd=root,
-            env=os.environ
-            | {
-                "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_CEILING": "network: {allow_local_binding: false}",
-            },
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert (result.returncode, result.stderr) == (0, ""), result
-        assert result.stdout == (
-            "bind and listen denied; ordinary outbound connection retained\n"
-        ), result
-        return [{"stdout": result.stdout}]
+        records = []
+        for ceiling, outcome in (
+            ({}, "allowed"),
+            ({"deny_local_binding": False}, "allowed"),
+            ({"deny_local_binding": True}, "denied"),
+        ):
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--no-config",
+                    "--sandbox-permission-ceiling-env",
+                    "TEST_CEILING",
+                    "-c",
+                    "sandbox.network=enabled",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    script,
+                    str(ports[0]),
+                    outcome,
+                ],
+                cwd=root,
+                env=os.environ
+                | {
+                    "MCP_CONSOLE_HOME": str(root / "home"),
+                    "TEST_CEILING": json.dumps({"network": ceiling}),
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert (result.returncode, result.stderr) == (0, ""), result
+            assert result.stdout == (
+                f"bind and listen {outcome}; ordinary outbound connection retained\n"
+            ), result
+            records.append({"network_ceiling": ceiling, "stdout": result.stdout})
+        return records
 
 
 @requires(SANDBOX)
@@ -545,6 +608,12 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
             assert response.status == 403, (response.status, response.read())
             connection.close()
         port = next(port for port in json.loads(sys.argv[2]) if port not in proxy_ports)
+        if sys.argv[3] == "overlap":
+            tunnel = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=5)
+            tunnel.set_tunnel("127.0.0.1", port)
+            tunnel.connect()
+            tunnel.close()
+            print("shared destination reached through the proxy")
         try:
             socket.create_connection(("127.0.0.1", port), timeout=2)
         except OSError:
@@ -559,7 +628,7 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
     with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
         root = Path(temporary).resolve()
         for name, network, domains, filtered in (
-            ("enabled with empty ceiling allowlist", "enabled", {"allow": []}, True),
+            ("enabled with empty allow_only", "enabled", {"allow_only": []}, True),
             (
                 "enabled with deny",
                 "enabled",
@@ -569,10 +638,28 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
             (
                 "empty requested allowlist",
                 {"proxy": {"domains": {"allow": []}}},
-                {"allow": ["*"]},
+                {"allow_only": ["*"]},
                 True,
             ),
-            ("disabled stays disabled", "restricted", {"allow": ["*"]}, False),
+            (
+                "overlapping allowlists",
+                {
+                    "proxy": {
+                        "mode": "full",
+                        "domains": {"allow": ["127.0.0.1", "blocked.example.invalid"]},
+                    },
+                    "allow_local_binding": True,
+                },
+                {"allow_only": ["127.0.0.1", "*.allowed.example.invalid"]},
+                True,
+            ),
+            (
+                "allow_only includes a destination outside the ordinary allowlist",
+                {"proxy": {"domains": {"allow": ["*.allowed.example.invalid"]}}},
+                {"allow_only": ["blocked.example.invalid"]},
+                True,
+            ),
+            ("disabled stays disabled", "restricted", {"allow_only": ["*"]}, False),
         ):
             environment = {
                 key: value
@@ -600,6 +687,7 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
                     script,
                     "filtered" if filtered else "disabled",
                     json.dumps(ports),
+                    "overlap" if name == "overlapping allowlists" else "",
                 ],
                 cwd=root,
                 env=environment,
@@ -613,6 +701,8 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
                 if filtered
                 else "network remains disabled\n"
             )
+            if name == "overlapping allowlists":
+                expected = "shared destination reached through the proxy\n" + expected
             assert result.stdout == expected, (name, result)
             records.append({"case": name, "stdout": result.stdout})
     return records

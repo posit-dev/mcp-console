@@ -67,15 +67,21 @@ fn main() -> ExitCode {
     }
     let cli = cli::Cli::parse();
     use settings::permission_ceiling::{Captured, Source};
-    let source = cli
-        .sandbox_permission_ceiling
-        .as_deref()
-        .map(Source::File)
-        .or_else(|| {
-            cli.sandbox_permission_ceiling_env
-                .as_deref()
-                .map(Source::Environment)
-        });
+    // Global options can appear on either side of the subcommand. Check the
+    // combined selection before reading either source.
+    let source = match (
+        cli.sandbox_permission_ceiling.as_deref(),
+        cli.sandbox_permission_ceiling_env.as_deref(),
+    ) {
+        (Some(_), Some(_)) => {
+            return exit_with_error(
+                "--sandbox-permission-ceiling and --sandbox-permission-ceiling-env are mutually exclusive",
+            );
+        }
+        (Some(path), None) => Some(Source::File(path)),
+        (None, Some(name)) => Some(Source::Environment(name)),
+        (None, None) => None,
+    };
     let ceiling = if let Some(source) = source {
         if !matches!(
             &cli.command,

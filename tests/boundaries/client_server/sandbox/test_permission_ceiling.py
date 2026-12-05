@@ -23,7 +23,7 @@ from support.suites import run_this_suite
 def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
     sensitive = {
         "filesystem": {"deny": ["private-project"]},
-        "network": {"domains": {"allow": ["private.example.invalid"]}},
+        "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
     records = []
     with TemporaryDirectory() as directory:
@@ -31,9 +31,9 @@ def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
         for profile, network, ceiling in [
             ("workspace", "enabled", sensitive),
             ("inherit_codex", "enabled", sensitive),
-            ("workspace", "enabled", {"network": {"allow_local_binding": True}}),
-            ("workspace", "enabled", {"network": {"domains": {"allow": []}}}),
-            ("workspace", "{proxy: {}}", {"network": {"domains": {"allow": []}}}),
+            ("workspace", "enabled", {"network": {"deny_local_binding": False}}),
+            ("workspace", "enabled", {"network": {"domains": {"allow_only": []}}}),
+            ("workspace", "{proxy: {}}", {"network": {"domains": {"allow_only": []}}}),
         ]:
             # Discovery of a fixed profile needs no interpreter. The inherited
             # profile checks admission of a real cell on its first send.
@@ -71,7 +71,7 @@ def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
                 client.initialize_and_list_tools()
                 description = client.transcript[-1]["result"]["tools"][0]["description"]
                 empty_allowlist = (
-                    ceiling["network"].get("domains", {}).get("allow") == []
+                    ceiling["network"].get("domains", {}).get("allow_only") == []
                 )
                 active = ceiling == sensitive or empty_allowlist
                 assert ("permission ceiling" in description) == active, description
@@ -123,17 +123,13 @@ def test_describes_permission_ceiling_at_discovery(binary: Path) -> Transcript:
 # MCP recording receipts and lifecycle observation require the shared process
 # event facilities; hosts without them cannot establish a completed replacement.
 @requires(SANDBOX, PROCESS_EVENTS)
-def test_retains_permission_ceiling_file_across_worker_replacement(
+def test_retains_permission_ceiling_across_worker_replacement(
     binary: Path,
 ) -> Transcript:
-    return restart_with_ceiling(binary, source="file")
-
-
-@requires(SANDBOX, PROCESS_EVENTS)
-def test_retains_permission_ceiling_env_across_worker_replacement(
-    binary: Path,
-) -> Transcript:
-    return restart_with_ceiling(binary, source="environment")
+    from_file = restart_with_ceiling(binary, source="file")
+    from_environment = restart_with_ceiling(binary, source="environment")
+    assert from_file == from_environment
+    return from_file
 
 
 def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:

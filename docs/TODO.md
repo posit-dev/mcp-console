@@ -67,7 +67,7 @@ Recurring release checks belong in [Release](../RELEASE.md).
 
 - [ ] **SP-5 — Support selective domain and local binding ceilings on Windows.**
   Selective domain filtering needs a route to the managed proxy that keeps other host services inaccessible.
-  Windows supports an empty domain allowlist in the [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling). It rejects `allow_local_binding: false` because MXC permits a socket to bind inside the sandbox.
+  Windows supports an empty domain allowlist in the [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling). It rejects a ceiling with `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
   Supporting this setting requires a per-workload mechanism that prevents binding and listening while preserving ordinary outbound connections.
 
 - [ ] **SP-6 — Add launch diagnostics and inspection for sandbox permission ceilings.**
