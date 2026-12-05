@@ -235,22 +235,7 @@ pub(crate) fn prepare_runner(
         command.env_remove(&name);
         scrub_environment(settings, &name);
     }
-    if let Some(mut ceiling) = settings.remove("permission_ceiling") {
-        network::resolve(settings, &ceiling)?;
-        // Lower only active restrictions into the native runner's wire format.
-        if let Some(network) = ceiling.get_mut("network").and_then(Value::as_object_mut) {
-            if network.remove("deny_local_binding") == Some(Value::Bool(true)) {
-                network.insert("allow_local_binding".into(), false.into());
-            }
-            if let Some(domains) = network.get_mut("domains").and_then(Value::as_object_mut)
-                && let Some(allowed) = domains.remove("allow_only")
-            {
-                domains.insert("allow".into(), allowed);
-            }
-        }
-        settings.insert("limits".into(), ceiling);
-    }
-    Ok(())
+    network::resolve(settings)
 }
 
 fn scrub_environment(settings: &mut SandboxSettings, name: &str) {
