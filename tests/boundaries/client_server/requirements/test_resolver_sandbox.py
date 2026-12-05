@@ -26,6 +26,7 @@ from support.python import python_script_header
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript
 from support.r import r_test_environment
+from support.snapshots import platform_snapshots
 from support.resolvers import r_library_cache_environment
 from boundaries.client_server.python.test_without_r import environment
 
@@ -510,6 +511,61 @@ def test_omits_r_removed_by_resolver_environment(binary: Path) -> Transcript:
             )
             client.finish()
         return [{"ambient_r_removed": True, "python_prepared": True}]
+
+
+@platform_snapshots(
+    "win32",
+    reason="The Windows preparation process inherits server stderr; Unix forwards native diagnostics to the MCP result.",
+)
+def test_preparation_redacts_invalid_ceiling_hostnames(binary: Path) -> Transcript:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        ceiling = {
+            "network": {
+                "domains": {"deny": ["other.invalid", "private-mirror[12].invalid"]}
+            }
+        }
+        (root / "ceiling.json").write_text(json.dumps(ceiling), encoding="utf-8")
+        with McpClient(
+            binary,
+            (
+                "serve",
+                "--no-config",
+                "--sandbox-permission-ceiling",
+                "ceiling.json",
+                "-c",
+                "languages=[python]",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+                "-c",
+                "cache=host",
+                "-c",
+                "sandbox.network=restricted",
+                "-c",
+                "resolver.sandbox.network=restricted",
+            ),
+            os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
+            root,
+            recording_receipts=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            failure = client.send(python="1 + 1")
+            assert failure.get("isError"), failure
+            message = last_result_text(client)
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            for output in (message, stderr):
+                assert (
+                    "private-mirror" not in output and "other.invalid" not in output
+                ), output
+            diagnostic = "network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]"
+            assert diagnostic in (stderr if os.name == "nt" else message), (
+                message,
+                stderr,
+            )
+            transcript.append({"stderr": stderr})
+            return transcript
 
 
 @requires(SANDBOX)
