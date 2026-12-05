@@ -13,7 +13,7 @@ fn capture_settings(
     roots: Vec<PathBuf>,
     config_env: Option<&str>,
     overrides: &crate::cli::ConfigOverrides,
-    limits: Option<&crate::settings::limits::Captured>,
+    ceiling: Option<&crate::settings::permission_ceiling::Captured>,
 ) -> Result<crate::settings::SandboxSettings, String> {
     let workspace = std::env::current_dir()
         .map_err(|error| format!("cannot find launch workspace: {error}"))?;
@@ -27,8 +27,8 @@ fn capture_settings(
     } else {
         crate::settings::discover(&workspace, overrides)?
     };
-    if let Some(limits) = limits {
-        limits.apply(&mut settings);
+    if let Some(ceiling) = ceiling {
+        ceiling.apply(&mut settings);
     }
     if let Some(name) = config_env {
         // The selected document is launch input, including when its environment
@@ -81,7 +81,7 @@ fn preflight(settings: &crate::settings::SandboxSettings) -> Result<(), String> 
         .args(["--settings-env", crate::settings::ENVIRONMENT, "--"])
         .env(crate::settings::ENVIRONMENT, payload)
         .stdin(Stdio::null());
-    crate::settings::limits::remove_source_environment(&mut command, settings);
+    crate::settings::permission_ceiling::remove_source_environment(&mut command, settings);
     #[cfg(unix)]
     command.arg("/usr/bin/true");
     #[cfg(windows)]
@@ -116,16 +116,16 @@ pub fn run(
     settings_env: Option<&str>,
     writable_roots: Vec<PathBuf>,
     overrides: &crate::cli::ConfigOverrides,
-    limits: Option<&crate::settings::limits::Captured>,
+    ceiling: Option<&crate::settings::permission_ceiling::Captured>,
 ) -> Result<ExitCode, String> {
     let private_selector = runner_config_env
         .map(|_| "--runner-config-env")
         .or(settings_env.map(|_| "--settings-env"));
-    if limits.is_some()
+    if ceiling.is_some()
         && let Some(selector) = private_selector
     {
         return Err(format!(
-            "--limits-env cannot be combined with {selector}; use the public sandbox configuration"
+            "a sandbox permission ceiling cannot be combined with {selector}"
         ));
     }
     if let Some(selector) = private_selector.or(config_env.map(|_| "--config-env")) {
@@ -155,7 +155,7 @@ pub fn run(
     } else if let Some(name) = settings_env {
         crate::settings::from_environment(name)?
     } else {
-        capture_settings(writable_roots, config_env, overrides, limits)?
+        capture_settings(writable_roots, config_env, overrides, ceiling)?
     };
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {

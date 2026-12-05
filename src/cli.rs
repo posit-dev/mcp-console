@@ -6,7 +6,7 @@ use clap::{Args, Parser, Subcommand};
 const PROJECT_CONFIG_HELP: &str = "\
 Skip launch-directory project configuration; still load global configuration and apply -c overrides.
 Automatic project configuration is trusted launcher input: it can select executables, child environments, and sandbox permissions. Trusting sandboxed code is not equivalent to trusting it to define the sandbox.
-Global settings supply defaults, not a mandatory security ceiling; projects may override them. Integrations opening unfamiliar projects should use this flag until they authorize project configuration.";
+Projects may override global defaults. Integrations opening unfamiliar projects should use this flag until they authorize project configuration.";
 
 const ROOT_EXAMPLES: &str = "\
 Examples:
@@ -58,9 +58,21 @@ pub struct Cli {
     #[command(flatten)]
     pub overrides: ConfigOverrides,
 
-    /// Apply mandatory sandbox limits from a trusted YAML or JSON environment variable (serve and sandbox only)
+    /// Read the sandbox permission ceiling from a trusted YAML or JSON file (serve and sandbox only)
+    ///
+    /// The ceiling sets the maximum permissions ordinary configuration can grant
+    /// to evaluated code, standalone commands, and dependency preparation.
+    #[arg(
+        long,
+        global = true,
+        value_name = "PATH",
+        conflicts_with = "sandbox_permission_ceiling_env"
+    )]
+    pub sandbox_permission_ceiling: Option<PathBuf>,
+
+    /// Read the sandbox permission ceiling as YAML or JSON from a named environment variable (serve and sandbox only)
     #[arg(long, global = true, value_name = "NAME")]
-    pub limits_env: Option<String>,
+    pub sandbox_permission_ceiling_env: Option<String>,
 
     #[command(subcommand)]
     pub command: Command,

@@ -450,12 +450,12 @@ fn description_for_launch(
     no_sandbox: bool,
     uses_client_profile: bool,
 ) -> String {
-    let limits = policy.get("limits");
+    let ceiling = policy.get("permission_ceiling");
     if uses_client_profile {
-        let (full_access, preparation) = if limits.is_some() {
+        let (full_access, preparation) = if ceiling.is_some() {
             (
-                "Full access is incompatible with the launcher's mandatory limits.",
-                "Package preparation has separate permissions subject to the same limits. Use only trusted dependencies.",
+                "Full access is incompatible with the sandbox permission ceiling.",
+                "Package preparation has separate permissions subject to the same ceiling. Use only trusted dependencies.",
             )
         } else {
             (
@@ -470,7 +470,7 @@ fn description_for_launch(
     if no_sandbox {
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
-    let domains = limits.and_then(|limits| limits.pointer("/network/domains"));
+    let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let network_access = if domains
         .and_then(|domains| domains.get("allow"))
         .and_then(Value::as_array)
@@ -525,13 +525,13 @@ fn description_for_launch(
             writable.join(", ")
         }
     );
-    let limits_notice = if limits.is_some() {
-        " The launcher's mandatory limits apply to both evaluated code and package preparation."
+    let ceiling_notice = if ceiling.is_some() {
+        " The sandbox permission ceiling bounds both evaluated code and package preparation."
     } else {
         ""
     };
     format!(
-        "Evaluated code can read host files subject to configured restrictions and {network_access}. {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{limits_notice}"
+        "Evaluated code can read host files subject to configured restrictions and {network_access}. {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}"
     )
 }
 
