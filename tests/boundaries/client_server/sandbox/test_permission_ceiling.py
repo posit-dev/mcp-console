@@ -327,7 +327,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             SANDBOXED.serve(
                 *ceiling,
                 "--writable-root",
-                "protected/child",
+                "protected",
                 "--writable-root",
                 "public",
                 "-c",
@@ -337,6 +337,13 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             workspace,
         ) as client:
             client.initialize_and_list_tools()
+            description = client.transcript[-1]["result"]["tools"][0]["description"]
+            assert "Ordinary configuration requests write access to" in description, (
+                description
+            )
+            assert "Writable locations:" not in description, description
+            for requested in ("protected", "protected/child", "public"):
+                assert str(workspace / requested) in description, description
             expected = "fresh worker retains the filesystem permission ceiling\n"
             client.expect(expected, python=exercise)
             assert protected.read_text() == "protected"

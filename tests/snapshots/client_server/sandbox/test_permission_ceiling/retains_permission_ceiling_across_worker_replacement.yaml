@@ -64,13 +64,14 @@ result:
 
 
         Evaluated code can read host files subject to configured restrictions
-        and can directly access the network. Writable locations: private
-        `TMPDIR`, workspace, `"<writable-root>"`, `"<writable-root>"`,
-        `"<writable-root 2>"`; subject to more specific read/deny rules. Package
-        preparation may execute installation or build code with separate
-        filesystem and network permissions; use only trusted dependencies. The
-        sandbox permission ceiling bounds both evaluated code and package
-        preparation.
+        and can directly access the network. Ordinary configuration requests
+        write access to private `TMPDIR`, workspace,
+        `"<workspace>/protected/child"`, `"<writable-root>"`, `"<writable-root
+        2>"`. Read and deny rules still apply, and the sandbox permission
+        ceiling can exclude any of these locations. Package preparation may
+        execute installation or build code with separate filesystem and network
+        permissions; use only trusted dependencies. The sandbox permission
+        ceiling bounds both evaluated code and package preparation.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false

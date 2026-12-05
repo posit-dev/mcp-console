@@ -71,6 +71,8 @@ Preparation and worker sandbox settings govern separate boundaries.
 
 Describe selected native permissions and concrete temporary/workspace write grants, including narrower read/deny rules.
 When the launcher sets a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling), describe how it restricts evaluated code and package preparation.
+When the ceiling denies filesystem paths, describe listed write locations as requests from ordinary configuration.
+The ceiling can exclude a listed location in full.
 Report a conflict between the ceiling and fixed network settings during discovery.
 The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
 Discovery reports a resolver conflict before that send.

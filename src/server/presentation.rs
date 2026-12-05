@@ -537,14 +537,19 @@ fn description_for_launch(
             }
         }
     }
-    let writable = format!(
-        "Writable locations: {}; subject to more specific read/deny rules",
-        if writable.is_empty() {
-            "none".to_string()
-        } else {
+    let writable = if writable.is_empty() {
+        "Writable locations: none; subject to more specific read/deny rules".to_string()
+    } else if ceiling.is_some_and(|ceiling| ceiling.get("filesystem").is_some()) {
+        format!(
+            "Ordinary configuration requests write access to {}. Read and deny rules still apply, and the sandbox permission ceiling can exclude any of these locations",
             writable.join(", ")
-        }
-    );
+        )
+    } else {
+        format!(
+            "Writable locations: {}; subject to more specific read/deny rules",
+            writable.join(", ")
+        )
+    };
     let ceiling_notice = if ceiling.is_some() {
         " The sandbox permission ceiling bounds both evaluated code and package preparation."
     } else {
