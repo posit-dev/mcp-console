@@ -28,6 +28,8 @@ pub(in crate::worker_client) struct Environment {
     pub(in crate::worker_client) local_runtime: Option<crate::local_runtime::Selection>,
     pub(in crate::worker_client) custom_worker: bool,
     pub(in crate::worker_client) duckdb_extensions: BTreeSet<String>,
+    /// The running R worker could have loaded DuckDB from its installed libraries.
+    pub(in crate::worker_client) started_with_installed_r: bool,
     /// R libraries that may have supplied DuckDB in the current worker generation.
     pub(in crate::worker_client) duckdb_r_targets: Vec<crate::resolver::ManagedR>,
     pub(in crate::worker_client) python: Option<PythonEnvironment>,

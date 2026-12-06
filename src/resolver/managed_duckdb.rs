@@ -14,6 +14,7 @@ struct ResolverInput<'a> {
 pub(crate) fn resolve_duckdb_extensions(
     managed_r: &super::ManagedR,
     extensions: &[String],
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(), String> {
     let input = serde_json::to_vec(&ResolverInput { extensions })
@@ -31,7 +32,6 @@ pub(crate) fn resolve_duckdb_extensions(
     managed_r.configure_worker(&mut command)?;
     // DuckDB installs under the preparation process's cache and network policy.
     // Names are JSON input, never R or SQL source.
-    let resolver = ResolverProcess::new();
     let invocation = resolver.spawn(&mut command, Some(input)).map_err(|error| {
         format!(
             "failed to run DuckDB extension resolver with `{}`: {error}",

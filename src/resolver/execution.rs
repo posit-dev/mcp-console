@@ -16,41 +16,22 @@ impl PythonConfiguration {
         self.has_uv
     }
 
-    pub(crate) fn set_resolved_uv(&mut self, _uv: std::ffi::OsString) {
+    pub(crate) fn set_resolved_uv(&mut self) {
         self.has_uv = true;
     }
 }
 
 impl Preparation {
-    pub(crate) fn prepare(
-        &self,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        self.call::<()>(Operation::Bootstrap, on_started)?;
-        Ok(self.clone())
-    }
-
-    pub(crate) fn resolve_uv(
-        &self,
-        managed_r: &ManagedR,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<std::ffi::OsString, String> {
-        self.call(
-            Operation::Uv {
-                r: managed_r.clone(),
-            },
-            on_started,
-        )
-    }
-
     pub(crate) fn resolve_r(
         &self,
         requirements: Vec<String>,
         defaults: Vec<String>,
+        fallback: super::preparation::RLibraryFallback,
         on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<ManagedR, String> {
+    ) -> Result<Option<ManagedR>, String> {
         self.call(
             Operation::R {
+                fallback,
                 requirements,
                 defaults,
             },

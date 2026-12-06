@@ -22,7 +22,7 @@ from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
 from support.normalization import code
 from support.records import Transcript, TranscriptWithCompanions
-from support.resolvers import bare_runtime_environment
+from support.resolvers import environment_without_r_preparation
 from support.suites import run_this_suite
 from support.snapshots import execution_snapshots
 
@@ -233,13 +233,15 @@ def _initializes_and_lists_tools(
     languages: tuple[str, ...] | None = None,
     modern_client_info: dict[str, str] | None = None,
 ) -> Transcript:
-    environment = os.environ.copy()
-    environment.pop("MCP_CONSOLE_LANGUAGES", None)
-    if bootstrap_languages is not None:
-        environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
     with tempfile.TemporaryDirectory() as library:
-        if bare:
-            environment = bare_runtime_environment(environment, Path(library))
+        environment = (
+            environment_without_r_preparation(Path(library))
+            if bare
+            else os.environ.copy()
+        )
+        environment.pop("MCP_CONSOLE_LANGUAGES", None)
+        if bootstrap_languages is not None:
+            environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
         if python_only:
             python_bin = Path(library) / "bin"
             python_bin.mkdir()

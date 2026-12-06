@@ -413,14 +413,6 @@ base::local(
 
     if (!is.na(managed)) {
       Sys.unsetenv("MCP_CONSOLE_MANAGED_PYTHON")
-      setHook(
-        packageEvent("reticulate", "onLoad"),
-        install_managed_python,
-        action = "append"
-      )
-      if ("reticulate" %in% loadedNamespaces()) {
-        install_managed_python()
-      }
     }
 
     check_python_setup <- function(completed) {
@@ -499,7 +491,19 @@ base::local(
       invisible()
     }
     evaluate_impl <- function() {
+      if (identical(source, "select_for_bridge")) {
+        # Requested bridge access uses the normal R package resolution policy.
+        loadNamespace("reticulate")
+        return(selected_python())
+      }
       if (source %in% c("select", "select_optional")) {
+        # Standalone Python can use the selected interpreter even if an
+        # installed reticulate cannot load. Interrupts still propagate.
+        if (
+          !requireNamespace("reticulate", quietly = TRUE, lib.loc = .libPaths())
+        ) {
+          return("adapter_unavailable")
+        }
         return(selected_python(optional = identical(source, "select_optional")))
       }
       if (identical(source, "attach")) {

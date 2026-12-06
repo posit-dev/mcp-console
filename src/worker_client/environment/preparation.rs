@@ -220,13 +220,11 @@ impl Client {
                 r_changed,
                 ..
             } = delta;
+            if duckdb_changed && environment.started_with_installed_r {
+                return Err("DuckDB extension preparation requires a managed R environment; restart with compatible requirements".into());
+            }
             let managed_r = if r_changed {
-                match self.resolve_managed_r(
-                    generation,
-                    &environment.r_resolver,
-                    r_requirements,
-                    Vec::new(),
-                ) {
+                match self.resolve_managed_r(generation, &environment.r_resolver, r_requirements) {
                     Ok(managed_r) => Some(managed_r),
                     Err(failure) => {
                         return self

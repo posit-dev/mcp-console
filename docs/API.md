@@ -326,7 +326,8 @@ A bare requirements object `{}` is invalid; `{"action":"set"}` intentionally cle
 Changed `set` or `reset` needs explicit restart while a live worker retains user code or nonempty input.
 A stopped named session can prepare a changed declaration, including `set` or `reset`, without launching a worker.
 An unused prewarmed worker can be replaced automatically after successful preparation.
-Unchanged requirements do not wait for bootstrap.
+Repeating a prepared declaration does not wait for bootstrap.
+An initial `set` prepares every entry it names, even when the declaration matches the configured startup defaults.
 When R is available, changed requirements wait for runtime bootstrap to finish; supply any requested startup input before changing requirements.
 Configured session startup code and failed/interrupted native R startup end that exception.
 An explicitly requested restart still occurs for unchanged requirements.
@@ -470,7 +471,8 @@ Downloads, builds, and cache writes can remain after failed preparation; accepte
 
 The [configured package policies](CONFIGURATION.md#dependency-resolution-policies) apply independently to R and managed Python.
 Explicit requests include MCP `add` / `set` changes and managed Python declarations through `reticulate::py_require()`.
-Unchanged declarations remain no-ops; under `fixed`, `reset` can retry skipped startup defaults.
+Repeating an already-prepared declaration is a no-op.
+Under `fixed`, `reset` can retry skipped startup defaults.
 
 A mixed request is checked as a whole before preparation.
 `set` cannot omit a locked language to clear it, and `reset` or restart cannot unlock a policy.

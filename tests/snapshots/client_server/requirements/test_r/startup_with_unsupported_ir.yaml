@@ -1,0 +1,16 @@
+---
+r.resolution: implicit
+ir_version: 0.3.0
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: old-ir
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0
+        2
+  isError: false

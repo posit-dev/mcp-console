@@ -11,7 +11,7 @@ from contextlib import contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, R, SQL, command, requires
 from support.assertions import (
     assert_exact_interleaving,
     last_result_text,
@@ -28,11 +28,105 @@ from support.records import Transcript
 from support.snapshots import execution_snapshots
 from support.resolvers import (
     bare_runtime_environment,
+    recording_ir_environment,
     send_and_collect_runtime_python_resolution,
 )
-from support.r import install_r_startup, r_test_environment
+from support.r import (
+    install_r_startup,
+    installed_r_library,
+    isolate_r_library,
+    r_test_environment,
+)
 from support.suites import run_this_suite
 from boundaries.client_server.python.test_environment import bootstrap_diagnostic
+from boundaries.client_server.sql.test_startup import captured_configuration, configure
+
+
+@requires(POSIX, R, SQL, command("ir"))
+@executions(DIRECT)
+def test_selected_python_preserves_started_r_without_reticulate(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        env, _ = recording_ir_environment(
+            root,
+            fail_requirement="nanoarrow",
+            failure_output="synthetic `ir` failure for nanoarrow\n",
+        )
+        (root / "python-bin").mkdir()
+        (root / "python-bin/python").symlink_to(sys.executable)
+        (root / "after-startup").mkdir()
+        library = installed_r_library(env, "duckdb")
+        isolate_r_library(root, env, exclude={"reticulate"})
+        env.update(
+            R_LIBS=str(library),
+            R_LIBS_USER="NULL",
+            R_LIBS_SITE="NULL",
+            RETICULATE_PYTHON="python-bin/python",
+            MCP_CONSOLE_TEST_SELECTED_PYTHON=sys.executable,
+        )
+        # fmt: r
+        startup = code("""
+            Sys.setenv(RETICULATE_PYTHON = "changed-by-r-startup")
+            con <- DBI::dbConnect(duckdb::duckdb())
+            .console$sql_connection(con)
+            """)
+        config = configure(root, "r", startup)
+        with McpClient(
+            binary, execution.serve("-c", "cache=host"), env, root
+        ) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                None,
+                # fmt: r
+                r=code("""
+                    stopifnot(!nzchar(system.file(package = "reticulate")))
+                    DBI::dbExecute(con, "CREATE TEMP TABLE retained AS SELECT 42 AS answer")
+                    """),
+            )
+            output = last_result_text(client)
+            assert "Using installed R libraries" in output and "nanoarrow" in output, (
+                output
+            )
+            client.expect(
+                "2\n",
+                # fmt: python
+                python=code("""
+                    import os
+                    import sys
+
+                    assert os.path.samefile(sys.executable, os.environ["MCP_CONSOLE_TEST_SELECTED_PYTHON"])
+                    answer = 1 + 1
+                    answer
+                    """),
+            )
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code("""
+                    stopifnot(!nzchar(system.file(package = "reticulate")))
+                    r_answer <- DBI::dbGetQuery(con, "SELECT answer FROM retained")$answer
+                    r_answer
+                    """),
+            )
+            client.expect("42\n", python="answer + 40")
+            Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
+            client.transcript.append(
+                {"fixture": "The R package resolver is available again."}
+            )
+            client.expect(
+                '[1] "Python is already initialized with another selection; restart required"\n',
+                # fmt: r
+                r=code("""
+                    setwd("after-startup")
+                    tryCatch(reticulate::py_config(), error = conditionMessage)
+                    """),
+            )
+            client.expect(r='Sys.setenv(RETICULATE_PYTHON = "python-bin/python")')
+            client.expect("42\n", python="r.r_answer")
+            return client.finish()
 
 
 @contextmanager
@@ -55,6 +149,111 @@ def startup_client(
         with McpClient(binary, execution.serve(*arguments), environment) as client:
             client.initialize_and_list_tools()
             yield client
+
+
+@requires(R, SQL, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_unloadable_reticulate_preserves_r_and_selected_python(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "duckdb", "reticulate")
+        damaged = root / "library"
+        shutil.copytree(
+            library / "reticulate",
+            damaged / "reticulate",
+            ignore=shutil.ignore_patterns("libs"),
+        )
+        env = bare_runtime_environment(env, damaged)
+        env["R_LIBS"] = os.pathsep.join((str(damaged), str(library)))
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        with McpClient(
+            binary,
+            execution.serve("-c", f"python={json.dumps(sys.executable)}"),
+            env,
+            root,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The installed copy of reticulate is missing its shared library."
+                }
+            )
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code(r"""
+                    stopifnot(
+                      identical(
+                        find.package("reticulate"),
+                        file.path(getwd(), "library", "reticulate")
+                      ),
+                      !isNamespaceLoaded("reticulate")
+                    )
+                    retained <- 6 * 7
+                    retained
+                    """),
+            )
+            client.expect("42\n", python="6 * 7")
+            client.expect("[1] 42\n", r="retained")
+            return client.finish()
+
+
+@requires(R, SQL, command("ir"), command("uv"))
+@executions(DIRECT, SANDBOXED)
+def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = r_test_environment()
+        # This snapshot has reticulate 1.46, before the managed requirements hook.
+        library = installed_r_library(
+            env | {"IR_EXCLUDE_NEWER": "2026-08-31"}, "duckdb", "reticulate"
+        )
+        profile = root / ".Rprofile"
+        profile.write_text('invisible(loadNamespace("reticulate"))\n')
+        env.update(R_LIBS=str(library), R_PROFILE_USER=str(profile))
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "r.resolution=disabled", "-c", "python.managed.packages=[]"
+            ),
+            env,
+            root,
+            use_r_startup_files=True,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The R startup profile loads reticulate 1.46.0 before Console initializes managed Python."
+                }
+            )
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect("42\n", python="7 * 6")
+            client.expect(
+                "[1] 42\n",
+                # fmt: r
+                r=code("""
+                    stopifnot(getNamespaceVersion("reticulate") == "1.46.0")
+                    retained <- 7L * 6L
+                    retained
+                    """),
+            )
+            client.expect(None, python="r.retained")
+            assert "installed reticulate lacks the hooks required" in last_result_text(
+                client
+            )
+            client.expect("[1] 42\n", r="retained")
+            return client.finish()
 
 
 @contextmanager
@@ -105,6 +304,9 @@ def deferred_selection_client(
                 }}
                 """),
         )
+        # The interactive startup restores the original package paths.
+        # The noninteractive resolver must not discover reticulate there.
+        isolate_r_library(directory, environment, exclude={"reticulate"})
         environment = bare_runtime_environment(environment, library)
         if os.name == "nt":
             # Windows eagerly inspects a PATH Python in bare R sessions. This
@@ -780,6 +982,44 @@ def test_partial_attachment_requires_restart(
         )
         assert last_result_text(client) == "42\n", client.transcript[-1]
         return client.finish()
+
+
+@requires(R, SQL)
+@executions(DIRECT, SANDBOXED)
+def test_interrupt_while_loading_reticulate_preserves_r(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        # Stop after R starts, before optional Python bootstrap.
+        config = configure(workspace, "r", 'stop("deferred Python startup")')
+        with McpClient(binary, execution.serve(), os.environ, workspace) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                None,
+                # fmt: r
+                r=code("""
+                    retained <- 41L
+                    stopifnot(!isNamespaceLoaded("reticulate"))
+                    pause_load <- TRUE
+                    setHook(packageEvent("reticulate", "onLoad"), function(...) {
+                      if (pause_load) {
+                        pause_load <<- FALSE
+                        readline("loading reticulate> ")
+                      }
+                    })
+                    """),
+            )
+            assert "deferred Python startup" in last_result_text(client)
+            client.expect(
+                '[input requested: "loading reticulate> "]\n[waiting for stdin]',
+                python="raise AssertionError('interrupted cell ran')",
+            )
+            client.send(control="interrupt")
+            client.expect("[1] 41\n", r="retained")
+            client.expect("42\n", python="6 * 7")
+            return client.finish()
 
 
 @executions(DIRECT, SANDBOXED)
