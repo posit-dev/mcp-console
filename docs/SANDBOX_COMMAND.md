@@ -105,6 +105,16 @@ For settings you want applied automatically, use Console's [global or project co
 Command-line `-c` settings override matching file settings.
 [Environment variables](ENVIRONMENT.md#where-to-set-variables) covers variables supplied to the program.
 
+A trusted launcher can cap the permissions a command receives even when project settings or command-line overrides request more.
+Pass the ceiling file alongside the ordinary configuration.
+
+```sh
+mcp-console sandbox --config-file sandbox.yaml --sandbox-permission-ceiling /etc/mcp-console/ceiling.yaml -- python analysis.py
+```
+
+To supply the same document through the launch environment, use `--sandbox-permission-ceiling-env <NAME>` in place of the file option.
+See [sandbox permission ceilings](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) for the file format and platform support.
+
 ### Pass settings through an environment variable
 
 You can store a complete configuration as a one-line YAML or JSON object and pass its variable name through `--config-env`.

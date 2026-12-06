@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 pub(crate) mod materialize;
+pub(crate) mod permission_ceiling;
 mod python;
 mod resolution;
 mod sandbox;
@@ -27,6 +28,22 @@ pub(crate) mod startup;
 
 pub const ENVIRONMENT: &str = "MCP_CONSOLE_SANDBOX_SETTINGS";
 
+fn is_ip_literal(host: &str) -> bool {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Some((address, zone)) = literal.split_once('%') {
+        address.parse::<std::net::Ipv6Addr>().is_ok()
+            && !zone.is_empty()
+            && zone
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+    } else {
+        literal.parse::<std::net::IpAddr>().is_ok()
+    }
+}
+
 /// Apply workload environment controls to a child, never the supervisor.
 pub fn configure_environment(command: &mut std::process::Command, settings: &SandboxSettings) {
     if settings.get("inherit_environment") == Some(&Value::Bool(false)) {
@@ -39,6 +56,7 @@ pub fn configure_environment(command: &mut std::process::Command, settings: &San
                 .map(|(name, value)| (name, value.as_str().expect("captured string environment"))),
         );
     }
+    permission_ceiling::remove_source_environment(command, settings);
 }
 
 /// Captured native policy and Console launch metadata. The frontend consumes
