@@ -232,15 +232,16 @@ impl Captured {
 pub(crate) fn require_enforcement(
     settings: &SandboxSettings,
     no_sandbox: bool,
-) -> Result<(), String> {
+) -> Result<(), &'static str> {
     if settings.contains_key("permission_ceiling") {
         if no_sandbox {
-            return Err("a sandbox permission ceiling requires sandboxing; --no-sandbox and inherited full access are unavailable".into());
+            return Err(
+                "a sandbox permission ceiling requires sandboxing; --no-sandbox and inherited full access are unavailable",
+            );
         }
         if crate::warmup::trusted_preparation() {
             return Err(
-                "a sandbox permission ceiling cannot be combined with trusted installation warmup"
-                    .into(),
+                "a sandbox permission ceiling cannot be combined with trusted installation warmup",
             );
         }
     }

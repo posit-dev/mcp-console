@@ -35,7 +35,8 @@ pub(crate) struct Configuration {
 }
 
 impl Configuration {
-    pub(super) fn check_network_routes(&self) -> Result<(), &'static str> {
+    pub(super) fn check_launch_permissions(&self) -> Result<(), &'static str> {
+        crate::settings::permission_ceiling::require_enforcement(&self.policy, self.no_sandbox)?;
         NetworkRoute::for_settings(&self.policy)?;
         if self.builtin_worker {
             NetworkRoute::for_settings(&self.resolver)?;
@@ -43,11 +44,7 @@ impl Configuration {
         Ok(())
     }
 
-    pub(crate) fn configure(
-        mut self,
-        inherited: Option<Policy>,
-        python: Option<&crate::settings::PythonChoice>,
-    ) -> Result<Self, String> {
+    pub(crate) fn with_profile(mut self, inherited: Option<Policy>) -> Self {
         let selected = self
             .profile
             .as_ref()
@@ -103,10 +100,16 @@ impl Configuration {
             }
             Some(Policy::Permissions { .. }) | None => {}
         }
-        crate::settings::permission_ceiling::require_enforcement(&self.policy, self.no_sandbox)?;
+        self
+    }
+
+    pub(crate) fn configure(
+        mut self,
+        python: Option<&crate::settings::PythonChoice>,
+    ) -> Result<Self, String> {
         // Preserve discovery for an unusable worker. Startup reports the route
         // conflict before preparation, without creating dependency directories.
-        if self.check_network_routes().is_ok() {
+        if self.check_launch_permissions().is_ok() {
             // Choose caches after inherited full access: sandbox-produced caches
             // must never become inputs to a newly unsandboxed session.
             crate::resolver::cache::configure(

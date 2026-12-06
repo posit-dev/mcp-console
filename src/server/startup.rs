@@ -29,15 +29,28 @@ pub(super) struct Startup {
     initialize: Result<Arc<Initializer>, &'static str>,
 }
 
+/// Captured permissions last for the connection; runtime preparation can be repaired.
+pub(super) enum SetupError {
+    Permission(&'static str),
+    Preparation(String),
+}
+
+impl From<String> for SetupError {
+    fn from(error: String) -> Self {
+        Self::Preparation(error)
+    }
+}
+
 type Initializer = dyn Fn(
         &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
         crate::process_output::Diagnostics,
-    ) -> Result<PreparedRuntime, String>
+    ) -> Result<PreparedRuntime, SetupError>
     + Send
     + Sync;
 
 #[derive(Default)]
 struct Cancellation {
+    fixed_error: bool,
     started: bool,
     closed: bool,
     admission_cancelled: bool,
@@ -75,7 +88,7 @@ impl Startup {
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
-        ) -> Result<PreparedRuntime, String>
+        ) -> Result<PreparedRuntime, SetupError>
         + Send
         + Sync
         + 'static,
@@ -103,7 +116,10 @@ impl Startup {
         }
         Self {
             runtime,
-            cancellation: Arc::new(Mutex::new(Cancellation::default())),
+            cancellation: Arc::new(Mutex::new(Cancellation {
+                fixed_error: initialize.is_err(),
+                ..Cancellation::default()
+            })),
             input_closed,
             prelaunch,
             session_pool,
@@ -173,7 +189,17 @@ impl Startup {
                             initialize_worker.register_resolver_stop_handle(&generation, resolver)
                         },
                         diagnostics,
-                    )?;
+                    )
+                    .map_err(|error| match error {
+                        SetupError::Permission(reason) => {
+                            control
+                                .lock()
+                                .expect("startup cancellation lock")
+                                .fixed_error = true;
+                            reason.to_owned()
+                        }
+                        SetupError::Preparation(message) => message,
+                    })?;
                     // Completed discovery no longer owns interrupt delivery.
                     initialize_worker.clear_resolver_stop_handle(&generation)?;
                     // Early control calls can launch once worker configuration
@@ -222,8 +248,8 @@ impl Startup {
         if control.retrying {
             return Ok(true);
         }
-        // A fixed configuration error has no initializer to retry.
-        if self.initialize.is_err()
+        // Neither the original nor the captured permissions can change on retry.
+        if control.fixed_error
             || self.runtime.worker.is_configured()
             || !self.runtime.worker.startup_finished()
         {

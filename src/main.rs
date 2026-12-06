@@ -317,7 +317,7 @@ fn run_server(
     {
         sandbox
     } else {
-        sandbox.configure(None, python.as_ref())?
+        sandbox.with_profile(None).configure(python.as_ref())?
     };
     // Stdio uses blocking adapters and child processes have native observers.
     // Only the optional control socket needs this runtime's I/O driver.

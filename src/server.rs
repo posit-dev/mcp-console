@@ -103,7 +103,7 @@ impl ConsoleServer {
         let prelaunch = sandbox.builtin_worker;
         // The resolver and explicit worker permissions are already fixed.
         // An inherited worker network is checked again after client capture.
-        let fixed_route = sandbox.check_network_routes();
+        let fixed_route = sandbox.check_launch_permissions();
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
         let startup = startup::Startup::new(
@@ -114,11 +114,11 @@ impl ConsoleServer {
             fixed_route,
             move |started, diagnostics| {
                 let sandbox = if uses_client_profile {
-                    let sandbox = sandbox
-                        .clone()
-                        .configure(startup_inheritance.policy(), python.as_ref())?;
-                    sandbox.check_network_routes()?;
+                    let sandbox = sandbox.clone().with_profile(startup_inheritance.policy());
                     sandbox
+                        .check_launch_permissions()
+                        .map_err(startup::SetupError::Permission)?;
+                    sandbox.configure(python.as_ref())?
                 } else {
                     sandbox.clone()
                 };
