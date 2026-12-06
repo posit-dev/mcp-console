@@ -69,6 +69,7 @@ In either example, `private` names the `private` directory under that working di
 Denied paths must be nonempty literals without `..` components.
 To deny a symlink target's parent, supply the path to that parent directly.
 The runner resolves existing symlink prefixes, including when the final components do not yet exist.
+On Unix, the resolved path and each intermediate spelling must be valid UTF-8.
 On Unix, if a symlink target contains a named component followed by `..`, supply the resolved path for either filesystem rule.
 
 `filesystem.deny` blocks reads and writes to each listed path and its descendants.
@@ -81,9 +82,11 @@ Omitting either list or supplying an empty list adds no restriction of that kind
 
 On Linux, a missing parent directory can widen either restriction.
 Under a writable root, Linux masks the first missing component of the protected path for the duration of that launch.
-Concurrent launches sharing a temporary mask need the same host mount namespace and a private per-user registry under `/tmp`, even when their `TMPDIR` settings differ.
 For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
 Create `output` before launch if its other children must remain writable.
+Concurrent launches by the same user in the same host mount namespace share a private registry under `/tmp`, even when their `TMPDIR` settings differ.
+When the last launch ends, the runner uses a protected directory on the same mount to remove the temporary file.
+If neither `/tmp` nor `/var/tmp` provides one, the runner leaves the placeholder in place and prints a warning to stderr.
 If a full denial names a missing path on a live read-only mount, Linux rejects the launch because a host process could create the path later.
 With a scoped Linux filesystem and an active filesystem ceiling, give workloads that need scratch space an explicit writable directory.
 The runner makes the private root read-only and preserves writable mounts.
