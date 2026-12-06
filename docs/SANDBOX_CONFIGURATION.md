@@ -114,6 +114,8 @@ Console can remove an ordinary write grant on a protected target or a descendant
 An ordinary write grant on a parent of the target stops the launch.
 Supply physical paths to regular files or directories.
 Keep ordinary filesystem entries literal and existing, with ordinary denies separate from the protected paths.
+If a full deny covers an explicit ordinary read-only entry, Console also rejects that combination.
+A read-only entry can protect related paths, including the Git directory referenced by a worktree.
 Existing symlinks and Windows reparse points are unsupported in a protected path.
 The rules apply to the configured names.
 Console reports the field and entry index if it cannot express a restriction using the ordinary sandbox.

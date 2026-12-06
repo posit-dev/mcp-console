@@ -93,18 +93,45 @@ fn existing_path(path: &Path) -> Result<Option<PathBuf>, &'static str> {
         .map_err(|_| "cannot resolve the filesystem path")
 }
 
+/// Seatbelt normalizes standard top-level aliases for ordinary path grants.
+fn ordinary_path(path: &Path) -> Result<Option<PathBuf>, &'static str> {
+    #[cfg(target_os = "macos")]
+    for (alias, physical) in [("/tmp", "/private/tmp"), ("/var", "/private/var")] {
+        if let Ok(suffix) = path.strip_prefix(alias)
+            && !suffix
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            && std::fs::read_link(alias)
+                .is_ok_and(|target| Path::new("/").join(target) == Path::new(physical))
+        {
+            // Keep any user-controlled components in the normal path checks.
+            return existing_path(&Path::new(physical).join(suffix));
+        }
+    }
+    existing_path(path)
+}
+
+#[cfg(unix)]
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = path.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
+}
+
+#[cfg(windows)]
+fn identity(path: &Path) -> std::io::Result<same_file::Handle> {
+    same_file::Handle::from_path(path)
+}
+
 /// The native runner may bind two configured spellings independently. A
 /// different spelling of an overlapping grant cannot be treated as disjoint.
 fn contains(parent: &Path, child: &Path) -> Result<bool, &'static str> {
     if child.starts_with(parent) {
         return Ok(true);
     }
-    let parent =
-        same_file::Handle::from_path(parent).map_err(|_| "cannot inspect path identity")?;
+    let parent = identity(parent).map_err(|_| "cannot inspect path identity")?;
     for ancestor in child.ancestors() {
-        if same_file::Handle::from_path(ancestor).map_err(|_| "cannot inspect path identity")?
-            == parent
-        {
+        if identity(ancestor).map_err(|_| "cannot inspect path identity")? == parent {
             return Err("overlapping filesystem aliases are not supported");
         }
     }
@@ -228,7 +255,7 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
             .ok_or_else(|| {
                 first.error("the native sandbox requires literal ordinary filesystem entries")
             })?;
-        let path = existing_path(Path::new(raw))
+        let path = ordinary_path(Path::new(raw))
             .map_err(|_| {
                 first.error(
                     "the native sandbox requires ordinary filesystem entries without aliases",

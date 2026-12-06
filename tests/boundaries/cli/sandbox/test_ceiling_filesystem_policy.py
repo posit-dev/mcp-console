@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code
 from support.records import Transcript
-from support.requirements import SANDBOX, requires
+from support.requirements import POSIX, SANDBOX, requires
 from support.suites import run_this_suite
 
 
@@ -98,6 +98,56 @@ def test_absent_and_existing_filesystem_ceiling_targets(binary: Path) -> Transcr
                 records.append(
                     {"field": field, "phase": phase, "stdout": result.stdout}
                 )
+    return records
+
+
+@requires(POSIX, SANDBOX)
+def test_disjoint_ceiling_preserves_a_write_only_grant(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        reference = root / "reference"
+        reference.touch()
+        output = root / "output"
+        output.touch()
+        output.chmod(0o200)
+        records = []
+        for options in ([], ["--sandbox-permission-ceiling-env", "TEST_CEILING"]):
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--no-config",
+                    *options,
+                    "--writable-root",
+                    output,
+                    "--",
+                    sys.executable,
+                    "-c",
+                    # fmt: python
+                    code("""
+                        from pathlib import Path
+
+                        Path("output").write_text("written")
+                        print("wrote output")
+                        """),
+                ],
+                cwd=root,
+                env=os.environ
+                | {
+                    "MCP_CONSOLE_HOME": str(root / "home"),
+                    "TEST_CEILING": json.dumps(
+                        {"filesystem": {"deny": [str(reference)]}}
+                    ),
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 0, result
+            assert result.stderr == "" and result.stdout == "wrote output\n", result
+            records.append({"ceiling": bool(options), "stdout": result.stdout})
+        output.chmod(0o600)
+        assert output.read_text() == "written"
     return records
 
 
