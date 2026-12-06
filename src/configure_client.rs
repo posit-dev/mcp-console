@@ -329,6 +329,16 @@ fn report_file(
     )
 }
 
+// Arguments for other server releases pass through unchanged. A flag-like
+// option value must be attached, as in `--config-file=--some-name`.
+fn serve_option_names(arguments: &[String]) -> impl Iterator<Item = &str> {
+    arguments
+        .iter()
+        .map(String::as_str)
+        .take_while(|argument| *argument != "--")
+        .map(|argument| argument.split_once('=').map_or(argument, |(name, _)| name))
+}
+
 fn report(client: ConfigureClient, options: &ConfigureClientOptions, scope: &str) -> String {
     let mut output = String::new();
     if !options.no_auto_load {
@@ -337,6 +347,12 @@ fn report(client: ConfigureClient, options: &ConfigureClientOptions, scope: &str
         output.push_str("Console tools use the client's default tool discovery.\n");
     }
     output.push_str("Console tools are allowlisted for calls without individual approval; explicit client restrictions still apply.\n");
+    if client == ConfigureClient::Codex
+        && serve_option_names(&options.serve_args)
+            .any(|name| name == "--sandbox-permission-ceiling-env")
+    {
+        output.push_str("List the ceiling variable's name in this server's env_vars so Codex forwards it to Console.\n");
+    }
     if options.dry_run {
         output.push_str("Dry run; no files changed. You can apply the settings above manually.\n");
     } else {

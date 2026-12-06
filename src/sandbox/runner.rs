@@ -123,6 +123,7 @@ pub(super) fn run(
             lifecycle["sigterm"] = "retire".into();
         }
         settings.insert("lifecycle".into(), lifecycle);
+        crate::settings::permission_ceiling::prepare_runner(&mut runner, &mut settings)?;
         runner.env(CONFIGURATION, Value::Object(settings).to_string());
     } else if runner_config_env != Some(CONFIGURATION) {
         runner.env_remove(CONFIGURATION);

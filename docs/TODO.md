@@ -83,3 +83,7 @@ Recurring release checks belong in [Release](../RELEASE.md).
   Consider an opt-in Git-aware write policy only alongside an explicit project-configuration trust model.
   Git presence alone must not authorize configuration or workspace writes.
   Current behavior is described in [configuration discovery](CONFIGURATION.md) and [sandbox profiles](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
+
+- [ ] **DQ-2 — Evaluate a check-only entry point for sandbox permission ceilings.**
+  Launchers could use it to distinguish an invalid document or unsupported enforcement from an ordinary command failure.
+  Any such check should use the launch compiler and keep trusted input separate from ordinary configuration exports.

@@ -63,6 +63,7 @@ def accept(binary: Path, native: Path, *, preinstalled_r: bool) -> None:
             )
     cases = [
         "WindowsMxc.test_proxy_launch",
+        "WindowsMxc.test_empty_allowlist_closes_network",
         "WindowsMxc.test_startup_failures_withhold_code_at_every_public_entry_point",
         "WindowsMxc.test_complete_policy_cannot_disable_mxc",
         "WindowsSandbox.test_modified_companion_is_rejected_before_execution",
@@ -70,6 +71,8 @@ def accept(binary: Path, native: Path, *, preinstalled_r: bool) -> None:
         "WindowsSandbox.test_python_state_and_restart_with_private_temporary_storage",
         "WindowsSandbox.test_cwd_alias_does_not_require_parent_enumeration",
         "WindowsSandbox.test_stdio_write_policy_and_exit_status",
+        "WindowsMxc.test_filesystem_ceiling_applies_to_existing_targets",
+        "WindowsMxc.test_filesystem_ceiling_preserves_ordinary_and_ceiling_denies",
         "WindowsConsole.test_python_without_r",
         "WindowsConsole.test_r_without_python",
     ]
@@ -172,8 +175,10 @@ if __name__ == "__main__":
             ROOT / "tests/windows.py",
             "-v",
             "WindowsMxc.test_proxy_launch",
+            "WindowsMxc.test_empty_allowlist_closes_network",
             "WindowsSandbox.test_python_state_and_restart_with_private_temporary_storage",
             "WindowsSandbox.test_stdio_write_policy_and_exit_status",
+            "WindowsMxc.test_filesystem_ceiling_applies_to_existing_targets",
             environment=tool_environment
             | {"MCP_CONSOLE_TEST_BINARY": str(directory / "commands/mcp-console.exe")},
         )

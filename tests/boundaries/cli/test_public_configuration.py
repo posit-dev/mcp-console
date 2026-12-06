@@ -58,6 +58,24 @@ def observe(binary: Path, root: Path, document: dict, overrides=()) -> dict:
 
 
 @requires(SANDBOX, NATIVE_FIXTURES)
+def test_ceiling_compiles_to_the_ordinary_runner_policy(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        file = root / "ceiling.yaml"
+        file.write_text("network: {domains: {allow_only: []}}", encoding="utf-8")
+        expected = observe(binary, root, {"sandbox": {"network": "restricted"}})
+        for network in ("enabled", {"proxy": {}}):
+            effective = observe(
+                binary,
+                root,
+                {"sandbox": {"network": network}},
+                ("--sandbox-permission-ceiling", str(file)),
+            )
+            assert effective == expected, effective
+        return [{"native_policy_matches_restricted_network": True}]
+
+
+@requires(SANDBOX, NATIVE_FIXTURES)
 def test_user_to_native_policies(binary: Path) -> TranscriptWithCompanions:
     companions = {}
     with TemporaryDirectory() as temporary:
@@ -247,6 +265,7 @@ def test_rejects_session_profiles_in_resolver(binary: Path) -> Transcript:
 def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompanions:
     variants = {
         "omitted": {},
+        "offline_ceiling": {},
         "restricted": {"sandbox": {"network": "restricted"}},
         "enabled": {"sandbox": {"network": "enabled"}},
         "limited": {"sandbox": {"network": {"proxy": {"mode": "limited"}}}},
@@ -258,6 +277,11 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
         },
         "read_only_filesystem": {"sandbox": {"filesystem": {"read_only": ["/"]}}},
         "empty_filesystem": {"sandbox": {"filesystem": {}}},
+        "narrow_filesystem_ceiling": {
+            "sandbox": {
+                "filesystem": {"read_only": ["inputs"], "read_write": ["output"]}
+            }
+        },
     }
     companions = {}
     with TemporaryDirectory() as temporary:
@@ -291,6 +315,11 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 "PYTHONUSERBASE",
             ):
                 environment.pop(key)
+        (root / "inputs").mkdir()
+        (root / "output").mkdir()
+        (root / "reference").touch()
+        (root / "ceiling.yaml").write_text("filesystem: {deny_write: [reference]}")
+        (root / "offline.yaml").write_text("network: {domains: {allow_only: []}}")
         for name, resolver in variants.items():
             for path in captures.values():
                 path.unlink(missing_ok=True)
@@ -300,31 +329,56 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 "languages": ["python"],
                 "resolver": resolver,
             }
+            if name in {"omitted", "offline_ceiling"}:
+                document["sandbox"] = {"network": "enabled"}
             configure(root, document)
             overrides = {
+                "offline_ceiling": ("--sandbox-permission-ceiling", "offline.yaml"),
                 "mapping_to_enabled": ("-c", "resolver.sandbox.network=enabled"),
                 "mapping_to_restricted": ("-c", "resolver.sandbox.network=restricted"),
                 "scalar_to_limited": (
                     "-c",
                     "resolver.sandbox.network.proxy.mode=limited",
                 ),
+                "narrow_filesystem_ceiling": (
+                    "--sandbox-permission-ceiling",
+                    "ceiling.yaml",
+                ),
             }.get(name, ())
             with McpClient(binary, ("serve", *overrides), environment, root) as client:
                 client.initialize_and_list_tools()
-                if name == "empty_filesystem":
+                if name in {"empty_filesystem", "narrow_filesystem_ceiling"}:
                     result = client.send(python="print('must not run')")
                     assert result.get("isError") and "must not run" not in json.dumps(
                         result
                     ), result
                 else:
                     client.expect("ready\n", python="print('ready')")
-                if name == "empty_filesystem":
+                if name in {"empty_filesystem", "narrow_filesystem_ceiling"}:
                     client.finish_with_standard_error(expected_exit_status=1)
                 else:
                     client.finish()
             # Discovery owns the first resolver launch. Later explicit Python
             # inspection has the same private transport with worker permissions.
             native = json.loads(captures["resolver"].read_text().splitlines()[0])
+            if name in {"omitted", "offline_ceiling"}:
+                (worker,) = map(json.loads, captures["worker"].read_text().splitlines())
+                for policy in (native, worker):
+                    if "parent_pid" in policy["lifecycle"]:
+                        policy["lifecycle"]["parent_pid"] = "<caller pid>"
+                if name == "omitted":
+                    assert worker["network"] == "enabled" and "proxy" not in worker, (
+                        worker
+                    )
+                    expected_offline = [
+                        {key: value for key, value in policy.items() if key != "proxy"}
+                        | {"network": "restricted"}
+                        for policy in (native, worker)
+                    ]
+                else:
+                    # Compare both complete launches against the uncapped control.
+                    assert [native, worker] == expected_offline, (native, worker)
+                    continue
             proxy = native.get("proxy")
             if name in {
                 "restricted",
@@ -351,6 +405,19 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 ]
             elif name == "empty_filesystem":
                 assert native["filesystem"]["entries"] == [], native
+            elif name == "narrow_filesystem_ceiling":
+                # Only the native resolver decides whether its executable is readable.
+                # A disjoint ceiling must preserve both ordinary grants.
+                assert native["filesystem"]["entries"] == [
+                    {
+                        "path": {"type": "path", "path": str(root / "inputs")},
+                        "access": "read",
+                    },
+                    {
+                        "path": {"type": "path", "path": str(root / "output")},
+                        "access": "write",
+                    },
+                ], native
             if sys.platform == "darwin":
                 native["lifecycle"]["parent_pid"] = "<caller pid>"
                 host_temporary = (

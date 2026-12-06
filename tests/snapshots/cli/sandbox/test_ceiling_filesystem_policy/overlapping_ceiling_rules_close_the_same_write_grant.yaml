@@ -1,0 +1,20 @@
+---
+field: deny
+paths:
+  - reports
+  - reports/archive
+read: unreadable
+write: denied
+---
+field: deny
+paths:
+  - reports/archive
+  - reports
+read: unreadable
+write: denied
+---
+field: deny_write
+paths:
+  - reports
+read: published
+write: denied

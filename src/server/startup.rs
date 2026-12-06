@@ -26,18 +26,31 @@ pub(super) struct Startup {
     input_closed: super::InputClosed,
     prelaunch: bool,
     session_pool: crate::worker_client::SessionPool,
-    initialize: Arc<Initializer>,
+    initialize: Result<Arc<Initializer>, &'static str>,
+}
+
+/// Captured permissions last for the connection; runtime preparation can be repaired.
+pub(super) enum SetupError {
+    Permission(&'static str),
+    Preparation(String),
+}
+
+impl From<String> for SetupError {
+    fn from(error: String) -> Self {
+        Self::Preparation(error)
+    }
 }
 
 type Initializer = dyn Fn(
         &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
         crate::process_output::Diagnostics,
-    ) -> Result<PreparedRuntime, String>
+    ) -> Result<PreparedRuntime, SetupError>
     + Send
     + Sync;
 
 #[derive(Default)]
 struct Cancellation {
+    fixed_error: bool,
     started: bool,
     closed: bool,
     admission_cancelled: bool,
@@ -54,18 +67,16 @@ impl Startup {
             worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
             transcript: self.runtime.transcript.for_session(name),
         });
-        runtime.worker.record_with(runtime.transcript.clone());
         runtime
             .worker
             .inherit_integrator_output(&self.runtime.worker);
-        Ok(Self {
+        Ok(Self::with_initializer(
+            self.input_closed.clone(),
             runtime,
-            cancellation: Arc::new(Mutex::new(Cancellation::default())),
-            input_closed: self.input_closed.clone(),
-            prelaunch: false,
-            session_pool: self.session_pool.clone(),
-            initialize: self.initialize.clone(),
-        })
+            /* prelaunch */ false,
+            self.session_pool.clone(),
+            self.initialize.clone(),
+        ))
     }
 
     pub fn new(
@@ -73,34 +84,65 @@ impl Startup {
         runtime: Arc<Runtime>,
         prelaunch: bool,
         session_pool: crate::worker_client::SessionPool,
+        fixed_route: Result<(), &'static str>,
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
-        ) -> Result<PreparedRuntime, String>
+        ) -> Result<PreparedRuntime, SetupError>
         + Send
         + Sync
         + 'static,
     ) -> Self {
+        Self::with_initializer(
+            input_closed,
+            runtime,
+            prelaunch,
+            session_pool,
+            fixed_route.map(|()| Arc::new(initialize) as Arc<Initializer>),
+        )
+    }
+
+    fn with_initializer(
+        input_closed: super::InputClosed,
+        runtime: Arc<Runtime>,
+        prelaunch: bool,
+        session_pool: crate::worker_client::SessionPool,
+        initialize: Result<Arc<Initializer>, &'static str>,
+    ) -> Self {
         runtime.worker.record_with(runtime.transcript.clone());
+        if let Err(reason) = &initialize {
+            // Status can observe immutable configuration before the first request.
+            runtime.worker.finish_startup(Err((*reason).into()));
+        }
         Self {
             runtime,
-            cancellation: Arc::new(Mutex::new(Cancellation::default())),
+            cancellation: Arc::new(Mutex::new(Cancellation {
+                fixed_error: initialize.is_err(),
+                ..Cancellation::default()
+            })),
             input_closed,
             prelaunch,
             session_pool,
-            initialize: Arc::new(initialize),
+            initialize,
         }
     }
 
     pub fn start(&self) -> Result<(), String> {
-        let activation = {
+        let (activation, initialize) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             if control.started || control.closed {
                 return Ok(());
             }
             let activation = self.runtime.worker.activate_session()?;
             control.started = true;
-            activation
+            match &self.initialize {
+                Ok(initialize) => (activation, initialize.clone()),
+                Err(reason) => {
+                    // Record the error only when a request actually attempts startup.
+                    self.runtime.transcript.startup_failed(reason);
+                    return Ok(());
+                }
+            }
         };
         // Windows' reader can observe EOF before queued MCP input registers
         // this name. Finished sessions still drain through ShutdownReader.
@@ -113,7 +155,6 @@ impl Startup {
         let diagnostics = worker.diagnostics();
         let task_recording = recording.clone();
         let initialize_worker = worker.clone();
-        let initialize = self.initialize.clone();
         let input_closed = self.input_closed.clone();
         let prelaunch = self.prelaunch;
         tokio::spawn(async move {
@@ -148,7 +189,17 @@ impl Startup {
                             initialize_worker.register_resolver_stop_handle(&generation, resolver)
                         },
                         diagnostics,
-                    )?;
+                    )
+                    .map_err(|error| match error {
+                        SetupError::Permission(reason) => {
+                            control
+                                .lock()
+                                .expect("startup cancellation lock")
+                                .fixed_error = true;
+                            reason.to_owned()
+                        }
+                        SetupError::Preparation(message) => message,
+                    })?;
                     // Completed discovery no longer owns interrupt delivery.
                     initialize_worker.clear_resolver_stop_handle(&generation)?;
                     // Early control calls can launch once worker configuration
@@ -197,7 +248,11 @@ impl Startup {
         if control.retrying {
             return Ok(true);
         }
-        if self.runtime.worker.is_configured() || !self.runtime.worker.startup_finished() {
+        // Neither the original nor the captured permissions can change on retry.
+        if control.fixed_error
+            || self.runtime.worker.is_configured()
+            || !self.runtime.worker.startup_finished()
+        {
             return Ok(false);
         }
         if control
@@ -250,11 +305,12 @@ impl Startup {
 
     pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
         // A failed initializer has no installed configuration to own shutdown. Suppress only
-        // connection refusal before admission or resolver cancellation with confirmed
-        // cleanup. Completed setup errors must survive even without a resolver handle.
+        // errors when no request attempted startup, admission was cancelled on close,
+        // or resolver cancellation completed. Other setup errors must survive.
         let control = self.cancellation.lock().expect("startup cancellation lock");
         if control.closed
-            && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
+            && (!control.started
+                || (control.admission_cancelled && error == REGISTRATION_CLOSED)
                 || (control.resolvers.iter().all(|resolver| {
                     resolver.cleanup_confirmed() && resolver.retirement_confirmed()
                 }) && control.resolvers.last().is_some_and(|resolver| {
