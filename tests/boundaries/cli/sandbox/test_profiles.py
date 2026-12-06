@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code
 from support.records import Transcript
-from support.requirements import POSIX, SANDBOX, requires
+from support.requirements import MACOS_SANDBOX, POSIX, SANDBOX, requires
 from support.suites import run_this_suite
 
 CONFIG = ".agents/console/config.yaml"
@@ -497,6 +497,59 @@ def test_tempdir_modes_are_independent_of_workspace_profile(binary: Path) -> Tra
                 assert not list(Path(configured).glob("sandbox-*"))
                 transcript.append({"profile": profile, "tempdir": mode, **result})
     return transcript
+
+
+@requires(MACOS_SANDBOX)
+def test_filesystem_ceiling_preserves_standard_host_temp_grants(
+    binary: Path,
+) -> Transcript:
+    with TemporaryDirectory(dir="/var/tmp") as temporary:
+        root = Path(temporary).resolve()
+        target = root / "reference"
+        target.write_text("reference")
+        configured = Path(temporary) / "temporary"
+        configured.mkdir()
+        configure(
+            root,
+            json.dumps(
+                {
+                    "sandbox": {"tempdir": "read_write"},
+                    "environment": {
+                        name: str(configured) for name in ("TMPDIR", "TEMP", "TMP")
+                    },
+                }
+            ),
+        )
+        result = run(
+            binary,
+            root,
+            # fmt: python
+            code("""
+                import os
+                import tempfile
+                from pathlib import Path
+
+                for path in ("/tmp", os.environ["TMPDIR"]):
+                    with tempfile.TemporaryFile(dir=path) as f:
+                        f.write(b"ordinary temporary output")
+                try:
+                    Path("reference").read_text()
+                except PermissionError:
+                    print("temporary writes allowed, reference read denied")
+                else:
+                    raise AssertionError("reference is readable")
+                """),
+            "--sandbox-permission-ceiling-env",
+            "TEST_CEILING",
+            environment={
+                "MCP_CONSOLE_HOME": str(root / "home"),
+                "TEST_CEILING": json.dumps({"filesystem": {"deny": [str(target)]}}),
+            },
+        )
+        assert (
+            result["stdout"] == "temporary writes allowed, reference read denied\n"
+        ), result
+        return [result]
 
 
 @requires(SANDBOX)

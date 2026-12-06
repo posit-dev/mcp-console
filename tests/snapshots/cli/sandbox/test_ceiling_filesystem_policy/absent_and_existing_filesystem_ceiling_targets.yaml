@@ -1,0 +1,22 @@
+---
+field: deny
+phase: missing
+stdout: |
+  created
+---
+field: deny
+phase: present
+stdout: |
+  read denied
+  write denied
+---
+field: deny_write
+phase: missing
+stdout: |
+  created
+---
+field: deny_write
+phase: present
+stdout: |
+  created
+  write denied

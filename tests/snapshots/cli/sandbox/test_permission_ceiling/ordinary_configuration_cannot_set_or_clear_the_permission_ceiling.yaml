@@ -1,0 +1,14 @@
+---
+value: "{filesystem: {deny: [./private]}}"
+exit_code: 1
+stderr: >
+  configuration with CLI overrides: sandbox: permission_ceiling: unknown
+  field `permission_ceiling`, expected one of `profile`, `tempdir`,
+  `filesystem`, `network`; see docs/CONFIGURATION.md for the public format
+---
+value: "null"
+exit_code: 1
+stderr: >
+  configuration with CLI overrides: sandbox: permission_ceiling: unknown
+  field `permission_ceiling`, expected one of `profile`, `tempdir`,
+  `filesystem`, `network`; see docs/CONFIGURATION.md for the public format
