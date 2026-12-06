@@ -140,6 +140,8 @@ For either rule under a writable root, create the parent directories before laun
 The protected file or directory itself can be absent.
 While the workload runs, Windows holds its writable ancestor directories open.
 This also prevents a host process from renaming or deleting those directories during that time.
+If an ancestor must be held open, it must be on a local disk.
+Windows rejects that ceiling on UNC shares and mapped network drives.
 
 Filesystem restrictions can be used independently of network restrictions on all three platforms.
 The native runner rejects externally enforced policies with an active ceiling.
