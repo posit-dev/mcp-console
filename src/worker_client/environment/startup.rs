@@ -252,7 +252,10 @@ impl PackageOperation {
         let operation = self.clone();
         let host = self.host.clone();
         environment.rebind_preparation(&host);
-        tokio::task::spawn_blocking(move || {
+        // Every blocking-pool thread can be occupied by a subscriber. The
+        // one resolver they are waiting for needs its own execution capacity.
+        let completion = publish.clone();
+        let prepare = move || {
             let resolution = Resolution::shared(&client, &operation, &host);
             let result = resolution
                 .prepare_environment(&environment, delta)
@@ -274,11 +277,22 @@ impl PackageOperation {
                     failure.into_message()
                 ))),
             };
-            publish.send_replace(Some(Completion {
+            completion.send_replace(Some(Completion {
                 result,
                 retirement: cleanup,
             }));
-        });
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("startup-packages".into())
+            .spawn(prepare)
+        {
+            publish.send_replace(Some(Completion {
+                result: Err(Failure::Operation(format!(
+                    "could not start package preparation: {error}"
+                ))),
+                retirement: Ok(()),
+            }));
+        }
     }
 
     pub(super) fn register(&self, resolver: ResolverStopHandle) -> Result<(), String> {
