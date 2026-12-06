@@ -309,7 +309,7 @@ impl Client {
                 evaluation.complete_cell(Ok(()));
                 return Ok(());
             }
-            if !evaluation.is_integrator() && self.take_startup_failure(&generation)? {
+            if self.take_startup_failure(&generation)? {
                 drop(startup);
                 evaluation.complete_cell(Ok(()));
                 return Ok(());
@@ -352,12 +352,7 @@ impl Client {
         // Only an established worker can publish idle output in the admission
         // gap. A new worker's startup output remains part of this call.
         let capture_idle_prelude = matches!(worker, WorkerState::Running(_));
-        let launch = if evaluation.is_integrator() {
-            super::WorkerLaunch::Integrator
-        } else {
-            super::WorkerLaunch::Ordinary
-        };
-        self.start_evaluation_worker(worker, &generation, launch)?;
+        self.start_ordinary_worker(worker, &generation)?;
         let WorkerState::Running(running) = worker else {
             return Err(SendFailure::from("worker is not running".to_string()));
         };
@@ -386,7 +381,7 @@ impl Client {
         }
         let replacement_startup = self.0.preparation.blocking_read();
         evaluation.start_replacement(failure.worker_stopped());
-        let replacement = self.start_evaluation_worker(worker, &generation, launch);
+        let replacement = self.start_ordinary_worker(worker, &generation);
         // A delivered replacement result must admit the next preparation.
         drop(replacement_startup);
         evaluation.finish_replacement(replacement);
@@ -409,7 +404,7 @@ impl Client {
         self.ensure_generation(generation)
             .map_err(SendFailure::from)?;
 
-        self.start_evaluation_worker(&mut worker, generation, super::WorkerLaunch::Ordinary)?;
+        self.start_ordinary_worker(&mut worker, generation)?;
         let WorkerState::Running(running) = &mut *worker else {
             unreachable!("worker should be running");
         };
@@ -425,16 +420,15 @@ impl Client {
         }
     }
 
-    fn start_evaluation_worker(
+    fn start_ordinary_worker(
         &self,
         worker: &mut WorkerState,
         generation: &WorkerGeneration,
-        launch: super::WorkerLaunch,
     ) -> Result<(), SendFailure> {
         self.start_worker(
             worker,
             generation.clone(),
-            launch,
+            true,
             |stop_handle| self.register_stop_handle(generation, stop_handle),
             || Ok(()),
         )
@@ -455,7 +449,7 @@ impl Client {
         &self,
         worker: &mut WorkerState,
         generation: WorkerGeneration,
-        launch: super::WorkerLaunch,
+        announce_replacement: bool,
         on_started: impl FnOnce(platform::WorkerShutdownHandle) -> Result<(), String>,
         on_ready: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), SendFailure> {
@@ -487,8 +481,9 @@ impl Client {
             {
                 let delta =
                     environment::RequirementDelta::calculate(environment, Requirements::default())?;
-                let prepared =
-                    self.resolve_prestart_environment(&generation, environment, delta, launch)?;
+                let prepared = self
+                    .resolve_prestart_environment(&generation, environment, delta)
+                    .map_err(|failure| SendFailure::from(failure.into_message()))?;
                 let lifecycle = self
                     .0
                     .lifecycle
@@ -546,12 +541,7 @@ impl Client {
                     .to_string()
                     .into());
             }
-            if replacing
-                && matches!(
-                    launch,
-                    super::WorkerLaunch::Ordinary | super::WorkerLaunch::Integrator
-                )
-            {
+            if replacing && announce_replacement {
                 self.0
                     .output
                     .push_notice_line(output::WORKER_STARTING_NOTICE);

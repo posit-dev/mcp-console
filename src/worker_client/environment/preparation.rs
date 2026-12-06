@@ -183,18 +183,8 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
-        let launch = match intent {
-            PreparationIntent::Standalone => super::super::WorkerLaunch::Preparation,
-            PreparationIntent::BeforeEvaluation | PreparationIntent::StartupEvaluation => {
-                super::super::WorkerLaunch::Ordinary
-            }
-        };
-        let delta = match self.initial_requirement_delta(
-            generation,
-            &mut environment,
-            requirements,
-            launch,
-        ) {
+        let delta = match self.initial_requirement_delta(generation, &mut environment, requirements)
+        {
             Ok(delta) => delta,
             Err(failure) => {
                 return self.finish_environment_resolution_failure(generation, intent, failure);
@@ -330,13 +320,12 @@ impl Client {
             );
         }
 
-        let resolved =
-            match self.resolve_prestart_environment(generation, &environment, delta, launch) {
-                Ok(resolved) => resolved,
-                Err(failure) => {
-                    return self.finish_environment_resolution_failure(generation, intent, failure);
-                }
-            };
+        let resolved = match self.resolve_prestart_environment(generation, &environment, delta) {
+            Ok(resolved) => resolved,
+            Err(failure) => {
+                return self.finish_environment_resolution_failure(generation, intent, failure);
+            }
+        };
 
         if replace_default {
             // Resolve the complete candidate first: failed preparation must

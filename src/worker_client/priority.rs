@@ -1,6 +1,8 @@
 //! Priority results have their own bounded tape and connection identity. They
 //! never reserve, drain, or acknowledge an ordinary MCP evaluation.
 
+use std::sync::atomic::Ordering;
+
 use super::integrator::IntegratorError;
 use super::lifecycle::LifecycleState;
 use super::{Client, OutputTape, Response};
@@ -92,7 +94,7 @@ impl Client {
                     lifecycle.ensure_generation(&lifecycle.generation)?;
                 }
             }
-            if lifecycle.worker_bootstrapping()? || self.startup_failure_pending() {
+            if lifecycle.worker_bootstrapping()? || self.0.startup_failed.load(Ordering::Acquire) {
                 return Err(IntegratorError::Busy);
             }
             let connection = lifecycle.worker_connection().ok_or_else(|| {

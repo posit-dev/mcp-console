@@ -121,7 +121,6 @@ pub(super) enum SendResponse {
 }
 
 pub(super) struct SendFailure {
-    pub(super) shared_prelaunch: bool,
     pub(super) message: String,
     pub(super) worker_stopped: bool,
     preceded_restart: bool,
@@ -133,7 +132,6 @@ impl From<String> for SendFailure {
         Self {
             message,
             worker_stopped: false,
-            shared_prelaunch: false,
             preceded_restart: false,
             worker_outcome: None,
         }

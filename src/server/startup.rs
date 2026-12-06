@@ -146,7 +146,12 @@ impl Startup {
                     .started
                     .as_ref()
                     .is_none_or(|previous| !Arc::ptr_eq(previous, &attempt));
-            let subscription = attempt.subscribe(default);
+            let subscription = attempt.subscribers.subscribe(
+                (),
+                crate::resolver::subscriptions::Target::Discovery {
+                    observe_resolver: default,
+                },
+            );
             let detached = subscription.detached();
             let handle = crate::resolver::ResolverStopHandle::new(subscription);
             worker.register_resolver_stop_handle(&generation, handle.clone())?;
@@ -271,7 +276,7 @@ impl Startup {
                 if let Err(error) = &discovered {
                     self.runtime.transcript.startup_failed(error);
                 }
-                target.result.send_replace(Some(discovered));
+                target.finish(discovered);
                 // Only prelaunch if the original default subscription is still attached.
                 if matches!(admitted.blocking_recv(), Ok(true)) && self.prelaunch {
                     self.runtime.worker.prelaunch(&generation);
@@ -285,7 +290,7 @@ impl Startup {
         if let Err(error) = &result
             && attempt.result.borrow().is_none()
         {
-            attempt.result.send_replace(Some(Err(error.clone())));
+            attempt.finish(Err(error.clone()));
         }
         result
     }
@@ -363,7 +368,10 @@ impl Startup {
                 control.registration_closed = true;
                 return Err(REGISTRATION_CLOSED.into());
             }
-            attempt.register(resolver)
+            attempt
+                .subscribers
+                .register(resolver)
+                .map_err(|_| "worker startup interrupted".to_string())
         };
         let mut prepared = initialize(&started, worker.diagnostics())?;
         let configuration = prepared
@@ -491,7 +499,7 @@ impl Startup {
         let discovery = self.discovery.lock().expect("discovery lock").clone();
         let owner = matches!(self.source, Source::Discover(_));
         if owner {
-            discovery.cancel()?;
+            discovery.subscribers.cancel()?;
         }
         if !self.runtime.worker.startup_finished() {
             self.runtime.worker.cancel_startup(deadline).await?;

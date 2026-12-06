@@ -13,7 +13,6 @@ pub(in crate::worker_client) enum EnvironmentResolutionFailure {
     Host(String),
     Interrupted(String),
     Cancelled(String),
-    SharedPrelaunch(String),
     Operation(String),
 }
 
@@ -23,18 +22,8 @@ impl EnvironmentResolutionFailure {
             Self::Host(message)
             | Self::Interrupted(message)
             | Self::Cancelled(message)
-            | Self::SharedPrelaunch(message)
             | Self::Operation(message) => message,
         }
-    }
-}
-
-impl From<EnvironmentResolutionFailure> for super::super::SendFailure {
-    fn from(failure: EnvironmentResolutionFailure) -> Self {
-        let shared_prelaunch = matches!(failure, EnvironmentResolutionFailure::SharedPrelaunch(_));
-        let mut output = Self::from(failure.into_message());
-        output.shared_prelaunch = shared_prelaunch;
-        output
     }
 }
 
@@ -68,7 +57,6 @@ impl Client {
         generation: &WorkerGeneration,
         environment: &Environment,
         delta: RequirementDelta,
-        launch: super::super::WorkerLaunch,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
         if let Some(error) = self
             .startup_packages()
@@ -89,7 +77,6 @@ impl Client {
                 generation,
                 environment,
                 delta,
-                launch,
             )
         } else {
             self.resolution(generation)
@@ -110,7 +97,6 @@ impl Client {
         generation: &WorkerGeneration,
         environment: &mut Environment,
         requirements: super::Requirements,
-        launch: super::super::WorkerLaunch,
     ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
         use EnvironmentResolutionFailure::Operation;
         let pending = environment.pending_packages().is_some();
@@ -130,7 +116,7 @@ impl Client {
                 {
                     Some(
                         packages
-                            .resolve_default(self, generation, launch)
+                            .resolve_default(self, generation)
                             .inspect_err(|_| self.discard_startup_input(generation))?,
                     )
                 } else {
