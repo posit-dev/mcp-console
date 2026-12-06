@@ -1,0 +1,21 @@
+---
+request:
+  id: "1"
+  op: status
+response:
+  id: "1"
+  result:
+    state: failed
+    idle: false
+    evaluation: ~
+---
+request:
+  id: "2"
+  op: sessions
+response:
+  id: "2"
+  result:
+    sessions:
+      - name: default
+        state: stopped
+        worker_id: 0

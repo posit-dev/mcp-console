@@ -39,6 +39,13 @@ stderr: |
     -c, --config <KEY=VALUE>
             Override layered global and project configuration; repeat for ordered
             dotted KEY=VALUE assignments
+        --sandbox-permission-ceiling <PATH>
+            Read the sandbox permission ceiling from a trusted YAML or JSON file.
+            It bounds the permissions requested for code and dependency
+            preparation (serve and sandbox only)
+        --sandbox-permission-ceiling-env <NAME>
+            Read the sandbox permission ceiling as YAML or JSON from a named
+            environment variable (serve and sandbox only)
     -h, --help
             Print help (see more with '--help')
     -V, --version
@@ -74,9 +81,9 @@ stdout: |
             select executables, child environments, and sandbox permissions.
             Trusting sandboxed code is not equivalent to trusting it to define the
             sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+            Projects may override global defaults. Integrations opening unfamiliar
+            projects should use this flag until they authorize project
+            configuration.
 
         --no-global-config
             Skip global configuration; still load project configuration and apply
@@ -101,6 +108,15 @@ stdout: |
     -c, --config <KEY=VALUE>
             Override layered global and project configuration; repeat for ordered
             dotted KEY=VALUE assignments
+
+        --sandbox-permission-ceiling <PATH>
+            Read the sandbox permission ceiling from a trusted YAML or JSON file.
+            It bounds the permissions requested for code and dependency
+            preparation (serve and sandbox only)
+
+        --sandbox-permission-ceiling-env <NAME>
+            Read the sandbox permission ceiling as YAML or JSON from a named
+            environment variable (serve and sandbox only)
 
     -h, --help
             Print help (see a summary with '-h')
@@ -171,9 +187,9 @@ stdout: |
             select executables, child environments, and sandbox permissions.
             Trusting sandboxed code is not equivalent to trusting it to define the
             sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+            Projects may override global defaults. Integrations opening unfamiliar
+            projects should use this flag until they authorize project
+            configuration.
 
         --no-global-config
             Skip global configuration; still load project configuration and apply
@@ -214,7 +230,7 @@ stdout: |
 
         --format <FORMAT>
             Output format
-            
+
             [default: yaml]
             [possible values: yaml, json]
 
@@ -280,9 +296,9 @@ stdout: |
             select executables, child environments, and sandbox permissions.
             Trusting sandboxed code is not equivalent to trusting it to define the
             sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+            Projects may override global defaults. Integrations opening unfamiliar
+            projects should use this flag until they authorize project
+            configuration.
 
         --no-global-config
             Skip global configuration; still load project configuration and apply
@@ -314,6 +330,15 @@ stdout: |
         --writable-root <PATH>
             Allow writes to an additional path (temporary launch option)
 
+        --sandbox-permission-ceiling <PATH>
+            Read the sandbox permission ceiling from a trusted YAML or JSON file.
+            It bounds the permissions requested for code and dependency
+            preparation (serve and sandbox only)
+
+        --sandbox-permission-ceiling-env <NAME>
+            Read the sandbox permission ceiling as YAML or JSON from a named
+            environment variable (serve and sandbox only)
+
     -h, --help
             Print help (see a summary with '-h')
 ---
@@ -335,9 +360,9 @@ stdout: |
             select executables, child environments, and sandbox permissions.
             Trusting sandboxed code is not equivalent to trusting it to define the
             sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+            Projects may override global defaults. Integrations opening unfamiliar
+            projects should use this flag until they authorize project
+            configuration.
 
         --no-global-config
             Skip global configuration; still load project configuration and apply
@@ -371,7 +396,7 @@ stdout: |
 
         --timeout <SECONDS>
             Maximum seconds for server initialization and each language check
-            
+
             [default: 600]
 
     -h, --help
@@ -415,9 +440,9 @@ stdout: |
             select executables, child environments, and sandbox permissions.
             Trusting sandboxed code is not equivalent to trusting it to define the
             sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+            Projects may override global defaults. Integrations opening unfamiliar
+            projects should use this flag until they authorize project
+            configuration.
 
         --no-global-config
             Skip global configuration; still load project configuration and apply
@@ -449,6 +474,15 @@ stdout: |
 
         --writable-root <PATH>
             Allow writes to an additional path (temporary launch option)
+
+        --sandbox-permission-ceiling <PATH>
+            Read the sandbox permission ceiling from a trusted YAML or JSON file.
+            It bounds the permissions requested for code and dependency
+            preparation (serve and sandbox only)
+
+        --sandbox-permission-ceiling-env <NAME>
+            Read the sandbox permission ceiling as YAML or JSON from a named
+            environment variable (serve and sandbox only)
 
     -h, --help
             Print help (see a summary with '-h')

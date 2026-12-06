@@ -76,17 +76,16 @@ impl ConsoleServer {
         if worker.is_none() && relay.is_some() {
             return Err("a custom relay requires a custom worker".into());
         }
+        let uses_client_profile = sandbox
+            .profile
+            .as_ref()
+            .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         // Presentation has no dependency on the client or its discovered capabilities.
         let (tool_router, instructions) = Self::configured_presentation(
             languages,
-            worker.is_none(),
             python.as_ref(),
-            &sandbox.policy,
-            sandbox.no_sandbox,
-            sandbox
-                .profile
-                .as_ref()
-                .is_some_and(crate::settings::ProfileSelection::inherits_codex),
+            &sandbox,
+            uses_client_profile,
             &tool_settings,
         )?;
         let session_pool = crate::worker_client::SessionPool::new(
@@ -101,11 +100,10 @@ impl ConsoleServer {
                     .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
             ),
         });
-        let prelaunch = worker.is_none();
-        let uses_client_profile = sandbox
-            .profile
-            .as_ref()
-            .is_some_and(crate::settings::ProfileSelection::inherits_codex);
+        let prelaunch = sandbox.builtin_worker;
+        // The resolver and explicit worker permissions are already fixed.
+        // An inherited worker network is checked again after client capture.
+        let fixed_route = sandbox.check_launch_permissions();
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
         let startup = startup::Startup::new(
@@ -113,11 +111,14 @@ impl ConsoleServer {
             runtime,
             prelaunch,
             session_pool,
+            fixed_route,
             move |started, diagnostics| {
                 let sandbox = if uses_client_profile {
+                    let sandbox = sandbox.clone().with_profile(startup_inheritance.policy());
                     sandbox
-                        .clone()
-                        .configure(startup_inheritance.policy(), python.as_ref())?
+                        .check_launch_permissions()
+                        .map_err(startup::SetupError::Permission)?;
+                    sandbox.configure(python.as_ref())?
                 } else {
                     sandbox.clone()
                 };
@@ -157,7 +158,7 @@ impl ConsoleServer {
                 })
             },
         );
-        if !uses_client_profile {
+        if !uses_client_profile && fixed_route.is_ok() {
             startup.start()?;
         }
         Ok(Self {
@@ -259,6 +260,7 @@ impl ConsoleServer {
         });
         let requirements = requirements.map(|requirements| requirements.into_worker(call.id()));
         if poll_all.0 {
+            self.startup.start()?;
             return self
                 .poll_sessions(timeout_ms, started, &call, &delivery)
                 .await;
