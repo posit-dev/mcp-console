@@ -81,6 +81,7 @@ Omitting either list or supplying an empty list adds no restriction of that kind
 
 On Linux, a missing parent directory can widen either restriction.
 Under a writable root, Linux masks the first missing component of the protected path for the duration of that launch.
+Concurrent launches sharing a temporary mask need the same host mount namespace and a private per-user registry under `/tmp`, even when their `TMPDIR` settings differ.
 For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
 Create `output` before launch if its other children must remain writable.
 If a full denial names a missing path on a live read-only mount, Linux rejects the launch because a host process could create the path later.
@@ -95,11 +96,13 @@ An IPv6 literal matches equivalent compressed and expanded spellings.
 A scoped pattern also matches the interface identifier, including its case.
 The HTTP proxy cannot connect to an IPv6 destination with an interface identifier.
 An omitted or `null` `domains.allow_only` adds no destination restriction.
-An empty `domains.allow_only` list permits no destinations.
+An empty `domains.allow_only` list blocks host and external destinations.
 On Linux and macOS, an enabled network uses the managed proxy when the ceiling requires destination filtering.
 A restricted network without a proxy stays restricted.
 
 On Linux and macOS, `deny_local_binding: true` prevents the workload from binding a socket or listening for connections.
+On Linux this restriction also disables `io_uring`, including for file I/O.
+Applications that use it need an alternative I/O backend for these launches.
 With only this restriction, outbound connections keep their ordinary route, including access to private destinations permitted through a managed proxy.
 Omitting `deny_local_binding` or setting it to `false` preserves the ordinary binding policy.
 An empty mapping (`{}`) leaves all ordinary permissions in effect.
@@ -129,6 +132,7 @@ A rule on `/` covers both mounts.
 Linux rejects a write restriction whose path crosses a symlink the workload could replace.
 Under WSLg, use the distribution's normal paths instead of its duplicate mount at `/mnt/wslg/distro`.
 
+On macOS, a filesystem ceiling also disables file-descriptor operations for compression and extent transfer throughout the process.
 On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
 On Linux and macOS, the proxy checks requests for local destinations against the same domain rules, including when local binding is allowed.
 A domain-filtered proxy cannot use direct host Unix sockets or forward requests to an upstream proxy.
