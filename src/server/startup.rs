@@ -26,7 +26,7 @@ pub(super) struct Startup {
     input_closed: super::InputClosed,
     prelaunch: bool,
     session_pool: crate::worker_client::SessionPool,
-    initialize: Arc<Initializer>,
+    initialize: Result<Arc<Initializer>, &'static str>,
 }
 
 type Initializer = dyn Fn(
@@ -73,6 +73,7 @@ impl Startup {
         runtime: Arc<Runtime>,
         prelaunch: bool,
         session_pool: crate::worker_client::SessionPool,
+        fixed_route: Result<(), &'static str>,
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
@@ -88,19 +89,28 @@ impl Startup {
             input_closed,
             prelaunch,
             session_pool,
-            initialize: Arc::new(initialize),
+            initialize: fixed_route.map(|()| Arc::new(initialize) as Arc<Initializer>),
         }
     }
 
     pub fn start(&self) -> Result<(), String> {
-        let activation = {
+        let (activation, initialize) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             if control.started || control.closed {
                 return Ok(());
             }
             let activation = self.runtime.worker.activate_session()?;
             control.started = true;
-            activation
+            match &self.initialize {
+                Ok(initialize) => (activation, initialize.clone()),
+                Err(reason) => {
+                    // Even a zero-timeout poll can report a fixed launch error.
+                    self.runtime.transcript.startup_failed(reason);
+                    self.runtime.worker.finish_startup(Err((*reason).into()));
+                    control.retrying = false;
+                    return Ok(());
+                }
+            }
         };
         // Windows' reader can observe EOF before queued MCP input registers
         // this name. Finished sessions still drain through ShutdownReader.
@@ -113,7 +123,6 @@ impl Startup {
         let diagnostics = worker.diagnostics();
         let task_recording = recording.clone();
         let initialize_worker = worker.clone();
-        let initialize = self.initialize.clone();
         let input_closed = self.input_closed.clone();
         let prelaunch = self.prelaunch;
         tokio::spawn(async move {

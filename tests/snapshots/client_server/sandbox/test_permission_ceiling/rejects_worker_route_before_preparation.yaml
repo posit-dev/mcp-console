@@ -218,6 +218,16 @@ result:
                   minLength: 1
             additionalProperties: false
 ---
+send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: >-
+        sandbox permission ceiling: domain rules cannot be enforced with an
+        upstream proxy
+  isError: true
+---
 input:
   method: tools/call
   params:

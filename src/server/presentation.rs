@@ -491,6 +491,8 @@ fn description_for_launch(
             " Evaluated code cannot reach any network destinations."
         } else if configured_proxy_filter {
             " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
+        } else if matches!(route, NetworkRoute::FilterThroughProxy) {
+            " Evaluated code must use a proxy that filters network destinations."
         } else if domains.is_some() {
             " Network destinations must satisfy the domain rules in the sandbox permission ceiling."
         } else {

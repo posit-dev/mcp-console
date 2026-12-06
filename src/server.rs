@@ -103,7 +103,11 @@ impl ConsoleServer {
         let prelaunch = sandbox.builtin_worker;
         // An unusable route still permits discovery. Report the conflict when
         // a client first requests the runtime.
-        let start_on_connect = !uses_client_profile && sandbox.check_network_routes().is_ok();
+        let fixed_route = if uses_client_profile {
+            Ok(())
+        } else {
+            sandbox.check_network_routes()
+        };
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
         let startup = startup::Startup::new(
@@ -111,15 +115,17 @@ impl ConsoleServer {
             runtime,
             prelaunch,
             session_pool,
+            fixed_route,
             move |started, diagnostics| {
                 let sandbox = if uses_client_profile {
-                    sandbox
+                    let sandbox = sandbox
                         .clone()
-                        .configure(startup_inheritance.policy(), python.as_ref())?
+                        .configure(startup_inheritance.policy(), python.as_ref())?;
+                    sandbox.check_network_routes()?;
+                    sandbox
                 } else {
                     sandbox.clone()
                 };
-                sandbox.check_network_routes()?;
                 let configuration = if let Some(program) = worker.clone() {
                     crate::worker_client::ClientConfiguration::new(
                         program,
@@ -156,7 +162,7 @@ impl ConsoleServer {
                 })
             },
         );
-        if start_on_connect {
+        if !uses_client_profile && fixed_route.is_ok() {
             startup.start()?;
         }
         Ok(Self {
@@ -258,6 +264,7 @@ impl ConsoleServer {
         });
         let requirements = requirements.map(|requirements| requirements.into_worker(call.id()));
         if poll_all.0 {
+            self.startup.start()?;
             return self
                 .poll_sessions(timeout_ms, started, &call, &delivery)
                 .await;

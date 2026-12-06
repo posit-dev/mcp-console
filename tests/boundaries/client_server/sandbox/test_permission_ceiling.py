@@ -171,6 +171,9 @@ def test_describes_platform_network_ceiling_at_discovery(
     }
     proxy = "{proxy: {domains: {allow: [ordinary.example.invalid]}}}"
     description, selective = discover(binary, ceiling)
+    inherited_enabled_description, inherited_enabled = discover(
+        binary, ceiling, profile="inherit_codex", network="enabled"
+    )
     proxy_description, configured_proxy = discover(binary, ceiling, network=proxy)
     binding_description, binding = discover(
         binary, {"network": {"deny_local_binding": True}}
@@ -187,11 +190,10 @@ def test_describes_platform_network_ceiling_at_discovery(
     }
     if sys.platform == "win32":
         assert configured_proxy == selective
+        unavailable = "Windows MXC cannot enforce selective domain filtering with an enabled network or managed proxy"
         for found, error in [
-            (
-                description,
-                "Windows MXC cannot enforce selective domain filtering with an enabled network or managed proxy",
-            ),
+            (description, unavailable),
+            (inherited_enabled_description, unavailable),
             (binding_description, "Windows MXC cannot prohibit socket binding"),
             (inherited_description, "Windows MXC cannot prohibit socket binding"),
         ]:
@@ -199,6 +201,11 @@ def test_describes_platform_network_ceiling_at_discovery(
                 f"Evaluated code cannot start (sandbox permission ceiling: {error})."
             ), found
     else:
+        assert (
+            "must use a proxy that filters network destinations"
+            in inherited_enabled_description
+        ), inherited_enabled_description
+        companions["inherited-enabled.yaml"] = McpTranscript(inherited_enabled)
         inherited_proxy_description, inherited_proxy = discover(
             binary, ceiling, profile="inherit_codex", network=proxy
         )
@@ -271,6 +278,13 @@ def test_rejects_worker_route_before_preparation(
                 assert description.endswith(
                     f"Evaluated code cannot start ({reason})."
                 ), description
+                if kind == "workspace":
+                    # A zero-timeout aggregate poll observes the known conflict
+                    # on its first call, before any dependency preparation.
+                    polled = client.send(timeout_ms=0)
+                    assert polled["isError"], polled
+                    assert polled["content"][0]["text"] == reason, polled
+                    assert not cache.exists()
                 # A locally selected network also overrides a captured client
                 # permission profile that requests restricted networking.
                 state = {
