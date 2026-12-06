@@ -34,7 +34,7 @@ class WindowsMxc(unittest.TestCase):
             document.write_text('{"filesystem":{"deny":[".."]}}', encoding="utf-8")
             rooted = str(document)[len(root.drive) :]
             for selector, ambiguous in (
-                (root.drive + document.name, True),
+                ("C:" + document.name, True),
                 (rooted, True),
                 (rooted.replace("\\", "/"), True),
                 (document.name, False),
@@ -72,7 +72,7 @@ class WindowsMxc(unittest.TestCase):
         with workspace() as root:
             for field in ("deny", "deny_write"):
                 for path in (
-                    root.drive + "private-note",
+                    "C:private-note",
                     r"\private-note",
                     "/private-note",
                 ):
