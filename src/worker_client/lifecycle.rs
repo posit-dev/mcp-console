@@ -1682,27 +1682,18 @@ impl Client {
 
     pub(crate) fn clear_resolver_stop_handle(
         &self,
-        expected: &WorkerGeneration,
+        completed: &crate::resolver::ResolverStopHandle,
     ) -> Result<(), String> {
         let mut lifecycle = self
             .0
             .lifecycle
             .lock()
-            .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
-        if (matches!(
-            lifecycle.state,
-            LifecycleState::Ready | LifecycleState::Restarting { .. }
-        ) && lifecycle.generation.is(expected))
-            || matches!(lifecycle.state, LifecycleState::ShuttingDown { .. })
+            .map_err(|_| "worker lifecycle lock poisoned")?;
+        // Discovery and replacement preparation can overlap in one generation.
+        if let Some(resolver) = &lifecycle.processes.resolver
+            && resolver.same_operation(completed)
         {
-            // Successful operations keep their reusable preparation host open.
-            // Its connection lifetime does not keep a stopped worker slot alive.
-            if lifecycle
-                .processes
-                .resolver
-                .as_ref()
-                .is_some_and(|resolver| !resolver.cleanup_confirmed())
-            {
+            if !resolver.cleanup_confirmed() {
                 lifecycle.session.retain_preparation();
             }
             lifecycle.processes.resolver = None;

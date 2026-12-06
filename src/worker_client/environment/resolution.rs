@@ -165,14 +165,18 @@ impl<'a> Resolution<'a> {
                 Owner::Shared(operation, _) => operation.register(current),
             }
         });
+        let handle = handle.into_inner();
         match self.owner {
-            Owner::Session(generation) => self
-                .client
-                .clear_resolver_stop_handle(generation)
-                .map_err(Operation)?,
+            Owner::Session(_) => {
+                if let Some(handle) = &handle {
+                    self.client
+                        .clear_resolver_stop_handle(handle)
+                        .map_err(Operation)?;
+                }
+            }
             Owner::Shared(operation, _) => operation.clear(),
         }
-        let result = classify_resolver_result(result, handle.into_inner().as_ref())?;
+        let result = classify_resolver_result(result, handle.as_ref())?;
         if let Owner::Session(generation) = self.owner {
             self.client.ensure_startup(generation).map_err(Operation)?;
         }

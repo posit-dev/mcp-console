@@ -159,21 +159,19 @@ impl Client {
             }
         }
 
-        let managed = match crate::resolver::execution::resolve_python_manifest(
-            requirements,
-            Vec::new(),
-            resolver,
-            environment.r.as_ref(),
-            None,
-            |handle| self.register_resolver_stop_handle(&generation, handle),
-        ) {
-            Ok(managed) => managed,
-            Err(error) => {
-                self.clear_resolver_stop_handle(&generation)?;
-                return Err(error);
-            }
-        };
-        self.clear_resolver_stop_handle(&generation)?;
+        let managed = self
+            .resolution(&generation)
+            .call(|started| {
+                crate::resolver::execution::resolve_python_manifest(
+                    requirements,
+                    Vec::new(),
+                    resolver,
+                    environment.r.as_ref(),
+                    None,
+                    started,
+                )
+            })
+            .map_err(|failure| failure.into_message())?;
         self.ensure_generation(&generation)?;
         let inspected = self
             .resolution(&generation)
@@ -217,13 +215,17 @@ impl Client {
         if !permitted && constraints != current.requirements().python_version {
             return Err(policy.denial("Python", "runtime version resolution"));
         }
-        let result = crate::resolver::execution::resolve_python_version(
-            request.constraints,
-            resolver,
-            environment.r.as_ref(),
-            |handle| self.register_resolver_stop_handle(&generation, handle),
-        );
-        self.clear_resolver_stop_handle(&generation)?;
+        let result = self
+            .resolution(&generation)
+            .call(|started| {
+                crate::resolver::execution::resolve_python_version(
+                    request.constraints,
+                    resolver,
+                    environment.r.as_ref(),
+                    started,
+                )
+            })
+            .map_err(|failure| failure.into_message());
         self.ensure_generation(&generation)?;
         result
     }

@@ -122,7 +122,7 @@ impl Startup {
         }
         let default = matches!(self.source, Source::Discover(_));
         let worker = &self.runtime.worker;
-        let (activation, attempt, generation, startup_admission, mut detached, launch) = {
+        let (activation, attempt, generation, startup_admission, handle, mut detached, launch) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             let attempt = self.discovery.lock().expect("discovery lock").clone();
             if control.closed {
@@ -148,10 +148,8 @@ impl Startup {
                     .is_none_or(|previous| !Arc::ptr_eq(previous, &attempt));
             let subscription = attempt.subscribe(default);
             let detached = subscription.detached();
-            worker.register_resolver_stop_handle(
-                &generation,
-                crate::resolver::ResolverStopHandle::new(subscription),
-            )?;
+            let handle = crate::resolver::ResolverStopHandle::new(subscription);
+            worker.register_resolver_stop_handle(&generation, handle.clone())?;
             if control.interrupted_wait {
                 self.runtime.worker.retry_failed_startup();
                 control.interrupted_wait = false;
@@ -178,6 +176,7 @@ impl Startup {
                 attempt,
                 generation,
                 startup_admission,
+                handle,
                 detached,
                 launch,
             )
@@ -204,7 +203,7 @@ impl Startup {
             // Startup owns capacity independently of the initiating request.
             let _activation = activation;
             let (mut result, interrupted_wait) = startup
-                .wait_for_discovery(&attempt, &generation, &mut detached)
+                .wait_for_discovery(&attempt, handle, &mut detached)
                 .await;
             if let Some((admit, watcher)) = observation {
                 let _ = admit.send(result.is_ok());
@@ -294,7 +293,7 @@ impl Startup {
     async fn wait_for_discovery(
         &self,
         attempt: &Attempt,
-        generation: &crate::worker_client::WorkerGeneration,
+        handle: crate::resolver::ResolverStopHandle,
         detached: &mut tokio::sync::watch::Receiver<
             Option<crate::resolver::ResolverControlOutcome>,
         >,
@@ -323,21 +322,12 @@ impl Startup {
                 .await
                 .expect("discovery owner is retained");
         }
-        // A retry may already have installed its subscription in the same
-        // worker generation. Only the owning attempt may release that handle.
-        let mut control = self.cancellation.lock().expect("startup cancellation lock");
-        if control
-            .started
-            .as_ref()
-            .is_none_or(|started| !Arc::ptr_eq(started, attempt))
-        {
-            return (result.map(|_| ()), left);
-        }
         let result = worker
-            .clear_resolver_stop_handle(generation)
+            .clear_resolver_stop_handle(&handle)
             .and(result)
             .and_then(|discovered| {
                 if matches!(self.source, Source::Shared(_)) {
+                    let mut control = self.cancellation.lock().expect("startup cancellation lock");
                     if control.closed {
                         control.admission_cancelled = true;
                         return Err(REGISTRATION_CLOSED.into());

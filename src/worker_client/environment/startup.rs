@@ -331,10 +331,9 @@ impl PackageOperation {
         if launch == WorkerLaunch::Ordinary && matches!(outcome, Err(Failure::Host(_))) {
             self.control.lock().expect("package operation lock").claimed = true;
         }
-        drop(handle);
         registered.map_err(Failure::Operation)?;
         client
-            .clear_resolver_stop_handle(generation)
+            .clear_resolver_stop_handle(&handle)
             .map_err(Failure::Operation)?;
         outcome
     }
