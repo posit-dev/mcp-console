@@ -247,8 +247,7 @@ impl Startup {
                             && (result.is_ok() || resolver.retirement_confirmed())
                     }),
             );
-            control.interrupted_wait = interrupted_wait;
-            worker.finish_startup(result);
+            control.interrupted_wait = worker.finish_startup(result) && interrupted_wait;
             control.retrying = false;
             if default {
                 attempt.owner_settled.send_replace(true);
@@ -456,6 +455,19 @@ impl Startup {
         drop(control);
         self.start(Admission::Activate)?;
         Ok(true)
+    }
+
+    /// Publish the replacement's readiness even if its previous discovery
+    /// subscription detached. Existing waiters retain the interrupted result.
+    #[cfg(unix)]
+    pub fn finish_control_restart(&self) {
+        let mut control = self.cancellation.lock().expect("startup cancellation lock");
+        let worker = &self.runtime.worker;
+        if control.interrupted_wait {
+            worker.retry_failed_startup();
+            control.interrupted_wait = false;
+        }
+        worker.finish_startup(Ok(()));
     }
 
     pub async fn ready(&self) -> Result<Arc<Runtime>, String> {

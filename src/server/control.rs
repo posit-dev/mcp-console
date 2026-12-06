@@ -636,13 +636,14 @@ async fn handle(
                 if server.inheritance.enabled() && !server.inheritance.captured() {
                     return Err(("not_ready", "waiting for MCP client permissions".into()));
                 }
+                let mode = if closing_session {
+                    IntegratorRestart::Stop
+                } else {
+                    IntegratorRestart::Replace
+                };
                 runtime
                     .worker
-                    .integrator_restart(if closing_session {
-                        IntegratorRestart::Stop
-                    } else {
-                        IntegratorRestart::Replace
-                    })
+                    .integrator_restart(mode, move || startup.finish_control_restart())
                     .await
                     .map(CallToolResult::structured)
                     .map_err(control_error)

@@ -378,8 +378,9 @@ impl Client {
         );
     }
 
-    pub(crate) fn finish_startup(&self, result: Result<(), String>) {
-        self.0
+    pub(crate) fn finish_startup(&self, result: Result<(), String>) -> bool {
+        let published = self
+            .0
             .startup
             .lock()
             .expect("startup result lock")
@@ -394,6 +395,7 @@ impl Client {
                 true
             });
         self.0.admission_changed.notify_waiters();
+        published
     }
 
     fn take_startup_failure(&self, generation: &WorkerGeneration) -> Result<bool, String> {
