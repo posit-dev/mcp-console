@@ -213,7 +213,6 @@ impl ClientConfiguration {
                 .as_ref()
                 .map(|python| python.managed.clone())
                 .unwrap_or_default(),
-            ..Default::default()
         };
         let explicit_managed = python
             .as_ref()
