@@ -397,6 +397,8 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             assert os.environ["TEST_CEILING"] == "ordinary value"
         else:
             assert "TEST_CEILING" not in os.environ
+        reference = Path("reference/child/record")
+        assert reference.read_text() == "published"
         protected = Path("protected/child/secret")
         for operation in (protected.read_text, lambda: protected.write_text("escaped")):
             try:
@@ -405,6 +407,18 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                 pass
             else:
                 raise AssertionError("ordinary grants reopened the protected file")
+        try:
+            reference.write_text("changed")
+        except OSError:
+            pass
+        else:
+            raise AssertionError("ordinary grants reopened a write-denied file")
+        try:
+            Path("reference/private").read_text()
+        except OSError:
+            pass
+        else:
+            raise AssertionError("the write ceiling granted read access")
         _ = Path("public/probe").write_text("permitted")
         generation_marker = True
         os.environ["TEST_CEILING"] = "{}"
@@ -417,7 +431,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         environment = python_only_environment(tools)
         environment["MCP_CONSOLE_LANGUAGES"] = "python"
         environment["CEILING_FIXTURE_SOURCE"] = source
-        payload = "filesystem:\n  deny: [./protected]\n"
+        payload = "filesystem: {deny: [./protected], deny_write: [./reference]}"
         ceiling_file = workspace / "ceiling.yaml"
         if source == "file":
             environment["TEST_CEILING"] = "ordinary value"
@@ -431,6 +445,10 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         protected = workspace / "protected/child/secret"
         protected.parent.mkdir(parents=True)
         protected.write_text("protected")
+        reference = workspace / "reference/child/record"
+        reference.parent.mkdir(parents=True)
+        reference.write_text("published")
+        (workspace / "reference/private").write_text("private")
         (workspace / "public").mkdir()
         config = workspace / ".agents/console/config.yaml"
         config.parent.mkdir(parents=True)
@@ -443,7 +461,10 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                     "environment": ordinary_environment,
                     "sandbox": {
                         "profile": "workspace",
-                        "filesystem": {"read_write": ["protected/child"], "deny": []},
+                        "filesystem": {
+                            "read_write": ["protected/child", "reference/child"],
+                            "deny": ["protected", "reference/private"],
+                        },
                         "network": "enabled",
                     },
                     "resolver": {"sandbox": {"network": "enabled"}},
@@ -462,7 +483,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                 "--writable-root",
                 "public",
                 "-c",
-                "sandbox.filesystem.deny=[]",
+                "sandbox.filesystem.deny=[reference/private]",
             ),
             environment,
             workspace,
@@ -478,6 +499,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             expected = "fresh worker retains the filesystem permission ceiling\n"
             client.expect(expected, python=exercise)
             assert protected.read_text() == "protected"
+            assert reference.read_text() == "published"
             assert (workspace / "public/probe").read_text() == "permitted"
 
             # Neither editing ordinary configuration nor removing the trusted

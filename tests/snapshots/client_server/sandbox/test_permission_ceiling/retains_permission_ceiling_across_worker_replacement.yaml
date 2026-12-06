@@ -66,12 +66,13 @@ result:
         Evaluated code can read host files subject to configured restrictions
         and can directly access the network. Ordinary configuration requests
         write access to private `TMPDIR`, workspace,
-        `"<workspace>/protected/child"`, `"<writable-root>"`, `"<writable-root
-        2>"`. Read and deny rules still apply, and the sandbox permission
-        ceiling can exclude any of these locations. Package preparation may
-        execute installation or build code with separate filesystem and network
-        permissions; use only trusted dependencies. The sandbox permission
-        ceiling bounds both evaluated code and package preparation.
+        `"<workspace>/protected/child"`, `"<workspace>/reference/child"`,
+        `"<writable-root>"`, `"<writable-root 2>"`. Read and deny rules still
+        apply, and the sandbox permission ceiling can exclude any of these
+        locations. Package preparation may execute installation or build code
+        with separate filesystem and network permissions; use only trusted
+        dependencies. The sandbox permission ceiling bounds both evaluated code
+        and package preparation.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false
@@ -235,6 +236,8 @@ send:
         assert os.environ["TEST_CEILING"] == "ordinary value"
     else:
         assert "TEST_CEILING" not in os.environ
+    reference = Path("reference/child/record")
+    assert reference.read_text() == "published"
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:
@@ -243,6 +246,18 @@ send:
             pass
         else:
             raise AssertionError("ordinary grants reopened the protected file")
+    try:
+        reference.write_text("changed")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("ordinary grants reopened a write-denied file")
+    try:
+        Path("reference/private").read_text()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("the write ceiling granted read access")
     _ = Path("public/probe").write_text("permitted")
     generation_marker = True
     os.environ["TEST_CEILING"] = "{}"
@@ -275,6 +290,8 @@ send:
         assert os.environ["TEST_CEILING"] == "ordinary value"
     else:
         assert "TEST_CEILING" not in os.environ
+    reference = Path("reference/child/record")
+    assert reference.read_text() == "published"
     protected = Path("protected/child/secret")
     for operation in (protected.read_text, lambda: protected.write_text("escaped")):
         try:
@@ -283,6 +300,18 @@ send:
             pass
         else:
             raise AssertionError("ordinary grants reopened the protected file")
+    try:
+        reference.write_text("changed")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("ordinary grants reopened a write-denied file")
+    try:
+        Path("reference/private").read_text()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("the write ceiling granted read access")
     _ = Path("public/probe").write_text("permitted")
     generation_marker = True
     os.environ["TEST_CEILING"] = "{}"

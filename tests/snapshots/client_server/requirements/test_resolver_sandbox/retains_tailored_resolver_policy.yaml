@@ -9,3 +9,4 @@ custom_download_host: true
 worker_and_resolver_temp_cleaned: true
 captured_policy: true
 launcher_deny_within_custom_grant: true
+launcher_deny_write_within_custom_grant: true

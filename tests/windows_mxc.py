@@ -159,12 +159,24 @@ class WindowsMxc(unittest.TestCase):
                         pass
                     else:
                         raise AssertionError((secret, mode))
+            readable = Path("Documents/nested/note.txt")
+            assert readable.read_text() == "note"
+            for path in (readable, readable.with_name("new.txt")):
+                try:
+                    path.write_text("changed")
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError(path)
             """)
         with workspace() as root:
             protected = root / "Protected"
             (protected / "nested").mkdir(parents=True)
             secret = protected / "nested/secret.txt"
             secret.write_text("private")
+            note = root / "Documents/nested/note.txt"
+            note.parent.mkdir(parents=True)
+            note.write_text("note")
             subprocess.run(
                 [
                     os.environ["COMSPEC"],
@@ -191,6 +203,8 @@ class WindowsMxc(unittest.TestCase):
                     "sandbox.profile=workspace",
                     "--writable-root",
                     "Protected/nested",
+                    "--writable-root",
+                    "Documents/nested",
                     "-c",
                     'environment={test_ceiling: "ordinary value"}',
                     "--",
@@ -203,7 +217,14 @@ class WindowsMxc(unittest.TestCase):
                 env=os.environ
                 | {
                     "MCP_CONSOLE_HOME": str(root / "home"),
-                    "TEST_CEILING": json.dumps({"filesystem": {"deny": ["./aLIas"]}}),
+                    "TEST_CEILING": json.dumps(
+                        {
+                            "filesystem": {
+                                "deny": ["./aLIas"],
+                                "deny_write": ["./Documents"],
+                            }
+                        }
+                    ),
                 },
                 check=False,
                 capture_output=True,
@@ -213,6 +234,8 @@ class WindowsMxc(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "public.txt").read_text(), "permitted")
             self.assertEqual(secret.read_text(), "private")
+            self.assertEqual(note.read_text(), "note")
+            self.assertFalse(note.with_name("new.txt").exists())
 
     @requires_mxc(BINARY)
     def test_launcher_network_ceiling(self):

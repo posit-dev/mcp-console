@@ -42,13 +42,57 @@ struct PermissionCeiling {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Filesystem {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     deny: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    deny_write: Vec<String>,
 }
 
 impl Filesystem {
-    fn is_empty(&self) -> bool {
-        self.deny.is_empty()
+    fn resolve_paths(&mut self) -> Result<(), String> {
+        for (field, paths) in [
+            ("deny", &mut self.deny),
+            ("deny_write", &mut self.deny_write),
+        ] {
+            for (index, path) in paths.iter_mut().enumerate() {
+                *path = resolve_literal_path(path).map_err(|message| {
+                    format!("sandbox permission ceiling filesystem.{field}[{index}]: {message}")
+                })?;
+            }
+        }
+        Ok(())
     }
+
+    fn is_empty(&self) -> bool {
+        self.deny.is_empty() && self.deny_write.is_empty()
+    }
+}
+
+fn resolve_literal_path(path: &str) -> Result<String, &'static str> {
+    if path.is_empty()
+        || path.contains('\0')
+        || Path::new(path).components().any(|component| {
+            matches!(component, Component::Normal(value)
+                if value.to_string_lossy().contains(['*', '?', '[', ']', '{', '}']))
+        })
+    {
+        return Err("expected a nonempty literal path without wildcards");
+    }
+    let expanded = crate::console_paths::expand_home(Path::new(path))
+        .map_err(|_| "cannot expand home directory")?;
+    // The runner normalizes absolute paths before resolving symlinks.
+    // A parent component after a symlink can name a different subtree.
+    if expanded
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return Err("'..' path components are not supported");
+    }
+    std::path::absolute(expanded)
+        .map_err(|_| "cannot resolve path")?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "path must be UTF-8")
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -122,47 +166,9 @@ impl Captured {
         let value = crate::config::parse_document(&document)
             .map_err(|_| format!("{label}: expected one YAML or JSON mapping"))?;
         let mut ceiling: PermissionCeiling = serde_json::from_value(value).map_err(|_| {
-            format!("{label}: invalid fields or types; expected filesystem.deny, network.domains.allow_only, network.domains.deny, or network.deny_local_binding")
+            format!("{label}: invalid fields or types; expected filesystem.deny, filesystem.deny_write, network.domains.allow_only, network.domains.deny, or network.deny_local_binding")
         })?;
-        for (index, path) in ceiling.filesystem.deny.iter_mut().enumerate() {
-            if path.is_empty()
-                || path.contains('\0')
-                || Path::new(path).components().any(|component| {
-                    matches!(component, Component::Normal(value)
-                        if value.to_string_lossy().contains(['*', '?', '[', ']', '{', '}']))
-                })
-            {
-                return Err(format!(
-                    "sandbox permission ceiling filesystem.deny[{index}]: expected a nonempty literal path without wildcards"
-                ));
-            }
-            let expanded = crate::console_paths::expand_home(Path::new(path)).map_err(|_| {
-                format!("sandbox permission ceiling filesystem.deny[{index}]: cannot expand home directory")
-            })?;
-            // The runner normalizes absolute paths before resolving symlinks.
-            // A parent component after a symlink can name a different subtree.
-            if expanded
-                .components()
-                .any(|part| part == Component::ParentDir)
-            {
-                return Err(format!(
-                    "sandbox permission ceiling filesystem.deny[{index}]: '..' path components are not supported"
-                ));
-            }
-            *path = std::path::absolute(expanded)
-                .map_err(|_| {
-                    format!(
-                        "sandbox permission ceiling filesystem.deny[{index}]: cannot resolve path"
-                    )
-                })?
-                .into_os_string()
-                .into_string()
-                .map_err(|_| {
-                    format!(
-                        "sandbox permission ceiling filesystem.deny[{index}]: path must be UTF-8"
-                    )
-                })?;
-        }
+        ceiling.filesystem.resolve_paths()?;
         for (access, domains) in [
             (
                 "allow_only",

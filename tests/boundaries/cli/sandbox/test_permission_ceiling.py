@@ -34,6 +34,11 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             ("empty path", file_source, '{"filesystem":{"deny":[""]}}'),
             ("parent traversal", file_source, '{"filesystem":{"deny":["a/../b"]}}'),
             (
+                "write path glob",
+                file_source,
+                '{"filesystem":{"deny_write":["private-value/*"]}}',
+            ),
+            (
                 "domain URL",
                 env_source,
                 '{"network":{"domains":{"allow_only":["https://example.com"]}}}',
@@ -75,6 +80,8 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
                 assert "must be a regular file" in result.stderr, result
             if name == "parent traversal":
                 assert ".." in result.stderr, result
+            if name == "write path glob":
+                assert "filesystem.deny_write[0]" in result.stderr, result
             assert "private-value" not in result.stderr
             records.append(
                 {
@@ -224,7 +231,7 @@ def test_permission_ceiling_rejects_unsupported_launch_paths(
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         (root / "ceiling.yaml").write_text(
-            "filesystem: {deny: [./private]}", encoding="utf-8"
+            "filesystem: {deny_write: [./reference]}", encoding="utf-8"
         )
         environment = os.environ | {
             "MCP_CONSOLE_HOME": str(root / "home"),
@@ -401,7 +408,10 @@ def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
             ],
             cwd=root,
             env=os.environ
-            | {"MCP_CONSOLE_HOME": str(root / "home"), "TEST_CEILING": "{}"},
+            | {
+                "MCP_CONSOLE_HOME": str(root / "home"),
+                "TEST_CEILING": "filesystem: {deny_write: []}",
+            },
             capture_output=True,
             text=True,
             timeout=30,
@@ -426,6 +436,14 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         assert "TEST_CEILING" not in os.environ
         assert "TEST_CONFIG" not in os.environ
         Path("public/created").write_text("permitted")
+        reference = Path("reference")
+        assert reference.read_text() == "published"
+        try:
+            reference.write_text("changed")
+        except OSError:
+            pass
+        else:
+            raise AssertionError("wrote to a file protected by deny_write")
         for name in ("protected/child/secret", "user-secret"):
             path = Path(name)
             for operation in (path.read_text, lambda: path.write_text("escaped")):
@@ -444,6 +462,7 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         (root / "protected/child").mkdir(parents=True)
         (root / "protected/child/secret").write_text("protected")
         (root / "user-secret").write_text("user denial")
+        (root / "reference").write_text("published")
         (root / "public").mkdir()
         config = {
             "sandbox": {
@@ -459,12 +478,20 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
         }
         policy = root / "launcher"
         policy.mkdir()
-        payload = "filesystem:\n  deny: [./protected]\n"
+        payload = "filesystem:\n  deny: [./protected]\n  deny_write: [./reference, ./user-secret]\n"
         (policy / "ceiling.yaml").write_text(payload, encoding="utf-8")
         home = root.parent / "launcher home"
         home.mkdir()
         (home / "ceiling.json").write_text(
-            json.dumps({"filesystem": {"deny": ["./protected"]}}), encoding="utf-8"
+            json.dumps(
+                {
+                    "filesystem": {
+                        "deny": ["./protected"],
+                        "deny_write": ["./reference", "./user-secret"],
+                    }
+                }
+            ),
+            encoding="utf-8",
         )
         selected = root / "ordinary.json"
         selected.write_text(json.dumps(config), encoding="utf-8")

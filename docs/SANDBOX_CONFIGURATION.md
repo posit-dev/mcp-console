@@ -41,6 +41,7 @@ Console's YAML and JSON reader keeps the last occurrence of a repeated key.
 ```yaml
 filesystem:
   deny: [private, ~/.ssh]
+  deny_write: [reference-data]
 network:
   domains:
     allow_only: ["*.posit.co"]
@@ -52,7 +53,7 @@ A launcher that keeps the document in its environment can pass `--sandbox-permis
 This POSIX shell command supplies the filesystem rules shown above.
 
 ```sh
-CONSOLE_CEILING='{"filesystem":{"deny":["private","~/.ssh"]}}' \
+CONSOLE_CEILING='{"filesystem":{"deny":["private","~/.ssh"],"deny_write":["reference-data"]}}' \
   mcp-console sandbox --sandbox-permission-ceiling-env CONSOLE_CEILING -- python analysis.py
 ```
 
@@ -60,20 +61,28 @@ Pass one source option, either before or after the subcommand.
 Console rejects repeated or mixed source options before reading any ceiling document.
 Console reads the selected document once at startup and applies that copy across worker restarts.
 Start a new Console process to pick up changes.
-Both inputs accept the same mapping and resolve relative `filesystem.deny` paths against the launcher's working directory when it starts Console.
+Both inputs accept the same mapping and resolve relative filesystem paths against the launcher's working directory when it starts Console.
 In either example, `private` names the `private` directory under that working directory, even if the ceiling file lives in `/etc/mcp-console`.
 `~` uses the launch user's home.
 Denied paths must be nonempty literals without `..` components.
 To deny a symlink target's parent, supply the path to that parent directly.
 The runner resolves existing symlink prefixes, including when the final components do not yet exist.
+On Unix, if a symlink target contains a named component followed by `..`, use the resolved path for `deny_write`.
 
-A filesystem deny closes the whole subtree, including narrower read/write grants, writable roots, and profile grants.
-Broader grants remain usable outside it, with one exception for missing paths on Linux.
-Under a writable root, Linux masks the first missing component of a denied path for the duration of the launch.
+`filesystem.deny` blocks reads and writes to each listed path and its descendants.
+`filesystem.deny_write` blocks writes throughout each listed subtree.
+Both restrictions apply to profile grants, writable roots, and more specific grants in ordinary configuration.
+For example, a worker can read an ordinarily readable file under `reference-data`.
+It cannot change that file or create another one there.
+A file that ordinary configuration makes unreadable stays unreadable.
+Omitting either list or supplying an empty list adds no restriction of that kind.
+
+On Linux, a missing parent directory can widen either restriction.
+Under a writable root, Linux masks the first missing component of the protected path for the duration of that launch.
 For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
 Create `output` before launch if its other children must remain writable.
 The runner also checks generated permissions.
-If required private storage intersects a denied path, setup fails before the workload starts.
+If a rule would prevent required access to the runner's private storage, setup fails before the workload starts.
 
 A destination must pass both the ordinary policy and the ceiling.
 Each uses the existing hostname-pattern rules, and a matching deny in either policy blocks the destination.
@@ -104,6 +113,11 @@ The runner reports native setup errors without retrying with weaker permissions.
 
 ### Native enforcement
 
+On Linux, the sandbox provides its own `/dev` and `/proc` mounts.
+Linux rejects a `deny_write` path that intersects either mount, including `/` or a symlink that resolves into one of them.
+It also rejects a write restriction whose path crosses a symlink the workload could replace.
+Under WSLg, use the distribution's normal paths instead of its duplicate mount at `/mnt/wslg/distro`.
+
 On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
 On Linux and macOS, the proxy checks requests for local destinations against the same domain rules, including when local binding is allowed.
 A domain-filtered proxy cannot use direct host Unix sockets or forward requests to an upstream proxy.
@@ -112,9 +126,16 @@ Console rejects a requested upstream route because the managed proxy cannot enfo
 On Windows, `network.domains.allow_only: []` disables host and external network access without starting the ordinary policy's proxy.
 Windows rejects selective domain filtering with an enabled network or managed proxy because MXC's host-loopback permission also makes other local services reachable.
 Windows also rejects `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
+For `deny_write`, use a native path that does not cross a junction or another reparse point.
+MXC rejects those paths before starting the workload.
+Under a writable root, create the parent directories before launch.
+The protected file or directory itself can be absent.
+While the workload runs, Windows holds its writable ancestor directories open.
+This also prevents a host process from renaming or deleting those directories during that time.
 
-Filesystem denies can be used independently on all three platforms.
-The native runner rejects externally enforced policies with an active ceiling and minimal-filesystem presets with filesystem denies because it cannot verify the resulting permissions.
+Filesystem restrictions can be used independently of network restrictions on all three platforms.
+The native runner rejects externally enforced policies with an active ceiling.
+It also rejects the minimal-filesystem preset with `filesystem.deny` because it cannot verify which paths the preset makes readable.
 
 See [open work](TODO.md#sandbox-and-platforms) for remaining platform support and diagnostics.
 

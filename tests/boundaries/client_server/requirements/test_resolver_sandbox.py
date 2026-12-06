@@ -770,6 +770,14 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
                     pass
                 else:
                     raise AssertionError("resolver read a directory denied by the launcher")
+                reference = Path(approved, "reference")
+                assert reference.read_text() == "published"
+                try:
+                    reference.write_text("changed")
+                except OSError as error:
+                    assert error.errno in (errno.EPERM, errno.EACCES, errno.EROFS)
+                else:
+                    raise AssertionError("resolver wrote a file protected by the ceiling")
                 try:
                     Path(os.environ["IR_CACHE_DIR"]).joinpath("denied").write_text("excluded cache")
                 except OSError as error:
@@ -826,7 +834,8 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
             worker_temp.mkdir()
             (approved / "private").mkdir()
             (approved / "private/record").write_text("private input")
-            payload = "filesystem: {deny: [./approved/private]}"
+            (approved / "reference").write_text("published")
+            payload = "filesystem: {deny: [./approved/private], deny_write: [./approved/reference]}"
             resolver_environment = {"RESOLVER_TEST_APPROVED": str(approved)}
             env["CEILING_FIXTURE_SOURCE"] = ceiling_source
             if ceiling_source == "file":
@@ -900,6 +909,7 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
             assert list(protected.iterdir()) == [protected / "readable"]
             assert list(worker_temp.iterdir()) == []
             assert (approved / "created").read_text() == "custom grant"
+            assert (approved / "reference").read_text() == "published"
             assert not (excluded / "denied").exists()
             result.update(
                 custom_write=True,
@@ -908,5 +918,6 @@ def permissions(binary: Path, *, ceiling_source: str | None) -> Transcript:
                 worker_and_resolver_temp_cleaned=True,
                 captured_policy=True,
                 launcher_deny_within_custom_grant=True,
+                launcher_deny_write_within_custom_grant=True,
             )
         return [result]

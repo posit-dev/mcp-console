@@ -31,8 +31,9 @@ case: unknown field
 exit_code: 1
 stderr: >
   sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
-  expected filesystem.deny, network.domains.allow_only,
-  network.domains.deny, or network.deny_local_binding
+  expected filesystem.deny, filesystem.deny_write,
+  network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
 ---
 case: path glob
 exit_code: 1
@@ -52,6 +53,12 @@ stderr: >
   sandbox permission ceiling filesystem.deny[0]: '..' path components are
   not supported
 ---
+case: write path glob
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny_write[0]: expected a nonempty
+  literal path without wildcards
+---
 case: domain URL
 exit_code: 1
 stderr: >
@@ -63,19 +70,22 @@ case: binding type
 exit_code: 1
 stderr: >
   sandbox permission ceiling environment variable 'TEST_CEILING': invalid
-  fields or types; expected filesystem.deny, network.domains.allow_only,
-  network.domains.deny, or network.deny_local_binding
+  fields or types; expected filesystem.deny, filesystem.deny_write,
+  network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
 ---
 case: ordinary allow key
 exit_code: 1
 stderr: >
   sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
-  expected filesystem.deny, network.domains.allow_only,
-  network.domains.deny, or network.deny_local_binding
+  expected filesystem.deny, filesystem.deny_write,
+  network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
 ---
 case: ordinary binding key
 exit_code: 1
 stderr: >
   sandbox permission ceiling environment variable 'TEST_CEILING': invalid
-  fields or types; expected filesystem.deny, network.domains.allow_only,
-  network.domains.deny, or network.deny_local_binding
+  fields or types; expected filesystem.deny, filesystem.deny_write,
+  network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
