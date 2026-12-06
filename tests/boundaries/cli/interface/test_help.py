@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -71,7 +72,9 @@ def test_help(binary: Path) -> Transcript:
         # Assert wrapping above before normalizing the shared transcript.
         for stream in ("stdout", "stderr"):
             if stream in entry:
-                entry[stream] = entry[stream].replace("mcp-console.exe", "mcp-console")
+                text = entry[stream].replace("mcp-console.exe", "mcp-console")
+                # Clap pads some blank help lines. Keep the paragraphs readable in YAML.
+                entry[stream] = re.sub(r"(?m)^[ \t]+$", "", text)
     return entries
 
 

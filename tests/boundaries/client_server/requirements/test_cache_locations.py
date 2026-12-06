@@ -15,10 +15,19 @@ from boundaries.client_server.python.test_without_r import environment
 from support.assertions import wait_for_worker_ready
 from support.client import McpClient
 from support.checkpoints import FifoCheckpoint
+from support.native import build_interposer
 from support.normalization import code
 from support.python import write_test_wheel
 from support.records import Transcript
-from support.requirements import LINUX_SANDBOX, R, SANDBOX, command, requires
+from support.requirements import (
+    LINUX_SANDBOX,
+    MACOS_SANDBOX,
+    NATIVE_FIXTURES,
+    R,
+    SANDBOX,
+    command,
+    requires,
+)
 from support.r import r_test_environment
 from support.resolvers import preseeded_duckdb_python, probing_uv
 
@@ -221,9 +230,14 @@ def test_console_root_is_created_with_explicit_entries(binary: Path) -> Transcri
     return cache_locations(binary, host=False, sources=("explicit_entries",))
 
 
-@requires(SANDBOX, command("uv"), command("rustc"))
+@requires(SANDBOX, NATIVE_FIXTURES, command("uv"), command("rustc"))
 def test_host_cache_opt_out(binary: Path) -> Transcript:
-    return cache_locations(binary, host=True, sources=("direct", "config", "cli"))
+    return cache_locations(
+        binary,
+        host=True,
+        sources=("direct", "config", "cli"),
+        observe_host_getconf=MACOS_SANDBOX.available,
+    )
 
 
 @requires(SANDBOX, command("uv"), command("rustc"))
@@ -520,6 +534,7 @@ def cache_locations(
     metadata: bool = False,
     git_dependency: str | None = None,
     cache_override: bool = False,
+    observe_host_getconf: bool = False,
 ) -> Transcript:
     for source in sources:
         # Host cache mode grants Darwin's user temp. Keep protected companion
@@ -636,9 +651,16 @@ def cache_locations(
                 import os
                 import subprocess
                 import sys
+                import tempfile
                 from pathlib import Path
 
                 if "MCP_CONSOLE_LOCAL_RUNTIME" not in os.environ and "GIT_CACHE_PROBE_RUNNING" not in os.environ:
+                    if {source == "cli"!r}:
+                        assert "CACHE_TEST_CEILING" not in os.environ
+                        if sys.platform == "darwin":
+                            directory = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+                            with tempfile.NamedTemporaryFile(dir=directory) as temporary:
+                                temporary.write(b"resolver")
                     expected = json.loads(os.environ["CACHE_TEST_EXPECTED"])
                     for name, value in expected.items():
                         actual = Path(os.environ[name])
@@ -696,10 +718,25 @@ def cache_locations(
                 """)
             probing_uv(root, python, probe)
             arguments = ["serve"]
+            observations = None
             if source == "direct":
                 arguments.append("--no-sandbox")
             elif source == "cli":
-                arguments.extend(["-c", "cache=host"])
+                env["CACHE_TEST_CEILING"] = "{}"
+                if observe_host_getconf:
+                    observations = root / "getconf-observations"
+                    env["CACHE_TEST_GETCONF_OBSERVATIONS"] = str(observations)
+                    env["DYLD_INSERT_LIBRARIES"] = str(
+                        build_interposer(root, "host_cache_getconf")
+                    )
+                arguments.extend(
+                    [
+                        "-c",
+                        "cache=host",
+                        "--sandbox-permission-ceiling-env",
+                        "CACHE_TEST_CEILING",
+                    ]
+                )
             elif source == "path_cli":
                 settings["cache"] = "host"
                 config.write_text(json.dumps(settings))
@@ -722,6 +759,8 @@ def cache_locations(
                         import os
                         from pathlib import Path
 
+                        if {source == "cli"!r}:
+                            assert "CACHE_TEST_CEILING" not in os.environ
                         expected = json.loads(os.environ["CACHE_TEST_EXPECTED"])
                         # Extension preparation has its own cache coverage.
                         expected.pop("MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY")
@@ -738,6 +777,12 @@ def cache_locations(
                         """)
                     client.expect("cache selection retained\n", python=check)
                 client.finish()
+            if observations is not None:
+                marker_states = observations.read_text()
+                assert set(marker_states) == {"0"}, (
+                    "expected host getconf launches without CACHE_TEST_CEILING",
+                    marker_states,
+                )
             assert not (root / "host-write").exists()
             if metadata:
                 assert (metadata_root / ".git/keep").read_text() == "cache contents"

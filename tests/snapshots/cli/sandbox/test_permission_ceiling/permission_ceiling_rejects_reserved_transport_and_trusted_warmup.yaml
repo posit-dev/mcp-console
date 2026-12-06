@@ -1,0 +1,12 @@
+---
+case: reserved transport
+exit_code: 1
+stderr: >
+  --sandbox-permission-ceiling-env cannot use the reserved MCP_CONSOLE_
+  namespace
+---
+case: trusted warmup
+exit_code: 1
+stderr: >
+  a sandbox permission ceiling cannot be combined with trusted
+  installation warmup

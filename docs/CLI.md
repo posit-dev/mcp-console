@@ -117,6 +117,9 @@ For other clients, use the [stdio configuration example](CLIENTS.md#other-mcp-cl
 
 After registration, setup starts one background [`warmup`](#check-your-installation) against the first selected client's launch command and prints its PID and log path.
 It preserves the selected version and arguments and runs in `--directory`, or the current directory when omitted.
+If the registered server arguments include `--sandbox-permission-ceiling` or `--sandbox-permission-ceiling-env`, setup saves the registration and skips background warmup because warmup prepares dependencies with host permissions.
+For a Codex registration that uses the environment selector, add the variable's name to the server's `env_vars` list in `config.toml` (for example, `env_vars = ["CONSOLE_CEILING"]`).
+Set its value in the environment that starts Codex.
 Logs remain under [Console home](ENVIRONMENT.md#server-paths-and-executable-discovery) in `logs/warmup-*.log`.
 Setup returns immediately; warmup failures appear in the log without undoing registration, and launch failure prints a warning.
 If the selected release has no `send` tool, only discovery and shutdown are checked.
@@ -172,6 +175,10 @@ The launch flags below also apply to `warmup`:
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--writable-root PATH` | Add write access to an existing directory; may be repeated. See [filesystem rules](SANDBOX_CONFIGURATION.md#filesystem).              |
 | `--no-sandbox`         | Run with host permissions. See [host execution](SANDBOX_CONFIGURATION.md#run-without-the-sandbox) for conflicts, caches, and cleanup. |
+
+On `serve` and `sandbox`, a trusted launcher can set a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) with `--sandbox-permission-ceiling <PATH>`.
+Use `--sandbox-permission-ceiling-env <NAME>` when the launcher supplies the YAML or JSON document in an environment variable.
+The two options are mutually exclusive.
 
 ## Standalone sandbox
 

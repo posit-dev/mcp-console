@@ -16,14 +16,20 @@ from support.requirements import Requirement
 
 
 @cache
-def mxc_requirement(binary: Path) -> Requirement:
+def mxc_requirement(binary: Path, *, deny_paths: bool = False) -> Requirement:
+    name = "native Windows MXC deny paths" if deny_paths else "native Windows MXC"
     with TemporaryDirectory(prefix="console MXC probe ") as temporary:
         root = Path(temporary)
+        policy = []
+        if deny_paths:
+            (root / "denied.txt").touch()
+            policy = ["-c", "sandbox.filesystem.deny=[denied.txt]"]
         result = subprocess.run(
             [
                 binary,
                 "sandbox",
                 "--no-config",
+                *policy,
                 "--",
                 sys.executable,
                 "-I",
@@ -40,12 +46,15 @@ def mxc_requirement(binary: Path) -> Requirement:
         assert result.stdout.strip() == "MXC probe executed" and not result.stderr, (
             result
         )
-        return Requirement("native Windows MXC", True, "")
-    unavailable = "MXC is unavailable on this executor;"
-    assert (
-        result.returncode == 1 and not result.stdout and unavailable in result.stderr
-    ), result
-    return Requirement("native Windows MXC", False, result.stderr.strip())
+        return Requirement(name, True, "")
+    assert result.returncode == 1 and not result.stdout, result
+    if deny_paths:
+        assert result.stderr == (
+            "MXC launcher: this Windows build cannot enforce native MXC deny paths\n"
+        ), result
+    else:
+        assert "MXC is unavailable on this executor;" in result.stderr, result
+    return Requirement(name, False, result.stderr.strip())
 
 
 def requires_mxc(binary: Path):

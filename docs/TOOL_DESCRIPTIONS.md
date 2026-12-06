@@ -68,9 +68,14 @@ Avoid duplicating the generated prose in guides or turning it into a package lis
 Advertised languages are configured capabilities, not proof of installed runtimes or permission to install packages.
 Dependency declarations are not installed-package inventories.
 Preparation and worker sandbox settings govern separate boundaries.
+When the launcher supplies a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling), describe how it bounds evaluated code and dependency preparation.
+Keep the source and private values out of the tool description.
+An empty destination allowlist means that evaluated code cannot reach host or external network destinations.
 
 Describe selected native permissions and concrete temporary/workspace write grants, including narrower read/deny rules.
 A read entry grants reads as well as narrowing writes; metadata protection is a default rather than a mandatory ceiling.
+When a ceiling denies filesystem paths, label listed write locations as ordinary requests.
+The ceiling can exclude a listed location in full.
 Language visibility is not a security boundary.
 
 ## Comparing the advertised definition
