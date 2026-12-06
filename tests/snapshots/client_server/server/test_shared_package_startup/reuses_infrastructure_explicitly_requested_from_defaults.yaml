@@ -1,0 +1,24 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false
+---
+send:
+  session: alpha
+  requirements:
+    r:
+      - DBI
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

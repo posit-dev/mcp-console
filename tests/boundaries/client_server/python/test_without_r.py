@@ -2491,7 +2491,7 @@ def test_resolver_failure_does_not_fall_back(
         with McpClient(binary, execution.serve(), environment(path)) as client:
             error = client.startup_error()
             assert "fixture uv resolution failed" in error, error
-            client.finish_with_standard_error(expected_exit_status=1)
+            client.finish()
             return [{"error": error}]
 
 

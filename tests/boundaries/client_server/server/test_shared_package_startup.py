@@ -11,19 +11,29 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server.integrations.test_control import ControlClient
+from boundaries.client_server.python.test_without_r import environment as without_r
 from boundaries.client_server.recording.test_boundaries import await_event
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, SANDBOXED, Execution, executions
-from support.normalization import code
+from support.normalization import (
+    code,
+    normalize_python_resolution_error,
+    normalize_recording,
+)
 from support.progress import RUNNING, phase_progress, without_elapsed
-from support.python import isolated_python
+from support.python import isolated_python, write_test_wheel
 from support.r import r_test_environment
-from support.records import Transcript
+from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import POSIX, R, command, requires
-from support.resolvers import ir_requirements, ir_run_records, recording_ir_environment
+from support.resolvers import (
+    expose_uv,
+    ir_requirements,
+    ir_run_records,
+    recording_ir_environment,
+)
 from support.suites import run_this_suite
 
 
@@ -197,6 +207,20 @@ def test_shares_inflight_failure_and_retries_ordinary_cell(
 def test_named_cell_reports_unattended_eager_failure_before_retry(
     binary: Path, execution: Execution
 ) -> Transcript:
+    return eager_failure_before_retry(binary, execution, changed=False)
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_changed_cell_reports_eager_failure_before_preparation(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return eager_failure_before_retry(binary, execution, changed=True)
+
+
+def eager_failure_before_retry(
+    binary: Path, execution: Execution, *, changed: bool
+) -> Transcript:
     failure = "temporarily unavailable package repository"
     with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
         root = Path(temporary).resolve()
@@ -218,17 +242,203 @@ def test_named_cell_reports_unattended_eager_failure_before_retry(
             assert failure in event["message"], event
             assert len(ir_run_records(record)) == 1
             recovered.touch()
-            first = client.send(session="alpha", python="rejected = True")
+            session = "default" if changed else "alpha"
+            first = client.send(
+                session=session,
+                **({"requirements": {"r": ["praise"]}} if changed else {}),
+                python="rejected = True",
+            )
             assert first["isError"] and failure in first["content"][0]["text"], first
             assert len(ir_run_records(record)) == 1
             client.expect(
                 "42\n",
-                session="alpha",
+                session=session,
                 python='assert "rejected" not in globals(); 6 * 7',
             )
-            client.expect("2\n", session="default", python="1 + 1")
+            client.expect(
+                "2\n", session="alpha" if changed else "default", python="1 + 1"
+            )
             assert len(ir_run_records(record)) == 2
             return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
+def test_interrupt_preparer_preserves_named_cell(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment, record = recording_ir_environment(root)
+        with (
+            closing(FifoCheckpoint.create(root / "ir-started")) as started,
+            closing(FifoCheckpoint.create(root / "ir-release")) as release,
+        ):
+            environment.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="DBI",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            with McpClient(
+                binary,
+                startup_arguments(DIRECT, Path(sys.executable)),
+                environment,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                started.wait("default owns the first package attempt", client=client)
+                client.send(session="default", python="old = True", timeout_ms=0)
+                pending = client.start_send(
+                    session="alpha", python="6 * 7", timeout_ms=60_000
+                )
+                call = await_event(
+                    client,
+                    root,
+                    "tool_call",
+                    lambda event: event["request_id"] == pending["id"],
+                )
+
+                def same_call(event: dict) -> bool:
+                    return event["call_id"] == call["call_id"]
+
+                await_event(client, root, "source_admitted", same_call)
+                # Release the response claim so a poll can observe alpha's
+                # subscription before the interrupt targets the first preparer.
+                client.notify("notifications/cancelled", requestId=pending["id"])
+                await_event(client, root, "tool_result", same_call)
+                deadline = client.response_deadline()
+                first = len(client.transcript)
+                while True:
+                    client.send(session="alpha", timeout_ms=100)
+                    assert without_elapsed(last_tool_text(client)) == RUNNING
+                    if (
+                        phase_progress(last_tool_text(client))
+                        == "dependency preparation"
+                    ):
+                        break
+                    assert time.monotonic() < deadline
+                client.transcript[first:] = [client.transcript[-1]]
+                interrupted = client.send(
+                    session="default", control="interrupt", timeout_ms=2000
+                )
+                release.release()
+                assert interrupted["isError"] and "interrupt" in str(interrupted), (
+                    interrupted
+                )
+                client.expect("42\n", session="alpha")
+                assert len(ir_run_records(record)) == 1
+                return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
+def test_prepare_leaves_eager_error_for_mcp(binary: Path) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        environment, record = recording_ir_environment(root, fail_requirement="DBI")
+        recovered = root / "recovered"
+        environment["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(recovered)
+        endpoint = root / "control.sock"
+        with McpClient(
+            binary,
+            startup_arguments(
+                DIRECT,
+                Path(sys.executable),
+                "--control-socket",
+                str(endpoint),
+                "-c",
+                'r.packages=["DBI"]',
+            ),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            with ControlClient(endpoint) as control:
+                control.request(op="create", session="default")
+                failure = await_event(client, root, "startup_failed")["message"]
+                recovered.touch()
+                prepared = control.request(
+                    op="prepare", requirements={"r": ["DBI"]}, session="default"
+                )
+                assert prepared["result"]["status"] == "prepared", prepared
+            assert len(ir_run_records(record)) == 2
+            poll = client.send(session="default")
+            assert poll["isError"] and failure in poll["content"][0]["text"], poll
+            client.expect("42\n", python="6 * 7")
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
+@requires(POSIX, R, command("ir"))
+def test_reuses_infrastructure_explicitly_requested_from_defaults(
+    binary: Path,
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment, record = recording_ir_environment(root, fail_requirement="DBI")
+        available = root / "available"
+        available.touch()
+        environment["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(available)
+        with McpClient(
+            binary,
+            DIRECT.serve(
+                "-c", "cache=host", "-c", f"python={json.dumps(sys.executable)}"
+            ),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect("2\n", python="1 + 1")
+            runs = ir_run_records(record)
+            available.unlink()
+            client.expect(
+                "42\n", session="alpha", requirements={"r": ["DBI"]}, python="6 * 7"
+            )
+            assert ir_run_records(record) == runs
+            return client.finish()
+
+
+@requires(POSIX, command("uv"))
+def test_python_only_retries_startup_packages(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment = without_r(root)
+        expose_uv(root)
+        index = root / "wheels"
+        index.mkdir()
+        environment.update(
+            UV_NO_INDEX="1",
+            UV_FIND_LINKS=str(index),
+            UV_CACHE_DIR=str(root / "uv-cache"),
+        )
+        with McpClient(
+            binary,
+            DIRECT.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                'python.managed.packages=["console-recovery-probe"]',
+            ),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            failed = client.send(session="default", python="rejected = True")
+            assert failed["isError"] and "console-recovery-probe" in str(failed), failed
+            failed["content"][0]["text"] = normalize_python_resolution_error(
+                failed["content"][0]["text"], "console-recovery-probe"
+            )
+            write_test_wheel(root, "console_recovery_probe", "value = 42")
+            for session in ("default", "alpha"):
+                client.expect(
+                    "42\n",
+                    session=session,
+                    # fmt: python
+                    python=code("""
+                        assert "rejected" not in globals()
+                        import console_recovery_probe
+
+                        print(console_recovery_probe.value)
+                        """),
+                )
+            return normalize_recording(client.finish(), root)
 
 
 if __name__ == "__main__":
