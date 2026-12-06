@@ -108,11 +108,27 @@ impl Client {
         match environment.try_lock() {
             Ok(environment) => {
                 self.ensure_generation(generation)?;
-                if !matches!(
-                    environment.python,
-                    Some(super::state::PythonEnvironment::Pending(_))
-                ) && RequirementDelta::calculate(&environment, requirements.clone())?.is_empty()
-                {
+                let unchanged = if environment.pending_packages().is_none() {
+                    !(self.0.python_preparation
+                        && environment.startup.native_duckdb.is_none()
+                        && action == super::RequirementsAction::Reset)
+                        && RequirementDelta::calculate(&environment, requirements.clone())?
+                            .is_empty()
+                } else {
+                    matches!(intent, PreparationIntent::Standalone)
+                        && requirements.action == super::RequirementsAction::Set
+                        && matches!(
+                            environment.python,
+                            Some(super::state::PythonEnvironment::Pending(_))
+                        )
+                        && !environment
+                            .startup
+                            .python
+                            .resolution
+                            .permits_deliberate_changes()
+                        && requirements.clone().into_declaration() == environment.declaration()
+                };
+                if unchanged {
                     return Ok(PrepareResult::Prepared);
                 }
             }

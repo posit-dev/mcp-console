@@ -24,6 +24,8 @@ impl super::super::Client {
 #[derive(Clone)]
 pub(in crate::worker_client) struct Environment {
     pub(in crate::worker_client) startup: StartupRequirements,
+    /// Resolver context for a new session initialized from the prepared default.
+    pub(in crate::worker_client) startup_base: Option<crate::resolver::preparation::Snapshot>,
     /// Launch configuration commits with the managed executable and manifest.
     pub(in crate::worker_client) local_runtime: Option<crate::local_runtime::Selection>,
     pub(in crate::worker_client) custom_worker: bool,
@@ -76,7 +78,8 @@ pub(in crate::worker_client) struct StartupRequirements {
     pub(in crate::worker_client) r: Option<Vec<String>>,
     pub(in crate::worker_client) r_resolution: crate::settings::Resolution,
     pub(in crate::worker_client) python: crate::settings::ManagedPythonSettings,
-    pub(in crate::worker_client) native_duckdb: BTreeSet<String>,
+    /// None until the configured standalone Python has been checked for DuckDB.
+    pub(in crate::worker_client) native_duckdb: Option<bool>,
 }
 
 const USER_SELECTED_PYTHON_ERROR: &str = "managed Python requirements are disabled because the session uses a user-selected Python environment";

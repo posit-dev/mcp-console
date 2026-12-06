@@ -83,21 +83,21 @@ impl ClientConfiguration {
                     })
             })
             .transpose()?;
-        if self
+        let environment = self
             .environment
             .as_ref()
             .expect("initial environment")
             .lock()
-            .expect("environment lock")
-            .pending_packages()
-            .is_some()
-        {
+            .expect("environment lock");
+        if environment.pending_packages().is_some() {
             self.startup_packages = Some(std::sync::Arc::new(
                 super::environment::StartupPackages::new(
                     resolver.clone().expect("built-in resolver snapshot"),
-                ),
+                    &environment,
+                )?,
             ));
         }
+        drop(environment);
         let initial = self.for_session(resolver.as_ref(), diagnostics);
         Ok(SessionConfiguration { initial, resolver })
     }
@@ -107,15 +107,16 @@ impl ClientConfiguration {
         resolver: Option<&crate::resolver::preparation::Snapshot>,
         diagnostics: crate::process_output::Diagnostics,
     ) -> Self {
-        // Standalone managed Python selects its interpreter and usable DuckDB
-        // extensions together. A completed baseline is already authoritative.
+        // A new session starts with the packages actually accepted at startup.
         let prepared = self
             .startup_packages
             .as_ref()
-            .filter(|_| self.python_preparation)
-            .and_then(|packages| packages.prepared_python());
+            .and_then(|packages| packages.prepared());
         let (mut environment, preparation) = match prepared {
-            Some((environment, host)) => (environment, Some(host.resume(diagnostics))),
+            Some(prepared) => (
+                prepared.environment.clone(),
+                Some(prepared.host.resume(diagnostics)),
+            ),
             None => (
                 self.environment
                     .as_ref()
@@ -179,6 +180,7 @@ impl ClientConfiguration {
             sandbox_settings,
             Environment {
                 startup: Default::default(),
+                startup_base: None,
                 local_runtime: None,
                 custom_worker: true,
                 duckdb_extensions: Default::default(),
@@ -204,6 +206,7 @@ impl ClientConfiguration {
         let languages = crate::cell::Languages::from_environment()?;
         let legacy_python = python.is_none();
         let mut startup = super::environment::StartupRequirements {
+            native_duckdb: Some(false),
             r: r_settings.packages.clone(),
             r_resolution: r_settings.resolution,
             python: python
@@ -330,11 +333,8 @@ impl ClientConfiguration {
                     .map_err(|cleanup| format!("{error}; {cleanup}"))?;
                 return Err(error.into());
             }
-            if python_only && startup.python.packages.is_none() {
-                startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
-                    .iter()
-                    .map(|extension| (*extension).into())
-                    .collect();
+            if python_only {
+                startup.native_duckdb = startup.python.packages.is_none().then_some(true);
             }
             (
                 Some(PythonEnvironment::Pending(python_resolver)),
@@ -414,6 +414,7 @@ impl ClientConfiguration {
             sandbox_settings,
             Environment {
                 startup,
+                startup_base: None,
                 local_runtime: Some(runtime),
                 custom_worker: false,
                 duckdb_extensions: Default::default(),

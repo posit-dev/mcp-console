@@ -1,7 +1,7 @@
 //! The connection owns package materialization. Each generation subscribes
 //! independently and adopts the prepared paths into its private resolver.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{oneshot, watch};
@@ -12,24 +12,48 @@ use crate::resolver::{ResolverControlOutcome, ResolverStopHandle};
 use crate::worker_client::lifecycle::WorkerGeneration;
 use crate::worker_client::{Client, WorkerLaunch};
 
-use super::requirements::RequirementDelta;
+use super::requirements::{PackageKey, RequirementDelta};
 use super::resolution::{EnvironmentResolutionFailure as Failure, Resolution};
 use super::state::Environment;
 
-struct Prepared {
-    environment: Environment,
-    host: Snapshot,
+pub(in crate::worker_client) struct Prepared {
+    pub(in crate::worker_client) environment: Environment,
+    pub(in crate::worker_client) host: Snapshot,
+}
+
+impl Prepared {
+    pub(super) fn adopt(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+    ) -> Result<Environment, Failure> {
+        let local = client
+            .0
+            .resolver_preparation
+            .lock()
+            .expect("preparation lock")
+            .clone()
+            .expect("startup resolver");
+        client
+            .resolution(generation)
+            .call(|started| local.adopt(&self.host, started))?;
+        let mut environment = self.environment.clone();
+        environment.rebind_preparation(&local);
+        Ok(environment)
+    }
 }
 
 pub(in crate::worker_client) struct StartupPackages {
     discovered: Snapshot,
+    initial: Environment,
+    default: PackageKey,
     attempts: Mutex<Attempts>,
 }
 
 #[derive(Default)]
 struct Attempts {
     closed: bool,
-    current: Option<Arc<PackageOperation>>,
+    by_request: HashMap<PackageKey, Arc<PackageOperation>>,
     eager_error: Option<(Arc<PackageOperation>, String)>,
 }
 
@@ -52,6 +76,7 @@ impl From<ResolverControlOutcome> for Failure {
 }
 
 pub(super) struct PackageOperation {
+    is_default: bool,
     result: watch::Receiver<Option<Completion>>,
     control: Arc<Mutex<Control>>,
     host: Preparation,
@@ -68,18 +93,23 @@ struct Control {
 }
 
 impl StartupPackages {
-    pub(in crate::worker_client) fn new(discovered: Snapshot) -> Self {
-        Self {
+    pub(in crate::worker_client) fn new(
+        discovered: Snapshot,
+        environment: &Environment,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            default: RequirementDelta::calculate(environment, Default::default())?
+                .package_key(environment),
+            initial: environment.clone(),
             discovered,
             attempts: Mutex::default(),
-        }
+        })
     }
 
-    pub(in crate::worker_client) fn prepared_python(&self) -> Option<(Environment, Snapshot)> {
+    pub(in crate::worker_client) fn prepared(&self) -> Option<Arc<Prepared>> {
         let attempts = self.attempts.lock().expect("startup package lock");
-        let result = attempts.current.as_ref()?.result.borrow();
-        let prepared = result.as_ref()?.result.as_ref().ok()?;
-        Some((prepared.environment.clone(), prepared.host.clone()))
+        let result = attempts.by_request.get(&self.default)?.result.borrow();
+        result.as_ref()?.result.as_ref().ok().cloned()
     }
 
     pub(in crate::worker_client) fn take_eager_error(&self) -> Option<String> {
@@ -97,85 +127,137 @@ impl StartupPackages {
         self.attempts
             .lock()
             .expect("startup package lock")
-            .current
-            .as_ref()?
-            .result
-            .borrow()
-            .as_ref()?
-            .retirement
-            .as_ref()
-            .err()
-            .cloned()
+            .by_request
+            .values()
+            .find_map(|operation| {
+                operation
+                    .result
+                    .borrow()
+                    .as_ref()?
+                    .retirement
+                    .as_ref()
+                    .err()
+                    .cloned()
+            })
     }
 
     pub(in crate::worker_client) async fn shutdown(&self) -> Result<(), String> {
-        let operation = {
+        let operations = {
             let mut attempts = self.attempts.lock().expect("startup package lock");
             attempts.closed = true;
-            attempts.current.clone()
+            attempts.by_request.values().cloned().collect::<Vec<_>>()
         };
-        let Some(operation) = operation else {
-            return Ok(());
-        };
-        operation.host.request_close();
-        let mut result = operation.result.clone();
-        let retirement = result
-            .wait_for(Option::is_some)
-            .await
-            .map_err(|_| "startup preparation task stopped without a result")?
-            .as_ref()
-            .expect("published completion")
-            .retirement
-            .clone();
-        if let Err(error) = retirement {
-            // Retry physical cleanup, retaining the first failed close as the
-            // connection's shutdown result.
-            tokio::task::spawn_blocking(move || {
-                let _ = operation.host.close();
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-            return Err(error);
+        // Start every bounded close before waiting for any of them.
+        for operation in &operations {
+            operation.host.request_close();
         }
-        Ok(())
+        let mut failures = Vec::new();
+        for operation in operations {
+            let mut result = operation.result.clone();
+            let receipt = result
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| "startup preparation task stopped without a result".to_string())
+                .and_then(|done| {
+                    done.as_ref()
+                        .expect("published completion")
+                        .retirement
+                        .clone()
+                });
+            if let Err(error) = receipt {
+                failures.push(error);
+                if let Err(error) =
+                    tokio::task::spawn_blocking(move || operation.host.close()).await
+                {
+                    failures.push(error.to_string());
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            failures.sort();
+            Err(failures.join("; "))
+        }
+    }
+
+    pub(super) fn resolve_default(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+        launch: WorkerLaunch,
+    ) -> Result<Arc<Prepared>, Failure> {
+        let delta = RequirementDelta::calculate(&self.initial, Default::default())
+            .map_err(Failure::Operation)?;
+        self.dispatch(
+            client,
+            generation,
+            &self.initial,
+            delta,
+            &self.default,
+            launch,
+        )
     }
 
     pub(super) fn resolve(
         &self,
         client: &Client,
         generation: &WorkerGeneration,
-        local: &Preparation,
         environment: &Environment,
         delta: RequirementDelta,
         launch: WorkerLaunch,
     ) -> Result<Environment, Failure> {
+        let key = delta.package_key(environment);
+        self.dispatch(client, generation, environment, delta, &key, launch)?
+            .adopt(client, generation)
+    }
+
+    fn dispatch(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+        environment: &Environment,
+        delta: RequirementDelta,
+        key: &PackageKey,
+        launch: WorkerLaunch,
+    ) -> Result<Arc<Prepared>, Failure> {
         let (operation, start, subscriber) = {
             let mut attempts = self.attempts.lock().expect("startup package lock");
             if attempts.closed {
                 return Err(Failure::Cancelled("worker is shutting down".into()));
             }
-            if launch == WorkerLaunch::Ordinary
+            if key == &self.default
+                && launch == WorkerLaunch::Ordinary
                 && let Some((_, message)) = attempts.eager_error.take()
             {
                 return Err(Failure::Host(message));
             }
             let mut publish = None;
             let operation = attempts
-                .current
-                .get_or_insert_with(|| {
+                .by_request
+                .entry(key.clone())
+                .or_insert_with(|| {
                     let (sender, result) = watch::channel(None);
                     publish = Some(sender);
                     let control = Arc::new(Mutex::new(Control::default()));
-                    let host = self
-                        .discovered
+                    let host = environment
+                        .startup_base
+                        .as_ref()
+                        .unwrap_or(&self.discovered)
                         .resume(PackageOperation::diagnostics(control.clone()));
                     Arc::new(PackageOperation {
+                        is_default: key == &self.default,
                         result,
                         control,
                         host,
                     })
                 })
                 .clone();
+            if let Some(done) = &*operation.result.borrow()
+                && let Ok(prepared) = &done.result
+            {
+                return Ok(prepared.clone());
+            }
             let mut control = operation.control.lock().expect("package operation lock");
             let subscriber = control.next_subscriber;
             control.next_subscriber += 1;
@@ -201,11 +283,11 @@ impl StartupPackages {
                 .as_ref()
                 .is_some_and(|done| done.retirement.is_ok() && done.result.is_err())
                 && attempts
-                    .current
-                    .as_ref()
+                    .by_request
+                    .get(key)
                     .is_some_and(|current| Arc::ptr_eq(current, &operation))
             {
-                attempts.current = None;
+                attempts.by_request.remove(key);
             }
             if let Failure::Host(message) = &failure {
                 if unattended {
@@ -232,13 +314,7 @@ impl StartupPackages {
             }
             return Err(failure);
         }
-        let prepared = result?;
-        client
-            .resolution(generation)
-            .call(|started| local.adopt(&prepared.host, started))?;
-        let mut environment = prepared.environment.clone();
-        environment.rebind_preparation(local);
-        Ok(environment)
+        result
     }
 }
 
@@ -269,6 +345,7 @@ impl PackageOperation {
     ) {
         let operation = self.clone();
         let host = self.host.clone();
+        environment.startup_base = None;
         environment.rebind_preparation(&host);
         // Every blocking-pool thread can be occupied by a subscriber. The
         // one resolver they are waiting for needs its own execution capacity.
@@ -277,8 +354,11 @@ impl PackageOperation {
             let resolution = Resolution::shared(&client, &operation, &host);
             let result = resolution
                 .prepare_environment(&environment, delta)
-                .and_then(|environment| {
+                .and_then(|mut environment| {
                     let snapshot = resolution.call(|started| host.snapshot(started))?;
+                    if operation.is_default {
+                        environment.startup_base = Some(snapshot.clone());
+                    }
                     Ok(Arc::new(Prepared {
                         environment,
                         host: snapshot,

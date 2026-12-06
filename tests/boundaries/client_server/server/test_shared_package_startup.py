@@ -442,7 +442,10 @@ def test_reuses_infrastructure_explicitly_requested_from_defaults(
             runs = ir_run_records(record)
             available.unlink()
             client.expect(
-                "42\n", session="alpha", requirements={"r": ["DBI"]}, python="6 * 7"
+                "42\n",
+                session="alpha",
+                requirements={"r": ["DBI", "tidyverse"]},
+                python="6 * 7",
             )
             assert ir_run_records(record) == runs
             return client.finish()
@@ -521,6 +524,73 @@ def test_live_named_control_survives_unattended_package_failure(
                 return TranscriptWithCompanions(
                     client.finish(), {"control.yaml": control.transcript}
                 )
+
+
+@requires(POSIX, R, command("ir"))
+def test_dispatches_each_startup_declaration_once(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, record = recording_ir_environment(root)
+        with (
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            with McpClient(
+                binary, startup_arguments(DIRECT, Path(sys.executable)), env, root
+            ) as client:
+                client.initialize_and_list_tools()
+                client.expect("2\n", python="1 + 1")
+                calls = []
+                try:
+                    for name in ("alpha", "beta"):
+                        calls.append(
+                            client.start_send(
+                                session=name,
+                                requirements={"r": ["praise"]},
+                                python="6 * 7",
+                            )
+                        )
+                        if name == "alpha":
+                            started.wait(
+                                "first resolver is preparing praise", client=client
+                            )
+                    client.expect(
+                        "3\n",
+                        session="gamma",
+                        requirements={"r": ["zeallot"]},
+                        python="1 + 2",
+                    )
+                finally:
+                    # Let duplicate dispatches finish so the count catches them.
+                    release.release()
+                    release.release()
+                client.receive_many(calls)
+                for call in calls:
+                    assert call["result"]["content"][0]["text"] == "42\n", call
+                release.release()
+                client.expect(
+                    "4\n",
+                    session="delta",
+                    requirements={"r": ["praise"]},
+                    python="2 + 2",
+                )
+                runs = [ir_requirements(run) for run in ir_run_records(record)]
+                assert sum("praise" in packages for packages in runs) == 1, runs
+                assert sum("zeallot" in packages for packages in runs) == 1, runs
+                client.expect(
+                    "[worker stopped: in-memory state lost]\n[starting new worker]\n5\n[done]",
+                    session="alpha",
+                    control="restart",
+                    requirements={"action": "reset"},
+                    python="2 + 3",
+                )
+                assert len(ir_run_records(record)) == len(runs)
+                return client.finish()
 
 
 @requires(POSIX, NATIVE_FIXTURES, R, command("ir"))

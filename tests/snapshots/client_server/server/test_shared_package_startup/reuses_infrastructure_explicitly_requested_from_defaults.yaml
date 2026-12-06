@@ -15,6 +15,7 @@ send:
   requirements:
     r:
       - DBI
+      - tidyverse
   python: 6 * 7
 result:
   content:

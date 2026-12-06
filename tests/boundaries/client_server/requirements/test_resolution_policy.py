@@ -715,6 +715,80 @@ def test_python_provider_extension_policy(
             )
 
 
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_python_set_during_shared_startup(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary)
+        env, started, release = checkpoint_uv_environment(root, "duckdb")
+        (root / "uv").symlink_to(env["RETICULATE_UV"])
+        (root / "python3").symlink_to(sys.executable)
+        configure(root, {"managed": {"packages": ["duckdb"]}}, cache="host")
+        endpoint = root / "control.sock"
+        with (
+            closing(started),
+            closing(release),
+            McpClient(
+                binary,
+                execution.serve("--control-socket", str(endpoint)),
+                environment(root, inherited=env),
+                root,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            with ControlClient(endpoint) as control:
+                try:
+                    started.wait("preparing configured DuckDB", client=client)
+                    control.request(op="create", session="early")
+                    client.expect(
+                        "independent\n",
+                        session="other",
+                        requirements={"action": "set", "python": ["packaging"]},
+                        python="import packaging; print('independent')",
+                    )
+                finally:
+                    release.release()
+                assert inspect(client)["requirements"]["duckdb"] == [
+                    "icu",
+                    "json",
+                    "sqlite",
+                ]
+                reset = client.send(
+                    session="other", control="restart", requirements={"action": "reset"}
+                )
+                assert not reset["isError"], reset
+                restored = client.send(session="other", requirements={"action": "get"})[
+                    "structuredContent"
+                ]
+                assert restored["requirements"]["duckdb"] == [
+                    "icu",
+                    "json",
+                    "sqlite",
+                ], restored
+                control.request(op="create", session="late")
+                for name in ("early", "late"):
+                    client.expect(
+                        "[starting new worker]\n42\n[done]",
+                        control="restart",
+                        session=name,
+                        requirements={
+                            "action": "set",
+                            "python": ["duckdb"],
+                            "duckdb": [],
+                        },
+                        python="6 * 7",
+                    )
+                    declared = client.send(
+                        session=name, requirements={"action": "get"}
+                    )["structuredContent"]
+                    assert declared["requirements"]["duckdb"] == [], declared
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
 @requires(POSIX, R, command("uv"), command("ir"))
 @executions(DIRECT)
 def test_deferred_declaration_and_mcp_requirements_prepare_together(

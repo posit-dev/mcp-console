@@ -76,29 +76,35 @@ impl Client {
         {
             return Err(EnvironmentResolutionFailure::Operation(error));
         }
-        let result = if let Some(local) = environment.pending_packages()
-            && delta.prepares_same_packages(
-                &RequirementDelta::calculate(environment, Default::default())
-                    .map_err(EnvironmentResolutionFailure::Operation)?,
-            ) {
-            self.startup_packages()
-                .expect("pending startup packages")
-                .resolve(self, generation, local, environment, delta, launch)
+        let result = if delta.reset
+            && let Some(prepared) = self.startup_packages().and_then(|cache| cache.prepared())
+            && prepared.environment.declaration() == prepared.environment.startup_declaration()
+        {
+            prepared.adopt(self, generation)
+        } else if environment.pending_packages().is_some()
+            || (environment.startup_base.is_some() && !delta.reset)
+        {
+            self.startup_packages().expect("startup packages").resolve(
+                self,
+                generation,
+                environment,
+                delta,
+                launch,
+            )
         } else {
             self.resolution(generation)
                 .prepare_environment(environment, delta)
         };
-        if result.is_err() {
-            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-            if lifecycle.generation.is(generation) {
-                lifecycle.startup_stdin.take();
-            }
-        }
-        result
+        result.inspect_err(|_| self.discard_startup_input(generation))
     }
 
-    // Standalone Python chooses its initial interpreter and available DuckDB
-    // extensions before applying a session's first changed declaration.
+    fn discard_startup_input(&self, generation: &WorkerGeneration) {
+        let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+        if lifecycle.generation.is(generation) {
+            lifecycle.startup_stdin.take();
+        }
+    }
+
     pub(in crate::worker_client) fn initial_requirement_delta(
         &self,
         generation: &WorkerGeneration,
@@ -107,22 +113,38 @@ impl Client {
         launch: super::super::WorkerLaunch,
     ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
         use EnvironmentResolutionFailure::Operation;
-        if matches!(environment.python, Some(PythonEnvironment::Pending(_))) {
-            // Compare set with the declaration exposed to get before materializing
-            // optional packages. Only a restart needs to prepare an unchanged set.
-            let unchanged = requirements.action == super::RequirementsAction::Set
-                && requirements.clone().into_declaration() == environment.declaration();
-            if !unchanged || launch == super::super::WorkerLaunch::Restart {
-                let baseline = RequirementDelta::calculate(environment, Default::default())
-                    .map_err(Operation)?;
-                *environment =
-                    self.resolve_prestart_environment(generation, environment, baseline, launch)?;
-                self.publish_requirements(environment);
-            }
-            if unchanged && launch == super::super::WorkerLaunch::Restart {
-                // The replacement uses the baseline that was actually prepared.
-                return RequirementDelta::calculate(environment, Default::default())
-                    .map_err(Operation);
+        let pending = environment.pending_packages().is_some();
+        let reset_provider = self.0.python_preparation
+            && requirements.action == super::RequirementsAction::Reset
+            && environment.startup.native_duckdb.is_none();
+        if pending || reset_provider {
+            let packages = self.startup_packages().expect("startup packages");
+            use crate::settings::Resolution::Fixed;
+            let fixed = matches!(environment.r_resolver, RResolver::Pending(_))
+                && environment.startup.r_resolution == Fixed
+                || environment.manages_python() && environment.startup.python.resolution == Fixed;
+            // Add extends the accepted declaration. With optional defaults the
+            // request cannot name that declaration until their resolution settles.
+            let baseline =
+                if fixed || reset_provider || requirements.action == super::RequirementsAction::Add
+                {
+                    Some(
+                        packages
+                            .resolve_default(self, generation, launch)
+                            .inspect_err(|_| self.discard_startup_input(generation))?,
+                    )
+                } else {
+                    packages.prepared()
+                };
+            if let Some(baseline) = baseline {
+                if pending {
+                    *environment = baseline
+                        .adopt(self, generation)
+                        .inspect_err(|_| self.discard_startup_input(generation))?;
+                    self.publish_requirements(environment);
+                } else {
+                    environment.startup.native_duckdb = baseline.environment.startup.native_duckdb;
+                }
             }
         }
         RequirementDelta::calculate(environment, requirements).map_err(Operation)
@@ -216,17 +238,13 @@ impl<'a> Resolution<'a> {
         if let Some(PythonEnvironment::Pending(resolver)) = &environment.python {
             let mut prepared = environment.clone();
             let runtime = prepared.local_runtime.as_mut().expect("built-in runtime");
-            let manifest = prepared.startup.python.manifest(runtime.python_only());
-            let defaults = if prepared.startup.python.packages.is_none() {
-                manifest.packages.clone()
-            } else {
-                Vec::new()
-            };
             let selected = self.resolve_managed_python_host(
-                manifest,
+                delta
+                    .python_candidate
+                    .expect("pending Python requires a manifest"),
                 resolver,
                 None,
-                PythonPreparation::StartupDefaults(defaults),
+                PythonPreparation::StartupDefaults(delta.python_defaults),
             )?;
             let inspected = self.inspect_managed_python(&selected, resolver)?;
             runtime.python = Some(crate::local_runtime::Python {
@@ -235,16 +253,43 @@ impl<'a> Resolution<'a> {
                 managed: true,
                 duckdb_extension_directory: self.client.0.duckdb_extension_directory.clone(),
             });
-            if runtime.python_only()
-                && let Some(extensions) = self.call(|started| {
-                    runtime.prepare_default_duckdb_extensions(&selected, resolver, started)
-                })?
-            {
-                prepared.startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
-                    .iter()
-                    .map(|extension| (*extension).into())
+            let mut extensions = delta.duckdb_extensions;
+            let mut defaults = delta.duckdb_defaults;
+            if runtime.python_only() && delta.discover_extensions {
+                // Only an available provider can supply optional extensions.
+                extensions.retain(|extension| !defaults.contains(extension));
+                defaults.clear();
+                let available = self.call(|started| {
+                    crate::resolver::execution::python_duckdb_available(
+                        resolver, &selected, started,
+                    )
+                })?;
+                if selected.requirements().clone().normalized()
+                    == environment.startup.python.manifest(true).normalized()
+                {
+                    prepared.startup.native_duckdb.get_or_insert(available);
+                }
+                if available {
+                    defaults.extend(
+                        crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
+                            .iter()
+                            .filter(|name| !extensions.contains(**name))
+                            .map(|name| (*name).to_owned()),
+                    );
+                    extensions.extend(defaults.iter().cloned());
+                }
+            }
+            if !extensions.is_empty() {
+                prepared.duckdb_extensions = self
+                    .resolve_python_duckdb_extensions(
+                        &selected,
+                        resolver,
+                        &extensions.into_iter().collect::<Vec<_>>(),
+                        &defaults,
+                        Some(runtime),
+                    )?
+                    .into_iter()
                     .collect();
-                prepared.duckdb_extensions = extensions;
             }
             prepared.python = Some(PythonEnvironment::Managed {
                 selected,
@@ -255,6 +300,8 @@ impl<'a> Resolution<'a> {
         let RequirementDelta {
             duckdb_extensions,
             duckdb_changed,
+            discover_extensions: _,
+            reset: _,
             python_additions: _,
             restart_required: _,
             python_candidate,
@@ -265,6 +312,7 @@ impl<'a> Resolution<'a> {
             duckdb_defaults,
         } = delta;
         let mut environment = environment.clone();
+        environment.startup_base = None;
         let python_only = environment
             .local_runtime
             .as_ref()

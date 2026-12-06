@@ -178,7 +178,9 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 ### Server readiness
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
-Sessions on one connection share runtime discovery and preparation of their startup requirements.
+Sessions on one connection share runtime discovery.
+New sessions with matching startup requirements share package preparation, including an attempt already in progress.
+Different startup declarations can prepare concurrently.
 A valid early cell can be accepted while that work is in progress.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 

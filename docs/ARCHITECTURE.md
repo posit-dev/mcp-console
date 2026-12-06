@@ -58,7 +58,11 @@ Restart or failure settles that request against its original worker connection.
 
 The server captures configuration once.
 Runtime discovery and preparation of the configured startup requirements belong to the connection.
-Sessions that need the same startup environment join the pending attempt or reuse its completed result.
+Before dispatching a startup resolver, the connection looks up the effective requirements and reserves a missing entry under one lock.
+The key includes Python version constraints, DuckDB extensions, and which packages are optional.
+Matching requests join the pending attempt or reuse its completed environment.
+Different entries can resolve concurrently.
+Each completed environment retains the selected paths and the packages that actually succeeded.
 Each session, including the default, owns its worker, subsequent requirement changes, and subscriptions to discovery and startup preparation.
 Interrupting one session releases its subscription.
 If the last subscriber leaves, it stops the shared resolver and waits for cleanup before a retry can start.

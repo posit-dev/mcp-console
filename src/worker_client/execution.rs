@@ -498,6 +498,9 @@ impl Client {
                 **environment = prepared;
                 self.publish_requirements(environment);
             }
+            if let Some(environment) = environment.as_mut() {
+                environment.startup_base = None;
+            }
             let python = environment
                 .as_ref()
                 .and_then(|environment| environment.python.as_ref());
