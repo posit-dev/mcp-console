@@ -1,0 +1,98 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.client-sandbox-python-only.yaml
+---
+input:
+  method: tools/call
+  params:
+    name: send
+    arguments:
+      timeout_ms: 0
+      session: default
+      python: withheld = True
+    _meta:
+      codex/sandbox-state:
+        permissionProfile:
+          type: disabled
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  python: answer = 42; print(answer)
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  control: interrupt
+  timeout_ms: 2000
+result:
+  content:
+    - type: text
+      text: worker startup interrupted
+  isError: true
+---
+send:
+  session: alpha
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  requirements:
+    action: get
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: worker startup interrupted
+  isError: true
+---
+send:
+  session: alpha
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: alpha
+  python: answer
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: default
+  python: print("withheld" in globals())
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false

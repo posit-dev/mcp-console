@@ -139,6 +139,7 @@ impl Client {
     pub(crate) async fn integrator_restart(
         &self,
         mode: IntegratorRestart,
+        finish_startup: impl FnOnce() + Send + 'static,
     ) -> Result<serde_json::Value, IntegratorError> {
         let client = self.clone();
         // A disconnected caller must not abandon retirement or leave ordinary
@@ -167,8 +168,8 @@ impl Client {
                 .0
                 .startup_failed
                 .store(false, std::sync::atomic::Ordering::Release);
-            client.finish_startup(Ok(()));
             client.ensure_controlled_generation(&control, &generation)?;
+            finish_startup();
             Ok(serde_json::json!({
                 "accepted": true,
                 "worker_id": client.0.output.worker_id(),

@@ -47,6 +47,26 @@ impl Environment {
             },
         }
     }
+    pub(in crate::worker_client) fn rebind_preparation(
+        &mut self,
+        preparation: &crate::resolver::preparation::Preparation,
+    ) {
+        use super::super::RResolver;
+        match &mut self.r_resolver {
+            RResolver::Pending(setup) => {
+                setup.bootstrap = preparation.clone();
+                setup.python_resolver.preparation = preparation.clone();
+            }
+            RResolver::Configured(resolver) => *resolver = preparation.clone(),
+            RResolver::Disabled | RResolver::Discover => {}
+        }
+        if let Some(
+            PythonEnvironment::Managed { resolver, .. } | PythonEnvironment::Pending(resolver),
+        ) = &mut self.python
+        {
+            resolver.preparation = preparation.clone();
+        }
+    }
 }
 
 /// Effective configuration intent stays independent of later accepted declarations.

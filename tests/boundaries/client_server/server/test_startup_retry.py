@@ -52,7 +52,11 @@ from support.requirements import (
     command,
     requires,
 )
-from support.resolvers import checkpoint_uv_environment, expose_uv
+from support.resolvers import (
+    checkpoint_uv_environment,
+    expose_uv,
+    recording_ir_environment,
+)
 from support.suites import run_this_suite
 
 
@@ -458,44 +462,51 @@ def test_restart_repairs_missing_selected_python(
 
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
-def test_named_code_retries_missing_selected_python(
+def test_sessions_share_discovery_failure_until_restart(
     binary: Path, execution: Execution
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         python = root / "selected-python"
-        python.symlink_to(sys.executable)
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
-        with McpClient(binary, execution.serve(), environment, root) as client:
+        with McpClient(
+            binary, execution.serve("-c", "sessions.max=3"), environment, root
+        ) as client:
             client.initialize_and_list_tools()
-            client.expect(python="default_value = 42")
-            python.unlink()
-            failure = client.send(session="alpha", python="rejected_cell = True")
+            failure = client.send(session="default", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
             python.symlink_to(sys.executable)
-            assert client.send(session="alpha") == failure
+            for session in ("alpha", "alpha", "beta", "gamma"):
+                assert (
+                    client.send(session=session, python="rejected_cell = True")
+                    == failure
+                )
             assert client.send(session="alpha", stdin="rejected input\n") == failure
+            client.expect(
+                "[runtime discovery retried]\n42\n[done]",
+                session="beta",
+                control="restart",
+                python="assert 'rejected_cell' not in globals(); 6 * 7",
+            )
             client.expect(
                 '[input requested: "retry> "]\naccepted input\n',
                 session="alpha",
                 # fmt: python
                 python=code("""
                     assert "rejected_cell" not in globals()
-                    answer = input("retry> ")
-                    print(answer)
+                    print(input("retry> "))
                     """),
                 stdin="accepted input\n",
             )
-            client.expect("42\n", python="default_value")
-            python.unlink()
-            failure = client.send(session="beta", python="rejected_cell = True")
-            assert failure.get("isError"), failure
-            assert "selected Python executable is not an absolute file" in str(failure)
-            python.symlink_to(sys.executable)
+            client.expect("42\n", session="default", python="6 * 7")
+            # Gamma still holds the old failure. A rejected poll must leave
+            # readiness settled so EOF can retire it without another admission.
+            full = client.send(session="gamma")
+            assert full["isError"] and "sessions.max = 3" in str(full), full
             client.expect(
-                "\n[stopped]",
+                "[worker stopped: in-memory state lost]\n[stopped]",
                 session="beta",
                 control="restart",
             )
@@ -510,16 +521,82 @@ def test_named_code_retries_missing_selected_python(
                 ],
                 "isError": False,
             }
+            # Gamma observed the failed attempt and never used the repaired one.
+            # Its old error must not make connection shutdown report a failure.
             return json.loads(
                 json.dumps(client.finish()).replace(str(root), "<workspace>")
             )
+
+
+@requires(POSIX, R, command("ir"))
+def test_named_restart_while_default_retry_is_preparing(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment, _ = recording_ir_environment(root)
+        python = root / "selected-python"
+        python.write_text("#!/bin/sh\nexit 1\n")
+        python.chmod(0o755)
+        with (
+            closing(FifoCheckpoint.create(root / "ir-started")) as started,
+            closing(FifoCheckpoint.create(root / "ir-release")) as release,
+        ):
+            environment.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            arguments = DIRECT.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                f"python={json.dumps(str(python))}",
+                "-c",
+                'r.packages=["praise"]',
+            )
+            with McpClient(binary, arguments, environment, root) as client:
+                client.initialize_and_list_tools()
+                failure = client.send(session="default")
+                assert failure[
+                    "isError"
+                ] and "selected Python inspection failed" in str(failure), failure
+                python.unlink()
+                python.symlink_to(sys.executable)
+                retry = client.start_send(control="restart", timeout_ms=60_000)
+                started.wait(
+                    "default retry is preparing its startup declaration", client=client
+                )
+                try:
+                    client.expect(
+                        session="alpha",
+                        requirements={"action": "set", "r": []},
+                        python="old = True",
+                    )
+                    restarted = client.send(
+                        session="alpha",
+                        control="restart",
+                        python="'old' in globals()",
+                        timeout_ms=60_000,
+                    )
+                    assert (
+                        not restarted["isError"]
+                        and "False\n" in restarted["content"][0]["text"]
+                    ), restarted
+                finally:
+                    release.release()
+                client.receive(retry)
+                assert not retry["result"]["isError"], retry
+                return json.loads(
+                    json.dumps(client.finish()).replace(str(root), "<workspace>")
+                )
 
 
 @requires(R, command("rustc"))
 def test_restart_repairs_failed_r_discovery(binary: Path) -> Transcript:
     r_environment, _ = r_test_environment()
     with discovery_environment() as (environment, discovery):
-        with McpClient(binary, DIRECT.serve(), environment) as client:
+        with McpClient(
+            binary, DIRECT.serve("-c", "r.resolution=disabled"), environment
+        ) as client:
             discovery.wait("initial R discovery is blocked")
             client.initialize_and_list_tools()
             discovery.release()
@@ -698,6 +775,40 @@ def retry_inspection(
             )
             python.symlink_to(sys.executable)
             yield client, reached, release, attempts
+
+
+@requires(POSIX)
+def test_named_interrupt_during_retried_discovery(binary: Path) -> Transcript:
+    with retry_inspection(binary, DIRECT) as (client, reached, release, attempts):
+        # The named session has observed the old failure in this worker generation.
+        failed = client.send(session="alpha", python="old = True")
+        assert failed["isError"] and "selected Python executable" in str(failed), failed
+        retry = client.start_send(control="restart", python="6 * 7")
+        reached.wait("default has started the next discovery attempt")
+        try:
+            pending = client.send(
+                session="alpha", python="withheld = True", timeout_ms=0
+            )
+            assert not pending["isError"], pending
+            interrupted = client.send(
+                session="alpha", control="interrupt", timeout_ms=2000
+            )
+            assert interrupted["isError"] and "worker startup interrupted" in str(
+                interrupted
+            ), interrupted
+        finally:
+            release.release()
+        client.receive(retry)
+        assert retry["result"]["content"][0]["text"].endswith("42\n[done]"), retry
+        client.expect(
+            "False\n",
+            session="alpha",
+            python='print("withheld" in globals() or "old" in globals())',
+        )
+        assert attempts.read_text().splitlines() == ["probe"]
+        return json.loads(
+            json.dumps(client.finish()).replace(str(attempts.parent), "<workspace>")
+        )
 
 
 @requires(POSIX)

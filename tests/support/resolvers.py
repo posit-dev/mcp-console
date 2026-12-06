@@ -123,7 +123,9 @@ def probing_uv(directory: Path, python: Path, probe: str) -> None:
     )
 
 
-def local_resolver_owner(server: ProcessIdentity, binary: Path) -> ProcessIdentity:
+def local_resolver_owner(
+    server: ProcessIdentity, binary: Path, *, exclude: ProcessIdentity | None = None
+) -> ProcessIdentity:
     # Native sandbox launchers own the resolver beneath the server's children.
     pending = list(child_process_identities(server))
     owners = []
@@ -136,7 +138,8 @@ def local_resolver_owner(server: ProcessIdentity, binary: Path) -> ProcessIdenti
             check=True,
         ).stdout.strip()
         if arguments == f"{binary} resolve":
-            owners.append(child)
+            if child != exclude:
+                owners.append(child)
         else:
             pending.extend(child_process_identities(child))
     assert len(owners) == 1, owners

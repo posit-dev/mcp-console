@@ -1,6 +1,6 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
@@ -9,14 +9,28 @@ use super::{Discovery, Input, Mode, Operation, Output, Selections};
 use crate::process_io::{Io, duplicate};
 use crate::resolver::{self, ResolverControlOutcome, ResolverStopHandle};
 
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
-    rscript: Option<PathBuf>,
+    rscript: Option<OsString>,
     managed_python: bool,
+}
+
+fn configure_installation(
+    installation: Option<&crate::local_runtime::RInstallation>,
+) -> Result<(), String> {
+    if let Some(installation) = installation {
+        installation.validate()?;
+        // Apply accepted native paths after the preparation launcher's
+        // configured environment, before discovery captures any R choices.
+        installation.configure_environment();
+        unsafe { std::env::set_var("RHOME", &installation.home) };
+    }
+    Ok(())
 }
 
 impl Context {
@@ -25,13 +39,7 @@ impl Context {
         installation: Option<crate::local_runtime::RInstallation>,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<(Self, Discovery), String> {
-        if let Some(installation) = &installation {
-            installation.validate()?;
-            // Apply accepted native paths after the preparation launcher's
-            // configured environment, before discovery captures any R choices.
-            installation.configure_environment();
-            unsafe { std::env::set_var("RHOME", &installation.home) };
-        }
+        configure_installation(installation.as_ref())?;
         let mode = if matches!(mode, Mode::Auto) {
             if crate::local_runtime::Selection::r_is_present() {
                 Mode::R
@@ -105,11 +113,21 @@ impl Context {
                 bootstrap,
                 r: None,
                 python,
-                rscript: Some(rscript),
+                rscript: Some(rscript.into_os_string()),
                 managed_python,
             },
             discovery,
         ))
+    }
+
+    fn resume(value: serde_json::Value) -> Result<Self, String> {
+        let context: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        configure_installation(context.installation.as_ref())?;
+        Ok(context)
+    }
+
+    fn rscript(&self) -> &Path {
+        Path::new(self.rscript.as_ref().expect("managed R has an Rscript"))
     }
 
     fn execute(
@@ -122,6 +140,7 @@ impl Context {
             installation.validate()?;
         }
         match operation {
+            Operation::Capture => serde_json::to_value(self).map_err(|error| error.to_string()),
             Operation::InspectR { executable } => serde_json::to_value(
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )
@@ -162,7 +181,7 @@ impl Context {
                         self.r = Some(configuration);
                     })?
                 };
-                self.rscript = Some(r.rscript().to_path_buf());
+                self.rscript = Some(r.rscript().as_os_str().to_owned());
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }
             Operation::Python {
@@ -171,8 +190,7 @@ impl Context {
                 r,
                 selected_python,
             } => {
-                let r =
-                    r.map(|r| r.on_host(self.rscript.as_ref().expect("managed R has an Rscript")));
+                let r = r.map(|r| r.on_host(self.rscript()));
                 self.prepare_uv(r.as_ref(), on_started)?;
                 let (python, _) = resolver::defaults::resolve(
                     "Python package",
@@ -194,8 +212,7 @@ impl Context {
                 serde_json::to_value(python).map_err(|error| error.to_string())
             }
             Operation::PythonVersion { constraints, r } => {
-                let r =
-                    r.map(|r| r.on_host(self.rscript.as_ref().expect("managed R has an Rscript")));
+                let r = r.map(|r| r.on_host(self.rscript()));
                 self.prepare_uv(r.as_ref(), on_started)?;
                 let version =
                     resolver::resolve_python_version(constraints, &self.python, on_started)?;
@@ -206,7 +223,7 @@ impl Context {
                     .map_err(|error| error.to_string())
             }
             Operation::Uv { r } => {
-                let r = r.on_host(self.rscript.as_ref().expect("managed R has an Rscript"));
+                let r = r.on_host(self.rscript());
                 if let Some(uv) = self.python.selected_uv() {
                     return serde_json::to_value(uv).map_err(|error| error.to_string());
                 }
@@ -220,7 +237,7 @@ impl Context {
                 extensions,
                 defaults,
             } => {
-                let r = r.on_host(self.rscript.as_ref().expect("managed R has an Rscript"));
+                let r = r.on_host(self.rscript());
                 let (_, accepted) = resolver::defaults::resolve(
                     "DuckDB extension",
                     extensions,
@@ -351,9 +368,9 @@ pub(super) fn run() -> Result<(), String> {
     #[cfg(windows)]
     let mut input = BufReader::new(io::stdin());
     let first: Input = super::read_jsonl(&mut input)?;
-    let Input::Open { mode, installation } = first else {
+    if !matches!(first, Input::Open { .. } | Input::Resume { .. }) {
         return Err("expected resolver open".into());
-    };
+    }
     let (events, received) = mpsc::channel();
     let (outgoing, output) = mpsc::channel::<Output>();
     #[cfg(unix)]
@@ -402,7 +419,16 @@ pub(super) fn run() -> Result<(), String> {
         let mut context = perform(
             0,
             &job_events,
-            |started| Context::discover(mode, installation, started),
+            |started| match first {
+                Input::Open { mode, installation } => {
+                    Context::discover(mode, installation, started)
+                        .map(|(context, discovery)| (context, Some(discovery)))
+                }
+                Input::Resume { context } => {
+                    Context::resume(context).map(|context| (context, None))
+                }
+                _ => unreachable!("validated opening frame"),
+            },
             |(_, discovery)| serde_json::to_value(discovery).expect("discovery serializes"),
         )?
         .0;

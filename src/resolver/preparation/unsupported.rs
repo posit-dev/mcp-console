@@ -4,7 +4,23 @@ use crate::resolver::ResolverStopHandle;
 #[derive(Clone)]
 pub(crate) struct Preparation;
 
+#[derive(Clone)]
+pub(crate) struct Snapshot;
+
+impl Snapshot {
+    pub(crate) fn resume(&self, _: crate::process_output::Diagnostics) -> Preparation {
+        Preparation
+    }
+}
+
 impl Preparation {
+    pub(crate) fn snapshot(
+        &self,
+        _: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<Snapshot, String> {
+        Err("host resolution requires macOS, Linux, or Windows".into())
+    }
+
     pub(crate) fn open_local(
         _: super::Mode,
         _: Option<crate::settings::SandboxSettings>,
@@ -19,7 +35,7 @@ impl Preparation {
     pub(crate) fn call<T>(
         &self,
         _operation: Operation,
-        _on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
+        _on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<T, String> {
         Err("host resolution requires macOS, Linux, or Windows".into())
     }

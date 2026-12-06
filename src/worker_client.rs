@@ -36,15 +36,16 @@ mod platform;
 mod platform;
 
 use crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS;
-pub(crate) use configuration::ClientConfiguration;
 use configuration::RResolver;
+pub(crate) use configuration::{ClientConfiguration, SessionConfiguration};
 pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
 use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
-use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
+pub(crate) use lifecycle::WorkerGeneration;
+use lifecycle::{LifecycleControl, OldGenerationCommitDisposition};
 pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
 #[cfg(unix)]
@@ -368,8 +369,9 @@ impl Client {
         );
     }
 
-    pub(crate) fn finish_startup(&self, result: Result<(), String>) {
-        self.0
+    pub(crate) fn finish_startup(&self, result: Result<(), String>) -> bool {
+        let published = self
+            .0
             .startup
             .lock()
             .expect("startup result lock")
@@ -384,6 +386,7 @@ impl Client {
                 true
             });
         self.0.admission_changed.notify_waiters();
+        published
     }
 
     fn take_startup_failure(&self, generation: &WorkerGeneration) -> Result<bool, String> {

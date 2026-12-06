@@ -1,0 +1,21 @@
+---
+request:
+  id: "1"
+  op: create
+  session: refused
+response:
+  id: "1"
+  error:
+    code: execution_failed
+    message: runtime discovery retry requires confirmed preparation cleanup
+---
+request:
+  id: "2"
+  op: sessions
+response:
+  id: "2"
+  result:
+    sessions:
+      - name: default
+        state: stopped
+        worker_id: 0

@@ -1,0 +1,21 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  requirements:
+    action: get
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [worker starting]
+  isError: false
+---
+stderr: >
+  local resolver retirement is unconfirmed: local resolver setup or
+  retirement deadline exceeded; local resolver setup or retirement
+  deadline exceeded
+session_resolver_retired: true

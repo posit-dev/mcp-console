@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.assertions import last_result_text, last_tool_text
+from support.control import ControlClient
 from support.client import McpClient
 from support.normalization import code
 from support.python import isolated_python
@@ -402,13 +403,18 @@ def test_malformed_metadata_warns_and_uses_default_read_only(
 def test_first_received_send_selects_authority_before_cancelled_handler(
     binary: Path,
 ) -> Transcript:
-    with TemporaryDirectory() as temporary:
+    with TemporaryDirectory(dir="/tmp" if os.name == "posix" else None) as temporary:
         root = Path(temporary).resolve()
         python, _ = isolated_python(root)
         with McpClient(
             binary,
             (
                 "serve",
+                *(
+                    ("--control-socket", str(root / "control.sock"))
+                    if os.name == "posix"
+                    else ()
+                ),
                 "-c",
                 "sandbox.profile=inherit_codex",
                 "-c",
@@ -487,6 +493,13 @@ def test_first_received_send_selects_authority_before_cancelled_handler(
             assert second["result"]["isError"] is True, second
             assert "reconnect" in second["result"]["content"][0]["text"], second
             assert not (root / "later-policy-ran").exists()
+            if os.name == "posix":
+                # No accepted MCP handler has started discovery under this profile.
+                with ControlClient(root / "control.sock") as control:
+                    created = control.request(
+                        op="create", session="alpha", response_timeout=10
+                    )
+                    assert created["result"]["session"] == "alpha", created
             client.expect(
                 "first received permissions retained\n",
                 # fmt: python

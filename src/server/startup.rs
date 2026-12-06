@@ -7,6 +7,8 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
+use super::discovery::Discovery;
+
 const REGISTRATION_CLOSED: &str = "MCP connection closed during runtime preparation";
 
 pub(super) struct Runtime {
@@ -19,6 +21,13 @@ pub(super) struct PreparedRuntime {
     pub transcript: crate::transcript::Transcript,
 }
 
+pub(super) struct Discovered {
+    configuration: crate::worker_client::SessionConfiguration,
+    transcript: crate::transcript::Transcript,
+}
+
+type Attempt = Arc<Discovery>;
+
 #[derive(Clone)]
 pub(super) struct Startup {
     runtime: Arc<Runtime>,
@@ -26,7 +35,14 @@ pub(super) struct Startup {
     input_closed: super::InputClosed,
     prelaunch: bool,
     session_pool: crate::worker_client::SessionPool,
-    initialize: Arc<Initializer>,
+    discovery: Arc<Mutex<Attempt>>,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    Discover(Arc<Initializer>),
+    Shared(Arc<Startup>),
 }
 
 type Initializer = dyn Fn(
@@ -38,17 +54,23 @@ type Initializer = dyn Fn(
 
 #[derive(Default)]
 struct Cancellation {
-    started: bool,
+    started: Option<Attempt>,
     closed: bool,
     admission_cancelled: bool,
     registration_closed: bool,
     resolvers: Vec<crate::resolver::ResolverStopHandle>,
     retrying: bool,
+    interrupted_wait: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Observe,
+    Activate,
 }
 
 impl Startup {
-    /// Each name owns preparation and execution; only captured launch settings
-    /// and connection closure are shared with the default session.
+    /// Names join discovery before resuming their own resolver and worker.
     pub fn named(&self, name: &str) -> Result<Self, String> {
         let runtime = Arc::new(Runtime {
             worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
@@ -64,7 +86,8 @@ impl Startup {
             input_closed: self.input_closed.clone(),
             prelaunch: false,
             session_pool: self.session_pool.clone(),
-            initialize: self.initialize.clone(),
+            discovery: self.discovery.clone(),
+            source: Source::Shared(Arc::new(self.clone())),
         })
     }
 
@@ -88,108 +111,290 @@ impl Startup {
             input_closed,
             prelaunch,
             session_pool,
-            initialize: Arc::new(initialize),
+            discovery: Arc::new(Mutex::new(Discovery::new())),
+            source: Source::Discover(Arc::new(initialize)),
         }
     }
 
-    pub fn start(&self) -> Result<(), String> {
-        let activation = {
+    pub fn start(&self, admission: Admission) -> Result<(), String> {
+        if let Source::Shared(owner) = &self.source {
+            owner.start(Admission::Observe)?;
+        }
+        let default = matches!(self.source, Source::Discover(_));
+        let worker = &self.runtime.worker;
+        let (activation, attempt, generation, startup_admission, handle, mut detached, launch) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
-            if control.started || control.closed {
+            let attempt = self.discovery.lock().expect("discovery lock").clone();
+            if control.closed {
                 return Ok(());
             }
+            let rejoin = control.interrupted_wait && admission == Admission::Activate;
+            if !rejoin
+                && control
+                    .started
+                    .as_ref()
+                    .is_some_and(|previous| Arc::ptr_eq(previous, &attempt))
+            {
+                return Ok(());
+            }
+            // Readiness belongs to the previous attempt until the new attempt owns capacity.
             let activation = self.runtime.worker.activate_session()?;
-            control.started = true;
-            activation
+            let generation = worker.admit()?;
+            let startup_admission = worker.reserve_worker_startup(&generation)?;
+            let launch = default
+                && control
+                    .started
+                    .as_ref()
+                    .is_none_or(|previous| !Arc::ptr_eq(previous, &attempt));
+            let subscription = attempt.subscribers.subscribe(default);
+            let detached = subscription.detached();
+            let handle = crate::resolver::ResolverStopHandle::new(subscription);
+            worker.register_resolver_stop_handle(&generation, handle.clone())?;
+            if control.interrupted_wait {
+                self.runtime.worker.retry_failed_startup();
+                control.interrupted_wait = false;
+            } else if let Some(previous) = &control.started {
+                // A restart elsewhere replaced a failed shared attempt. Existing
+                // callers keep its result, and the next call joins the new attempt.
+                let error = previous
+                    .result
+                    .borrow()
+                    .as_ref()
+                    .and_then(|result| result.as_ref().err())
+                    .cloned()
+                    .expect("only failed discovery can be retried");
+                self.runtime.worker.finish_startup(Err(error));
+                self.runtime.worker.retry_failed_startup();
+                control.resolvers.clear();
+            }
+            if default {
+                attempt.owner_settled.send_replace(false);
+            }
+            control.started = Some(attempt.clone());
+            (
+                activation,
+                attempt,
+                generation,
+                startup_admission,
+                handle,
+                detached,
+                launch,
+            )
         };
         // Windows' reader can observe EOF before queued MCP input registers
         // this name. Finished sessions still drain through ShutdownReader.
         #[cfg(windows)]
         self.input_closed.cancel_startup_after_physical_eof();
-        let control = self.cancellation.clone();
-        let completion = control.clone();
-        let worker = self.runtime.worker.clone();
-        let recording = self.runtime.transcript.clone();
-        let diagnostics = worker.diagnostics();
-        let task_recording = recording.clone();
-        let initialize_worker = worker.clone();
-        let initialize = self.initialize.clone();
-        let input_closed = self.input_closed.clone();
-        let prelaunch = self.prelaunch;
+        let observation = match &self.source {
+            Source::Discover(initialize) if launch => {
+                let (admit, admitted) = tokio::sync::oneshot::channel();
+                let watcher = tokio::spawn(self.clone().observe_discovery(
+                    initialize.clone(),
+                    attempt.clone(),
+                    generation.clone(),
+                    admitted,
+                ));
+                Some((admit, watcher))
+            }
+            Source::Shared(_) | Source::Discover(_) => None,
+        };
+        let startup = self.clone();
         tokio::spawn(async move {
-            // Startup owns capacity before its blocking task can be scheduled.
-            // Cancellation of the initiating call must not release that slot.
+            // Startup owns capacity independently of the initiating request.
             let _activation = activation;
-            let result = tokio::task::spawn_blocking(move || {
-                observe_input(input_closed, || {
-                    let (generation, startup) = {
-                        let mut control = control.lock().expect("startup cancellation lock");
-                        // Admission and connection closure share this owner. A refused
-                        // attempt has no resolver to carry cancellation evidence.
-                        if control.closed {
-                            control.admission_cancelled = true;
-                            return Err(REGISTRATION_CLOSED.into());
-                        }
-                        let generation = initialize_worker.admit()?;
-                        let startup = initialize_worker.reserve_worker_startup(&generation)?;
-                        (generation, startup)
-                    };
-                    let prepared = initialize(
-                        &|resolver| {
-                            let mut control = control.lock().expect("startup cancellation lock");
-                            // Each preparation peer owns its retirement. A later
-                            // inspection must not replace an earlier peer's receipt.
-                            // Refused stages also retain their cleanup evidence.
-                            control.resolvers.push(resolver.clone());
-                            if control.closed {
-                                control.registration_closed = true;
-                                return Err(REGISTRATION_CLOSED.into());
-                            }
-                            initialize_worker.register_resolver_stop_handle(&generation, resolver)
-                        },
-                        diagnostics,
-                    )?;
-                    // Completed discovery no longer owns interrupt delivery.
-                    initialize_worker.clear_resolver_stop_handle(&generation)?;
-                    // Early control calls can launch once worker configuration
-                    // is published. Record its metadata before that boundary.
-                    task_recording.configure(prepared.transcript);
-                    initialize_worker.configure(prepared.configuration);
-                    if prelaunch {
-                        initialize_worker.prelaunch(&generation);
-                    }
-                    drop(startup);
-                    Ok(())
-                })
-            })
-            .await
-            .map_err(|error| format!("runtime preparation task failed: {error}"))
-            .and_then(|result| result);
-            // Recording belongs to the Console process, including later setup retries.
-            if let Err(error) = &result {
-                let recorder = recording.clone();
-                let message = error.clone();
-                if let Err(error) = tokio::task::spawn_blocking(move || {
-                    recorder.startup_failed(&message);
+            let (mut result, interrupted_wait) = startup
+                .wait_for_discovery(&attempt, handle, &mut detached)
+                .await;
+            if let Some((admit, watcher)) = observation {
+                let _ = admit.send(result.is_ok());
+                if !interrupted_wait {
+                    result = watcher
+                        .await
+                        .expect("discovery observer returned")
+                        .and(result);
+                }
+            } else if result.is_ok() && default && startup.prelaunch {
+                // A rejoining default owns a fresh prelaunch after detachment.
+                let owner = startup.clone();
+                result = tokio::task::spawn_blocking(move || {
+                    observe_input(owner.input_closed.clone(), || {
+                        owner.runtime.worker.prelaunch(&generation);
+                        Ok(())
+                    })
                 })
                 .await
-                {
-                    recording.disable(format!("startup recording task failed: {error}"));
-                }
+                .map_err(|error| format!("worker startup task failed: {error}"))
+                .and_then(|result| result);
             }
-            let mut control = completion.lock().expect("startup cancellation lock");
-            worker.finish_session_preparation(control.resolvers.iter().all(|resolver| {
-                resolver.cleanup_confirmed() && (result.is_ok() || resolver.retirement_confirmed())
-            }));
-            worker.finish_startup(result);
+            drop(startup_admission);
+            let worker = &startup.runtime.worker;
+            let mut control = startup
+                .cancellation
+                .lock()
+                .expect("startup cancellation lock");
+            if control
+                .started
+                .as_ref()
+                .is_none_or(|started| !Arc::ptr_eq(started, &attempt))
+            {
+                return;
+            }
+            worker.finish_session_preparation(
+                interrupted_wait
+                    || control.resolvers.iter().all(|resolver| {
+                        resolver.cleanup_confirmed()
+                            && (result.is_ok() || resolver.retirement_confirmed())
+                    }),
+            );
+            control.interrupted_wait = worker.finish_startup(result) && interrupted_wait;
             control.retrying = false;
+            if default {
+                attempt.owner_settled.send_replace(true);
+            }
         });
         Ok(())
+    }
+
+    async fn observe_discovery(
+        self,
+        initialize: Arc<Initializer>,
+        attempt: Attempt,
+        generation: crate::worker_client::WorkerGeneration,
+        admitted: tokio::sync::oneshot::Receiver<bool>,
+    ) -> Result<(), String> {
+        let target = attempt.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            // The observer is live before discovery admits a resolver. It stays
+            // through prelaunch even if the transport cannot read physical EOF.
+            observe_input(self.input_closed.clone(), || {
+                let discovered = self.discover(&*initialize, &target);
+                if let Err(error) = &discovered {
+                    self.runtime.transcript.startup_failed(error);
+                }
+                target.finish(discovered);
+                // Only prelaunch if the original default subscription is still attached.
+                if matches!(admitted.blocking_recv(), Ok(true)) && self.prelaunch {
+                    self.runtime.worker.prelaunch(&generation);
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|error| format!("runtime preparation task failed: {error}"))
+        .and_then(|result| result);
+        if let Err(error) = &result
+            && attempt.result.borrow().is_none()
+        {
+            attempt.finish(Err(error.clone()));
+        }
+        result
+    }
+
+    async fn wait_for_discovery(
+        &self,
+        attempt: &Attempt,
+        handle: crate::resolver::ResolverStopHandle,
+        detached: &mut tokio::sync::watch::Receiver<
+            Option<crate::resolver::ResolverControlOutcome>,
+        >,
+    ) -> (Result<(), String>, bool) {
+        let mut ready = attempt.result.subscribe();
+        let worker = &self.runtime.worker;
+        let mut left = false;
+        let result = tokio::select! {
+            biased;
+            Ok(signal) = detached.wait_for(Option::is_some) => {
+                left = true;
+                Err(match signal.expect("detached subscription") {
+                    crate::resolver::ResolverControlOutcome::Interrupted => "worker startup interrupted",
+                    crate::resolver::ResolverControlOutcome::Cancelled => REGISTRATION_CLOSED,
+                }.to_string())
+            }
+            result = ready.wait_for(Option::is_some) => result.expect("discovery owner is retained").as_ref().expect("completed discovery").clone(),
+        };
+        if !left && result.is_err() && matches!(self.source, Source::Shared(_)) {
+            // A named restart observing this failure must be able to retry it
+            // immediately, after the owner's local attempt releases admission.
+            attempt
+                .owner_settled
+                .subscribe()
+                .wait_for(|settled| *settled)
+                .await
+                .expect("discovery owner is retained");
+        }
+        let result = worker
+            .clear_resolver_stop_handle(&handle)
+            .and(result)
+            .and_then(|discovered| {
+                if matches!(self.source, Source::Shared(_)) {
+                    let mut control = self.cancellation.lock().expect("startup cancellation lock");
+                    if control.closed {
+                        control.admission_cancelled = true;
+                        return Err(REGISTRATION_CLOSED.into());
+                    }
+                    self.runtime
+                        .transcript
+                        .configure(discovered.transcript.clone());
+                    worker.configure(discovered.configuration.resume(worker.diagnostics()));
+                }
+                Ok(())
+            });
+        (result, left)
+    }
+
+    fn discover(
+        &self,
+        initialize: &Initializer,
+        attempt: &Attempt,
+    ) -> Result<Arc<Discovered>, String> {
+        let worker = &self.runtime.worker;
+        {
+            let mut control = self.cancellation.lock().expect("startup cancellation lock");
+            if control.closed {
+                control.admission_cancelled = true;
+                return Err(REGISTRATION_CLOSED.into());
+            }
+        }
+        let started = |resolver: crate::resolver::ResolverStopHandle| {
+            let mut control = self.cancellation.lock().expect("startup cancellation lock");
+            // Retain every peer's retirement evidence, even for a refused stage.
+            control.resolvers.push(resolver.clone());
+            if control.closed {
+                control.registration_closed = true;
+                return Err(REGISTRATION_CLOSED.into());
+            }
+            attempt
+                .subscribers
+                .register(resolver)
+                .map_err(|_| "worker startup interrupted".to_string())
+        };
+        let prepared = initialize(&started, worker.diagnostics())?;
+        let configuration = prepared
+            .configuration
+            .session_configuration(worker.diagnostics(), &started)?;
+        // Record the metadata before configuring the worker admits early controls.
+        self.runtime
+            .transcript
+            .configure(prepared.transcript.clone());
+        worker.configure(prepared.configuration);
+        Ok(Arc::new(Discovered {
+            configuration,
+            transcript: prepared.transcript,
+        }))
     }
 
     /// Failed initial setup is retried under the connection's existing owner.
     /// Callers joining it must not restart its subsequently accepted worker.
     pub fn retry_failed(&self) -> Result<bool, String> {
+        self.retry_startup(Admission::Activate)
+    }
+
+    fn retry_startup(&self, admission: Admission) -> Result<bool, String> {
+        let shared_retry = if let Source::Shared(owner) = &self.source {
+            owner.retry_startup(Admission::Observe)?
+        } else {
+            false
+        };
         let mut control = self.cancellation.lock().expect("startup cancellation lock");
         if control.closed {
             return Err(REGISTRATION_CLOSED.into());
@@ -197,8 +402,28 @@ impl Startup {
         if control.retrying {
             return Ok(true);
         }
-        if self.runtime.worker.is_configured() || !self.runtime.worker.startup_finished() {
+        if control.interrupted_wait
+            && self
+                .discovery
+                .lock()
+                .expect("discovery lock")
+                .result
+                .borrow()
+                .as_ref()
+                .is_none_or(Result::is_ok)
+        {
+            if admission == Admission::Observe {
+                return Ok(false);
+            }
+            drop(control);
+            self.start(Admission::Activate)?;
+            return Ok(true);
+        }
+        if self.runtime.worker.is_configured() {
             return Ok(false);
+        }
+        if !self.runtime.worker.startup_finished() {
+            return Ok(shared_retry);
         }
         if control
             .resolvers
@@ -209,16 +434,33 @@ impl Startup {
         }
         let _activation = self.runtime.worker.activate_session()?;
         if !self.runtime.worker.retry_failed_startup() {
-            return Ok(false);
+            return Ok(shared_retry);
         }
         control.resolvers.clear();
         control.admission_cancelled = false;
         control.registration_closed = false;
+        control.interrupted_wait = false;
         control.retrying = true;
-        control.started = false;
+        control.started = None;
+        if matches!(self.source, Source::Discover(_)) {
+            *self.discovery.lock().expect("discovery lock") = Discovery::new();
+        }
         drop(control);
-        self.start()?;
+        self.start(Admission::Activate)?;
         Ok(true)
+    }
+
+    /// Publish the replacement's readiness even if its previous discovery
+    /// subscription detached. Existing waiters retain the interrupted result.
+    #[cfg(unix)]
+    pub fn finish_control_restart(&self) {
+        let mut control = self.cancellation.lock().expect("startup cancellation lock");
+        let worker = &self.runtime.worker;
+        if control.interrupted_wait {
+            worker.retry_failed_startup();
+            control.interrupted_wait = false;
+        }
+        worker.finish_startup(Ok(()));
     }
 
     pub async fn ready(&self) -> Result<Arc<Runtime>, String> {
@@ -234,18 +476,42 @@ impl Startup {
         {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             control.closed = true;
-            if !control.started {
+            if control.started.is_none() {
                 control.admission_cancelled = true;
+                if matches!(self.source, Source::Discover(_)) {
+                    self.discovery
+                        .lock()
+                        .expect("discovery lock")
+                        .result
+                        .send_replace(Some(Err(REGISTRATION_CLOSED.into())));
+                }
                 self.runtime
                     .worker
                     .finish_startup(Err(REGISTRATION_CLOSED.into()));
                 return Ok(());
             }
-            if self.runtime.worker.startup_finished() {
-                return Ok(());
+        }
+        let discovery = self.discovery.lock().expect("discovery lock").clone();
+        let owner = matches!(self.source, Source::Discover(_));
+        if owner {
+            discovery.subscribers.cancel()?;
+        }
+        if !self.runtime.worker.startup_finished() {
+            self.runtime.worker.cancel_startup(deadline).await?;
+        }
+        if owner {
+            // The last local waiter may already have detached. Keep the
+            // physical discovery owner through its terminal receipt at EOF.
+            let mut result = discovery.result.subscribe();
+            let result = result
+                .wait_for(Option::is_some)
+                .await
+                .expect("discovery owner is retained");
+            if let Some(Err(error)) = result.as_ref() {
+                self.finish_failed_preparation(error.clone())?;
             }
         }
-        self.runtime.worker.cancel_startup(deadline).await
+        Ok(())
     }
 
     pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
@@ -253,6 +519,20 @@ impl Startup {
         // connection refusal before admission or resolver cancellation with confirmed
         // cleanup. Completed setup errors must survive even without a resolver handle.
         let control = self.cancellation.lock().expect("startup cancellation lock");
+        // Shared discovery failures are reported and retired by the default owner.
+        if (control.interrupted_wait
+            && (error == "worker startup interrupted" || error == REGISTRATION_CLOSED))
+            || (matches!(self.source, Source::Shared(_))
+                && control.started.as_ref().is_some_and(|attempt| {
+                    attempt
+                        .result
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|result| result.as_ref().is_err_and(|shared| shared == &error))
+                }))
+        {
+            return Ok(());
+        }
         if control.closed
             && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
                 || (control.resolvers.iter().all(|resolver| {

@@ -56,6 +56,9 @@ impl ResolverStopHandle {
     pub(crate) fn new(control: impl ResolverControl + 'static) -> Self {
         Self(Arc::new(control))
     }
+    pub(crate) fn same_operation(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub(crate) fn stop(&self) -> Result<(), String> {
         self.0.stop()
     }

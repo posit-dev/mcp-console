@@ -1,0 +1,139 @@
+#!/usr/bin/env -S uv run --script
+
+import json
+import os
+import signal
+import sys
+import time
+from contextlib import closing
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from boundaries.client_server._harness import wait_for_stopped_process
+from support.assertions import last_tool_text
+from support.checkpoints import FifoCheckpoint
+from support.client import McpClient
+from support.discovery import discovery_environment
+from support.events import Events
+from support.execution import DIRECT, Execution
+from support.normalization import (
+    code,
+    normalize_recording,
+)
+from support.processes import capture_process_identity, live_processes, signal_process
+from support.progress import phase_progress
+from support.python import isolated_python
+from support.r import r_test_environment
+from support.records import Transcript
+from support.requirements import (
+    POSIX,
+    PROCESS_EVENTS,
+    R,
+    command,
+    requires,
+)
+from support.resolvers import (
+    local_resolver_owner,
+    recording_ir_environment,
+)
+from support.suites import run_this_suite
+
+
+def startup_arguments(
+    execution: Execution, python: Path, *extra: str
+) -> tuple[str, ...]:
+    return execution.serve(
+        "-c",
+        "cache=host",
+        "-c",
+        "r.packages=[]",
+        "-c",
+        f"python={json.dumps(str(python))}",
+        *extra,
+    )
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
+def test_eof_retires_stalled_discovery_capture(binary: Path) -> Transcript:
+    r, _ = r_test_environment()
+    with discovery_environment(r_home=Path(r["R_HOME"])) as (probe, discovery):
+        root = discovery.root
+        env, _ = recording_ir_environment(root)
+        env.pop("R_HOME")
+        env["PATH"] = os.pathsep.join((probe["PATH"], env["PATH"]))
+        with (
+            closing(FifoCheckpoint.create(root / "resolver-started")) as started,
+            closing(FifoCheckpoint.create(root / "resolver-release")) as release,
+        ):
+            # A separate resolver inspects Python before discovery captures
+            # the original resolver.
+            python, site = isolated_python(root)
+            (site / "sitecustomize.py").write_text(
+                # fmt: python
+                code(f"""
+                    import sys
+                    if sys.argv[0] == "-c":
+                        with open({str(started.path)!r}, "wb", buffering=0) as gate:
+                            gate.write(b"1")
+                        with open({str(release.path)!r}, "rb", buffering=0) as gate:
+                            assert gate.read(1) == b"1"
+                    """)
+            )
+            with McpClient(
+                binary, startup_arguments(DIRECT, python), env, root
+            ) as client:
+                client.initialize_and_list_tools()
+                discovery.wait("session resolver is discovering R")
+                server = capture_process_identity(client.process.pid)
+                local = local_resolver_owner(server, binary)
+                discovery.release()
+                started.wait(
+                    "Python inspection is active before discovery capture",
+                    client=client,
+                )
+                auxiliary = local_resolver_owner(server, binary, exclude=local)
+                assert signal_process(local, signal.SIGSTOP)
+                try:
+                    wait_for_stopped_process(
+                        local[0], os.getpgid(local[0]), client, "session resolver"
+                    )
+                    with Events() as events:
+                        events.watch_process(auxiliary[0])
+                        release.release()
+                        assert events.wait(15) == {auxiliary[0]}, (
+                            "auxiliary resolver did not retire"
+                        )
+                    # After the inspection peer exits, only Capture can report
+                    # dependency preparation on the stopped discovery peer.
+                    first = len(client.transcript)
+                    deadline = client.response_deadline()
+                    while True:
+                        client.send(requirements={"action": "get"}, timeout_ms=0)
+                        observed = last_tool_text(client)
+                        if phase_progress(observed) == "dependency preparation":
+                            break
+                        assert (
+                            "worker starting" in observed
+                            and time.monotonic() < deadline
+                        ), observed
+                    client.transcript[first:] = client.transcript[-1:]
+                    client.stdin.close()
+                    client.process.wait(timeout=15)
+                finally:
+                    if live_processes([local]):
+                        signal_process(local, signal.SIGCONT)
+                transcript, errors = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert (
+                    "local resolver setup or retirement deadline exceeded" in errors
+                ), errors
+                assert not live_processes([local, auxiliary])
+                return normalize_recording(transcript, root) + [
+                    {"stderr": errors, "session_resolver_retired": True}
+                ]
+
+
+if __name__ == "__main__":
+    run_this_suite(__file__)
