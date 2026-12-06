@@ -241,11 +241,7 @@ impl Client {
         // Readiness retains successful configuration even when prelaunch failed.
         // MCP owns that failure flag and its output; an integrator must neither
         // consume them nor admit a cell that the evaluator would skip as failed.
-        if self
-            .0
-            .startup_failed
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if self.startup_failure_pending() {
             return Err(IntegratorError::Failed(
                 "worker startup failed; code was not run".into(),
             ));
@@ -429,10 +425,7 @@ impl Client {
                     .borrow()
                     .as_ref()
                     .is_some_and(Result::is_err)
-                    || self
-                        .0
-                        .startup_failed
-                        .load(std::sync::atomic::Ordering::Acquire) =>
+                    || self.startup_failure_pending() =>
                 {
                     ("failed", serde_json::Value::Null)
                 }

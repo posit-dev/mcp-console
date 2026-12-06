@@ -549,7 +549,8 @@ impl Client {
         let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let errors = processes.request_shutdown(deadline);
-            // Prelaunch may be blocked in the resolver while EOF waits for readiness.
+            // Prelaunch can be waiting for a private resolver to adopt the shared
+            // environment. Start its bounded close before waiting for readiness.
             if let Some(configuration) = client.0.configuration.get()
                 && let Some(host) = &*configuration
                     .resolver_preparation
@@ -870,7 +871,12 @@ impl Client {
         let action = requirements.action;
         let call_id = requirements.call_id;
         let delta = self
-            .initial_requirement_delta(&generation, &mut environment, requirements)
+            .initial_requirement_delta(
+                &generation,
+                &mut environment,
+                requirements,
+                super::WorkerLaunch::Restart,
+            )
             .map_err(|failure| failure.into_message())?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
@@ -881,8 +887,13 @@ impl Client {
             // activations. Keep the environment locked through generation change.
             environment.clone()
         } else {
-            self.resolve_prestart_environment(&generation, &environment, delta)
-                .map_err(|failure| failure.into_message())?
+            self.resolve_prestart_environment(
+                &generation,
+                &environment,
+                delta,
+                super::WorkerLaunch::Restart,
+            )
+            .map_err(|failure| failure.into_message())?
         };
 
         let restart = self.commit_environment_and_begin_restart(
@@ -966,6 +977,11 @@ impl Client {
             .lock()
             .map_err(|_| RestartFailure::new("worker lock poisoned".to_string()))?;
         self.ensure_restarting().map_err(RestartFailure::new)?;
+        if self.0.session_kind == super::SessionKind::Default {
+            // Only the default worker prelaunches. Collect its old diagnostic
+            // after prelaunch releases the worker and before cutting its output.
+            self.collect_eager_package_failure();
+        }
         let retirement = worker.finish_retirement().map_err(RestartFailure::new)?;
         if matches!(
             retirement,
@@ -1025,7 +1041,7 @@ impl Client {
         if let Err(mut failure) = self.start_worker(
             &mut worker,
             generation,
-            false,
+            super::WorkerLaunch::Restart,
             |stop_handle| self.register_restart_stop_handle(stop_handle),
             || self.finish_restart(&completion_generation),
         ) {

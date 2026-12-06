@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use crate::resolver::subscriptions::{Subscription, Subscriptions, Target};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::watch;
 
 use crate::process_output::{DiagnosticProducer, Diagnostics};
 use crate::resolver::preparation::{Preparation, Snapshot};
 use crate::resolver::{ResolverControlOutcome, ResolverStopHandle};
-use crate::worker_client::Client;
 use crate::worker_client::lifecycle::WorkerGeneration;
+use crate::worker_client::{Client, WorkerLaunch};
 
 use super::requirements::{PackageKey, RequirementDelta};
 use super::resolution::{EnvironmentResolutionFailure as Failure, Resolution};
@@ -55,6 +56,7 @@ pub(in crate::worker_client) struct StartupPackages {
 struct Attempts {
     closed: bool,
     by_request: HashMap<PackageKey, Arc<PackageOperation>>,
+    eager_error: Option<(Arc<PackageOperation>, String)>,
 }
 
 // Publish both outcomes together. Workers observe preparation errors, while
@@ -78,8 +80,14 @@ impl From<ResolverControlOutcome> for Failure {
 pub(super) struct PackageOperation {
     is_default: bool,
     result: watch::Receiver<Option<Completion>>,
-    subscribers: Arc<Subscriptions<Diagnostics>>,
+    subscribers: Arc<Subscriptions<PackageWaiter>>,
+    claimed: AtomicBool,
     host: Preparation,
+}
+
+struct PackageWaiter {
+    diagnostics: Diagnostics,
+    ordinary: bool,
 }
 
 impl StartupPackages {
@@ -100,6 +108,15 @@ impl StartupPackages {
         let attempts = self.attempts.lock().expect("startup package lock");
         let result = attempts.by_request.get(&self.default)?.result.borrow();
         result.as_ref()?.result.as_ref().ok().cloned()
+    }
+
+    pub(in crate::worker_client) fn take_eager_error(&self) -> Option<String> {
+        self.attempts
+            .lock()
+            .expect("startup package lock")
+            .eager_error
+            .take()
+            .map(|(_, message)| message)
     }
 
     // A failed close stays owned even after its diagnostic has been collected.
@@ -166,10 +183,18 @@ impl StartupPackages {
         &self,
         client: &Client,
         generation: &WorkerGeneration,
+        launch: WorkerLaunch,
     ) -> Result<Arc<Prepared>, Failure> {
         let delta = RequirementDelta::calculate(&self.initial, Default::default())
             .map_err(Failure::Operation)?;
-        self.dispatch(client, generation, &self.initial, delta, &self.default)
+        self.dispatch(
+            client,
+            generation,
+            &self.initial,
+            delta,
+            &self.default,
+            launch,
+        )
     }
 
     pub(super) fn resolve(
@@ -178,9 +203,10 @@ impl StartupPackages {
         generation: &WorkerGeneration,
         environment: &Environment,
         delta: RequirementDelta,
+        launch: WorkerLaunch,
     ) -> Result<Environment, Failure> {
         let key = delta.package_key(environment);
-        self.dispatch(client, generation, environment, delta, &key)?
+        self.dispatch(client, generation, environment, delta, &key, launch)?
             .adopt(client, generation)
     }
 
@@ -191,11 +217,18 @@ impl StartupPackages {
         environment: &Environment,
         delta: RequirementDelta,
         key: &PackageKey,
+        launch: WorkerLaunch,
     ) -> Result<Arc<Prepared>, Failure> {
         let (operation, start, subscriber) = {
             let mut attempts = self.attempts.lock().expect("startup package lock");
             if attempts.closed {
                 return Err(Failure::Cancelled("worker is shutting down".into()));
+            }
+            if key == &self.default
+                && launch == WorkerLaunch::Ordinary
+                && let Some((_, message)) = attempts.eager_error.take()
+            {
+                return Err(Failure::Host(message));
             }
             let mut publish = None;
             let operation = attempts
@@ -214,6 +247,7 @@ impl StartupPackages {
                         is_default: key == &self.default,
                         result,
                         subscribers,
+                        claimed: AtomicBool::new(false),
                         host,
                     })
                 })
@@ -224,7 +258,10 @@ impl StartupPackages {
                 return Ok(prepared.clone());
             }
             let subscriber = operation.subscribers.subscribe(
-                client.diagnostics(),
+                PackageWaiter {
+                    diagnostics: client.diagnostics(),
+                    ordinary: launch == WorkerLaunch::Ordinary,
+                },
                 Target::Packages(operation.host.clone()),
             );
             (operation, publish, subscriber)
@@ -232,21 +269,48 @@ impl StartupPackages {
         if let Some(publish) = start {
             operation.start(client.clone(), environment.clone(), delta, publish);
         }
-        let result = operation.wait(client, generation, subscriber);
-        let retired_failure = operation
-            .result
-            .borrow()
-            .as_ref()
-            .is_some_and(|done| done.retirement.is_ok() && done.result.is_err());
-        if retired_failure {
+        let result = operation.wait(client, generation, launch, subscriber);
+        if let Err(failure) = result {
+            let unattended = launch == WorkerLaunch::Prelaunch
+                && client
+                    .current_evaluation()
+                    .is_ok_and(|active| active.is_none())
+                && client.ensure_generation(generation).is_ok();
             let mut attempts = self.attempts.lock().expect("startup package lock");
-            if attempts
-                .by_request
-                .get(key)
-                .is_some_and(|entry| Arc::ptr_eq(entry, &operation))
+            if operation
+                .result
+                .borrow()
+                .as_ref()
+                .is_some_and(|done| done.retirement.is_ok() && done.result.is_err())
+                && attempts
+                    .by_request
+                    .get(key)
+                    .is_some_and(|current| Arc::ptr_eq(current, &operation))
             {
                 attempts.by_request.remove(key);
             }
+            if let Failure::Host(message) = &failure {
+                if unattended {
+                    if operation.subscribers.with_members(|members| {
+                        !operation.claimed.load(Ordering::Acquire)
+                            && !members.values().any(|waiter| waiter.ordinary)
+                    }) {
+                        attempts.eager_error = Some((operation.clone(), message.clone()));
+                    }
+                    return Err(Failure::SharedPrelaunch(message.clone()));
+                }
+                if launch == WorkerLaunch::Ordinary || launch == WorkerLaunch::Prelaunch {
+                    operation.claimed.store(true, Ordering::Release);
+                    if attempts
+                        .eager_error
+                        .as_ref()
+                        .is_some_and(|(source, _)| Arc::ptr_eq(source, &operation))
+                    {
+                        attempts.eager_error = None;
+                    }
+                }
+            }
+            return Err(failure);
         }
         result
     }
@@ -256,15 +320,15 @@ impl PackageOperation {
     // Each resolver stream has its own decoder in every subscribed session.
     // Detachment and publication share the lock so later generations cannot
     // receive bytes from a subscription that has already been released.
-    fn diagnostics(subscribers: Arc<Subscriptions<Diagnostics>>) -> Diagnostics {
+    fn diagnostics(subscribers: Arc<Subscriptions<PackageWaiter>>) -> Diagnostics {
         Arc::new(move || {
             let subscribers = subscribers.clone();
             let mut streams = BTreeMap::<u64, DiagnosticProducer>::new();
             Box::new(move |bytes| {
                 subscribers.with_members(|members| {
                     streams.retain(|id, _| members.contains_key(id));
-                    for (&id, sink) in members {
-                        streams.entry(id).or_insert_with(|| sink())(bytes);
+                    for (&id, waiter) in members {
+                        streams.entry(id).or_insert_with(|| (waiter.diagnostics)())(bytes);
                     }
                 })
             })
@@ -353,7 +417,8 @@ impl PackageOperation {
         self: &Arc<Self>,
         client: &Client,
         generation: &WorkerGeneration,
-        subscriber: Subscription<Diagnostics>,
+        launch: WorkerLaunch,
+        subscriber: Subscription<PackageWaiter>,
     ) -> Result<Arc<Prepared>, Failure> {
         let mut result = self.result.clone();
         let mut detached = subscriber.detached();
@@ -368,6 +433,9 @@ impl PackageOperation {
                 resolved = result.wait_for(Option::is_some) => resolved.map_err(|_| Failure::Operation("startup preparation task stopped without a result".into()))?.as_ref().expect("published result").result.clone(),
             }
         });
+        if launch == WorkerLaunch::Ordinary && matches!(outcome, Err(Failure::Host(_))) {
+            self.claimed.store(true, Ordering::Release);
+        }
         registered.map_err(Failure::Operation)?;
         client
             .clear_resolver_stop_handle(&handle)
