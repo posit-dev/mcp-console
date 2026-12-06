@@ -228,6 +228,66 @@ def test_shares_inflight_failure_and_retries_ordinary_cell(
 
 
 @requires(POSIX, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_named_cell_reports_unattended_eager_failure_before_retry(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return eager_failure_before_retry(binary, execution, changed=False)
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_changed_cell_reports_eager_failure_before_preparation(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return eager_failure_before_retry(binary, execution, changed=True)
+
+
+def eager_failure_before_retry(
+    binary: Path, execution: Execution, *, changed: bool
+) -> Transcript:
+    failure = "temporarily unavailable package repository"
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        environment, record = recording_ir_environment(
+            root, fail_requirement="DBI", failure_output=failure
+        )
+        recovered = root / "recovered"
+        environment["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(recovered)
+        endpoint = root / "control.sock"
+        arguments = startup_arguments(
+            execution, Path(sys.executable), "--control-socket", str(endpoint)
+        )
+        with McpClient(binary, arguments, environment, root) as client:
+            client.initialize_and_list_tools()
+            # Status activates the recording without collecting the eager failure.
+            with ControlClient(endpoint) as control:
+                control.request(op="status")
+            event = await_event(client, root, "startup_failed")
+            assert failure in event["message"], event
+            assert len(ir_run_records(record)) == 1
+            recovered.touch()
+            session = "default" if changed else "alpha"
+            first = client.send(
+                session=session,
+                **({"requirements": {"r": ["praise"]}} if changed else {}),
+                python="rejected = True",
+            )
+            assert first["isError"] and failure in first["content"][0]["text"], first
+            assert len(ir_run_records(record)) == 1
+            client.expect(
+                "42\n",
+                session=session,
+                python='assert "rejected" not in globals(); 6 * 7',
+            )
+            client.expect(
+                "2\n", session="alpha" if changed else "default", python="1 + 1"
+            )
+            assert len(ir_run_records(record)) == 2
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
 def test_interrupt_preparer_preserves_named_cell(binary: Path) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -321,6 +381,45 @@ def test_interrupt_preparer_preserves_named_cell(binary: Path) -> Transcript:
 
 
 @requires(POSIX, R, command("ir"))
+def test_prepare_leaves_eager_error_for_mcp(binary: Path) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        environment, record = recording_ir_environment(root, fail_requirement="DBI")
+        recovered = root / "recovered"
+        environment["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(recovered)
+        endpoint = root / "control.sock"
+        with McpClient(
+            binary,
+            startup_arguments(
+                DIRECT,
+                Path(sys.executable),
+                "--control-socket",
+                str(endpoint),
+                "-c",
+                'r.packages=["DBI"]',
+            ),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            with ControlClient(endpoint) as control:
+                control.request(op="create", session="default")
+                failure = await_event(client, root, "startup_failed")["message"]
+                recovered.touch()
+                prepared = control.request(
+                    op="prepare", requirements={"r": ["DBI"]}, session="default"
+                )
+                assert prepared["result"]["status"] == "prepared", prepared
+            assert len(ir_run_records(record)) == 2
+            poll = client.send(session="default")
+            assert poll["isError"] and failure in poll["content"][0]["text"], poll
+            client.expect("42\n", python="6 * 7")
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
+@requires(POSIX, R, command("ir"))
 def test_reuses_infrastructure_explicitly_requested_from_defaults(
     binary: Path,
 ) -> Transcript:
@@ -350,6 +449,81 @@ def test_reuses_infrastructure_explicitly_requested_from_defaults(
             )
             assert ir_run_records(record) == runs
             return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
+def test_live_named_control_survives_unattended_package_failure(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(
+            root, fail_requirement="praise", failure_output="package unavailable"
+        )
+        with (
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_RECOVERED=str(root / "missing"),
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            endpoint = root / "control.sock"
+            with McpClient(
+                binary,
+                startup_arguments(
+                    DIRECT,
+                    Path(sys.executable),
+                    "-c",
+                    'r.packages=["praise"]',
+                    "--control-socket",
+                    str(endpoint),
+                ),
+                env,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                started.wait("default preparation blocked", client=client)
+                with ControlClient(endpoint) as control:
+                    client.expect(
+                        "41\n",
+                        session="alpha",
+                        requirements={"action": "set", "r": []},
+                        python="answer = 41; print(answer)",
+                    )
+                    release.release()
+                    failure = await_event(client, root, "startup_failed")["message"]
+                    status = control.request(op="status", session="alpha")
+                    assert status["result"]["state"] == "idle", status
+                    result = control.request(
+                        op="evaluate",
+                        session="alpha",
+                        language="python",
+                        code="answer + 1",
+                    )
+                    assert result["result"]["isError"] is False, result
+                    assert result["result"]["content"] == [
+                        {"type": "text", "text": "42\n"}
+                    ], result
+                    inspection = client.send(
+                        session="alpha", requirements={"action": "get"}
+                    )
+                    assert inspection["structuredContent"]["requirements"]["r"] == [], (
+                        inspection
+                    )
+                    client.expect(
+                        "42\n", session="alpha", python="answer += 1; print(answer)"
+                    )
+                    client.expect("\n[idle]", session="alpha")
+                    restarted = client.send(session="alpha", control="restart")
+                    assert not restarted["isError"], restarted
+                    poll = client.send(session="default")
+                    assert poll["isError"] and failure in str(poll), poll
+                return TranscriptWithCompanions(
+                    client.finish(), {"control.yaml": control.transcript}
+                )
 
 
 @requires(POSIX, R, command("ir"))

@@ -130,6 +130,15 @@ impl SendRequest {
 pub(crate) struct Client(Arc<ClientInner>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkerLaunch {
+    Prelaunch,
+    Ordinary,
+    Integrator,
+    Preparation,
+    Restart,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum SessionKind {
     Default,
     Named,
@@ -411,11 +420,32 @@ impl Client {
     }
 
     fn consume_startup_failure(&self, lifecycle: &mut LifecycleControl) -> bool {
-        let failed = self.0.startup_failed.swap(false, Ordering::AcqRel);
+        // Named sessions claim an unattended error only when resolving the
+        // shared declaration. Their independent workers have no stake in it.
+        let failed = self.0.startup_failed.swap(false, Ordering::AcqRel)
+            || (self.0.session_kind == SessionKind::Default
+                && self.collect_eager_package_failure());
         if failed {
             lifecycle.startup_stdin.take();
         }
         failed
+    }
+
+    fn collect_eager_package_failure(&self) -> bool {
+        let Some(error) = self
+            .startup_packages()
+            .and_then(|packages| packages.take_eager_error())
+        else {
+            return false;
+        };
+        self.0.output.push_failure(SendFailure::from(error));
+        true
+    }
+
+    fn startup_failure_pending(&self) -> bool {
+        // Integrator readiness belongs to this worker. A shared package
+        // diagnostic can still be waiting for its first MCP observer.
+        self.0.startup_failed.load(Ordering::Acquire)
     }
 
     pub(crate) async fn ready(&self) -> Result<(), String> {
@@ -519,7 +549,7 @@ impl Client {
             if let Err(mut failure) = self.start_worker(
                 &mut worker,
                 generation.clone(),
-                false,
+                WorkerLaunch::Prelaunch,
                 |handle| self.register_stop_handle(generation, handle),
                 || Ok(()),
             ) {
@@ -541,8 +571,10 @@ impl Client {
                 if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
                     recording.startup_failed(&failure.message);
                 }
-                self.0.output.push_failure(failure);
-                self.0.startup_failed.store(true, Ordering::Release);
+                if !failure.shared_prelaunch {
+                    self.0.output.push_failure(failure);
+                    self.0.startup_failed.store(true, Ordering::Release);
+                }
             }
         }
     }
