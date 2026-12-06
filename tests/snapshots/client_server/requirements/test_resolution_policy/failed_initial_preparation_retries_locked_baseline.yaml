@@ -8,7 +8,7 @@ result:
   content:
     - type: text
       text: |-
-        managed Python resolution failed:
+        [managed Python resolution failed:
         resolver input:
         {
           "python": "3.13",
@@ -20,7 +20,7 @@ result:
           ]
         }
         uv output:
-        synthetic uv failure
+        synthetic uv failure]
   isError: true
 ---
 send:
