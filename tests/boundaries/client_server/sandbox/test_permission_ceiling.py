@@ -116,14 +116,14 @@ def test_describes_permission_ceiling_at_discovery(
         "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
     description, inherited = discover(
-        binary, sensitive, profile="inherit_codex", network=None
+        binary, sensitive, profile="inherit_codex", network="restricted"
     )
     assert (
         "Full access is incompatible with the sandbox permission ceiling" in description
     )
     assert "Full access disables" not in description
     assert (
-        "Network destinations must satisfy the domain rules in the sandbox permission ceiling."
+        "Evaluated code cannot reach host or external network destinations."
         in description
     )
 
@@ -190,6 +190,9 @@ def test_describes_platform_network_ceiling_at_discovery(
         "sandbox permission ceiling: Windows MXC cannot prohibit socket binding"
     )
     description, selective = discover(binary, ceiling)
+    client_network, inherited_network = discover(
+        binary, ceiling, profile="inherit_codex", network=None
+    )
     inherited_enabled_description, inherited_enabled = discover(
         binary,
         ceiling,
@@ -209,10 +212,16 @@ def test_describes_platform_network_ceiling_at_discovery(
         fixed_route_error=binding_error if sys.platform == "win32" else None,
     )
     companions = {
+        "inherited-network.yaml": McpTranscript(inherited_network),
         "binding.yaml": McpTranscript(binding),
         "inherited-binding.yaml": McpTranscript(inherited_binding),
     }
     if sys.platform == "win32":
+        assert "The session requires restricted client networking." in client_network
+        assert (
+            "Evaluated code cannot reach host or external network destinations."
+            in client_network
+        )
         assert configured_proxy == selective
         for found, error in [
             (description, selective_error),
@@ -222,6 +231,14 @@ def test_describes_platform_network_ceiling_at_discovery(
         ]:
             assert found.endswith(f"Evaluated code cannot start ({error})."), found
     else:
+        assert (
+            "If the client enables networking, evaluated code must use a proxy "
+            "that filters network destinations." in client_network
+        )
+        assert (
+            "Otherwise, evaluated code cannot reach host or external network destinations."
+            in client_network
+        )
         assert (
             "must use a proxy that filters network destinations"
             in inherited_enabled_description

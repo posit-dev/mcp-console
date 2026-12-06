@@ -142,7 +142,7 @@ impl ConsoleServer {
                         &profile.summary(),
                         &sandbox.policy,
                         sandbox.no_sandbox,
-                        Some((&sandbox.resolver, tool)),
+                        Some((sandbox, tool)),
                     )
                 })
                 .into(),
@@ -258,7 +258,7 @@ impl Profile {
         summary: &str,
         policy: &SandboxSettings,
         no_sandbox: bool,
-        resolver: Option<(&SandboxSettings, &crate::settings::Tool)>,
+        launch: Option<(&super::SandboxConfiguration, &crate::settings::Tool)>,
     ) -> String {
         let mut description = summary.to_string();
         description.push_str("\n\nSend one complete ");
@@ -291,7 +291,7 @@ impl Profile {
         description.push_str("\n\n");
         description.push_str(sections::OUTPUT);
         description.push_str("\n\n");
-        description.push_str(&description_for_launch(self, policy, no_sandbox, resolver));
+        description.push_str(&description_for_launch(self, policy, no_sandbox, launch));
         description
     }
 
@@ -457,7 +457,7 @@ fn description_for_launch(
     profile: &Profile,
     policy: &SandboxSettings,
     no_sandbox: bool,
-    resolver: Option<(&SandboxSettings, &crate::settings::Tool)>,
+    launch: Option<(&super::SandboxConfiguration, &crate::settings::Tool)>,
 ) -> String {
     let ceiling = policy.get("permission_ceiling");
     // Before client capture, an unspecified worker network is restricted. An
@@ -467,8 +467,8 @@ fn description_for_launch(
         Err(reason) => return format!("Evaluated code cannot start ({reason})."),
     };
     let mut resolver_notice = String::new();
-    if let Some((resolver, tool)) = resolver
-        && let Err(reason) = NetworkRoute::for_settings(resolver)
+    if let Some((sandbox, tool)) = launch
+        && let Err(reason) = NetworkRoute::for_settings(&sandbox.resolver)
     {
         if profile.builtin {
             return format!("Runtime preparation cannot start ({reason}).");
@@ -499,16 +499,21 @@ fn description_for_launch(
         ""
     };
     if profile.uses_client_profile {
+        const OFFLINE: &str = " Evaluated code cannot reach host or external network destinations.";
         let destination_notice = if no_destinations {
-            " Evaluated code cannot reach host or external network destinations."
+            OFFLINE
         } else if configured_proxy_filter {
             " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
         } else if matches!(route, NetworkRoute::FilterThroughProxy) {
             " Evaluated code must use a proxy that filters network destinations."
-        } else if domains.is_some() {
-            " Network destinations must satisfy the domain rules in the sandbox permission ceiling."
-        } else {
+        } else if domains.is_none() {
             ""
+        } else if launch.is_some_and(|(sandbox, _)| sandbox.network_explicit) {
+            OFFLINE
+        } else if cfg!(windows) {
+            " The session requires restricted client networking. Evaluated code cannot reach host or external network destinations."
+        } else {
+            " If the client enables networking, evaluated code must use a proxy that filters network destinations. Otherwise, evaluated code cannot reach host or external network destinations."
         };
         let (full_access, preparation) = if ceiling.is_some() {
             (
