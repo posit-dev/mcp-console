@@ -778,6 +778,40 @@ def retry_inspection(
 
 
 @requires(POSIX)
+def test_named_interrupt_during_retried_discovery(binary: Path) -> Transcript:
+    with retry_inspection(binary, DIRECT) as (client, reached, release, attempts):
+        # The named session has observed the old failure in this worker generation.
+        failed = client.send(session="alpha", python="old = True")
+        assert failed["isError"] and "selected Python executable" in str(failed), failed
+        retry = client.start_send(control="restart", python="6 * 7")
+        reached.wait("default has started the next discovery attempt")
+        try:
+            pending = client.send(
+                session="alpha", python="withheld = True", timeout_ms=0
+            )
+            assert not pending["isError"], pending
+            interrupted = client.send(
+                session="alpha", control="interrupt", timeout_ms=2000
+            )
+            assert interrupted["isError"] and "worker startup interrupted" in str(
+                interrupted
+            ), interrupted
+        finally:
+            release.release()
+        client.receive(retry)
+        assert retry["result"]["content"][0]["text"].endswith("42\n[done]"), retry
+        client.expect(
+            "False\n",
+            session="alpha",
+            python='print("withheld" in globals() or "old" in globals())',
+        )
+        assert attempts.read_text().splitlines() == ["probe"]
+        return json.loads(
+            json.dumps(client.finish()).replace(str(attempts.parent), "<workspace>")
+        )
+
+
+@requires(POSIX)
 @executions(DIRECT, SANDBOXED)
 def test_retry_stdin_reaches_early_input_cell(
     binary: Path, execution: Execution

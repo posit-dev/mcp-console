@@ -20,6 +20,7 @@ from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, R, command, re
 from support.suites import run_this_suite
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.server.test_startup import wait_for_send_admission
+from boundaries.client_server.sandbox.test_codex_inheritance import send_with_state
 
 
 @requires(command("rustc"))
@@ -54,11 +55,25 @@ def test_interrupt_default_during_shared_discovery(binary: Path) -> Transcript:
     ):
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(
-            binary, DIRECT.serve("-c", "r.resolution=disabled"), environment
+            binary,
+            (
+                "serve",
+                "-c",
+                "sandbox.profile=inherit_codex",
+                "-c",
+                "r.resolution=disabled",
+            ),
+            environment,
         ) as client:
             client.initialize_and_list_tools()
+            send_with_state(
+                client,
+                {"permissionProfile": {"type": "disabled"}},
+                session="default",
+                python="withheld = True",
+                timeout_ms=0,
+            )
             discovery.wait("connection discovery is blocked")
-            client.send(session="default", python="withheld = True", timeout_ms=0)
             client.send(
                 session="alpha", python="answer = 42; print(answer)", timeout_ms=0
             )
@@ -69,6 +84,14 @@ def test_interrupt_default_during_shared_discovery(binary: Path) -> Transcript:
                 assert interrupted["isError"] and "interrupt" in str(interrupted), (
                     interrupted
                 )
+                observed = client.send(session="alpha", timeout_ms=0)
+                assert not observed["isError"] and "running" in str(observed), observed
+                inspection = client.send(
+                    session="default", requirements={"action": "get"}, timeout_ms=0
+                )
+                assert inspection["isError"] and "worker startup interrupted" in str(
+                    inspection
+                ), inspection
             finally:
                 discovery.release()
             client.expect("42\n", session="alpha")

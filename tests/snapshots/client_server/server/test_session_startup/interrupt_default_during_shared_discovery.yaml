@@ -1,10 +1,18 @@
 ---
-!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.client-sandbox-python-only.yaml
 ---
-send:
-  session: default
-  python: withheld = True
-  timeout_ms: 0
+input:
+  method: tools/call
+  params:
+    name: send
+    arguments:
+      timeout_ms: 0
+      session: default
+      python: withheld = True
+    _meta:
+      codex/sandbox-state:
+        permissionProfile:
+          type: disabled
 result:
   content:
     - type: text
@@ -31,6 +39,29 @@ send:
   session: default
   control: interrupt
   timeout_ms: 2000
+result:
+  content:
+    - type: text
+      text: worker startup interrupted
+  isError: true
+---
+send:
+  session: alpha
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  requirements:
+    action: get
+  timeout_ms: 0
 result:
   content:
     - type: text

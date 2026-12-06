@@ -660,7 +660,7 @@ impl ServerHandler for ConsoleServer {
             .expect("console operations must carry transport sandbox capture");
         if self.inheritance.enabled()
             && inherited.is_ok()
-            && let Err(error) = self.startup.start(startup::Admission::Activate)
+            && let Err(error) = self.startup.start(startup::Admission::Observe)
         {
             self.startup.runtime().worker.finish_startup(Err(error));
         }

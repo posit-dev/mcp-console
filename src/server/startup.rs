@@ -324,12 +324,21 @@ impl Startup {
                 .await
                 .expect("discovery owner is retained");
         }
+        // A retry may already have installed its subscription in the same
+        // worker generation. Only the owning attempt may release that handle.
+        let mut control = self.cancellation.lock().expect("startup cancellation lock");
+        if control
+            .started
+            .as_ref()
+            .is_none_or(|started| !Arc::ptr_eq(started, attempt))
+        {
+            return (result.map(|_| ()), left);
+        }
         let result = worker
             .clear_resolver_stop_handle(generation)
             .and(result)
             .and_then(|discovered| {
                 if matches!(self.source, Source::Shared(_)) {
-                    let mut control = self.cancellation.lock().expect("startup cancellation lock");
                     if control.closed {
                         control.admission_cancelled = true;
                         return Err(REGISTRATION_CLOSED.into());
