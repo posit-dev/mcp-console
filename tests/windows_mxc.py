@@ -229,6 +229,7 @@ class WindowsMxc(unittest.TestCase):
 
     @requires_mxc(BINARY)
     def test_filesystem_ceiling_covers_directory_junctions(self):
+        deny_paths = mxc_requirement(BINARY, deny_paths=True)
         # fmt: python
         program = code("""
             import os
@@ -317,8 +318,15 @@ class WindowsMxc(unittest.TestCase):
                 text=True,
                 timeout=30,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual((root / "public.txt").read_text(), "permitted")
+            if deny_paths.available:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "public.txt").read_text(), "permitted")
+            else:
+                self.assertEqual(
+                    (result.returncode, result.stdout, result.stderr),
+                    (1, "", deny_paths.reason + "\n"),
+                )
+                self.assertFalse((root / "public.txt").exists())
             self.assertEqual(secret.read_text(), "private")
             self.assertEqual(note.read_text(), "note")
             self.assertFalse(note.with_name("new.txt").exists())
