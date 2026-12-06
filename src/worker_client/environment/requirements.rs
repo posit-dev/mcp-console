@@ -26,6 +26,17 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
+    pub(super) fn into_declaration(self) -> super::Declaration {
+        super::Declaration {
+            r: self.r,
+            python: self.python,
+            duckdb: self.duckdb,
+            python_version: self.python_version,
+            exclude_newer: self.exclude_newer.flatten(),
+        }
+        .normalized()
+    }
+
     pub(in crate::worker_client) fn validate(&self) -> Result<(), String> {
         if self.action == RequirementsAction::Add
             && self.duckdb.is_empty()
@@ -233,17 +244,11 @@ impl RequirementDelta {
 
     fn replacement(environment: &Environment, requirements: Requirements) -> Result<Self, String> {
         let current = environment.declaration();
-        let candidate = if requirements.action == RequirementsAction::Reset {
+        let action = requirements.action;
+        let candidate = if action == RequirementsAction::Reset {
             environment.startup_declaration()
         } else {
-            super::inspection::Declaration {
-                r: requirements.r,
-                python: requirements.python,
-                duckdb: requirements.duckdb,
-                python_version: requirements.python_version,
-                exclude_newer: requirements.exclude_newer.flatten(),
-            }
-            .normalized()
+            requirements.into_declaration()
         };
         let changed = candidate != current;
         let pending = matches!(environment.r_resolver, super::super::RResolver::Pending(_));
@@ -252,7 +257,6 @@ impl RequirementDelta {
         if python != current.python_manifest() && !manages_python {
             ensure_managed_python_available(environment)?;
         }
-        let action = requirements.action;
         let defaults = if action == RequirementsAction::Reset {
             candidate.clone()
         } else {

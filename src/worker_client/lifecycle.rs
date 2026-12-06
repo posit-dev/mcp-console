@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use super::environment::{Environment, RequirementDelta};
+use super::environment::Environment;
 use super::evaluation::{EvaluationReservation, RestartDelivery};
 use super::output::{Response, ResponseAcknowledgment, SendFailure};
 use super::{Client, WorkerRetirement, WorkerRetirementFailure, WorkerState, platform};
@@ -870,9 +870,14 @@ impl Client {
         self.ensure_generation(&generation)?;
         let action = requirements.action;
         let call_id = requirements.call_id;
-        self.prepare_initial_python(&generation, &mut environment, super::WorkerLaunch::Restart)
+        let delta = self
+            .initial_requirement_delta(
+                &generation,
+                &mut environment,
+                requirements,
+                super::WorkerLaunch::Restart,
+            )
             .map_err(|failure| failure.into_message())?;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
                 drop(environment);

@@ -75,6 +75,13 @@ impl StartupPackages {
         }
     }
 
+    pub(in crate::worker_client) fn prepared_python(&self) -> Option<(Environment, Snapshot)> {
+        let attempts = self.attempts.lock().expect("startup package lock");
+        let result = attempts.current.as_ref()?.result.borrow();
+        let prepared = result.as_ref()?.result.as_ref().ok()?;
+        Some((prepared.environment.clone(), prepared.host.clone()))
+    }
+
     pub(in crate::worker_client) fn take_eager_error(&self) -> Option<String> {
         self.attempts
             .lock()

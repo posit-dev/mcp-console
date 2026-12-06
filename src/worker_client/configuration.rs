@@ -60,11 +60,8 @@ impl SessionConfiguration {
         &self,
         diagnostics: crate::process_output::Diagnostics,
     ) -> ClientConfiguration {
-        let preparation = self
-            .resolver
-            .as_ref()
-            .map(|resolver| resolver.resume(diagnostics));
-        self.initial.for_session(preparation)
+        self.initial
+            .for_session(self.resolver.as_ref(), diagnostics)
     }
 }
 
@@ -101,22 +98,34 @@ impl ClientConfiguration {
                 ),
             ));
         }
-        let initial = self.for_session(
-            resolver
-                .as_ref()
-                .map(|resolver| resolver.resume(diagnostics)),
-        );
+        let initial = self.for_session(resolver.as_ref(), diagnostics);
         Ok(SessionConfiguration { initial, resolver })
     }
 
-    fn for_session(&self, preparation: Option<crate::resolver::preparation::Preparation>) -> Self {
-        let mut environment = self
-            .environment
+    fn for_session(
+        &self,
+        resolver: Option<&crate::resolver::preparation::Snapshot>,
+        diagnostics: crate::process_output::Diagnostics,
+    ) -> Self {
+        // Standalone managed Python selects its interpreter and usable DuckDB
+        // extensions together. A completed baseline is already authoritative.
+        let prepared = self
+            .startup_packages
             .as_ref()
-            .expect("initial environment")
-            .lock()
-            .expect("environment lock")
-            .clone();
+            .filter(|_| self.python_preparation)
+            .and_then(|packages| packages.prepared_python());
+        let (mut environment, preparation) = match prepared {
+            Some((environment, host)) => (environment, Some(host.resume(diagnostics))),
+            None => (
+                self.environment
+                    .as_ref()
+                    .expect("initial environment")
+                    .lock()
+                    .expect("environment lock")
+                    .clone(),
+                resolver.map(|resolver| resolver.resume(diagnostics)),
+            ),
+        };
         if let Some(preparation) = &preparation {
             environment.rebind_preparation(preparation);
         }
@@ -134,6 +143,7 @@ impl ClientConfiguration {
         session.resolver_preparation = Mutex::new(preparation);
         session.languages = self.languages;
         session.startup_packages = self.startup_packages.clone();
+        session.python_preparation = self.python_preparation;
         session
     }
 

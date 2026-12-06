@@ -99,20 +99,33 @@ impl Client {
 
     // Standalone Python chooses its initial interpreter and available DuckDB
     // extensions before applying a session's first changed declaration.
-    pub(in crate::worker_client) fn prepare_initial_python(
+    pub(in crate::worker_client) fn initial_requirement_delta(
         &self,
         generation: &WorkerGeneration,
         environment: &mut Environment,
+        requirements: super::Requirements,
         launch: super::super::WorkerLaunch,
-    ) -> Result<(), EnvironmentResolutionFailure> {
+    ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
+        use EnvironmentResolutionFailure::Operation;
         if matches!(environment.python, Some(PythonEnvironment::Pending(_))) {
-            let delta = RequirementDelta::calculate(environment, Default::default())
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            *environment =
-                self.resolve_prestart_environment(generation, environment, delta, launch)?;
-            self.publish_requirements(environment);
+            // Compare set with the declaration exposed to get before materializing
+            // optional packages. Only a restart needs to prepare an unchanged set.
+            let unchanged = requirements.action == super::RequirementsAction::Set
+                && requirements.clone().into_declaration() == environment.declaration();
+            if !unchanged || launch == super::super::WorkerLaunch::Restart {
+                let baseline = RequirementDelta::calculate(environment, Default::default())
+                    .map_err(Operation)?;
+                *environment =
+                    self.resolve_prestart_environment(generation, environment, baseline, launch)?;
+                self.publish_requirements(environment);
+            }
+            if unchanged && launch == super::super::WorkerLaunch::Restart {
+                // The replacement uses the baseline that was actually prepared.
+                return RequirementDelta::calculate(environment, Default::default())
+                    .map_err(Operation);
+            }
         }
-        Ok(())
+        RequirementDelta::calculate(environment, requirements).map_err(Operation)
     }
 
     pub(super) fn resolution<'a>(&'a self, generation: &'a WorkerGeneration) -> Resolution<'a> {

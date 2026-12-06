@@ -173,10 +173,17 @@ impl Client {
                 super::super::WorkerLaunch::Ordinary
             }
         };
-        if let Err(failure) = self.prepare_initial_python(generation, &mut environment, launch) {
-            return self.finish_environment_resolution_failure(generation, intent, failure);
-        }
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = match self.initial_requirement_delta(
+            generation,
+            &mut environment,
+            requirements,
+            launch,
+        ) {
+            Ok(delta) => delta,
+            Err(failure) => {
+                return self.finish_environment_resolution_failure(generation, intent, failure);
+            }
+        };
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
         }
