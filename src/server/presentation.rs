@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use super::ConsoleServer;
 use crate::cell::Languages;
-use crate::settings::permission_ceiling::NetworkRoute;
+use crate::settings::permission_ceiling::{NetworkRoute, POLICY};
 use crate::settings::{PythonChoice, Resolution, SandboxSettings};
 
 /// Requested interface and preparation mode, never discovered runtime availability.
@@ -459,13 +459,12 @@ fn description_for_launch(
     no_sandbox: bool,
     launch: Option<(&super::SandboxConfiguration, &crate::settings::Tool)>,
 ) -> String {
-    let ceiling = policy.get("permission_ceiling");
+    let ceiling = policy.get(POLICY);
     // Before client capture, an unspecified worker network is restricted. An
     // error here is either unconditional or due to an explicit local override.
-    let route = match NetworkRoute::for_settings(policy) {
-        Ok(route) => route,
-        Err(reason) => return format!("Evaluated code cannot start ({reason})."),
-    };
+    if let Err(reason) = NetworkRoute::for_settings(policy) {
+        return format!("Evaluated code cannot start ({reason}).");
+    }
     let mut resolver_notice = String::new();
     if let Some((sandbox, tool)) = launch
         && let Err(reason) = NetworkRoute::for_settings(&sandbox.resolver)
@@ -504,16 +503,16 @@ fn description_for_launch(
             OFFLINE
         } else if configured_proxy_filter {
             " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
-        } else if matches!(route, NetworkRoute::FilterThroughProxy) {
-            " Evaluated code must use a proxy that filters network destinations."
         } else if domains.is_none() {
             ""
-        } else if launch.is_some_and(|(sandbox, _)| sandbox.network_explicit) {
+        } else if launch.is_some_and(|(sandbox, _)| sandbox.network_explicit)
+            && policy
+                .get("network")
+                .is_some_and(|network| network == "restricted")
+        {
             OFFLINE
-        } else if cfg!(windows) {
-            " The session requires restricted client networking. Evaluated code cannot reach host or external network destinations."
         } else {
-            " If the client enables networking, evaluated code must use a proxy that filters network destinations. Otherwise, evaluated code cannot reach host or external network destinations."
+            " Client networking must be compatible with the sandbox permission ceiling."
         };
         let (full_access, preparation) = if ceiling.is_some() {
             (
@@ -537,8 +536,6 @@ fn description_for_launch(
         "cannot reach host or external network destinations"
     } else if configured_proxy_filter {
         "can reach only destinations allowed by both the configured proxy and the sandbox permission ceiling"
-    } else if matches!(route, NetworkRoute::FilterThroughProxy) {
-        "must use a proxy that filters network destinations"
     } else if policy.contains_key("proxy") {
         "can access the network subject to the launcher's proxy settings"
     } else {

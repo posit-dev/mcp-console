@@ -1,6 +1,7 @@
 //! Capture the trusted authority's sandbox permission ceiling once at launch.
 //! Ordinary configuration chooses permissions within it for each workload.
 
+mod filesystem;
 mod network;
 pub(crate) use network::NetworkRoute;
 
@@ -12,6 +13,8 @@ use serde_json::Value;
 
 use super::SandboxSettings;
 
+/// Carried only between Console processes, after ordinary configuration resolution.
+pub(crate) const POLICY: &str = "_console_permission_ceiling";
 const SOURCE_ENVIRONMENT: &str = "_console_permission_ceiling_environment";
 
 pub(crate) enum Source<'a> {
@@ -197,7 +200,7 @@ impl Captured {
             ("deny", ceiling.network.domains.deny.as_slice()),
         ] {
             for (index, domain) in domains.iter().enumerate() {
-                crate::settings::sandbox::validate_domain(domain).map_err(|message| {
+                network::validate_pattern(domain, access == "allow_only").map_err(|message| {
                     format!(
                         "sandbox permission ceiling network.domains.{access}[{index}]: {message}"
                     )
@@ -220,7 +223,7 @@ impl Captured {
 
     pub(crate) fn apply(&self, settings: &mut SandboxSettings) {
         if let Some(policy) = &self.policy {
-            settings.insert("permission_ceiling".into(), policy.clone());
+            settings.insert(POLICY.into(), policy.clone());
         }
         if let Some(name) = &self.environment {
             settings.insert(SOURCE_ENVIRONMENT.into(), name.as_str().into());
@@ -233,7 +236,7 @@ pub(crate) fn require_enforcement(
     settings: &SandboxSettings,
     no_sandbox: bool,
 ) -> Result<(), &'static str> {
-    if settings.contains_key("permission_ceiling") {
+    if settings.contains_key(POLICY) {
         if no_sandbox {
             return Err(
                 "a sandbox permission ceiling requires sandboxing; --no-sandbox and inherited full access are unavailable",
@@ -258,8 +261,8 @@ pub(crate) fn source_environment(settings: &SandboxSettings) -> Option<&str> {
     settings.get(SOURCE_ENVIRONMENT).and_then(Value::as_str)
 }
 
-/// Produce the runner's resolved network policy and final native restrictions.
-/// The runner never receives a file path or a source environment variable name.
+/// Compile the requested launch, including its temporary storage, to the
+/// ordinary runner protocol. Only Console interprets the captured ceiling.
 pub(crate) fn prepare_runner(
     command: &mut Command,
     settings: &mut SandboxSettings,
@@ -268,7 +271,26 @@ pub(crate) fn prepare_runner(
         command.env_remove(&name);
         scrub_environment(settings, &name);
     }
-    NetworkRoute::for_settings(settings)?.apply(settings);
+    let route = NetworkRoute::for_settings(settings)?;
+    if let Some(value) = settings.remove(POLICY) {
+        let ceiling: PermissionCeiling = serde_json::from_value(value)
+            .map_err(|_| "invalid captured sandbox permission ceiling")?;
+        filesystem::apply(settings, &ceiling.filesystem)?;
+        route.apply(settings)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn append_seatbelt(settings: &mut SandboxSettings, rules: &str) -> Result<(), String> {
+    let extension = settings
+        .entry("macos_seatbelt_profile_extension")
+        .or_insert_with(|| Value::String(String::new()));
+    let Value::String(profile) = extension else {
+        return Err("sandbox permission ceiling requires a valid Seatbelt extension".into());
+    };
+    profile.push('\n');
+    profile.push_str(rules);
     Ok(())
 }
 

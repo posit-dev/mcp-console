@@ -28,6 +28,22 @@ pub(crate) mod startup;
 
 pub const ENVIRONMENT: &str = "MCP_CONSOLE_SANDBOX_SETTINGS";
 
+fn is_ip_literal(host: &str) -> bool {
+    let literal = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Some((address, zone)) = literal.split_once('%') {
+        address.parse::<std::net::Ipv6Addr>().is_ok()
+            && !zone.is_empty()
+            && zone
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
+    } else {
+        literal.parse::<std::net::IpAddr>().is_ok()
+    }
+}
+
 /// Apply workload environment controls to a child, never the supervisor.
 pub fn configure_environment(command: &mut std::process::Command, settings: &SandboxSettings) {
     if settings.get("inherit_environment") == Some(&Value::Bool(false)) {

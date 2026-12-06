@@ -171,8 +171,8 @@ def command(name: str) -> Requirement:
     )
 
 
-def case_insensitive_paths(parent: Path | None = None) -> Requirement:
-    with TemporaryDirectory(prefix="lowercase-", dir=parent) as directory:
+def case_insensitive_paths() -> Requirement:
+    with TemporaryDirectory(prefix="lowercase-") as directory:
         probe = Path(directory)
         return Requirement(
             "case-insensitive paths",

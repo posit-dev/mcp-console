@@ -18,7 +18,7 @@ from support.assertions import (
     last_tool_text,
     wait_for_evaluation_output,
 )
-from support.ceiling_diagnostics import rejected_preparation, unresolvable_ceiling_paths
+from support.ceiling_diagnostics import unresolvable_ceiling_paths
 from support.client import McpClient
 from support.checkpoints import FifoCheckpoint
 from support.execution import DIRECT, SANDBOXED, Execution, executions
@@ -27,7 +27,6 @@ from support.python import python_script_header
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript, TranscriptWithCompanions
 from support.r import r_test_environment
-from support.snapshots import platform_snapshots
 from support.resolvers import r_library_cache_environment
 from boundaries.client_server.python.test_without_r import environment
 
@@ -515,27 +514,6 @@ def test_omits_r_removed_by_resolver_environment(binary: Path) -> Transcript:
         return [{"ambient_r_removed": True, "python_prepared": True}]
 
 
-@platform_snapshots(
-    "win32",
-    reason="The Windows preparation process inherits server stderr; Unix forwards native diagnostics to the MCP result.",
-)
-def test_preparation_redacts_invalid_ceiling_hostnames(binary: Path) -> Transcript:
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        ceiling = {
-            "network": {
-                "domains": {"deny": ["other.invalid", "private-mirror[12].invalid"]}
-            }
-        }
-        return rejected_preparation(
-            binary,
-            root,
-            ceiling,
-            "network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]",
-            ("private-mirror", "other.invalid"),
-        )
-
-
 @requires(SANDBOX)
 def test_preparation_redacts_unresolvable_ceiling_paths(binary: Path) -> Transcript:
     return unresolvable_ceiling_paths(binary)
@@ -734,7 +712,7 @@ def permissions(
             approved = os.environ.get("RESOLVER_TEST_APPROVED")
             if approved:
                 assert protected in Path(os.environ["TMPDIR"]).parents
-                Path(approved).joinpath("created").write_text("custom grant")
+                Path(approved).joinpath("output", "created").write_text("custom grant")
                 reference = Path(approved, "reference")
                 record = Path(approved, "private", "record")
                 if os.environ["CEILING_FIXTURE_SOURCE"] == "none":
@@ -810,6 +788,7 @@ def permissions(
             env["RESOLVER_TEST_ALLOWED_URL"] = f"http://127.0.0.1:{origin.server_port}/"
             approved = root / "approved"
             approved.mkdir()
+            (approved / "output").mkdir()
             worker_temp = root / "worker temp"
             worker_temp.mkdir()
             (approved / "private").mkdir()
@@ -842,7 +821,15 @@ def permissions(
                                 "tempdir": {"managed": {"parent": str(protected)}},
                                 "filesystem": {
                                     "read_only": ["/"],
-                                    "read_write": ["uv-cache", "approved"],
+                                    "read_write": (
+                                        [
+                                            "uv-cache",
+                                            "approved/output",
+                                            "approved/reference",
+                                        ]
+                                        if ceiling_source
+                                        else ["uv-cache", "approved"]
+                                    ),
                                 },
                                 "network": {
                                     "proxy": {
@@ -888,7 +875,7 @@ def permissions(
         if tailored:
             assert list(protected.iterdir()) == [protected / "readable"]
             assert list(worker_temp.iterdir()) == []
-            assert (approved / "created").read_text() == "custom grant"
+            assert (approved / "output/created").read_text() == "custom grant"
             assert (approved / "reference").read_text() == (
                 "published" if ceiling_source else "ordinary write"
             )
@@ -902,7 +889,7 @@ def permissions(
             )
         if ceiling_source:
             result.update(
-                launcher_deny_within_custom_grant=True,
-                launcher_deny_write_within_custom_grant=True,
+                launcher_deny_blocks_private_input=True,
+                launcher_deny_write_caps_explicit_grant=True,
             )
         return [result]

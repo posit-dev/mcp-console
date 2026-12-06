@@ -808,24 +808,11 @@ pub(crate) fn resolve_writable_root(
         .map_err(|_| format!("writable root '{}' is not valid UTF-8", path.display()))
 }
 
-pub(super) fn validate_domain(host: &str) -> Result<(), &'static str> {
+fn validate_domain(host: &str) -> Result<(), &'static str> {
     let host = host.trim();
-    let literal = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host);
-    let ip = if let Some((address, zone)) = literal.split_once('%') {
-        address.parse::<std::net::Ipv6Addr>().is_ok()
-            && !zone.is_empty()
-            && zone
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-._~".contains(&byte))
-    } else {
-        literal.parse::<std::net::IpAddr>().is_ok()
-    };
     if host.is_empty()
         || host.contains(['/', '@'])
-        || ((host.contains([':', '%']) || host.starts_with('[')) && !ip)
+        || ((host.contains([':', '%']) || host.starts_with('[')) && !super::is_ip_literal(host))
     {
         return Err(
             "expected a hostname pattern or IP literal without a port; native rules do not restrict destination ports or URL paths",

@@ -30,12 +30,3 @@ network_ceiling:
   deny_local_binding: true
 stdout: |
   bind and listen denied; ordinary outbound connection retained
----
-network: enabled
-network_ceiling:
-  domains:
-    allow_only:
-      - 127.0.0.1
-  deny_local_binding: true
-stdout: |
-  bind and listen denied; ordinary outbound connection retained

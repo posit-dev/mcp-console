@@ -18,7 +18,6 @@ from support.normalization import code, normalize_recording
 from support.previews import recording_events
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import PROCESS_EVENTS, SANDBOX, requires
-from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 
 
@@ -168,107 +167,6 @@ def test_describes_permission_ceiling_at_discovery(
             "upstream.yaml": McpTranscript(upstream),
         },
     )
-
-
-@platform_snapshots(
-    "win32",
-    reason="Windows MXC rejects selective destination filtering and deny_local_binding for enabled networking at discovery.",
-)
-def test_describes_platform_network_ceiling_at_discovery(
-    binary: Path,
-) -> TranscriptWithCompanions:
-    ceiling = {
-        "filesystem": {"deny": ["private-project"]},
-        "network": {"domains": {"allow_only": ["private.example.invalid"]}},
-    }
-    proxy = "{proxy: {domains: {allow: [ordinary.example.invalid]}}}"
-    selective_error = (
-        "sandbox permission ceiling: Windows MXC cannot enforce selective domain "
-        "filtering with an enabled network or managed proxy"
-    )
-    binding_error = (
-        "sandbox permission ceiling: Windows MXC cannot prohibit socket binding"
-    )
-    description, selective = discover(binary, ceiling)
-    client_network, inherited_network = discover(
-        binary, ceiling, profile="inherit_codex", network=None
-    )
-    inherited_enabled_description, inherited_enabled = discover(
-        binary,
-        ceiling,
-        profile="inherit_codex",
-        network="enabled",
-        fixed_route_error=selective_error if sys.platform == "win32" else None,
-    )
-    proxy_description, configured_proxy = discover(binary, ceiling, network=proxy)
-    binding_description, binding = discover(
-        binary, {"network": {"deny_local_binding": True}}
-    )
-    inherited_description, inherited_binding = discover(
-        binary,
-        {"network": {"deny_local_binding": True}},
-        profile="inherit_codex",
-        network=None,
-        fixed_route_error=binding_error if sys.platform == "win32" else None,
-    )
-    companions = {
-        "inherited-network.yaml": McpTranscript(inherited_network),
-        "binding.yaml": McpTranscript(binding),
-        "inherited-binding.yaml": McpTranscript(inherited_binding),
-    }
-    if sys.platform == "win32":
-        assert "The session requires restricted client networking." in client_network
-        assert (
-            "Evaluated code cannot reach host or external network destinations."
-            in client_network
-        )
-        assert configured_proxy == selective
-        for found, error in [
-            (description, selective_error),
-            (inherited_enabled_description, selective_error),
-            (binding_description, binding_error),
-            (inherited_description, binding_error),
-        ]:
-            assert found.endswith(f"Evaluated code cannot start ({error})."), found
-    else:
-        assert (
-            "If the client enables networking, evaluated code must use a proxy "
-            "that filters network destinations." in client_network
-        )
-        assert (
-            "Otherwise, evaluated code cannot reach host or external network destinations."
-            in client_network
-        )
-        assert (
-            "must use a proxy that filters network destinations"
-            in inherited_enabled_description
-        ), inherited_enabled_description
-        companions["inherited-enabled.yaml"] = McpTranscript(inherited_enabled)
-        inherited_proxy_description, inherited_proxy = discover(
-            binary, ceiling, profile="inherit_codex", network=proxy
-        )
-        for found in (proxy_description, inherited_proxy_description):
-            assert (
-                "allowed by both the configured proxy and the sandbox permission ceiling"
-                in found
-            ), found
-            assert "ordinary.example.invalid" not in found
-        companions["configured-proxy.yaml"] = McpTranscript(configured_proxy)
-        companions["inherited-proxy.yaml"] = McpTranscript(inherited_proxy)
-        assert "The sandbox base comes from Codex metadata" in inherited_description
-        assert "must use a proxy that filters network destinations" in description, (
-            description
-        )
-        assert "can directly access the network" in binding_description, (
-            binding_description
-        )
-        for found in (binding_description, inherited_description):
-            assert "prohibits binding sockets and listening for connections" in found, (
-                found
-            )
-        for found in (description, binding_description):
-            assert "permission ceiling" in found and "workspace" in found, found
-    return TranscriptWithCompanions(selective, companions)
 
 
 def test_rejects_worker_route_before_preparation(
@@ -542,7 +440,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         environment["CEILING_FIXTURE_SOURCE"] = source
         host_cache = workspace / "host-ir"
         environment["IR_CACHE_DIR"] = str(host_cache)
-        payload = "filesystem: {deny: [./protected], deny_write: [./reference]}"
+        payload = "filesystem: {deny: [./protected, ./later], deny_write: [./reference/child/record]}"
         ceiling_file = workspace / "ceiling.yaml"
         if source == "file":
             environment["TEST_CEILING"] = "ordinary value"
@@ -571,10 +469,10 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                     "languages": ["python"],
                     "environment": ordinary_environment,
                     "sandbox": {
-                        "profile": "workspace",
+                        "profile": "read_only",
                         "filesystem": {
-                            "read_write": ["protected/child", "reference/child"],
-                            "deny": ["protected", "reference/private"],
+                            "read_write": ["reference/child/record"],
+                            "deny": ["reference/private"],
                         },
                         "network": "enabled",
                     },
@@ -590,8 +488,6 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             SANDBOXED.serve(
                 *ceiling,
                 "--writable-root",
-                "protected",
-                "--writable-root",
                 "public",
                 "-c",
                 "sandbox.filesystem.deny=[reference/private]",
@@ -605,7 +501,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                 description
             )
             assert "Writable locations:" not in description, description
-            for requested in ("protected", "protected/child", "public"):
+            for requested in ("reference/child/record", "public"):
                 assert str(workspace / requested) in description, description
             expected = "fresh worker retains the filesystem permission ceiling\n"
             client.expect(expected, python=exercise)
@@ -618,6 +514,9 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             # file changes the ceiling captured at server startup.
             if source == "file":
                 ceiling_file.unlink()
+            # The document stays captured. A target created since the previous
+            # worker launch becomes protected when a fresh worker starts.
+            (workspace / "later").write_text("new input", encoding="utf-8")
             config.write_text(
                 "sandbox: null\nresolver: {sandbox: null}\n", encoding="utf-8"
             )
@@ -626,6 +525,23 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                 control="restart",
             )
             client.expect(expected, python=exercise)
+            # fmt: python
+            client.expect(
+                "new target is protected\n",
+                python=code("""
+                import errno
+                from pathlib import Path
+
+                try:
+                    Path("later").read_text()
+                except OSError as error:
+                    assert error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT)
+                    print("new target is protected")
+                else:
+                    raise AssertionError("replacement missed the newly present file")
+                """),
+            )
+            assert (workspace / "later").read_text() == "new input"
             assert protected.read_text() == "protected"
             assert (workspace / "public/probe").read_text() == "permitted"
             return normalize_recording(client.finish(), workspace)

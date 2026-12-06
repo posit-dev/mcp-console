@@ -1,0 +1,152 @@
+"""Filesystem ceilings apply to targets present when each workload starts."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from support.normalization import code
+from support.records import Transcript
+from support.requirements import SANDBOX, requires
+from support.suites import run_this_suite
+
+
+@requires(SANDBOX)
+def test_absent_and_existing_filesystem_ceiling_targets(binary: Path) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        for field in ("deny", "deny_write"):
+            directory = root / field
+            directory.mkdir()
+            target = directory / "reference"
+            ceiling = json.dumps({"filesystem": {field: [str(target)]}})
+            environment = os.environ | {
+                "MCP_CONSOLE_HOME": str(root / "home"),
+                "TEST_CEILING": ceiling,
+            }
+            for phase, grant, program in (
+                (
+                    "missing",
+                    directory,
+                    # fmt: python
+                    code("""
+                        from pathlib import Path
+
+                        Path("reference").write_text("created")
+                        print("created")
+                        """),
+                ),
+                (
+                    "present",
+                    target,
+                    # fmt: python
+                    code("""
+                        from pathlib import Path
+                        import errno
+
+                        target = Path("reference")
+                        try:
+                            print(target.read_text())
+                        except PermissionError:
+                            print("read denied")
+                        try:
+                            target.write_text("updated")
+                        except OSError as error:
+                            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
+                            print("write denied")
+                        """),
+                ),
+            ):
+                result = subprocess.run(
+                    [
+                        binary,
+                        "sandbox",
+                        "--no-config",
+                        "--sandbox-permission-ceiling-env",
+                        "TEST_CEILING",
+                        "--writable-root",
+                        grant,
+                        "--",
+                        sys.executable,
+                        "-c",
+                        program,
+                    ],
+                    cwd=directory,
+                    env=environment,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                assert result.returncode == 0, (field, phase, result)
+                assert result.stderr == "", (field, phase, result)
+                expected = (
+                    "created"
+                    if phase == "missing"
+                    else (
+                        "read denied\nwrite denied"
+                        if field == "deny"
+                        else "created\nwrite denied"
+                    )
+                )
+                assert result.stdout.strip() == expected, (field, phase, result)
+                assert target.read_text() == "created"
+                records.append(
+                    {"field": field, "phase": phase, "stdout": result.stdout}
+                )
+    return records
+
+
+@requires(SANDBOX)
+def test_unsupported_filesystem_ceilings_stop_before_launch(binary: Path) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        record = root / "private-record"
+        record.touch()
+        for target, reason in (
+            (record / "child", "a path component is not a directory"),
+            (
+                record,
+                "the native sandbox cannot enforce this rule below a writable ancestor",
+            ),
+        ):
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--no-config",
+                    "--writable-root",
+                    root,
+                    "--sandbox-permission-ceiling-env",
+                    "TEST_CEILING",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    "print('launched')",
+                ],
+                cwd=root,
+                env=os.environ
+                | {
+                    "MCP_CONSOLE_HOME": str(root / "home"),
+                    "TEST_CEILING": json.dumps({"filesystem": {"deny": [str(target)]}}),
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode != 0 and result.stdout == "", result
+            assert (
+                result.stderr
+                == f"sandbox permission ceiling filesystem.deny[0]: {reason}\n"
+            ), result
+            records.append({"exit_code": result.returncode, "stderr": result.stderr})
+    return records
+
+
+if __name__ == "__main__":
+    run_this_suite(__file__)

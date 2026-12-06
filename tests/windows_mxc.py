@@ -17,7 +17,7 @@ from support.installation import installed_console, native_console
 from support.windows_firewall import application_rules
 from support.windows_faults import mcp_startup_failure
 from support.sandbox_configuration import NATIVE_PROXY, host_tcp_ports
-from support.windows_mxc import junction_volume, mxc_requirement, requires_mxc
+from support.windows_mxc import mxc_requirement, requires_mxc
 from windows_sandbox import BINARY, workspace
 
 
@@ -228,112 +228,102 @@ class WindowsMxc(unittest.TestCase):
             self.assertNotIn("USER CODE RAN", output)
 
     @requires_mxc(BINARY)
-    def test_filesystem_ceiling_covers_directory_junctions(self):
+    def test_filesystem_ceiling_applies_to_existing_targets(self):
         # fmt: python
         program = code("""
             import os
+            import sys
             from pathlib import Path
 
-            assert "TEST_CEILING" not in os.environ
-            Path("public.txt").write_text("permitted")
-            for directory in ("Protected", "Alias"):
-                secret = Path(directory, "nested", "secret.txt")
-                for mode in ("r", "w"):
-                    try:
-                        secret.open(mode).close()
-                    except (PermissionError, FileNotFoundError):
-                        pass
-                    else:
-                        raise AssertionError((secret, mode))
-            readable = Path("Documents/nested/note.txt")
-            assert readable.read_text() == "note"
-            for path in (readable, readable.with_name("new.txt")):
+            first = sys.argv[1] == "first"
+            assert os.environ.get("TEST_CEILING") == (None if first else "ordinary value")
+            Path("public.txt").write_text(sys.argv[1])
+            for name in ("ordinary.txt", "private.txt"):
                 try:
-                    path.write_text("changed")
+                    Path(name).read_text()
+                except (PermissionError, FileNotFoundError):
+                    pass
+                else:
+                    raise AssertionError(name)
+            target = Path("work/note.txt")
+            if first:
+                target.write_text("created")
+            else:
+                assert target.read_text() == "created"
+                try:
+                    target.write_text("changed")
                 except PermissionError:
                     pass
                 else:
-                    raise AssertionError(path)
+                    raise AssertionError(target)
+            print(sys.argv[1])
             """)
         with workspace() as root:
-            root = root.resolve(strict=True)
-            volume = junction_volume(root)
-            if not volume.available:
-                self.skipTest(volume.reason)
             deny_paths = mxc_requirement(BINARY, deny_paths=True)
-            protected = root / "Protected"
-            (protected / "nested").mkdir(parents=True)
-            secret = protected / "nested/secret.txt"
-            secret.write_text("private")
-            note = root / "Documents/nested/note.txt"
-            note.parent.mkdir(parents=True)
-            note.write_text("note")
-            subprocess.run(
-                [
-                    os.environ["COMSPEC"],
-                    "/d",
-                    "/c",
-                    "mklink",
-                    "/j",
-                    "Alias",
-                    "Protected",
-                ],
-                cwd=root,
-                capture_output=True,
-                check=True,
+            (root / "work").mkdir()
+            for name in ("ordinary.txt", "private.txt", "public.txt"):
+                (root / name).write_text(name)
+            document = json.dumps(
+                {
+                    "filesystem": {
+                        "deny": ["private.txt"],
+                        "deny_write": ["work/note.txt"],
+                    }
+                }
             )
-            self.assertEqual((root / "ALIAS/nested/secret.txt").read_text(), "private")
-            result = subprocess.run(
-                [
-                    BINARY,
-                    "sandbox",
-                    "--no-config",
-                    "--sandbox-permission-ceiling-env",
-                    "Test_Ceiling",
-                    "-c",
-                    "sandbox.profile=workspace",
-                    "--writable-root",
-                    "Protected/nested",
-                    "--writable-root",
-                    "Documents/nested",
-                    "-c",
-                    'environment={test_ceiling: "ordinary value"}',
-                    "--",
-                    sys.executable,
-                    "-I",
-                    "-c",
-                    program,
-                ],
-                cwd=root,
-                env=os.environ
-                | {
-                    "MCP_CONSOLE_HOME": str(root / "home"),
-                    "TEST_CEILING": json.dumps(
-                        {
-                            "filesystem": {
-                                "deny": ["./aLIas"],
-                                "deny_write": ["./Documents"],
-                            }
-                        }
-                    ),
-                },
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if deny_paths.available:
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((root / "public.txt").read_text(), "permitted")
-            else:
-                self.assertEqual(
-                    (result.returncode, result.stdout, result.stderr),
-                    (1, "", deny_paths.reason + "\n"),
+            (root / "ceiling.json").write_text(document, encoding="utf-8")
+            for phase, source, writable in (
+                ("first", ["--sandbox-permission-ceiling-env", "Test_Ceiling"], "work"),
+                (
+                    "second",
+                    ["--sandbox-permission-ceiling", "ceiling.json"],
+                    "work/note.txt",
+                ),
+            ):
+                result = subprocess.run(
+                    [
+                        BINARY,
+                        "sandbox",
+                        "--no-config",
+                        *source,
+                        "-c",
+                        "sandbox.profile=read_only",
+                        "-c",
+                        "sandbox.filesystem.deny=[ordinary.txt]",
+                        "-c",
+                        'environment={test_ceiling: "ordinary value"}',
+                        "--writable-root",
+                        "public.txt",
+                        "--writable-root",
+                        writable,
+                        "--",
+                        sys.executable,
+                        "-I",
+                        "-c",
+                        program,
+                        phase,
+                    ],
+                    cwd=root,
+                    env=os.environ
+                    | {
+                        "MCP_CONSOLE_HOME": str(root / "home"),
+                        "TEST_CEILING": document,
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
                 )
-                self.assertFalse((root / "public.txt").exists())
-            self.assertEqual(secret.read_text(), "private")
-            self.assertEqual(note.read_text(), "note")
-            self.assertFalse(note.with_name("new.txt").exists())
+                if not deny_paths.available:
+                    self.assertEqual(
+                        (result.returncode, result.stdout, result.stderr),
+                        (1, "", deny_paths.reason + "\n"),
+                    )
+                    self.assertEqual((root / "public.txt").read_text(), "public.txt")
+                    return
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), phase)
+                self.assertEqual((root / "public.txt").read_text(), phase)
+                self.assertEqual((root / "work/note.txt").read_text(), "created")
 
     @requires_mxc(BINARY)
     def test_launcher_network_ceiling(self):
@@ -362,17 +352,27 @@ class WindowsMxc(unittest.TestCase):
                 (
                     '{proxy: {domains: {deny: ["*"]}}}',
                     {"domains": {"allow_only": []}},
-                    "invalid value for network.denied_domains: *",
+                    "cannot validate the configured proxy domain rules before closing the network",
                 ),
                 (
                     "enabled",
                     {"domains": {"deny": ["example.org"]}},
-                    "Windows MXC cannot enforce selective domain filtering",
+                    "selective domain rules require an existing isolated managed proxy",
+                ),
+                (
+                    "{proxy: {}}",
+                    {"domains": {"deny": ["example.org"]}},
+                    "selective filtering of a managed proxy is supported only on Linux",
+                ),
+                (
+                    "restricted",
+                    {"domains": {"deny": ["example.org"]}},
+                    "blocked",
                 ),
                 (
                     "enabled",
                     {"deny_local_binding": True},
-                    "cannot prohibit socket binding",
+                    "deny_local_binding is supported only on macOS",
                 ),
             ):
                 with self.subTest(network=network, ceiling=ceiling):

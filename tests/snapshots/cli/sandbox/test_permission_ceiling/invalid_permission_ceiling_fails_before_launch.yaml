@@ -62,9 +62,14 @@ stderr: >
 case: domain URL
 exit_code: 1
 stderr: >
-  sandbox permission ceiling network.domains.allow_only[0]: expected a
-  hostname pattern or IP literal without a port; native rules do not
-  restrict destination ports or URL paths
+  sandbox permission ceiling network.domains.allow_only[0]: expected a DNS
+  name, a leading *. or **. DNS pattern, or an IP literal
+---
+case: private domain pattern
+exit_code: 1
+stderr: >
+  sandbox permission ceiling network.domains.deny[1]: brackets are only
+  supported for IPv6 literals
 ---
 case: binding type
 exit_code: 1

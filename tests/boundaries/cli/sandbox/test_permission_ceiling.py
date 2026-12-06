@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.normalization import code
 from support.records import Transcript
-from support.requirements import SANDBOX, requires
-from support.sandbox_configuration import host_tcp_ports, http_origin_port
+from support.requirements import MACOS_SANDBOX, SANDBOX, requires
+from support.sandbox_configuration import http_origin_port
 from support.suites import run_this_suite
 
 
@@ -42,6 +42,11 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
                 "domain URL",
                 env_source,
                 '{"network":{"domains":{"allow_only":["https://example.com"]}}}',
+            ),
+            (
+                "private domain pattern",
+                env_source,
+                '{"network":{"domains":{"deny":["other.invalid","private-value[12].invalid"]}}}',
             ),
             ("binding type", env_source, '{"network":{"deny_local_binding":"auto"}}'),
             ("ordinary allow key", file_source, '{"network":{"domains":{"allow":[]}}}'),
@@ -80,6 +85,8 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
                 assert "must be a regular file" in result.stderr, result
             if name == "parent traversal":
                 assert ".." in result.stderr, result
+            if name == "private domain pattern":
+                assert "network.domains.deny[1]" in result.stderr, result
             if name == "write path glob":
                 assert "filesystem.deny_write[0]" in result.stderr, result
             assert "private-value" not in result.stderr
@@ -424,213 +431,7 @@ def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
         return [{"stdout": result.stdout}]
 
 
-@requires(SANDBOX)
-def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
-    binary: Path,
-) -> Transcript:
-    # fmt: python
-    script = code(r"""
-        import os
-        from pathlib import Path
-
-        assert "TEST_CEILING" not in os.environ
-        assert "TEST_CONFIG" not in os.environ
-        Path("public/created").write_text("permitted")
-        reference = Path("reference")
-        assert reference.read_text() == "published"
-        try:
-            reference.write_text("changed")
-        except OSError:
-            pass
-        else:
-            raise AssertionError("wrote to a file protected by deny_write")
-        for name in ("protected/child/secret", "user-secret"):
-            path = Path(name)
-            for operation in (path.read_text, lambda: path.write_text("escaped")):
-                try:
-                    operation()
-                except OSError:
-                    pass
-                else:
-                    raise AssertionError(f"denied operation succeeded: {name}")
-        print("descendant grants capped; user denial retained; public write allowed")
-        """)
-    records = []
-    with TemporaryDirectory() as temporary:
-        root = Path(temporary).resolve() / "workspace"
-        root.mkdir()
-        (root / "protected/child").mkdir(parents=True)
-        (root / "protected/child/secret").write_text("protected")
-        (root / "user-secret").write_text("user denial")
-        (root / "reference").write_text("published")
-        (root / "public").mkdir()
-        config = {
-            "sandbox": {
-                "profile": "workspace",
-                # This case exercises filesystem permissions with the network enabled.
-                "network": "enabled",
-                "filesystem": {
-                    "read_write": ["./protected/child", "./public"],
-                    "read_only": ["./protected/child/secret"],
-                    "deny": ["./user-secret"],
-                },
-            },
-        }
-        policy = root / "launcher"
-        policy.mkdir()
-        payload = "filesystem:\n  deny: [./protected]\n  deny_write: [./reference, ./user-secret]\n"
-        (policy / "ceiling.yaml").write_text(payload, encoding="utf-8")
-        home = root.parent / "launcher home"
-        home.mkdir()
-        (home / "ceiling.json").write_text(
-            json.dumps(
-                {
-                    "filesystem": {
-                        "deny": ["./protected"],
-                        "deny_write": ["./reference", "./user-secret"],
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        selected = root / "ordinary.json"
-        selected.write_text(json.dumps(config), encoding="utf-8")
-        for source, arguments in (
-            (
-                "YAML file",
-                [
-                    "--config-file",
-                    str(selected),
-                    "--sandbox-permission-ceiling",
-                    "launcher/ceiling.yaml",
-                ],
-            ),
-            (
-                "JSON file",
-                [
-                    "--config-env",
-                    "TEST_CONFIG",
-                    "--sandbox-permission-ceiling",
-                    "~/ceiling.json",
-                ],
-            ),
-            (
-                "environment",
-                [
-                    "--config-env",
-                    "TEST_CONFIG",
-                    "--sandbox-permission-ceiling-env",
-                    "TEST_CEILING",
-                ],
-            ),
-        ):
-            environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
-            environment.pop("TEST_CONFIG", None)
-            environment.pop("TEST_CEILING", None)
-            if "--config-env" in arguments:
-                environment["TEST_CONFIG"] = json.dumps(config)
-            if source == "JSON file":
-                environment["HOME"] = str(home)
-            if source == "environment":
-                environment["TEST_CEILING"] = payload
-                environment["TEST_CONFIG"] = json.dumps(
-                    config
-                    | {
-                        "environment": {
-                            "TEST_CEILING": "ordinary settings cannot reintroduce it"
-                        }
-                    }
-                )
-            result = subprocess.run(
-                [
-                    binary,
-                    "sandbox",
-                    *arguments,
-                    "--writable-root",
-                    "protected/child",
-                    "-c",
-                    "sandbox.filesystem.read_write=[protected/child, public]",
-                    "--",
-                    sys.executable,
-                    "-c",
-                    script,
-                ],
-                cwd=root,
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            assert (result.returncode, result.stderr) == (0, ""), result
-            assert result.stdout == (
-                "descendant grants capped; user denial retained; public write allowed\n"
-            ), result
-            assert (root / "protected/child/secret").read_text() == "protected"
-            assert (root / "user-secret").read_text() == "user denial"
-            assert (root / "public/created").read_text() == "permitted"
-            records.append({"source": source, "stdout": result.stdout})
-    return records
-
-
-@requires(SANDBOX)
-def test_permission_ceiling_follows_symlink_grants_into_protected_subtrees(
-    binary: Path,
-) -> Transcript:
-    # fmt: python
-    script = code(r"""
-        from pathlib import Path
-
-        for name in ("protected/child/secret", "alias/child/secret"):
-            path = Path(name)
-            for operation in (path.read_text, lambda: path.write_text("escaped")):
-                try:
-                    operation()
-                except OSError:
-                    pass
-                else:
-                    raise AssertionError(f"alias reopened protected path: {name}")
-        print("direct and symlink access remain denied")
-        """)
-    with TemporaryDirectory() as temporary:
-        root = Path(temporary).resolve()
-        (root / "protected/child").mkdir(parents=True)
-        (root / "protected/child/secret").write_text("protected")
-        (root / "alias").symlink_to(root / "protected", target_is_directory=True)
-        result = subprocess.run(
-            [
-                binary,
-                "sandbox",
-                "--no-config",
-                "--sandbox-permission-ceiling-env",
-                "TEST_CEILING",
-                "--writable-root",
-                "alias/child",
-                "-c",
-                "sandbox.filesystem.read_only=[alias/child/secret]",
-                "-c",
-                "sandbox.network=enabled",
-                "--",
-                sys.executable,
-                "-c",
-                script,
-            ],
-            cwd=root,
-            env=os.environ
-            | {
-                "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_CEILING": '{"filesystem":{"deny":["./protected"]}}',
-            },
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        assert (result.returncode, result.stderr) == (0, ""), result
-        assert result.stdout == "direct and symlink access remain denied\n", result
-        assert (root / "protected/child/secret").read_text() == "protected"
-        return [{"stdout": result.stdout}]
-
-
-@requires(SANDBOX)
+@requires(MACOS_SANDBOX)
 def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
     binary: Path,
 ) -> Transcript:
@@ -675,18 +476,14 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
         proxy = (
             '{proxy: {mode: full, domains: {allow: ["*"]}}, allow_local_binding: true}'
         )
+        environment = os.environ.copy()
+        environment.pop("CODEX_NETWORK_PROXY_ACTIVE", None)
         for network, ceiling, outcome, route in (
             ("enabled", {}, "allowed", "direct"),
             ("enabled", {"deny_local_binding": False}, "allowed", "direct"),
             ("enabled", {"deny_local_binding": True}, "denied", "direct"),
             (proxy, {}, "allowed", "proxy"),
             (proxy, {"deny_local_binding": True}, "denied", "proxy"),
-            (
-                "enabled",
-                {"domains": {"allow_only": ["127.0.0.1"]}, "deny_local_binding": True},
-                "denied",
-                "proxy",
-            ),
         ):
             result = subprocess.run(
                 [
@@ -706,7 +503,7 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                     route,
                 ],
                 cwd=root,
-                env=os.environ
+                env=environment
                 | {
                     "MCP_CONSOLE_HOME": str(root / "home"),
                     "TEST_CEILING": json.dumps({"network": ceiling}),
@@ -727,141 +524,6 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                 }
             )
         return records
-
-
-@requires(SANDBOX)
-def test_network_ceiling_forces_filtering_without_enabling_network(
-    binary: Path,
-) -> Transcript:
-    # fmt: python
-    script = code(r"""
-        import http.client
-        import json
-        import os
-        import socket
-        import sys
-        from urllib.parse import urlsplit
-
-        assert "TEST_CEILING" not in os.environ
-        filtered = sys.argv[1] == "filtered"
-        assert (os.environ.get("CODEX_NETWORK_PROXY_ACTIVE") == "1") == filtered
-        proxy_ports = set()
-        if filtered:
-            proxy = urlsplit(os.environ["HTTP_PROXY"])
-            proxy_ports = {
-                urlsplit(os.environ[key]).port
-                for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
-            }
-            connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=5)
-            connection.request("GET", "http://blocked.example.invalid/")
-            response = connection.getresponse()
-            assert response.status == 403, (response.status, response.read())
-            connection.close()
-        port = next(port for port in json.loads(sys.argv[2]) if port not in proxy_ports)
-        if sys.argv[3]:
-            tunnel = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=5)
-            tunnel.set_tunnel("127.0.0.1", int(sys.argv[3]))
-            tunnel.request("GET", "/")
-            response = tunnel.getresponse()
-            assert (response.status, response.read()) == (200, b"allowed")
-            tunnel.close()
-            print("shared destination reached through the proxy")
-        try:
-            socket.create_connection(("127.0.0.1", port), timeout=2)
-        except OSError:
-            pass
-        else:
-            raise AssertionError("direct connection escaped the network ceiling")
-        print(
-            "filtered denial; direct route closed" if filtered else "network remains disabled"
-        )
-        """)
-    records = []
-    with (
-        TemporaryDirectory() as temporary,
-        host_tcp_ports() as ports,
-        http_origin_port() as origin_port,
-    ):
-        root = Path(temporary).resolve()
-        for name, network, domains, filtered in (
-            ("enabled with empty allow_only", "enabled", {"allow_only": []}, True),
-            (
-                "enabled with deny",
-                "enabled",
-                {"deny": ["blocked.example.invalid"]},
-                True,
-            ),
-            (
-                "empty requested allowlist",
-                {"proxy": {"domains": {"allow": []}}},
-                {"allow_only": ["*"]},
-                True,
-            ),
-            (
-                "overlapping allowlists",
-                {
-                    "proxy": {
-                        "mode": "full",
-                        "domains": {"allow": ["127.0.0.1", "blocked.example.invalid"]},
-                    },
-                    "allow_local_binding": True,
-                },
-                {"allow_only": ["127.0.0.1", "*.allowed.example.invalid"]},
-                True,
-            ),
-            (
-                "allow_only includes a destination outside the ordinary allowlist",
-                {"proxy": {"domains": {"allow": ["*.allowed.example.invalid"]}}},
-                {"allow_only": ["blocked.example.invalid"]},
-                True,
-            ),
-            ("disabled stays disabled", "restricted", {"allow_only": ["*"]}, False),
-        ):
-            environment = {
-                key: value
-                for key, value in os.environ.items()
-                if "proxy" not in key.lower() and not key.startswith("CODEX_NETWORK_")
-            }
-            environment.update(
-                {
-                    "MCP_CONSOLE_HOME": str(root / "home"),
-                    "TEST_CEILING": json.dumps({"network": {"domains": domains}}),
-                }
-            )
-            result = subprocess.run(
-                [
-                    binary,
-                    "sandbox",
-                    "--no-config",
-                    "--sandbox-permission-ceiling-env",
-                    "TEST_CEILING",
-                    "-c",
-                    f"sandbox.network={json.dumps(network)}",
-                    "--",
-                    sys.executable,
-                    "-c",
-                    script,
-                    "filtered" if filtered else "disabled",
-                    json.dumps(ports),
-                    str(origin_port) if name == "overlapping allowlists" else "",
-                ],
-                cwd=root,
-                env=environment,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            assert (result.returncode, result.stderr) == (0, ""), (name, result)
-            expected = (
-                "filtered denial; direct route closed\n"
-                if filtered
-                else "network remains disabled\n"
-            )
-            if name == "overlapping allowlists":
-                expected = "shared destination reached through the proxy\n" + expected
-            assert result.stdout == expected, (name, result)
-            records.append({"case": name, "stdout": result.stdout})
-    return records
 
 
 if __name__ == "__main__":

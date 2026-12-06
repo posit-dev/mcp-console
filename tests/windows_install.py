@@ -63,7 +63,7 @@ def accept(binary: Path, native: Path, *, preinstalled_r: bool) -> None:
             )
     cases = [
         "WindowsMxc.test_proxy_launch",
-        "WindowsMxc.test_filesystem_ceiling_covers_directory_junctions",
+        "WindowsMxc.test_filesystem_ceiling_applies_to_existing_targets",
         "WindowsMxc.test_launcher_network_ceiling",
         "WindowsMxc.test_startup_failures_withhold_code_at_every_public_entry_point",
         "WindowsMxc.test_complete_policy_cannot_disable_mxc",

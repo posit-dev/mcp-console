@@ -30,6 +30,7 @@ rmcp = { version = "3.9.0", default-features = false, features = ["client", "mac
 saphyr = { git = "https://github.com/t-kalinowski/saphyr", rev = "bd5bf9624347b24fa77cc2ef4a67ab2ef5c2cf8b", default-features = false }
 rust-embed = { version = "8.13.0", features = ["debug-embed"] }
 semver = "1.0.28"
+same-file = "1.0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serde_path_to_error = "0.1.20"

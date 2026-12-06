@@ -1,0 +1,10 @@
+---
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: a path component is not a
+  directory
+---
+exit_code: 1
+stderr: >
+  sandbox permission ceiling filesystem.deny[0]: the native sandbox cannot
+  enforce this rule below a writable ancestor

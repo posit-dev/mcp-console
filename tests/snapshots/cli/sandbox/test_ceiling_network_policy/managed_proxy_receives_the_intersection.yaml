@@ -1,0 +1,58 @@
+---
+ordinary allow:
+  - POSIT.co
+  - api.posit.co
+  - docs.posit.co
+  - other.example
+ceiling allow:
+  - "*.POSIT.co"
+effective proxy:
+  enabled: true
+  mode: limited
+  enableSocks5: false
+  enableSocks5Udp: false
+  allowUpstreamProxy: false
+  domains:
+    blocked.posit.co: deny
+    api.posit.co: allow
+    docs.posit.co: deny
+  unixSockets: {}
+  dangerouslyAllowAllUnixSockets: false
+  allowLocalBinding: false
+---
+ordinary allow:
+  - "*"
+ceiling allow:
+  - "**.posit.co"
+effective proxy:
+  enabled: true
+  mode: limited
+  enableSocks5: false
+  enableSocks5Udp: false
+  allowUpstreamProxy: false
+  domains:
+    blocked.posit.co: deny
+    "**.posit.co": allow
+    docs.posit.co: deny
+  unixSockets: {}
+  dangerouslyAllowAllUnixSockets: false
+  allowLocalBinding: false
+---
+ordinary allow:
+  - "*.posit.co"
+ceiling allow:
+  - "**.posit.co"
+  - other.example
+effective proxy:
+  enabled: true
+  mode: limited
+  enableSocks5: false
+  enableSocks5Udp: false
+  allowUpstreamProxy: false
+  domains:
+    blocked.posit.co: deny
+    "*.posit.co": allow
+    docs.posit.co: deny
+  unixSockets: {}
+  dangerouslyAllowAllUnixSockets: false
+  allowLocalBinding: false

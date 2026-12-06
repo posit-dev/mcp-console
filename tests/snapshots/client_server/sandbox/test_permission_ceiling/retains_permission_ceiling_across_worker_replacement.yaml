@@ -65,14 +65,13 @@ result:
 
         Evaluated code can read host files subject to configured restrictions
         and can directly access the network. Ordinary configuration requests
-        write access to private `TMPDIR`, workspace,
-        `"<workspace>/protected/child"`, `"<workspace>/reference/child"`,
-        `"<writable-root>"`, `"<writable-root 2>"`. Read and deny rules still
-        apply, and the sandbox permission ceiling can exclude any of these
-        locations. Package preparation may execute installation or build code
-        with separate filesystem and network permissions; use only trusted
-        dependencies. The sandbox permission ceiling bounds both evaluated code
-        and package preparation.
+        write access to private `TMPDIR`,
+        `"<workspace>/reference/child/record"`, `"<writable-root>"`. Read and
+        deny rules still apply, and the sandbox permission ceiling can exclude
+        any of these locations. Package preparation may execute installation or
+        build code with separate filesystem and network permissions; use only
+        trusted dependencies. The sandbox permission ceiling bounds both
+        evaluated code and package preparation.
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false
@@ -321,4 +320,23 @@ result:
     - type: text
       text: |
         fresh worker retains the filesystem permission ceiling
+  isError: false
+---
+send:
+  python: |
+    import errno
+    from pathlib import Path
+
+    try:
+        Path("later").read_text()
+    except OSError as error:
+        assert error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT)
+        print("new target is protected")
+    else:
+        raise AssertionError("replacement missed the newly present file")
+result:
+  content:
+    - type: text
+      text: |
+        new target is protected
   isError: false
