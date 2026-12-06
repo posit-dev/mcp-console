@@ -1,0 +1,33 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: package unavailable]
+  isError: true
+---
+send:
+  session: alpha
+  control: restart
+  requirements:
+    r:
+      - praise
+  python: "42"
+id: <cancelled request 1>
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+stderr: |
+  local resolver setup or retirement deadline exceeded
+shared_resolver_retired: true

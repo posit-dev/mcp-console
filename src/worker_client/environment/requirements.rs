@@ -108,7 +108,20 @@ pub(crate) fn validate_r_requirements(requirements: &[String]) -> Result<(), Str
     Ok(())
 }
 
+/// Effective inputs to package resolution on this connection. An explicitly
+/// required package and a best-effort default have different failure semantics.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct PackageKey {
+    declaration: super::Declaration,
+    r_defaults: Vec<String>,
+    python_defaults: Vec<String>,
+    duckdb_defaults: Vec<String>,
+    discover_extensions: bool,
+}
+
 pub(in crate::worker_client) struct RequirementDelta {
+    pub(super) discover_extensions: bool,
+    pub(super) reset: bool,
     pub(super) restart_required: bool,
     pub(super) duckdb_extensions: BTreeSet<String>,
     pub(super) duckdb_changed: bool,
@@ -122,6 +135,26 @@ pub(in crate::worker_client) struct RequirementDelta {
 }
 
 impl RequirementDelta {
+    pub(super) fn package_key(&self, environment: &Environment) -> PackageKey {
+        let python = self
+            .python_candidate
+            .clone()
+            .unwrap_or_else(|| environment.declaration().python_manifest());
+        PackageKey {
+            declaration: super::Declaration {
+                python: python.packages,
+                python_version: python.python_version,
+                exclude_newer: python.exclude_newer,
+                r: self.r_requirements.clone(),
+                duckdb: self.duckdb_extensions.iter().cloned().collect(),
+            },
+            r_defaults: self.r_defaults.clone(),
+            python_defaults: self.python_defaults.clone(),
+            duckdb_defaults: self.duckdb_defaults.clone(),
+            discover_extensions: self.discover_extensions,
+        }
+    }
+
     pub(in crate::worker_client) fn calculate(
         environment: &Environment,
         requirements: Requirements,
@@ -214,6 +247,11 @@ impl RequirementDelta {
         let (r_requirements, r_changed) = merge_r_requirements(environment, r);
 
         let delta = Self {
+            discover_extensions: matches!(
+                environment.python,
+                Some(super::state::PythonEnvironment::Pending(_))
+            ),
+            reset: false,
             restart_required,
             duckdb_extensions,
             duckdb_changed,
@@ -249,14 +287,19 @@ impl RequirementDelta {
         } else {
             Default::default()
         };
+        let pending_python = matches!(
+            environment.python,
+            Some(super::state::PythonEnvironment::Pending(_))
+        );
         let delta = Self {
+            discover_extensions: pending_python && action == RequirementsAction::Reset,
+            reset: action == RequirementsAction::Reset,
             restart_required: true,
             duckdb_changed: changed && (candidate.duckdb != current.duckdb || pending),
             duckdb_extensions: candidate.duckdb.into_iter().collect(),
             python_additions: Default::default(),
-            python_candidate: (changed
-                && manages_python
-                && (pending || python != current.python_manifest()))
+            python_candidate: (pending_python
+                || (changed && manages_python && (pending || python != current.python_manifest())))
             .then_some(python),
             r_changed: changed
                 && (pending

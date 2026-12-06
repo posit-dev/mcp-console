@@ -21,6 +21,7 @@ pub(crate) struct ClientConfiguration {
     pub(super) requirements_snapshot: Mutex<serde_json::Value>,
     pub(super) runtime_r_requirements: Vec<String>,
     pub(super) dynamic_resolution: bool,
+    pub(super) startup_packages: Option<std::sync::Arc<super::environment::StartupPackages>>,
     /// Immutable admission snapshot; preparation may hold the environment lock.
     pub(super) r_resolution: crate::settings::Resolution,
     pub(super) python_only: bool,
@@ -66,7 +67,7 @@ impl SessionConfiguration {
 
 impl ClientConfiguration {
     pub(crate) fn session_configuration(
-        &self,
+        &mut self,
         diagnostics: crate::process_output::Diagnostics,
         started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
     ) -> Result<SessionConfiguration, String> {
@@ -82,6 +83,21 @@ impl ClientConfiguration {
                     })
             })
             .transpose()?;
+        let environment = self
+            .environment
+            .as_ref()
+            .expect("initial environment")
+            .lock()
+            .expect("environment lock");
+        if environment.pending_packages().is_some() {
+            self.startup_packages = Some(std::sync::Arc::new(
+                super::environment::StartupPackages::new(
+                    resolver.clone().expect("built-in resolver snapshot"),
+                    &environment,
+                )?,
+            ));
+        }
+        drop(environment);
         let initial = self.for_session(resolver.as_ref(), diagnostics);
         Ok(SessionConfiguration { initial, resolver })
     }
@@ -91,14 +107,26 @@ impl ClientConfiguration {
         resolver: Option<&crate::resolver::preparation::Snapshot>,
         diagnostics: crate::process_output::Diagnostics,
     ) -> Self {
-        let mut environment = self
-            .environment
+        // A new session starts with the packages actually accepted at startup.
+        let prepared = self
+            .startup_packages
             .as_ref()
-            .expect("initial environment")
-            .lock()
-            .expect("environment lock")
-            .clone();
-        let preparation = resolver.map(|snapshot| snapshot.resume(diagnostics));
+            .and_then(|packages| packages.prepared());
+        let (mut environment, preparation) = match prepared {
+            Some(prepared) => (
+                prepared.environment.clone(),
+                Some(prepared.host.resume(diagnostics)),
+            ),
+            None => (
+                self.environment
+                    .as_ref()
+                    .expect("initial environment")
+                    .lock()
+                    .expect("environment lock")
+                    .clone(),
+                resolver.map(|resolver| resolver.resume(diagnostics)),
+            ),
+        };
         if let Some(preparation) = &preparation {
             environment.rebind_preparation(preparation);
         }
@@ -115,6 +143,8 @@ impl ClientConfiguration {
         session.duckdb_extension_directory = self.duckdb_extension_directory.clone();
         session.resolver_preparation = Mutex::new(preparation);
         session.languages = self.languages;
+        session.startup_packages = self.startup_packages.clone();
+        session.python_preparation = self.python_preparation;
         session
     }
 
@@ -150,6 +180,7 @@ impl ClientConfiguration {
             sandbox_settings,
             Environment {
                 startup: Default::default(),
+                startup_base: None,
                 local_runtime: None,
                 custom_worker: true,
                 duckdb_extensions: Default::default(),
@@ -175,13 +206,13 @@ impl ClientConfiguration {
         let languages = crate::cell::Languages::from_environment()?;
         let legacy_python = python.is_none();
         let mut startup = super::environment::StartupRequirements {
+            native_duckdb: Some(false),
             r: r_settings.packages.clone(),
             r_resolution: r_settings.resolution,
             python: python
                 .as_ref()
                 .map(|python| python.managed.clone())
                 .unwrap_or_default(),
-            ..Default::default()
         };
         let explicit_managed = python
             .as_ref()
@@ -301,11 +332,8 @@ impl ClientConfiguration {
                     .map_err(|cleanup| format!("{error}; {cleanup}"))?;
                 return Err(error.into());
             }
-            if python_only && startup.python.packages.is_none() {
-                startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
-                    .iter()
-                    .map(|extension| (*extension).into())
-                    .collect();
+            if python_only {
+                startup.native_duckdb = startup.python.packages.is_none().then_some(true);
             }
             (
                 Some(PythonEnvironment::Pending(python_resolver)),
@@ -385,6 +413,7 @@ impl ClientConfiguration {
             sandbox_settings,
             Environment {
                 startup,
+                startup_base: None,
                 local_runtime: Some(runtime),
                 custom_worker: false,
                 duckdb_extensions: Default::default(),
@@ -436,6 +465,7 @@ impl ClientConfiguration {
             r_resolution: environment.startup.r_resolution,
             environment: Some(Mutex::new(environment)),
             dynamic_resolution,
+            startup_packages: None,
             python_only,
             python_preparation,
             resolver_preparation: Mutex::new(None),

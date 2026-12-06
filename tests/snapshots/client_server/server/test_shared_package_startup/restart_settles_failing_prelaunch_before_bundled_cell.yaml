@@ -1,0 +1,36 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  control: restart
+  requirements:
+    action: set
+  python: |
+    answer = 42
+    print(answer)
+result:
+  content:
+    - type: text
+      text: |
+        [R package resolution failed with exit status: 1: package unavailable]
+        [starting new worker]
+        42
+  isError: true
+---
+send:
+  session: default
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: "[session control is in progress]"
+  isError: true
+---
+send:
+  python: answer
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

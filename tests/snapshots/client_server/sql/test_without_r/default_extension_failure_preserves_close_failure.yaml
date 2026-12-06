@@ -7,7 +7,7 @@ result:
     - type: text
       text: >-
         [DuckDB extension preparation requires an absolute HOME at server
-        startup]
+        startup; resolver input closed]
   isError: true
 ---
 send:

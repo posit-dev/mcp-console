@@ -1,0 +1,48 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: synthetic `ir` failure
+        for praise]
+  isError: true
+---
+send:
+  session: alpha
+  control: restart
+  requirements:
+    r:
+      - praise
+  python: ran = True
+result:
+  content:
+    - type: text
+      text: "[worker startup interrupted]"
+  isError: true
+---
+send:
+  session: alpha
+  control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  python: print('ran' in globals())
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false

@@ -3,7 +3,7 @@ use super::state::{Environment, PythonEnvironment};
 use crate::worker_protocol::PythonRequirementManifest;
 
 /// The declaration is derived from retained resolver results, never a candidate.
-#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) struct Declaration {
     pub r: Vec<String>,
     pub python: Vec<String>,
@@ -83,13 +83,13 @@ impl Environment {
             },
             python: python.packages,
             python_version: python.python_version,
-            duckdb: if managed_r {
+            duckdb: if managed_r || self.startup.native_duckdb == Some(true) {
                 super::super::DEFAULT_DUCKDB_EXTENSIONS
                     .iter()
                     .map(|s| (*s).into())
                     .collect()
             } else {
-                self.startup.native_duckdb.iter().cloned().collect()
+                Vec::new()
             },
             ..Default::default()
         }

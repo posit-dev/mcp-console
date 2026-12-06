@@ -21,6 +21,14 @@ impl Preparation {
         Err("host resolution requires macOS, Linux, or Windows".into())
     }
 
+    pub(crate) fn adopt(
+        &self,
+        _: &Snapshot,
+        _: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<(), String> {
+        Err("host resolution requires macOS, Linux, or Windows".into())
+    }
+
     pub(crate) fn open_local(
         _: super::Mode,
         _: Option<crate::settings::SandboxSettings>,

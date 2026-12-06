@@ -1,0 +1,85 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: default
+  python: old = True
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  python: 6 * 7
+  timeout_ms: 60000
+id: <cancelled request 1>
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 1>
+---
+send:
+  session: alpha
+  timeout_ms: 100
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  control: interrupt
+  timeout_ms: 2000
+result:
+  content:
+    - type: text
+      text: "[worker startup interrupted]"
+  isError: true
+---
+send:
+  session: default
+  control: restart
+  requirements:
+    action: set
+    r: []
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        2
+        [done]
+  isError: false
+---
+send:
+  session: alpha
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: |
+        skipping default R package `tidyverse`: R package resolution failed with exit status: 1: fixture package outage
+        42
+  isError: false
+---
+send:
+  session: default
+  python: 1 + 2
+result:
+  content:
+    - type: text
+      text: |
+        3
+  isError: false

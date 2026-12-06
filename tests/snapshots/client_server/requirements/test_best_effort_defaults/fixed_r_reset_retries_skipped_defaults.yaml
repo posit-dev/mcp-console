@@ -95,6 +95,20 @@ result:
   isError: false
 ---
 send:
+  session: alpha
+  requirements:
+    r:
+      - tidyverse
+  python: "42"
+result:
+  content:
+    - type: text
+      text: >-
+        [R requirements cannot change under r.resolution=fixed
+        (requirements.action=add)]
+  isError: true
+---
+send:
   control: restart
   requirements:
     action: add

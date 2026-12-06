@@ -1,0 +1,22 @@
+---
+request:
+  id: "1"
+  op: create
+  session: early
+response:
+  id: "1"
+  result:
+    session: early
+    state: stopped
+    worker_id: 0
+---
+request:
+  id: "2"
+  op: create
+  session: late
+response:
+  id: "2"
+  result:
+    session: late
+    state: stopped
+    worker_id: 0

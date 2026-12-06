@@ -25,9 +25,6 @@ pub(crate) mod native_path {
     }
 }
 
-#[cfg(any(unix, windows))]
-use crate::resolver::{ManagedPython, ResolverStopHandle};
-
 pub(crate) const ENVIRONMENT: &str = "MCP_CONSOLE_LOCAL_RUNTIME";
 pub(crate) const DUCKDB_EXTENSION_DIRECTORY: &str = "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY";
 pub(crate) const DEFAULT_DUCKDB_EXTENSIONS: &[&str] = &["icu", "json", "sqlite"];
@@ -82,34 +79,6 @@ impl Selection {
 
     pub(crate) fn python_only(&self) -> bool {
         self.r_home.is_none()
-    }
-
-    #[cfg(any(unix, windows))]
-    pub(crate) fn prepare_default_duckdb_extensions(
-        &self,
-        managed: &ManagedPython,
-        resolver: &crate::resolver::execution::PythonConfiguration,
-        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Option<std::collections::BTreeSet<String>>, String> {
-        if !crate::resolver::execution::python_duckdb_available(resolver, managed, on_started)? {
-            return Ok(None);
-        }
-        let directory = self
-            .duckdb_extension_directory()
-            .ok_or("DuckDB extension preparation requires an absolute HOME at server startup")?;
-        let extensions = DEFAULT_DUCKDB_EXTENSIONS
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect::<Vec<_>>();
-        let extensions = crate::resolver::execution::resolve_python_duckdb_extensions(
-            resolver,
-            managed,
-            &extensions,
-            &extensions,
-            directory,
-            on_started,
-        )?;
-        Ok(Some(extensions.into_iter().collect()))
     }
 
     pub(crate) fn duckdb_extension_directory(&self) -> Option<&Path> {

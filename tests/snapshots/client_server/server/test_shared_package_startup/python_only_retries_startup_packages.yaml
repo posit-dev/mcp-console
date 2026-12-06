@@ -1,0 +1,89 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.direct.yaml
+---
+send:
+  session: default
+  stdin: |
+    stale
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [worker starting]
+  isError: false
+---
+send:
+  session: default
+  python: rejected = True
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |-
+        [managed Python resolution failed:
+        resolver input:
+        {
+          "python": "3.13.XX (reticulate default)",
+          "packages": [
+            "console-recovery-probe"
+          ]
+        }
+        uv output:
+        error: No solution found when resolving tool dependencies
+          cause: Because console-recovery-probe was not found in the package registry and you require console-recovery-probe, we can conclude that your requirements are unsatisfiable.]
+  isError: true
+---
+send:
+  session: default
+  python: print(input())
+  stdin: |
+    fresh
+result:
+  content:
+    - type: text
+      text: |
+        [input requested: ""]
+        fresh
+  isError: false
+---
+send:
+  session: default
+  python: |
+    assert "rejected" not in globals()
+    import console_recovery_probe
+
+    print(console_recovery_probe.value)
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: alpha
+  python: |
+    assert "rejected" not in globals()
+    import console_recovery_probe
+
+    print(console_recovery_probe.value)
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

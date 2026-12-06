@@ -20,13 +20,14 @@ from boundaries.client_server.requirements.test_r_automatic import (
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
+from support.control import ControlClient
 from support.execution import DIRECT, Execution, executions
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
     normalize_trailing_spaces,
 )
-from support.records import Transcript
+from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import POSIX, R, command, requires
 from support.r import isolated_r_home, r_test_environment
 from support.resolvers import (
@@ -655,8 +656,8 @@ def test_unreached_managed_policy_keeps_existing_python(
 @executions(DIRECT)
 def test_python_provider_extension_policy(
     binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary:
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
         root = Path(temporary)
         tools = root / "tools"
         tools.mkdir()
@@ -677,7 +678,10 @@ def test_python_provider_extension_policy(
             {"managed": {"packages": ["duckdb"], "resolution": "fixed"}},
             cache="host",
         )
-        with McpClient(binary, execution.serve(), env, root) as client:
+        endpoint = root / "control.sock"
+        with McpClient(
+            binary, execution.serve("--control-socket", str(endpoint)), env, root
+        ) as client:
             client.initialize_and_list_tools()
             startup = inspect(client)
             client.expect(
@@ -685,6 +689,17 @@ def test_python_provider_extension_policy(
                 python="import duckdb; duckdb.sql('LOAD json'); print('installed extension usable')",
             )
             baseline = uv_tool_run_requirements(uv_record)
+            with ControlClient(endpoint) as control:
+                control.request(op="create", session="alpha")
+            observed = client.send(session="alpha", requirements={"action": "get"})[
+                "structuredContent"
+            ]["requirements"]
+            assert observed == startup["requirements"], observed
+            client.expect(
+                "[prepared]",
+                session="alpha",
+                requirements={"action": "set", **observed},
+            )
             result = client.send(requirements={"duckdb": ["fts"]})
             assert result.get("isError") and "python.managed.resolution=fixed" in str(
                 result
@@ -695,7 +710,83 @@ def test_python_provider_extension_policy(
             assert not client.transcript[-1]["result"].get("isError"), (
                 client.transcript[-1]
             )
-            return client.finish()
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_python_set_during_shared_startup(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary)
+        env, started, release = checkpoint_uv_environment(root, "duckdb")
+        (root / "uv").symlink_to(env["RETICULATE_UV"])
+        (root / "python3").symlink_to(sys.executable)
+        configure(root, {"managed": {"packages": ["duckdb"]}}, cache="host")
+        endpoint = root / "control.sock"
+        with (
+            closing(started),
+            closing(release),
+            McpClient(
+                binary,
+                execution.serve("--control-socket", str(endpoint)),
+                environment(root, inherited=env),
+                root,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            with ControlClient(endpoint) as control:
+                try:
+                    started.wait("preparing configured DuckDB", client=client)
+                    control.request(op="create", session="early")
+                    client.expect(
+                        "independent\n",
+                        session="other",
+                        requirements={"action": "set", "python": ["packaging"]},
+                        python="import packaging; print('independent')",
+                    )
+                finally:
+                    release.release()
+                assert inspect(client)["requirements"]["duckdb"] == [
+                    "icu",
+                    "json",
+                    "sqlite",
+                ]
+                reset = client.send(
+                    session="other", control="restart", requirements={"action": "reset"}
+                )
+                assert not reset["isError"], reset
+                restored = client.send(session="other", requirements={"action": "get"})[
+                    "structuredContent"
+                ]
+                assert restored["requirements"]["duckdb"] == [
+                    "icu",
+                    "json",
+                    "sqlite",
+                ], restored
+                control.request(op="create", session="late")
+                for name in ("early", "late"):
+                    client.expect(
+                        "[starting new worker]\n42\n[done]",
+                        control="restart",
+                        session=name,
+                        requirements={
+                            "action": "set",
+                            "python": ["duckdb"],
+                            "duckdb": [],
+                        },
+                        python="6 * 7",
+                    )
+                    declared = client.send(
+                        session=name, requirements={"action": "get"}
+                    )["structuredContent"]
+                    assert declared["requirements"]["duckdb"] == [], declared
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
 
 
 @requires(POSIX, R, command("uv"), command("ir"))

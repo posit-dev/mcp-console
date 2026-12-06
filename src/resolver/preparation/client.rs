@@ -397,6 +397,27 @@ impl Preparation {
         })
     }
 
+    pub(crate) fn adopt(
+        &self,
+        snapshot: &Snapshot,
+        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let connection = match &mut *self.peer.lock().expect("preparation peer lock") {
+            Peer::Dormant { context, .. } => {
+                *context = snapshot.context.clone();
+                return Ok(());
+            }
+            Peer::Active(connection) => connection.clone(),
+            Peer::Closed(_) => return Err("local resolver is closed".into()),
+        };
+        connection.call(
+            Operation::Adopt {
+                context: snapshot.context.clone(),
+            },
+            on_started,
+        )
+    }
+
     pub(crate) fn call<T: serde::de::DeserializeOwned>(
         &self,
         operation: Operation,

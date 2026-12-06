@@ -179,6 +179,8 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
 Sessions on one connection share runtime discovery.
+New sessions with matching startup requirements share package preparation, including an attempt already in progress.
+Different startup declarations can prepare concurrently.
 A valid early cell can be accepted while that work is in progress.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 
@@ -188,7 +190,9 @@ Once transport is ready, `[idle]` does not necessarily mean every interpreter st
 
 After initial discovery fails, fix the reported problem and use an explicit restart in the default session or an existing named session to retry it.
 Ordinary calls, including the first cell for a new name, report the discovery failure.
-If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+If startup package preparation fails after discovery, cells waiting on that attempt receive its error.
+If it failed in the background before a cell arrived, an ordinary cell or poll in the default session can collect the error.
+A later cell can retry preparation.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 

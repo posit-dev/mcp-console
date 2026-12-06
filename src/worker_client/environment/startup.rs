@@ -1,0 +1,377 @@
+//! The connection owns package materialization. Each generation subscribes
+//! independently and adopts the prepared paths into its private resolver.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use crate::resolver::subscriptions::{Subscription, Subscriptions, Target};
+use tokio::sync::watch;
+
+use crate::process_output::{DiagnosticProducer, Diagnostics};
+use crate::resolver::preparation::{Preparation, Snapshot};
+use crate::resolver::{ResolverControlOutcome, ResolverStopHandle};
+use crate::worker_client::Client;
+use crate::worker_client::lifecycle::WorkerGeneration;
+
+use super::requirements::{PackageKey, RequirementDelta};
+use super::resolution::{EnvironmentResolutionFailure as Failure, Resolution};
+use super::state::Environment;
+
+pub(in crate::worker_client) struct Prepared {
+    pub(in crate::worker_client) environment: Environment,
+    pub(in crate::worker_client) host: Snapshot,
+}
+
+impl Prepared {
+    pub(super) fn adopt(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+    ) -> Result<Environment, Failure> {
+        let local = client
+            .0
+            .resolver_preparation
+            .lock()
+            .expect("preparation lock")
+            .clone()
+            .expect("startup resolver");
+        client
+            .resolution(generation)
+            .call(|started| local.adopt(&self.host, started))?;
+        let mut environment = self.environment.clone();
+        environment.rebind_preparation(&local);
+        Ok(environment)
+    }
+}
+
+pub(in crate::worker_client) struct StartupPackages {
+    discovered: Snapshot,
+    initial: Environment,
+    default: PackageKey,
+    attempts: Mutex<Attempts>,
+}
+
+#[derive(Default)]
+struct Attempts {
+    closed: bool,
+    by_request: HashMap<PackageKey, Arc<PackageOperation>>,
+}
+
+// Publish both outcomes together. Workers observe preparation errors, while
+// shutdown must also account for the resolver that performed the work.
+struct Completion {
+    result: Result<Arc<Prepared>, Failure>,
+    retirement: Result<(), String>,
+}
+
+impl From<ResolverControlOutcome> for Failure {
+    fn from(outcome: ResolverControlOutcome) -> Self {
+        match outcome {
+            ResolverControlOutcome::Interrupted => {
+                Self::Interrupted("worker startup interrupted".into())
+            }
+            ResolverControlOutcome::Cancelled => Self::Cancelled("worker startup cancelled".into()),
+        }
+    }
+}
+
+pub(super) struct PackageOperation {
+    is_default: bool,
+    result: watch::Receiver<Option<Completion>>,
+    subscribers: Arc<Subscriptions<Diagnostics>>,
+    host: Preparation,
+}
+
+impl StartupPackages {
+    pub(in crate::worker_client) fn new(
+        discovered: Snapshot,
+        environment: &Environment,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            default: RequirementDelta::calculate(environment, Default::default())?
+                .package_key(environment),
+            initial: environment.clone(),
+            discovered,
+            attempts: Mutex::default(),
+        })
+    }
+
+    pub(in crate::worker_client) fn prepared(&self) -> Option<Arc<Prepared>> {
+        let attempts = self.attempts.lock().expect("startup package lock");
+        let result = attempts.by_request.get(&self.default)?.result.borrow();
+        result.as_ref()?.result.as_ref().ok().cloned()
+    }
+
+    // A failed close stays owned even after its diagnostic has been collected.
+    // Retry physical cleanup at EOF without erasing the original failed barrier.
+    pub(in crate::worker_client) fn retirement_error(&self) -> Option<String> {
+        self.attempts
+            .lock()
+            .expect("startup package lock")
+            .by_request
+            .values()
+            .find_map(|operation| {
+                operation
+                    .result
+                    .borrow()
+                    .as_ref()?
+                    .retirement
+                    .as_ref()
+                    .err()
+                    .cloned()
+            })
+    }
+
+    pub(in crate::worker_client) async fn shutdown(&self) -> Result<(), String> {
+        let operations = {
+            let mut attempts = self.attempts.lock().expect("startup package lock");
+            attempts.closed = true;
+            attempts.by_request.values().cloned().collect::<Vec<_>>()
+        };
+        // Start every bounded close before waiting for any of them.
+        for operation in &operations {
+            operation.host.request_close();
+        }
+        let mut failures = Vec::new();
+        for operation in operations {
+            let mut result = operation.result.clone();
+            let receipt = result
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| "startup preparation task stopped without a result".to_string())
+                .and_then(|done| {
+                    done.as_ref()
+                        .expect("published completion")
+                        .retirement
+                        .clone()
+                });
+            if let Err(error) = receipt {
+                failures.push(error);
+                if let Err(error) =
+                    tokio::task::spawn_blocking(move || operation.host.close()).await
+                {
+                    failures.push(error.to_string());
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            failures.sort();
+            Err(failures.join("; "))
+        }
+    }
+
+    pub(super) fn resolve_default(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+    ) -> Result<Arc<Prepared>, Failure> {
+        let delta = RequirementDelta::calculate(&self.initial, Default::default())
+            .map_err(Failure::Operation)?;
+        self.dispatch(client, generation, &self.initial, delta, &self.default)
+    }
+
+    pub(super) fn resolve(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+        environment: &Environment,
+        delta: RequirementDelta,
+    ) -> Result<Environment, Failure> {
+        let key = delta.package_key(environment);
+        self.dispatch(client, generation, environment, delta, &key)?
+            .adopt(client, generation)
+    }
+
+    fn dispatch(
+        &self,
+        client: &Client,
+        generation: &WorkerGeneration,
+        environment: &Environment,
+        delta: RequirementDelta,
+        key: &PackageKey,
+    ) -> Result<Arc<Prepared>, Failure> {
+        let (operation, start, subscriber) = {
+            let mut attempts = self.attempts.lock().expect("startup package lock");
+            if attempts.closed {
+                return Err(Failure::Cancelled("worker is shutting down".into()));
+            }
+            let mut publish = None;
+            let operation = attempts
+                .by_request
+                .entry(key.clone())
+                .or_insert_with(|| {
+                    let (sender, result) = watch::channel(None);
+                    publish = Some(sender);
+                    let subscribers = Arc::default();
+                    let host = environment
+                        .startup_base
+                        .as_ref()
+                        .unwrap_or(&self.discovered)
+                        .resume(PackageOperation::diagnostics(Arc::clone(&subscribers)));
+                    Arc::new(PackageOperation {
+                        is_default: key == &self.default,
+                        result,
+                        subscribers,
+                        host,
+                    })
+                })
+                .clone();
+            if let Some(done) = &*operation.result.borrow()
+                && let Ok(prepared) = &done.result
+            {
+                return Ok(prepared.clone());
+            }
+            let subscriber = operation.subscribers.subscribe(
+                client.diagnostics(),
+                Target::Packages(operation.host.clone()),
+            );
+            (operation, publish, subscriber)
+        };
+        if let Some(publish) = start {
+            operation.start(client.clone(), environment.clone(), delta, publish);
+        }
+        let result = operation.wait(client, generation, subscriber);
+        let retired_failure = operation
+            .result
+            .borrow()
+            .as_ref()
+            .is_some_and(|done| done.retirement.is_ok() && done.result.is_err());
+        if retired_failure {
+            let mut attempts = self.attempts.lock().expect("startup package lock");
+            if attempts
+                .by_request
+                .get(key)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &operation))
+            {
+                attempts.by_request.remove(key);
+            }
+        }
+        result
+    }
+}
+
+impl PackageOperation {
+    // Each resolver stream has its own decoder in every subscribed session.
+    // Detachment and publication share the lock so later generations cannot
+    // receive bytes from a subscription that has already been released.
+    fn diagnostics(subscribers: Arc<Subscriptions<Diagnostics>>) -> Diagnostics {
+        Arc::new(move || {
+            let subscribers = subscribers.clone();
+            let mut streams = BTreeMap::<u64, DiagnosticProducer>::new();
+            Box::new(move |bytes| {
+                subscribers.with_members(|members| {
+                    streams.retain(|id, _| members.contains_key(id));
+                    for (&id, sink) in members {
+                        streams.entry(id).or_insert_with(|| sink())(bytes);
+                    }
+                })
+            })
+        })
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        client: Client,
+        mut environment: Environment,
+        delta: RequirementDelta,
+        publish: watch::Sender<Option<Completion>>,
+    ) {
+        let operation = self.clone();
+        let host = self.host.clone();
+        environment.startup_base = None;
+        environment.rebind_preparation(&host);
+        // Every blocking-pool thread can be occupied by a subscriber. The
+        // one resolver they are waiting for needs its own execution capacity.
+        let completion = publish.clone();
+        let prepare = move || {
+            let resolution = Resolution::shared(&client, &operation, &host);
+            let result = resolution
+                .prepare_environment(&environment, delta)
+                .and_then(|mut environment| {
+                    let snapshot = resolution.call(|started| host.snapshot(started))?;
+                    if operation.is_default {
+                        environment.startup_base = Some(snapshot.clone());
+                    }
+                    Ok(Arc::new(Prepared {
+                        environment,
+                        host: snapshot,
+                    }))
+                });
+            // Every session, including the last departing waiter, observes
+            // the same retirement barrier before another attempt may start.
+            let cleanup = host.close().and_then(|()| host.check_ready());
+            // Publication and the last subscriber's control have one ordering,
+            // including the interval after snapshot and before confirmed close.
+            operation.subscribers.finish(cleanup.is_ok(), |cancelled| {
+                let result = result.and_then(|prepared| match cancelled {
+                    Some(outcome) => Err(outcome.into()),
+                    None => Ok(prepared),
+                });
+                let result = match (result, &cleanup) {
+                    (result, Ok(())) => result,
+                    (Ok(_), Err(error)) => Err(Failure::Operation(error.clone())),
+                    (Err(failure), Err(error)) => Err(Failure::Operation(format!(
+                        "{}; {error}",
+                        failure.into_message()
+                    ))),
+                };
+                completion.send_replace(Some(Completion {
+                    result,
+                    retirement: cleanup,
+                }));
+            });
+        };
+        if let Err(error) = std::thread::Builder::new()
+            .name("startup-packages".into())
+            .spawn(prepare)
+        {
+            self.subscribers.finish(true, |_| {
+                publish.send_replace(Some(Completion {
+                    result: Err(Failure::Operation(format!(
+                        "could not start package preparation: {error}"
+                    ))),
+                    retirement: Ok(()),
+                }));
+            });
+        }
+    }
+
+    pub(super) fn register(
+        &self,
+        resolver: ResolverStopHandle,
+    ) -> Result<(), ResolverControlOutcome> {
+        self.subscribers.register(resolver)
+    }
+
+    pub(super) fn clear(&self) {
+        self.subscribers.clear();
+    }
+
+    fn wait(
+        self: &Arc<Self>,
+        client: &Client,
+        generation: &WorkerGeneration,
+        subscriber: Subscription<Diagnostics>,
+    ) -> Result<Arc<Prepared>, Failure> {
+        let mut result = self.result.clone();
+        let mut detached = subscriber.detached();
+        let handle = ResolverStopHandle::new(subscriber);
+        // A refused registration stops this subscription. The last one must
+        // still wait for retirement, including operations between resolver calls.
+        let registered = client.register_resolver_stop_handle(generation, handle.clone());
+        let outcome = tokio::runtime::Handle::current().block_on(async {
+            tokio::select! {
+                biased;
+                Ok(outcome) = detached.wait_for(Option::is_some) => Err(outcome.expect("detached subscription").into()),
+                resolved = result.wait_for(Option::is_some) => resolved.map_err(|_| Failure::Operation("startup preparation task stopped without a result".into()))?.as_ref().expect("published result").result.clone(),
+            }
+        });
+        registered.map_err(Failure::Operation)?;
+        client
+            .clear_resolver_stop_handle(&handle)
+            .map_err(Failure::Operation)?;
+        outcome
+    }
+}

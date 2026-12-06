@@ -56,10 +56,19 @@ Restart or failure settles that request against its original worker connection.
 
 ## Startup and runtime ownership
 
-Runtime discovery runs once per connection under the captured preparation policy.
-Each named session resumes the discovered resolver context in its own preparation process.
-Each session can leave the discovery attempt independently.
-When the last session leaves, the resolver retires before discovery can retry.
+The server captures configuration once.
+Runtime discovery and preparation of the configured startup requirements belong to the connection.
+Before dispatching a startup resolver, the connection looks up the effective requirements and reserves a missing entry under one lock.
+The key includes Python version constraints, DuckDB extensions, and which packages are optional.
+Matching requests join the pending attempt or reuse its completed environment.
+Different entries can resolve concurrently.
+Each completed environment retains the selected paths and the packages that actually succeeded.
+Each session, including the default, owns its worker, subsequent requirement changes, and subscriptions to discovery and startup preparation.
+Interrupting one session releases its subscription.
+If the last subscriber leaves, it stops the shared resolver and waits for cleanup before a retry can start.
+Package preparation diagnostics follow the sessions still subscribed to the attempt.
+At EOF the connection starts each session resolver's bounded close before waiting for prelaunch, which may still be adopting a prepared environment.
+Shutdown also waits for the shared resolver's retirement result, even when the session that requested preparation has already stopped.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 
@@ -80,7 +89,7 @@ Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
 A failed discovery attempt stays visible across session names until an explicit restart retries it after confirmed cleanup.
-After discovery succeeds, each session can retry its startup packages on a later cell.
+If discovery succeeded but startup package preparation failed, a later cell can retry that preparation.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.
 A later successful stage cannot erase earlier missing cleanup evidence.
 

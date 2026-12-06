@@ -399,6 +399,17 @@ impl Client {
         Ok(self.consume_startup_failure(&mut lifecycle))
     }
 
+    fn startup_packages(&self) -> Option<Arc<environment::StartupPackages>> {
+        self.0.configuration.get()?.startup_packages.clone()
+    }
+
+    pub(crate) async fn finish_shared_preparation(&self) -> Result<(), String> {
+        match self.startup_packages() {
+            Some(packages) => packages.shutdown().await,
+            None => Ok(()),
+        }
+    }
+
     fn consume_startup_failure(&self, lifecycle: &mut LifecycleControl) -> bool {
         let failed = self.0.startup_failed.swap(false, Ordering::AcqRel);
         if failed {

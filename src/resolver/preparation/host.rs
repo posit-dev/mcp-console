@@ -141,6 +141,10 @@ impl Context {
         }
         match operation {
             Operation::Capture => serde_json::to_value(self).map_err(|error| error.to_string()),
+            Operation::Adopt { context } => {
+                *self = serde_json::from_value(context).map_err(|error| error.to_string())?;
+                Ok(serde_json::Value::Null)
+            }
             Operation::InspectR { executable } => serde_json::to_value(
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )

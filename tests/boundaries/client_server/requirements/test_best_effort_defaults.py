@@ -238,6 +238,8 @@ def test_fixed_r_reset_retries_skipped_defaults(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         env, _ = recording_ir_environment(root, fail_requirement="tidyverse")
+        recovered = root / "tidyverse-available"
+        env["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(recovered)
         with McpClient(
             binary,
             execution.serve(
@@ -266,6 +268,14 @@ def test_fixed_r_reset_retries_skipped_defaults(
             assert not result.get("isError"), result
             assert "skipping default R package `tidyverse`" in last_tool_text(client)
             assert "tidyverse" not in accepted["requirements"]["r"], accepted
+            recovered.touch()
+            first = client.send(
+                session="alpha", requirements={"r": ["tidyverse"]}, python="42"
+            )
+            assert first["isError"] and "r.resolution=fixed" in last_result_text(
+                client
+            ), first
+            recovered.unlink()
             for action in ("add", "set"):
                 result = client.send(
                     control="restart",

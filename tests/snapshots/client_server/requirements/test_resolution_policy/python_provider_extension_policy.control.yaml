@@ -1,0 +1,11 @@
+---
+request:
+  id: "1"
+  op: create
+  session: alpha
+response:
+  id: "1"
+  result:
+    session: alpha
+    state: stopped
+    worker_id: 0

@@ -146,7 +146,12 @@ impl Startup {
                     .started
                     .as_ref()
                     .is_none_or(|previous| !Arc::ptr_eq(previous, &attempt));
-            let subscription = attempt.subscribers.subscribe(default);
+            let subscription = attempt.subscribers.subscribe(
+                (),
+                crate::resolver::subscriptions::Target::Discovery {
+                    observe_resolver: default,
+                },
+            );
             let detached = subscription.detached();
             let handle = crate::resolver::ResolverStopHandle::new(subscription);
             worker.register_resolver_stop_handle(&generation, handle.clone())?;
@@ -368,7 +373,7 @@ impl Startup {
                 .register(resolver)
                 .map_err(|_| "worker startup interrupted".to_string())
         };
-        let prepared = initialize(&started, worker.diagnostics())?;
+        let mut prepared = initialize(&started, worker.diagnostics())?;
         let configuration = prepared
             .configuration
             .session_configuration(worker.diagnostics(), &started)?;

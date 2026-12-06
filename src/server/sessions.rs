@@ -104,7 +104,16 @@ impl Sessions {
                 failure.get_or_insert(error);
             }
         }
-        failure.map_or(Ok(()), Err)
+        // A restart can prepare requirements before acquiring its worker. Its
+        // resolver has a connection-owned receipt independent of session teardown.
+        let default = self.get("default").expect("default session").runtime();
+        match (failure, default.worker.finish_shared_preparation().await) {
+            (Some(local), Err(shared)) => Err(format!(
+                "{local}; additionally failed to retire shared preparation: {shared}"
+            )),
+            (Some(error), Ok(())) | (None, Err(error)) => Err(error),
+            (None, Ok(())) => Ok(()),
+        }
     }
 
     pub fn finish_recording(&self) {

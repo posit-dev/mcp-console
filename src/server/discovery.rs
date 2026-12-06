@@ -19,7 +19,7 @@ impl Discovery {
     }
 
     pub(super) fn finish(&self, result: Result<Arc<Discovered>, String>) {
-        self.subscribers.finish(|| {
+        self.subscribers.finish(true, |_| {
             self.result.send_replace(Some(result));
         });
     }

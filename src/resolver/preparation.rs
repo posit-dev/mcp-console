@@ -43,6 +43,9 @@ pub(crate) struct Discovery {
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
     Capture,
+    Adopt {
+        context: serde_json::Value,
+    },
     InspectR {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,

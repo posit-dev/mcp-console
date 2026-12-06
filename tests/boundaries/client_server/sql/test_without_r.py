@@ -410,9 +410,12 @@ def test_default_extension_failure_preserves_close_failure(
         root = Path(directory)
         expose_uv(root)
         marker = root / "closing"
+        armed = root / "fail-first-close"
+        armed.touch()
         env = dict(
             environment(root),
             UV_CACHE_DIR=str(root / "uv-cache"),
+            MCP_CONSOLE_TEST_CLOSE_ARMED=str(armed),
             MCP_CONSOLE_TEST_CLOSE_MARKER=str(marker),
         )
         env[LOADER_VARIABLE] = str(build_interposer(root, "preparation_close_failure"))
@@ -455,9 +458,8 @@ def test_default_extension_failure_preserves_close_failure(
                 timeout_ms=int(client.response_timeout * 1_000),
             )
             if execution is SANDBOXED:
-                # A clean default-extension failure is recoverable. The owner
-                # remains live until shutdown, where its Close still must fail.
-                assert not failure.get("isError"), failure
+                # The extension is optional, but its resolver still has to retire.
+                assert failure.get("isError"), failure
                 diagnostic = last_result_text(client)
                 assert diagnostic.startswith(
                     "skipping default DuckDB extension `sqlite`: DuckDB extension resolution failed"
@@ -465,19 +467,22 @@ def test_default_extension_failure_preserves_close_failure(
                 assert (
                     f'Failed to create directory "{cache}": File exists' in diagnostic
                 ), diagnostic
-                assert diagnostic.endswith("answer\n------\n42\n"), diagnostic
+                close_failure = "resolver input closed; local resolver sandbox exited with exit status: 47"
+                assert diagnostic.endswith(f"\n[{close_failure}]"), diagnostic
                 transcript, errors = client.finish_with_standard_error(
                     expected_exit_status=1
                 )
                 assert marker.exists(), ("resolver did not receive Close", errors)
-                assert errors == (
-                    "resolver input closed; local resolver sandbox exited with exit status: 47\n"
-                ), errors
+                assert errors == close_failure + "\n", errors
                 records = transcript[3:] + [{"stderr": errors}]
                 return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
             assert failure.get("isError"), failure
-            diagnostic = "DuckDB extension preparation requires an absolute HOME at server startup"
+            diagnostic = (
+                "DuckDB extension preparation requires an absolute HOME at server startup; "
+                "resolver input closed"
+            )
             assert last_result_text(client) == f"[{diagnostic}]", failure
+            assert marker.exists(), ("resolver did not receive Close", diagnostic)
             assert (
                 client.send(requirements={"action": "get"})["structuredContent"][
                     "prepared"
@@ -488,7 +493,6 @@ def test_default_extension_failure_preserves_close_failure(
             transcript, errors = client.finish_with_standard_error(
                 expected_exit_status=1
             )
-            assert marker.exists(), ("resolver did not receive Close", errors)
             assert errors == "resolver input closed\n", errors
             records = transcript[3:] + [{"stderr": errors}]
             return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
