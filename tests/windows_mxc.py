@@ -17,7 +17,7 @@ from support.installation import installed_console, native_console
 from support.windows_firewall import application_rules
 from support.windows_faults import mcp_startup_failure
 from support.sandbox_configuration import NATIVE_PROXY, host_tcp_ports
-from support.windows_mxc import mxc_requirement, requires_mxc
+from support.windows_mxc import junction_volume, mxc_requirement, requires_mxc
 from windows_sandbox import BINARY, workspace
 
 
@@ -229,7 +229,6 @@ class WindowsMxc(unittest.TestCase):
 
     @requires_mxc(BINARY)
     def test_filesystem_ceiling_covers_directory_junctions(self):
-        deny_paths = mxc_requirement(BINARY, deny_paths=True)
         # fmt: python
         program = code("""
             import os
@@ -257,6 +256,11 @@ class WindowsMxc(unittest.TestCase):
                     raise AssertionError(path)
             """)
         with workspace() as root:
+            root = root.resolve(strict=True)
+            volume = junction_volume(root)
+            if not volume.available:
+                self.skipTest(volume.reason)
+            deny_paths = mxc_requirement(BINARY, deny_paths=True)
             protected = root / "Protected"
             (protected / "nested").mkdir(parents=True)
             secret = protected / "nested/secret.txt"

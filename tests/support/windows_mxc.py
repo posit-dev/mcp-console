@@ -12,7 +12,35 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from support.requirements import Requirement
+from support.requirements import Requirement, case_insensitive_paths
+
+
+def junction_volume(root: Path) -> Requirement:
+    """The MXC fixture uses a directly mounted local volume and folded names."""
+    import ctypes
+    import re
+
+    device = ctypes.create_unicode_buffer(32768)
+    flags = ctypes.c_ulong()
+    kernel32 = ctypes.windll.kernel32
+    available = len(root.drive) == 2
+    if available:
+        if not kernel32.QueryDosDeviceW(root.drive, device, len(device)):
+            raise ctypes.WinError()
+        available = re.fullmatch(r"\\Device\\HarddiskVolume[0-9]+", device.value, re.I)
+    if available:
+        if not kernel32.GetVolumeInformationW(
+            root.anchor, None, 0, None, None, ctypes.byref(flags), None, 0
+        ):
+            raise ctypes.WinError()
+        available = flags.value & 0x80  # FILE_SUPPORTS_REPARSE_POINTS
+    if not available:
+        return Requirement(
+            "junction volume",
+            False,
+            "requires a local disk volume supporting junctions",
+        )
+    return case_insensitive_paths(root)
 
 
 @cache
