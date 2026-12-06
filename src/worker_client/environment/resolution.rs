@@ -67,9 +67,9 @@ impl Client {
         delta: RequirementDelta,
         launch: super::super::WorkerLaunch,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
-        if let Some((_, error)) = self
+        if let Some(error) = self
             .startup_packages()
-            .and_then(|packages| packages.unretired())
+            .and_then(|packages| packages.retirement_error())
         {
             return Err(EnvironmentResolutionFailure::Operation(error));
         }

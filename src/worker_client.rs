@@ -413,6 +413,13 @@ impl Client {
         self.0.configuration.get()?.startup_packages.clone()
     }
 
+    pub(crate) async fn finish_shared_preparation(&self) -> Result<(), String> {
+        match self.startup_packages() {
+            Some(packages) => packages.shutdown().await,
+            None => Ok(()),
+        }
+    }
+
     fn consume_startup_failure(&self) -> bool {
         self.0.startup_failed.swap(false, Ordering::AcqRel) || self.collect_eager_package_failure()
     }

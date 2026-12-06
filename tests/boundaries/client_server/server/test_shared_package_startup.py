@@ -19,6 +19,7 @@ from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.discovery import discovery_environment
+from support.events import Events
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import (
     code,
@@ -492,6 +493,15 @@ def test_live_named_control_survives_unattended_package_failure(
 
 @requires(POSIX, PROCESS_EVENTS, R, command("ir"))
 def test_eof_retires_stalled_shared_retry(binary: Path) -> Transcript:
+    return stalled_shared_retry(binary, restart=False)
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"))
+def test_eof_retires_stalled_restart_preparation(binary: Path) -> Transcript:
+    return stalled_shared_retry(binary, restart=True)
+
+
+def stalled_shared_retry(binary: Path, *, restart: bool) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         env, _ = recording_ir_environment(
@@ -522,7 +532,15 @@ def test_eof_retires_stalled_shared_retry(binary: Path) -> Transcript:
                 assert failed["isError"] and "package unavailable" in str(failed)
                 server = capture_process_identity(client.process.pid)
                 original = local_resolver_owner(server, binary)
-                client.send(session="alpha", python="42", timeout_ms=0)
+                if restart:
+                    pending = client.start_send(
+                        session="alpha",
+                        control="restart",
+                        requirements={"r": ["praise"]},
+                        python="42",
+                    )
+                else:
+                    client.send(session="alpha", python="42", timeout_ms=0)
                 started.wait("named retry owns a new preparation host", client=client)
                 host = local_resolver_owner(server, binary, exclude=original)
                 assert signal_process(host, signal.SIGSTOP)
@@ -530,18 +548,83 @@ def test_eof_retires_stalled_shared_retry(binary: Path) -> Transcript:
                     wait_for_stopped_process(
                         host[0], os.getpgid(host[0]), client, "shared resolver"
                     )
+                    if restart:
+                        # Cancel delivery while the admitted restart still owns preparation.
+                        client.notify(
+                            "notifications/cancelled", requestId=pending["id"]
+                        )
+                        client.request("ping")
                     release.release()
                     client.stdin.close()
                     client.process.wait(timeout=15)
                 finally:
                     if live_processes([host]):
                         signal_process(host, signal.SIGCONT)
-                _, errors = client.finish_with_standard_error(expected_exit_status=1)
+                transcript, errors = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
                 assert (
                     "local resolver setup or retirement deadline exceeded" in errors
                 ), errors
                 assert not live_processes([host])
-                return [{"stderr": errors, "shared_resolver_retired": True}]
+                return normalize_recording(transcript, root) + [
+                    {"stderr": errors, "shared_resolver_retired": True}
+                ]
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
+def test_eof_retires_stalled_session_resolver(binary: Path) -> Transcript:
+    r, _ = r_test_environment()
+    with discovery_environment(r_home=Path(r["R_HOME"])) as (probe, discovery):
+        root = discovery.root
+        env, _ = recording_ir_environment(root)
+        env.pop("R_HOME")
+        env["PATH"] = os.pathsep.join((probe["PATH"], env["PATH"]))
+        with (
+            closing(FifoCheckpoint.create(root / "started-ir")) as started,
+            closing(FifoCheckpoint.create(root / "release-ir")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="DBI",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            with McpClient(
+                binary, startup_arguments(DIRECT, Path(sys.executable)), env, root
+            ) as client:
+                client.initialize_and_list_tools()
+                discovery.wait("session resolver is discovering R")
+                server = capture_process_identity(client.process.pid)
+                local = local_resolver_owner(server, binary)
+                discovery.release()
+                started.wait("startup package resolver is preparing", client=client)
+                shared = local_resolver_owner(server, binary, exclude=local)
+                assert signal_process(local, signal.SIGSTOP)
+                try:
+                    wait_for_stopped_process(
+                        local[0], os.getpgid(local[0]), client, "session resolver"
+                    )
+                    with Events() as events:
+                        events.watch_process(shared[0])
+                        release.release()
+                        assert events.wait(15) == {shared[0]}, (
+                            "package resolver did not retire"
+                        )
+                    client.stdin.close()
+                    client.process.wait(timeout=15)
+                finally:
+                    if live_processes([local]):
+                        signal_process(local, signal.SIGCONT)
+                transcript, errors = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert (
+                    "local resolver setup or retirement deadline exceeded" in errors
+                ), errors
+                assert not live_processes([local, shared])
+                return normalize_recording(transcript, root) + [
+                    {"stderr": errors, "session_resolver_retired": True}
+                ]
 
 
 @requires(POSIX, command("uv"))

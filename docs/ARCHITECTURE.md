@@ -63,7 +63,8 @@ Each session, including the default, owns its worker, subsequent requirement cha
 Interrupting one session releases its subscription.
 If the last subscriber leaves, it stops the shared resolver and waits for cleanup before a retry can start.
 Package preparation diagnostics follow the sessions still subscribed to the attempt.
-At EOF the connection requests retirement directly, so the shutdown deadline also covers a resolver that stops responding.
+At EOF the connection starts each session resolver's bounded close before waiting for prelaunch, which may still be adopting a prepared environment.
+Shutdown also waits for the shared resolver's retirement result, even when the session that requested preparation has already stopped.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 

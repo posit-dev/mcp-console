@@ -2,7 +2,6 @@
 //! independently and adopts the prepared paths into its private resolver.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{oneshot, watch};
@@ -29,16 +28,22 @@ pub(in crate::worker_client) struct StartupPackages {
 
 #[derive(Default)]
 struct Attempts {
+    closed: bool,
     current: Option<Arc<PackageOperation>>,
     eager_error: Option<(Arc<PackageOperation>, String)>,
 }
 
+// Publish both outcomes together. Workers observe preparation errors, while
+// shutdown must also account for the resolver that performed the work.
+struct Completion {
+    result: Result<Arc<Prepared>, Failure>,
+    retirement: Result<(), String>,
+}
+
 pub(super) struct PackageOperation {
-    result: watch::Receiver<Option<Result<Arc<Prepared>, Failure>>>,
+    result: watch::Receiver<Option<Completion>>,
     control: Arc<Mutex<Control>>,
     host: Preparation,
-    unretired: Mutex<Option<(Preparation, String)>>,
-    retired: AtomicBool,
 }
 
 #[derive(Default)]
@@ -70,16 +75,51 @@ impl StartupPackages {
 
     // A failed close stays owned even after its diagnostic has been collected.
     // Retry physical cleanup at EOF without erasing the original failed barrier.
-    pub(in crate::worker_client) fn unretired(&self) -> Option<(Preparation, String)> {
+    pub(in crate::worker_client) fn retirement_error(&self) -> Option<String> {
         self.attempts
             .lock()
             .expect("startup package lock")
             .current
             .as_ref()?
-            .unretired
-            .lock()
-            .expect("package retirement lock")
-            .clone()
+            .result
+            .borrow()
+            .as_ref()?
+            .retirement
+            .as_ref()
+            .err()
+            .cloned()
+    }
+
+    pub(in crate::worker_client) async fn shutdown(&self) -> Result<(), String> {
+        let operation = {
+            let mut attempts = self.attempts.lock().expect("startup package lock");
+            attempts.closed = true;
+            attempts.current.clone()
+        };
+        let Some(operation) = operation else {
+            return Ok(());
+        };
+        operation.host.request_close();
+        let mut result = operation.result.clone();
+        let retirement = result
+            .wait_for(Option::is_some)
+            .await
+            .map_err(|_| "startup preparation task stopped without a result")?
+            .as_ref()
+            .expect("published completion")
+            .retirement
+            .clone();
+        if let Err(error) = retirement {
+            // Retry physical cleanup, retaining the first failed close as the
+            // connection's shutdown result.
+            tokio::task::spawn_blocking(move || {
+                let _ = operation.host.close();
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn resolve(
@@ -93,6 +133,9 @@ impl StartupPackages {
     ) -> Result<Environment, Failure> {
         let (operation, start, subscriber) = {
             let mut attempts = self.attempts.lock().expect("startup package lock");
+            if attempts.closed {
+                return Err(Failure::Cancelled("worker is shutting down".into()));
+            }
             if launch == WorkerLaunch::Ordinary
                 && let Some((_, message)) = attempts.eager_error.take()
             {
@@ -112,8 +155,6 @@ impl StartupPackages {
                         result,
                         control,
                         host,
-                        unretired: Mutex::default(),
-                        retired: AtomicBool::new(false),
                     })
                 })
                 .clone();
@@ -136,12 +177,11 @@ impl StartupPackages {
                     .is_ok_and(|active| active.is_none())
                 && client.ensure_generation(generation).is_ok();
             let mut attempts = self.attempts.lock().expect("startup package lock");
-            if operation.retired.load(Ordering::Acquire)
-                && operation
-                    .result
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(Result::is_err)
+            if operation
+                .result
+                .borrow()
+                .as_ref()
+                .is_some_and(|done| done.retirement.is_ok() && done.result.is_err())
                 && attempts
                     .current
                     .as_ref()
@@ -207,7 +247,7 @@ impl PackageOperation {
         client: Client,
         mut environment: Environment,
         delta: RequirementDelta,
-        publish: watch::Sender<Option<Result<Arc<Prepared>, Failure>>>,
+        publish: watch::Sender<Option<Completion>>,
     ) {
         let operation = self.clone();
         let host = self.host.clone();
@@ -226,20 +266,18 @@ impl PackageOperation {
             // Every session, including the last departing waiter, observes
             // the same retirement barrier before another attempt may start.
             let cleanup = host.close().and_then(|()| host.check_ready());
-            if let Err(error) = &cleanup {
-                *operation.unretired.lock().expect("package retirement lock") =
-                    Some((host, error.clone()));
-            }
-            operation.retired.store(cleanup.is_ok(), Ordering::Release);
-            let result = match (result, cleanup) {
+            let result = match (result, &cleanup) {
                 (result, Ok(())) => result,
-                (Ok(_), Err(error)) => Err(Failure::Operation(error)),
+                (Ok(_), Err(error)) => Err(Failure::Operation(error.clone())),
                 (Err(failure), Err(error)) => Err(Failure::Operation(format!(
                     "{}; {error}",
                     failure.into_message()
                 ))),
             };
-            publish.send_replace(Some(result));
+            publish.send_replace(Some(Completion {
+                result,
+                retirement: cleanup,
+            }));
         });
     }
 
@@ -287,7 +325,7 @@ impl PackageOperation {
                     ResolverControlOutcome::Interrupted => Err(Failure::Interrupted("worker startup interrupted".into())),
                     ResolverControlOutcome::Cancelled => Err(Failure::Cancelled("worker startup cancelled".into())),
                 },
-                resolved = result.wait_for(Option::is_some) => resolved.map_err(|_| Failure::Operation("startup preparation task stopped without a result".into()))?.as_ref().expect("published result").clone(),
+                resolved = result.wait_for(Option::is_some) => resolved.map_err(|_| Failure::Operation("startup preparation task stopped without a result".into()))?.as_ref().expect("published result").result.clone(),
             }
         });
         if launch == WorkerLaunch::Ordinary && matches!(outcome, Err(Failure::Host(_))) {
@@ -394,7 +432,12 @@ impl crate::resolver::ResolverControl for Subscription {
         matches!(
             *self.signal.lock().expect("subscription lock"),
             SubscriptionState::Detached
-        ) || self.operation.retired.load(Ordering::Acquire)
+        ) || self
+            .operation
+            .result
+            .borrow()
+            .as_ref()
+            .is_some_and(|done| done.retirement.is_ok())
     }
     fn retirement_confirmed(&self) -> bool {
         self.cleanup_confirmed()

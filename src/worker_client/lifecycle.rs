@@ -548,8 +548,19 @@ impl Client {
     }
     pub(crate) async fn cancel_startup(&self, deadline: Instant) -> Result<(), String> {
         let processes = self.close_lifecycle(deadline)?.unwrap_or_default();
+        let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let errors = processes.request_shutdown(deadline);
+            // Prelaunch can be waiting for a private resolver to adopt the shared
+            // environment. Start its bounded close before waiting for readiness.
+            if let Some(configuration) = client.0.configuration.get()
+                && let Some(host) = &*configuration
+                    .resolver_preparation
+                    .lock()
+                    .expect("preparation lock")
+            {
+                host.request_close();
+            }
             processes.finish_shutdown(errors)
         })
         .await
@@ -1772,18 +1783,6 @@ impl Client {
                 task.join()
                     .map_err(|_| "preparation shutdown task panicked")?
             });
-            let preparation = if let Some((host, error)) = client
-                .startup_packages()
-                .and_then(|packages| packages.unretired())
-            {
-                let _ = host.close();
-                Err(match preparation {
-                    Ok(()) => error,
-                    Err(local) => format!("{local}; {error}"),
-                })
-            } else {
-                preparation
-            };
             let worker = match (stopped, retired) {
                 (Ok(()), Ok(())) => Ok(()),
                 (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
