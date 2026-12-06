@@ -83,6 +83,7 @@ On Linux, a missing parent directory can widen either restriction.
 Under a writable root, Linux masks the first missing component of the protected path for the duration of that launch.
 For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
 Create `output` before launch if its other children must remain writable.
+If a full denial names a missing path on a live read-only mount, Linux rejects the launch because a host process could create the path later.
 The runner also checks generated permissions.
 If a rule would prevent required access to the runner's private storage, setup fails before the workload starts.
 
@@ -137,9 +138,12 @@ Windows also rejects `deny_local_binding: true` because MXC permits a socket to 
 For `deny_write`, use a native path that does not cross a junction or another reparse point.
 For `deny`, MXC can protect a directory junction and its target when it can hold the junction open.
 For either rule under a writable root, create the parent directories before launch.
-The protected file or directory itself can be absent.
+A full `deny` requires a Windows build with native MXC deny-path support.
+For `deny_write`, MXC can make an existing writable file or directory read-only.
+If the protected name is absent under a writable parent, MXC requires native deny-path support and rejects the launch on builds without it.
 While the workload runs, Windows holds its writable ancestor directories open.
 This also prevents a host process from renaming or deleting those directories during that time.
+A pinned directory without a pinned child holds a temporary guard file until the workload retires.
 If an ancestor must be held open, it must be on a local disk.
 Windows rejects that ceiling on UNC shares and mapped network drives.
 
