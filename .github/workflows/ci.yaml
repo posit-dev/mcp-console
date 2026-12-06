@@ -271,6 +271,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-24.04]
+        include:
+          - os: ubuntu-24.04
+            ppm_distribution: noble
 
     steps:
       - name: Check out repository
@@ -364,7 +367,9 @@ jobs:
           use-public-rspm: false
 
       - name: Configure binary R repositories
-        run: sudo "$(command -v Rscript)" --vanilla scripts/configure-ci-r.R
+        run: >-
+          sudo env CI_PPM_DISTRIBUTION="${{ matrix.ppm_distribution || 'manylinux_2_28' }}"
+          "$(command -v Rscript)" --vanilla scripts/configure-ci-r.R
 
       # The managed R environment can build data.table from source. Its NLS
       # code needs libintl.h in R's /opt/R/<arch> build prefix.
@@ -411,13 +416,13 @@ jobs:
         id: ir-cache
         uses: actions/cache/restore@v6
         with:
-          # v6 resolves against the configured binary repositories; older
-          # resolution markers must not keep source builds or the old mirror.
+          # ir can reuse a resolution without consulting the repository again.
+          # Both keys must distinguish the Linux binary distribution.
           path: ${{ runner.temp }}/mcp-console-r-cache
           key: >-
-            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-${{ hashFiles('scripts/configure-ci-r.R', 'src/worker_client.rs', 'src/resolver/managed_r.rs', 'tests/boundaries/client_server/requirements/test_r_automatic.py', 'tests/boundaries/client_server/requirements/test_r.py') }}
+            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-${{ hashFiles('scripts/configure-ci-r.R', 'src/worker_client.rs', 'src/resolver/managed_r.rs', 'tests/boundaries/client_server/requirements/test_r_automatic.py', 'tests/boundaries/client_server/requirements/test_r.py') }}
           restore-keys: |
-            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-
+            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-
 
       - name: Validate restored R library links
         run: python3 scripts/prune-r-cache "$RUNNER_TEMP/mcp-console-r-cache"
@@ -608,7 +613,7 @@ jobs:
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
         with:
           cache: always
-          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}
+          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           working-directory: r
           upgrade: "FALSE"
           packages: |
@@ -628,7 +633,7 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache: always
-          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}
+          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           install-quarto: false
           upgrade: "FALSE"
           dependencies: "NA"

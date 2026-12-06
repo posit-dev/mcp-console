@@ -10,11 +10,12 @@ if (system == "Linux") {
     sub("\\..*$", "", R.version$minor),
     sep = "."
   )
-  # Jammy ARM64 has no distro-specific binaries. Portable binaries retain the
-  # same glibc floor on both architectures and need no HTTP user-agent rewrite.
+  # Hosted Ubuntu can use packages built against its system libraries.
+  # Wheel tests need the portable glibc 2.28 binaries on both architectures.
   cran <- sprintf(
-    "https://packagemanager.posit.co/cran/%s/bin/linux/manylinux_2_28-%s/%s",
+    "https://packagemanager.posit.co/cran/%s/bin/linux/%s-%s/%s",
     Sys.getenv("CI_PPM_SNAPSHOT", unset = "latest"),
+    Sys.getenv("CI_PPM_DISTRIBUTION", unset = "manylinux_2_28"),
     R.version$arch,
     version
   )
