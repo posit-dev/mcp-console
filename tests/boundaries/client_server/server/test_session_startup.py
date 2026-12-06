@@ -14,8 +14,9 @@ from support.native import LOADER_VARIABLE, build_interposer
 from support.discovery import discovery_environment
 from support.execution import DIRECT
 from support.normalization import normalize_process_diagnostic, normalize_recording
+from support.r import r_test_environment
 from support.records import Transcript
-from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, command, requires
+from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, R, command, requires
 from support.suites import run_this_suite
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.server.test_startup import wait_for_send_admission
@@ -44,14 +45,20 @@ def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
         )
 
 
-@requires(command("rustc"))
+@requires(R, command("rustc"))
 def test_interrupt_named_wait_releases_capacity_during_discovery(
     binary: Path,
 ) -> Transcript:
-    with discovery_environment() as (environment, discovery):
+    runtime, _ = r_test_environment()
+    with discovery_environment(r_home=Path(runtime["R_HOME"])) as (
+        environment,
+        discovery,
+    ):
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(
-            binary, DIRECT.serve("-c", "sessions.max=2"), environment
+            binary,
+            DIRECT.serve("-c", "sessions.max=2", "-c", "r.resolution=disabled"),
+            environment,
         ) as client:
             client.initialize_and_list_tools()
             discovery.wait("shared discovery is blocked")
@@ -67,6 +74,12 @@ def test_interrupt_named_wait_releases_capacity_during_discovery(
             )
             replacement = client.send(session="beta", python="42", timeout_ms=0)
             assert not replacement["isError"], replacement
+            stopped = client.send(session="beta", control="interrupt", timeout_ms=2000)
+            assert stopped["isError"] and "interrupt" in str(stopped), stopped
+            rejoined = client.send(session="alpha", python="6 * 7", timeout_ms=0)
+            assert not rejoined["isError"], rejoined
+            discovery.release()
+            client.expect("42\n", session="alpha")
             return normalize_recording(client.finish(), discovery.root)
 
 

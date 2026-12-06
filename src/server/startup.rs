@@ -62,6 +62,13 @@ struct Cancellation {
     registration_closed: bool,
     resolvers: Vec<crate::resolver::ResolverStopHandle>,
     retrying: bool,
+    interrupted_wait: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Admission {
+    Observe,
+    Activate,
 }
 
 impl Startup {
@@ -111,9 +118,9 @@ impl Startup {
         }
     }
 
-    pub fn start(&self) -> Result<(), String> {
+    pub fn start(&self, admission: Admission) -> Result<(), String> {
         if let Source::Shared(owner) = &self.source {
-            owner.start()?;
+            owner.start(Admission::Activate)?;
         }
         let (activation, attempt, named_wait) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
@@ -121,10 +128,12 @@ impl Startup {
             if control.closed {
                 return Ok(());
             }
-            if control
-                .started
-                .as_ref()
-                .is_some_and(|previous| Arc::ptr_eq(previous, &attempt))
+            let rejoin = control.interrupted_wait && admission == Admission::Activate;
+            if !rejoin
+                && control
+                    .started
+                    .as_ref()
+                    .is_some_and(|previous| Arc::ptr_eq(previous, &attempt))
             {
                 return Ok(());
             }
@@ -136,7 +145,10 @@ impl Startup {
             } else {
                 None
             };
-            if let Some(previous) = &control.started {
+            if control.interrupted_wait {
+                self.runtime.worker.retry_failed_startup();
+                control.interrupted_wait = false;
+            } else if let Some(previous) = &control.started {
                 // A restart elsewhere replaced a failed shared attempt. Existing
                 // callers keep its result, and the next call joins the new attempt.
                 let error = previous
@@ -161,6 +173,7 @@ impl Startup {
             // Startup owns capacity before its blocking task can be scheduled.
             // Cancellation of the initiating call must not release that slot.
             let _activation = activation;
+            let mut interrupted_wait = false;
             let result = match &startup.source {
                 Source::Shared(_) => {
                     let mut result = attempt.subscribe();
@@ -168,7 +181,10 @@ impl Startup {
                         named_wait.expect("named session awaits discovery before launch");
                     let discovered = tokio::select! {
                         biased;
-                        () = admission.interrupted() => Err("worker startup interrupted".into()),
+                        () = admission.interrupted() => {
+                            interrupted_wait = true;
+                            Err("worker startup interrupted".into())
+                        },
                         result = result.wait_for(Option::is_some) => result
                             .expect("discovery owner is retained")
                             .as_ref().expect("completed discovery").clone(),
@@ -232,6 +248,7 @@ impl Startup {
             worker.finish_session_preparation(control.resolvers.iter().all(|resolver| {
                 resolver.cleanup_confirmed() && (result.is_ok() || resolver.retirement_confirmed())
             }));
+            control.interrupted_wait = interrupted_wait;
             worker.finish_startup(result.clone());
             if matches!(startup.source, Source::Discover(_))
                 && let Err(error) = result
@@ -325,13 +342,14 @@ impl Startup {
         control.resolvers.clear();
         control.admission_cancelled = false;
         control.registration_closed = false;
+        control.interrupted_wait = false;
         control.retrying = true;
         control.started = None;
         if matches!(self.source, Source::Discover(_)) {
             *self.discovery.lock().expect("discovery lock") = new_attempt();
         }
         drop(control);
-        self.start()?;
+        self.start(Admission::Activate)?;
         Ok(true)
     }
 
@@ -375,7 +393,7 @@ impl Startup {
         let control = self.cancellation.lock().expect("startup cancellation lock");
         // Shared discovery failures are reported and retired by the default owner.
         if matches!(self.source, Source::Shared(_))
-            && (error == "worker startup interrupted"
+            && (control.interrupted_wait
                 || control.started.as_ref().is_some_and(|attempt| {
                     attempt
                         .borrow()

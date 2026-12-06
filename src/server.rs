@@ -158,7 +158,7 @@ impl ConsoleServer {
             },
         );
         if !uses_client_profile {
-            startup.start()?;
+            startup.start(startup::Admission::Activate)?;
         }
         Ok(Self {
             sessions: sessions::Sessions::new(startup.clone()),
@@ -300,7 +300,11 @@ impl ConsoleServer {
                     request.control,
                     Some(crate::worker_client::SendControl::Restart)
                 ) && startup.retry_failed()?;
-                startup.start()?;
+                startup.start(if activating {
+                    startup::Admission::Activate
+                } else {
+                    startup::Admission::Observe
+                })?;
                 Ok((startup, activation, initial_restart))
             }) {
             Ok(startup) => startup,
@@ -655,7 +659,7 @@ impl ServerHandler for ConsoleServer {
             .expect("console operations must carry transport sandbox capture");
         if self.inheritance.enabled()
             && inherited.is_ok()
-            && let Err(error) = self.startup.start()
+            && let Err(error) = self.startup.start(startup::Admission::Activate)
         {
             self.startup.runtime().worker.finish_startup(Err(error));
         }

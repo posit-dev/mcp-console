@@ -553,7 +553,7 @@ async fn handle(
             if matches!(request, Request::Create { .. }) {
                 startup.retry_failed()?;
             }
-            startup.start()
+            startup.start(super::startup::Admission::Activate)
         })();
         if let Err(error) = started {
             return (failure(id, "execution_failed", error), None);
