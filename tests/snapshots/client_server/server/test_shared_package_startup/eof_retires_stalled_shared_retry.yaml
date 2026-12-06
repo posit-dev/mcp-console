@@ -1,0 +1,4 @@
+---
+stderr: |
+  local resolver setup or retirement deadline exceeded
+shared_resolver_retired: true

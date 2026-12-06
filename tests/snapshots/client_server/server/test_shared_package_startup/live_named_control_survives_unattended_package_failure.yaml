@@ -1,0 +1,24 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: alpha
+  requirements:
+    action: set
+    r: []
+  python: answer = 41; print(answer)
+result:
+  content:
+    - type: text
+      text: |
+        41
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        [R package resolution failed with exit status: 1: package unavailable]
+  isError: true

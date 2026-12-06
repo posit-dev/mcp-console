@@ -534,11 +534,15 @@ impl Client {
                 .store(false, std::sync::atomic::Ordering::Release);
             worker.write_startup_stdin(input)
         } else {
-            self.0
+            if let Some(buffer) = self
+                .0
                 .startup_stdin
                 .lock()
                 .map_err(|_| "startup stdin lock poisoned")?
-                .push_str(&input);
+                .as_mut()
+            {
+                buffer.push_str(&input);
+            }
             Ok(())
         }
     }
@@ -934,11 +938,11 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::DiscardForReplacement);
         self.0.admission_changed.notify_waiters();
-        self.0
+        *self
+            .0
             .startup_stdin
             .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
+            .map_err(|_| "startup stdin lock poisoned")? = Some(String::new());
         Ok(RestartContext {
             processes,
             deadline,
@@ -1393,11 +1397,11 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::Commit);
         self.0.admission_changed.notify_waiters();
-        self.0
+        *self
+            .0
             .startup_stdin
             .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
+            .map_err(|_| "startup stdin lock poisoned")? = Some(String::new());
         Ok(RestartContext {
             processes,
             deadline,
@@ -1549,7 +1553,7 @@ impl Client {
                                     .lock()
                                     .map_err(|_| "startup stdin lock poisoned")?,
                             );
-                            if !input.is_empty() {
+                            if let Some(input) = input.filter(|input| !input.is_empty()) {
                                 self.0
                                     .unused_default
                                     .store(false, std::sync::atomic::Ordering::Release);

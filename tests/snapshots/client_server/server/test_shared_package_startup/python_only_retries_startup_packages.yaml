@@ -3,7 +3,33 @@
 ---
 send:
   session: default
+  stdin: |
+    stale
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [worker starting]
+  isError: false
+---
+send:
+  session: default
   python: rejected = True
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
 result:
   content:
     - type: text
@@ -17,10 +43,22 @@ result:
           ]
         }
         uv output:
-        WARN No packages found in `--find-links` entry: file://<workspace>/wheels
         error: No solution found when resolving tool dependencies
           cause: Because console-recovery-probe was not found in the package registry and you require console-recovery-probe, we can conclude that your requirements are unsatisfiable.]
   isError: true
+---
+send:
+  session: default
+  python: print(input())
+  stdin: |
+    fresh
+result:
+  content:
+    - type: text
+      text: |
+        [input requested: ""]
+        fresh
+  isError: false
 ---
 send:
   session: default

@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
@@ -10,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server._harness import wait_for_stopped_process
 from boundaries.client_server.integrations.test_control import ControlClient
 from boundaries.client_server.python.test_without_r import environment as without_r
 from boundaries.client_server.recording.test_boundaries import await_event
@@ -23,15 +25,17 @@ from support.normalization import (
     normalize_python_resolution_error,
     normalize_recording,
 )
+from support.processes import capture_process_identity, live_processes, signal_process
 from support.progress import RUNNING, phase_progress, without_elapsed
 from support.python import isolated_python, write_test_wheel
 from support.r import r_test_environment
 from support.records import Transcript, TranscriptWithCompanions
-from support.requirements import POSIX, R, command, requires
+from support.requirements import POSIX, PROCESS_EVENTS, R, command, requires
 from support.resolvers import (
-    expose_uv,
+    checkpoint_uv_environment,
     ir_requirements,
     ir_run_records,
+    local_resolver_owner,
     recording_ir_environment,
 )
 from support.suites import run_this_suite
@@ -266,19 +270,24 @@ def eager_failure_before_retry(
 def test_interrupt_preparer_preserves_named_cell(binary: Path) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        environment, record = recording_ir_environment(root)
+        environment, record = recording_ir_environment(
+            root, fail_requirement="tidyverse", failure_output="fixture package outage"
+        )
         with (
             closing(FifoCheckpoint.create(root / "ir-started")) as started,
             closing(FifoCheckpoint.create(root / "ir-release")) as release,
         ):
             environment.update(
-                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="DBI",
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="tidyverse",
+                MCP_CONSOLE_TEST_IR_RECOVERED=str(root / "unavailable"),
                 MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
                 MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
             )
             with McpClient(
                 binary,
-                startup_arguments(DIRECT, Path(sys.executable)),
+                DIRECT.serve(
+                    "-c", "cache=host", "-c", f"python={json.dumps(sys.executable)}"
+                ),
                 environment,
                 root,
             ) as client:
@@ -318,12 +327,35 @@ def test_interrupt_preparer_preserves_named_cell(binary: Path) -> Transcript:
                 interrupted = client.send(
                     session="default", control="interrupt", timeout_ms=2000
                 )
-                release.release()
                 assert interrupted["isError"] and "interrupt" in str(interrupted), (
                     interrupted
                 )
-                client.expect("42\n", session="alpha")
-                assert len(ir_run_records(record)) == 1
+                client.expect(
+                    "[starting new worker]\n2\n[done]",
+                    session="default",
+                    control="restart",
+                    requirements={"action": "set", "r": []},
+                    python="1 + 1",
+                )
+                release.release()
+                release.release()
+                result = client.send(
+                    session="alpha", timeout_ms=int(client.response_timeout * 1000)
+                )
+                assert not result[
+                    "isError"
+                ] and "skipping default R package `tidyverse`" in last_tool_text(
+                    client
+                ), result
+                assert last_tool_text(client).endswith("42\n")
+                assert (
+                    sum(
+                        "tidyverse" in ir_requirements(run)
+                        for run in ir_run_records(record)
+                    )
+                    == 2
+                )
+                client.expect("3\n", session="default", python="1 + 2")
                 return client.finish()
 
 
@@ -395,37 +427,172 @@ def test_reuses_infrastructure_explicitly_requested_from_defaults(
             return client.finish()
 
 
+@requires(POSIX, R, command("ir"))
+def test_live_named_control_survives_unattended_package_failure(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(
+            root, fail_requirement="praise", failure_output="package unavailable"
+        )
+        with (
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_RECOVERED=str(root / "missing"),
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            endpoint = root / "control.sock"
+            with McpClient(
+                binary,
+                startup_arguments(
+                    DIRECT,
+                    Path(sys.executable),
+                    "-c",
+                    'r.packages=["praise"]',
+                    "--control-socket",
+                    str(endpoint),
+                ),
+                env,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                started.wait("default preparation blocked", client=client)
+                with ControlClient(endpoint) as control:
+                    client.expect(
+                        "41\n",
+                        session="alpha",
+                        requirements={"action": "set", "r": []},
+                        python="answer = 41; print(answer)",
+                    )
+                    release.release()
+                    failure = await_event(client, root, "startup_failed")["message"]
+                    status = control.request(op="status", session="alpha")
+                    assert status["result"]["state"] == "idle", status
+                    result = control.request(
+                        op="evaluate",
+                        session="alpha",
+                        language="python",
+                        code="answer + 1",
+                    )
+                    assert result["result"]["isError"] is False, result
+                    assert result["result"]["content"] == [
+                        {"type": "text", "text": "42\n"}
+                    ], result
+                    poll = client.send(session="default")
+                    assert poll["isError"] and failure in str(poll), poll
+                return TranscriptWithCompanions(
+                    client.finish(), {"control.yaml": control.transcript}
+                )
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"))
+def test_eof_retires_stalled_shared_retry(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(
+            root, fail_requirement="praise", failure_output="package unavailable"
+        )
+        with (
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_RECOVERED=str(root / "unavailable"),
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            with McpClient(
+                binary,
+                startup_arguments(
+                    DIRECT, Path(sys.executable), "-c", 'r.packages=["praise"]'
+                ),
+                env,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                started.wait("initial preparation", client=client)
+                release.release()
+                failed = client.send(session="default")
+                assert failed["isError"] and "package unavailable" in str(failed)
+                server = capture_process_identity(client.process.pid)
+                original = local_resolver_owner(server, binary)
+                client.send(session="alpha", python="42", timeout_ms=0)
+                started.wait("named retry owns a new preparation host", client=client)
+                host = local_resolver_owner(server, binary, exclude=original)
+                assert signal_process(host, signal.SIGSTOP)
+                try:
+                    wait_for_stopped_process(
+                        host[0], os.getpgid(host[0]), client, "shared resolver"
+                    )
+                    release.release()
+                    client.stdin.close()
+                    client.process.wait(timeout=15)
+                finally:
+                    if live_processes([host]):
+                        signal_process(host, signal.SIGCONT)
+                _, errors = client.finish_with_standard_error(expected_exit_status=1)
+                assert (
+                    "local resolver setup or retirement deadline exceeded" in errors
+                ), errors
+                assert not live_processes([host])
+                return [{"stderr": errors, "shared_resolver_retired": True}]
+
+
 @requires(POSIX, command("uv"))
 def test_python_only_retries_startup_packages(binary: Path) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        environment = without_r(root)
-        expose_uv(root)
+        recorded, started, release = checkpoint_uv_environment(
+            root, "console-recovery-probe"
+        )
+        environment = without_r(root, inherited=recorded)
+        (root / "python3").symlink_to(sys.executable)
+        (root / "uv").symlink_to(recorded["RETICULATE_UV"])
+        write_test_wheel(root, "unrelated_probe", "")
         index = root / "wheels"
-        index.mkdir()
         environment.update(
             UV_NO_INDEX="1",
             UV_FIND_LINKS=str(index),
             UV_CACHE_DIR=str(root / "uv-cache"),
         )
-        with McpClient(
-            binary,
-            DIRECT.serve(
-                "-c",
-                "cache=host",
-                "-c",
-                'python.managed.packages=["console-recovery-probe"]',
-            ),
-            environment,
-            root,
-        ) as client:
+        with (
+            closing(started),
+            closing(release),
+            McpClient(
+                binary,
+                DIRECT.serve(
+                    "-c",
+                    "cache=host",
+                    "-c",
+                    'python.managed.packages=["console-recovery-probe"]',
+                ),
+                environment,
+                root,
+            ) as client,
+        ):
             client.initialize_and_list_tools()
-            failed = client.send(session="default", python="rejected = True")
+            started.wait("package selection is pending", client=client)
+            client.send(session="default", stdin="stale\n", timeout_ms=0)
+            client.send(session="default", python="rejected = True", timeout_ms=0)
+            release.release()
+            failed = client.send(session="default")
             assert failed["isError"] and "console-recovery-probe" in str(failed), failed
             failed["content"][0]["text"] = normalize_python_resolution_error(
                 failed["content"][0]["text"], "console-recovery-probe"
             )
             write_test_wheel(root, "console_recovery_probe", "value = 42")
+            client.expect(
+                '[input requested: ""]\nfresh\n',
+                session="default",
+                python="print(input())",
+                stdin="fresh\n",
+            )
             for session in ("default", "alpha"):
                 client.expect(
                     "42\n",

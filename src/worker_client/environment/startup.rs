@@ -1,11 +1,13 @@
 //! The connection owns package materialization. Each generation subscribes
 //! independently and adopts the prepared paths into its private resolver.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::{oneshot, watch};
 
+use crate::process_output::{DiagnosticProducer, Diagnostics};
 use crate::resolver::preparation::{Preparation, Snapshot};
 use crate::resolver::{ResolverControlOutcome, ResolverStopHandle};
 use crate::worker_client::lifecycle::WorkerGeneration;
@@ -33,14 +35,16 @@ struct Attempts {
 
 pub(super) struct PackageOperation {
     result: watch::Receiver<Option<Result<Arc<Prepared>, Failure>>>,
-    control: Mutex<Control>,
+    control: Arc<Mutex<Control>>,
+    host: Preparation,
     unretired: Mutex<Option<(Preparation, String)>>,
     retired: AtomicBool,
 }
 
 #[derive(Default)]
 struct Control {
-    subscribers: usize,
+    subscribers: BTreeMap<u64, Diagnostics>,
+    next_subscriber: u64,
     ordinary: usize,
     claimed: bool,
     cancelled: Option<ResolverControlOutcome>,
@@ -62,14 +66,6 @@ impl StartupPackages {
             .eager_error
             .take()
             .map(|(_, message)| message)
-    }
-
-    pub(in crate::worker_client) fn has_eager_error(&self) -> bool {
-        self.attempts
-            .lock()
-            .expect("startup package lock")
-            .eager_error
-            .is_some()
     }
 
     // A failed close stays owned even after its diagnostic has been collected.
@@ -95,7 +91,7 @@ impl StartupPackages {
         delta: RequirementDelta,
         launch: WorkerLaunch,
     ) -> Result<Environment, Failure> {
-        let (operation, start) = {
+        let (operation, start, subscriber) = {
             let mut attempts = self.attempts.lock().expect("startup package lock");
             if launch == WorkerLaunch::Ordinary
                 && let Some((_, message)) = attempts.eager_error.take()
@@ -108,30 +104,31 @@ impl StartupPackages {
                 .get_or_insert_with(|| {
                     let (sender, result) = watch::channel(None);
                     publish = Some(sender);
+                    let control = Arc::new(Mutex::new(Control::default()));
+                    let host = self
+                        .discovered
+                        .resume(PackageOperation::diagnostics(control.clone()));
                     Arc::new(PackageOperation {
                         result,
-                        control: Mutex::default(),
+                        control,
+                        host,
                         unretired: Mutex::default(),
                         retired: AtomicBool::new(false),
                     })
                 })
                 .clone();
             let mut control = operation.control.lock().expect("package operation lock");
-            control.subscribers += 1;
+            let subscriber = control.next_subscriber;
+            control.next_subscriber += 1;
+            control.subscribers.insert(subscriber, client.diagnostics());
             control.ordinary += usize::from(launch == WorkerLaunch::Ordinary);
             drop(control);
-            (operation, publish)
+            (operation, publish, subscriber)
         };
         if let Some(publish) = start {
-            operation.start(
-                self.discovered.resume(client.diagnostics()),
-                client.clone(),
-                environment.clone(),
-                delta,
-                publish,
-            );
+            operation.start(client.clone(), environment.clone(), delta, publish);
         }
-        let result = operation.wait(client, generation, launch);
+        let result = operation.wait(client, generation, launch, subscriber);
         if let Err(failure) = result {
             let unattended = launch == WorkerLaunch::Prelaunch
                 && client
@@ -188,23 +185,39 @@ impl StartupPackages {
 }
 
 impl PackageOperation {
+    // Each resolver stream has its own decoder in every subscribed session.
+    // Detachment and publication share the lock so later generations cannot
+    // receive bytes from a subscription that has already been released.
+    fn diagnostics(control: Arc<Mutex<Control>>) -> Diagnostics {
+        Arc::new(move || {
+            let control = control.clone();
+            let mut streams = BTreeMap::<u64, DiagnosticProducer>::new();
+            Box::new(move |bytes| {
+                let control = control.lock().expect("package operation lock");
+                streams.retain(|id, _| control.subscribers.contains_key(id));
+                for (&id, sink) in &control.subscribers {
+                    streams.entry(id).or_insert_with(|| sink())(bytes);
+                }
+            })
+        })
+    }
+
     fn start(
         self: &Arc<Self>,
-        host: Preparation,
         client: Client,
         mut environment: Environment,
         delta: RequirementDelta,
         publish: watch::Sender<Option<Result<Arc<Prepared>, Failure>>>,
     ) {
         let operation = self.clone();
+        let host = self.host.clone();
         environment.rebind_preparation(&host);
         tokio::task::spawn_blocking(move || {
             let resolution = Resolution::shared(&client, &operation, &host);
             let result = resolution
                 .prepare_environment(&environment, delta)
-                .and_then(|mut environment| {
+                .and_then(|environment| {
                     let snapshot = resolution.call(|started| host.snapshot(started))?;
-                    environment.rebind_preparation(&snapshot.resume(client.diagnostics()));
                     Ok(Arc::new(Prepared {
                         environment,
                         host: snapshot,
@@ -253,12 +266,14 @@ impl PackageOperation {
         client: &Client,
         generation: &WorkerGeneration,
         launch: WorkerLaunch,
+        subscriber: u64,
     ) -> Result<Arc<Prepared>, Failure> {
         let mut result = self.result.clone();
         let (signal, detached) = oneshot::channel();
         let subscription = Subscription {
             operation: self.clone(),
             ordinary: launch == WorkerLaunch::Ordinary,
+            subscriber,
             signal: Mutex::new(SubscriptionState::Waiting(signal)),
         };
         let handle = ResolverStopHandle::new(subscription);
@@ -292,6 +307,7 @@ impl PackageOperation {
 struct Subscription {
     operation: Arc<PackageOperation>,
     ordinary: bool,
+    subscriber: u64,
     signal: Mutex<SubscriptionState>,
 }
 
@@ -312,7 +328,7 @@ impl Drop for Subscription {
                 .control
                 .lock()
                 .expect("package operation lock");
-            control.subscribers -= 1;
+            control.subscribers.remove(&self.subscriber);
             control.ordinary -= usize::from(self.ordinary);
         }
     }
@@ -328,9 +344,9 @@ impl Subscription {
             .expect("package operation lock");
         match &*signal {
             SubscriptionState::Waiting(_) => {
-                control.subscribers -= 1;
+                control.subscribers.remove(&self.subscriber);
                 control.ordinary -= usize::from(self.ordinary);
-                if control.subscribers != 0 {
+                if !control.subscribers.is_empty() {
                     let SubscriptionState::Waiting(sender) =
                         std::mem::replace(&mut *signal, SubscriptionState::Detached)
                     else {
@@ -352,8 +368,14 @@ impl Subscription {
         drop(signal);
         match (resolver, outcome) {
             (Some(resolver), ResolverControlOutcome::Interrupted) => resolver.interrupt(),
-            (Some(resolver), ResolverControlOutcome::Cancelled) => resolver.stop().map(|()| true),
-            (None, _) => Ok(true),
+            (resolver, ResolverControlOutcome::Cancelled) => {
+                // Close starts the host's bounded retirement even if it cannot
+                // read the cancellation request or publish an operation result.
+                let cancel = resolver.map_or(Ok(()), |resolver| resolver.stop());
+                self.operation.host.request_close();
+                cancel.map(|()| true)
+            }
+            (None, ResolverControlOutcome::Interrupted) => Ok(true),
         }
     }
 }

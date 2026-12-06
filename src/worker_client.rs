@@ -133,6 +133,7 @@ pub(crate) struct Client(Arc<ClientInner>);
 enum WorkerLaunch {
     Prelaunch,
     Ordinary,
+    Integrator,
     Preparation,
     Restart,
 }
@@ -169,7 +170,8 @@ struct ClientInner {
     lifecycle: Mutex<LifecycleControl>,
     recording: Mutex<Option<crate::transcript::Transcript>>,
     startup_failed: AtomicBool,
-    startup_stdin: Mutex<String>,
+    /// Input for the current startup attempt until transport accepts it or startup fails.
+    startup_stdin: Mutex<Option<String>>,
 }
 
 impl std::ops::Deref for ClientInner {
@@ -361,7 +363,7 @@ impl Client {
             lifecycle: Mutex::new(lifecycle),
             recording: Mutex::new(None),
             startup_failed: AtomicBool::new(false),
-            startup_stdin: Mutex::new(String::new()),
+            startup_stdin: Mutex::new(Some(String::new())),
         }))
     }
 
@@ -427,10 +429,9 @@ impl Client {
     }
 
     fn startup_failure_pending(&self) -> bool {
+        // Integrator readiness belongs to this worker. A shared package
+        // diagnostic can still be waiting for its first MCP observer.
         self.0.startup_failed.load(Ordering::Acquire)
-            || self
-                .startup_packages()
-                .is_some_and(|packages| packages.has_eager_error())
     }
 
     pub(crate) async fn ready(&self) -> Result<(), String> {
@@ -495,11 +496,7 @@ impl Client {
         self.0
             .startup_observation_complete
             .store(false, Ordering::Release);
-        self.0
-            .startup_stdin
-            .lock()
-            .expect("startup stdin lock")
-            .clear();
+        *self.0.startup_stdin.lock().expect("startup stdin lock") = Some(String::new());
         true
     }
 
@@ -553,6 +550,13 @@ impl Client {
             if lifecycle.state == lifecycle::LifecycleState::Ready
                 && lifecycle.generation.is(generation)
             {
+                // Input admitted before worker publication belongs to this attempt.
+                // Close the buffer before making the failure observable.
+                self.0
+                    .startup_stdin
+                    .lock()
+                    .expect("startup stdin lock")
+                    .take();
                 if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
                     recording.startup_failed(&failure.message);
                 }

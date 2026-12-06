@@ -59,9 +59,11 @@ Restart or failure settles that request against its original worker connection.
 The server captures configuration once.
 Runtime discovery and preparation of the configured startup requirements belong to the connection.
 Sessions that need the same startup environment join the pending attempt or reuse its completed result.
-Each session owns its worker, subsequent requirement changes, and subscription to startup preparation.
+Each session, including the default, owns its worker, subsequent requirement changes, and subscriptions to discovery and startup preparation.
 Interrupting one session releases its subscription.
-The last subscriber stops the shared resolver and waits for cleanup before a retry can start.
+If the last subscriber leaves, it stops the shared resolver and waits for cleanup before a retry can start.
+Package preparation diagnostics follow the sessions still subscribed to the attempt.
+At EOF the connection requests retirement directly, so the shutdown deadline also covers a resolver that stops responding.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 

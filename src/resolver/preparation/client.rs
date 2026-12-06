@@ -457,18 +457,27 @@ impl Preparation {
         connection.call(operation, on_started)
     }
 
-    pub(crate) fn close(&self) -> Result<(), String> {
-        let connection = {
-            let mut peer = self.peer.lock().expect("preparation peer lock");
-            let connection = match &*peer {
-                Peer::Active(connection) => Some(connection.clone()),
-                Peer::Dormant { .. } => None,
-                Peer::Closed(connection) => connection.clone(),
-            };
-            *peer = Peer::Closed(connection.clone());
-            connection
+    fn closing_connection(&self) -> Option<Arc<Connection>> {
+        let mut peer = self.peer.lock().expect("preparation peer lock");
+        let connection = match &*peer {
+            Peer::Active(connection) => Some(connection.clone()),
+            Peer::Dormant { .. } => None,
+            Peer::Closed(connection) => connection.clone(),
         };
-        connection.map_or(Ok(()), |connection| connection.close())
+        *peer = Peer::Closed(connection.clone());
+        connection
+    }
+
+    /// Start the bounded close while the operation owner is still awaiting its result.
+    pub(crate) fn request_close(&self) {
+        if let Some(connection) = self.closing_connection() {
+            let _ = connection.events.send(Event::Close);
+        }
+    }
+
+    pub(crate) fn close(&self) -> Result<(), String> {
+        self.closing_connection()
+            .map_or(Ok(()), |connection| connection.close())
     }
 }
 
