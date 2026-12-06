@@ -120,7 +120,16 @@ fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
 
 #[cfg(windows)]
 fn identity(path: &Path) -> std::io::Result<same_file::Handle> {
-    same_file::Handle::from_path(path)
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    };
+
+    let file = std::fs::File::options()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    same_file::Handle::from_file(file)
 }
 
 /// The native runner may bind two configured spellings independently. A
@@ -212,11 +221,6 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
         || entries
             .iter()
             .any(|e| e["access"] == "read" && e["path"]["path"] == "/");
-    if !root_read {
-        return Err(
-            first.error("the native sandbox requires an explicit read-only filesystem baseline")
-        );
-    }
     #[cfg(unix)]
     for rule in rules {
         if rule.path.parent().is_none()
@@ -264,18 +268,21 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
             .ok_or_else(|| {
                 first.error("the native sandbox requires existing ordinary filesystem entries")
             })?;
-        let mut remove = false;
+        let mut covered_write = None;
+        let mut fully_denied = false;
+        let mut writable_ancestor = None;
         for rule in rules {
             let covers = contains(&path, &rule.path).map_err(|why| rule.error(why))?;
             let within = contains(&rule.path, &path).map_err(|why| rule.error(why))?;
-            if access == Some("write") && !within && covers {
-                return Err(rule.error(
-                    "the native sandbox cannot enforce this rule below a writable ancestor",
-                ));
-            }
             if within || covers {
                 match access {
-                    Some("write") => remove = true,
+                    Some("write") if within => {
+                        covered_write = Some(rule);
+                        fully_denied |= rule.access == Access::Deny;
+                    }
+                    Some("write") => {
+                        writable_ancestor.get_or_insert(rule);
+                    }
                     Some("read") if rule.access == Access::Deny && within => {
                         return Err(rule.error(
                             "the native sandbox cannot preserve an overlapping ordinary read grant",
@@ -295,12 +302,22 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
                 }
             }
         }
-        if !remove {
+        if let Some(rule) = covered_write {
+            // A full deny also removes reads. For deny_write, dropping
+            // the write grant must leave its ordinary read access intact.
+            if !fully_denied && !root_read {
+                return Err(
+                    rule.error("removing this write grant requires an ordinary root read grant")
+                );
+            }
+        } else if let Some(rule) = writable_ancestor {
+            return Err(
+                rule.error("the native sandbox cannot enforce this rule below a writable ancestor")
+            );
+        } else {
             retained.push(entry.clone());
         }
     }
-    // The ordinary root already grants reads. Removing a covered write never
-    // introduces a read grant under a stronger ordinary denial.
     let mut full: Vec<_> = rules
         .iter()
         .filter(|r| r.access == Access::Deny)

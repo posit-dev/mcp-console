@@ -276,6 +276,11 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
         },
         "read_only_filesystem": {"sandbox": {"filesystem": {"read_only": ["/"]}}},
         "empty_filesystem": {"sandbox": {"filesystem": {}}},
+        "narrow_filesystem_ceiling": {
+            "sandbox": {
+                "filesystem": {"read_only": ["inputs"], "read_write": ["output"]}
+            }
+        },
     }
     companions = {}
     with TemporaryDirectory() as temporary:
@@ -309,6 +314,10 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 "PYTHONUSERBASE",
             ):
                 environment.pop(key)
+        (root / "inputs").mkdir()
+        (root / "output").mkdir()
+        (root / "reference").touch()
+        (root / "ceiling.yaml").write_text("filesystem: {deny_write: [reference]}")
         for name, resolver in variants.items():
             for path in captures.values():
                 path.unlink(missing_ok=True)
@@ -326,17 +335,21 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                     "-c",
                     "resolver.sandbox.network.proxy.mode=limited",
                 ),
+                "narrow_filesystem_ceiling": (
+                    "--sandbox-permission-ceiling",
+                    "ceiling.yaml",
+                ),
             }.get(name, ())
             with McpClient(binary, ("serve", *overrides), environment, root) as client:
                 client.initialize_and_list_tools()
-                if name == "empty_filesystem":
+                if name in {"empty_filesystem", "narrow_filesystem_ceiling"}:
                     result = client.send(python="print('must not run')")
                     assert result.get("isError") and "must not run" not in json.dumps(
                         result
                     ), result
                 else:
                     client.expect("ready\n", python="print('ready')")
-                if name == "empty_filesystem":
+                if name in {"empty_filesystem", "narrow_filesystem_ceiling"}:
                     client.finish_with_standard_error(expected_exit_status=1)
                 else:
                     client.finish()
@@ -369,6 +382,19 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 ]
             elif name == "empty_filesystem":
                 assert native["filesystem"]["entries"] == [], native
+            elif name == "narrow_filesystem_ceiling":
+                # Only the native resolver decides whether its executable is readable.
+                # A disjoint ceiling must preserve both ordinary grants.
+                assert native["filesystem"]["entries"] == [
+                    {
+                        "path": {"type": "path", "path": str(root / "inputs")},
+                        "access": "read",
+                    },
+                    {
+                        "path": {"type": "path", "path": str(root / "output")},
+                        "access": "write",
+                    },
+                ], native
             if sys.platform == "darwin":
                 native["lifecycle"]["parent_pid"] = "<caller pid>"
                 host_temporary = (

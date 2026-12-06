@@ -295,6 +295,61 @@ class WindowsMxc(unittest.TestCase):
                 self.assertEqual((root / "public.txt").read_text(), phase)
                 self.assertEqual((root / "work/note.txt").read_text(), "created")
 
+    @requires_mxc(BINARY)
+    def test_filesystem_ceiling_preserves_output_below_an_unlistable_directory(self):
+        from windows_sandbox import without_backup_privileges
+
+        with workspace() as root, without_backup_privileges():
+            output = root / "output"
+            output.mkdir()
+            receipt = output / "receipt"
+            receipt.touch()
+            (root / "reference").write_text("reference")
+            (root / "ceiling.json").write_text(
+                '{"filesystem":{"deny_write":["reference"]}}', encoding="utf-8"
+            )
+            # Deny listing just the parent. The receipt keeps its inherited ACL.
+            subprocess.run(
+                ["icacls", output, "/deny", "*S-1-1-0:(RD)"],
+                capture_output=True,
+                check=True,
+            )
+            try:
+                with self.assertRaises(PermissionError):
+                    list(output.iterdir())
+                for ceiling in ([], ["--sandbox-permission-ceiling", "ceiling.json"]):
+                    receipt.write_text("pending")
+                    result = subprocess.run(
+                        [
+                            BINARY,
+                            "sandbox",
+                            "--no-config",
+                            *ceiling,
+                            "-c",
+                            "sandbox.profile=read_only",
+                            "--writable-root",
+                            receipt,
+                            "--",
+                            sys.executable,
+                            "-I",
+                            "-c",
+                            "with open('output/receipt', 'w') as file: file.write('written')",
+                        ],
+                        cwd=root,
+                        env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(receipt.read_text(), "written")
+            finally:
+                subprocess.run(
+                    ["icacls", output, "/remove:d", "*S-1-1-0"],
+                    capture_output=True,
+                    check=True,
+                )
+
     def test_owned_environment_case_variants_reach_native_startup(self):
         from support.windows_faults import run_with_unavailable_mxc
 

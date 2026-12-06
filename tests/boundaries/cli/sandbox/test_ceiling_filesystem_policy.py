@@ -101,6 +101,73 @@ def test_absent_and_existing_filesystem_ceiling_targets(binary: Path) -> Transcr
     return records
 
 
+@requires(SANDBOX)
+def test_overlapping_ceiling_rules_close_the_same_write_grant(
+    binary: Path,
+) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        reports = root / "reports"
+        archive = reports / "archive"
+        archive.mkdir(parents=True)
+        (archive / "record").write_text("published")
+        for field, paths, grant, expected in (
+            ("deny", ["reports", "reports/archive"], reports, "unreadable"),
+            ("deny", ["reports/archive", "reports"], reports, "unreadable"),
+            ("deny_write", ["reports"], archive, "published"),
+        ):
+            result = subprocess.run(
+                [
+                    binary,
+                    "sandbox",
+                    "--no-config",
+                    "--writable-root",
+                    grant,
+                    "--sandbox-permission-ceiling-env",
+                    "TEST_CEILING",
+                    "--",
+                    sys.executable,
+                    "-c",
+                    # fmt: python
+                    code("""
+                        import errno
+                        from pathlib import Path
+
+                        record = Path("reports/archive/record")
+                        try:
+                            print(record.read_text())
+                        except (PermissionError, FileNotFoundError):
+                            print("unreadable")
+                        try:
+                            record.write_text("updated")
+                        except OSError as error:
+                            assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT), error
+                        else:
+                            raise AssertionError("write succeeded")
+                        """),
+                ],
+                cwd=root,
+                env=os.environ
+                | {
+                    "MCP_CONSOLE_HOME": str(root / "home"),
+                    "TEST_CEILING": json.dumps({"filesystem": {field: paths}}),
+                },
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode == 0 and result.stderr == "", result
+            assert (
+                result.stdout.strip() == expected
+                and (archive / "record").read_text() == "published"
+            ), result
+            records.append(
+                {"field": field, "paths": paths, "read": expected, "write": "denied"}
+            )
+    return records
+
+
 @requires(POSIX, SANDBOX)
 def test_disjoint_ceiling_preserves_a_write_only_grant(binary: Path) -> Transcript:
     with TemporaryDirectory() as temporary:

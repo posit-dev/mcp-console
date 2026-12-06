@@ -185,11 +185,15 @@ For example, if `reference-data` is absent, a workload with ordinary write acces
 The next launch checks the path again.
 Create it beforehand to protect it from the first launch.
 An inspection error, such as a permissions error, stops the launch.
-On Windows, the launcher needs read access to the ordinary paths whose identity Console checks against a protected target.
+On Windows, Console reads file attributes to compare path identities.
+You can grant writes to an existing output file even when its parent directory cannot be listed.
 
 Use the `read_only` base and grant separate writable directories for output.
 Console can remove a write grant on a protected file, directory, or descendant.
-An ordinary grant on a writable parent or the `workspace` profile prevents it from enforcing an existing target.
+A parent directory that remains writable prevents enforcement.
+The `workspace` profile is unsupported for existing protected targets.
+A resolver can keep its narrower read grants when the ceiling leaves its writes alone.
+If `deny_write` must remove a write grant, Console requires an ordinary root read grant to preserve the reads that grant allowed.
 Use physical paths to regular files or directories.
 Existing symlinks and Windows reparse points are unsupported in a protected path.
 The rules apply to the configured names.

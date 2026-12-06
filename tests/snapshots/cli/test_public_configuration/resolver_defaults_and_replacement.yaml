@@ -10,3 +10,4 @@ resolver_launches:
   - empty_domains
   - read_only_filesystem
   - empty_filesystem
+  - narrow_filesystem_ceiling
