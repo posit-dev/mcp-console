@@ -847,7 +847,8 @@ def test_failed_initial_preparation_retries_locked_baseline(
         )
         with McpClient(binary, execution.serve(), env, root) as client:
             client.initialize_and_list_tools()
-            failed = client.send(requirements={"action": "get"})
+            assert inspect(client)["requirements"]["python"] == ["packaging"]
+            failed = client.send(session="default")
             assert failed.get("isError") and "synthetic uv failure" in str(failed), (
                 failed
             )

@@ -40,6 +40,8 @@ pub(super) struct LifecycleControl {
     pub(super) requirement_changes: RequirementChangeState,
     pub(super) processes: ProcessStopHandles,
     startup: Option<WorkerStartup>,
+    /// Input admitted before the current attempt publishes its worker transport.
+    pub(super) startup_stdin: Option<String>,
     // Registration transfers interrupt ownership before transport readiness.
     startup_transport: Option<Weak<AtomicBool>>,
 }
@@ -178,6 +180,7 @@ impl LifecycleControl {
             requirement_changes: RequirementChangeState::Available,
             processes: ProcessStopHandles::default(),
             startup: None,
+            startup_stdin: Some(String::new()),
             startup_transport: None,
         }
     }
@@ -198,6 +201,7 @@ impl LifecycleControl {
         self.generation = WorkerGeneration::new();
         self.processes.resolver = None;
         self.startup = None;
+        self.startup_stdin = Some(String::new());
         self.startup_transport = None;
         (stop_handles, deadline, self.generation.clone())
     }
@@ -522,7 +526,7 @@ impl Client {
         if input.is_empty() {
             return Ok(());
         }
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
@@ -534,13 +538,7 @@ impl Client {
                 .store(false, std::sync::atomic::Ordering::Release);
             worker.write_startup_stdin(input)
         } else {
-            if let Some(buffer) = self
-                .0
-                .startup_stdin
-                .lock()
-                .map_err(|_| "startup stdin lock poisoned")?
-                .as_mut()
-            {
+            if let Some(buffer) = &mut lifecycle.startup_stdin {
                 buffer.push_str(&input);
             }
             Ok(())
@@ -748,7 +746,6 @@ impl Client {
         let _activation = (!matches!(launch, RestartLaunch::OnNextSend))
             .then(|| self.activate_session())
             .transpose()?;
-        self.collect_eager_package_failure();
         let mut restart = if requirements.action == super::RequirementsAction::Add
             && requirements.python_version.is_empty()
             && requirements.exclude_newer.is_none()
@@ -949,11 +946,6 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::DiscardForReplacement);
         self.0.admission_changed.notify_waiters();
-        *self
-            .0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")? = Some(String::new());
         Ok(RestartContext {
             processes,
             deadline,
@@ -980,6 +972,11 @@ impl Client {
             .lock()
             .map_err(|_| RestartFailure::new("worker lock poisoned".to_string()))?;
         self.ensure_restarting().map_err(RestartFailure::new)?;
+        if self.0.session_kind == super::SessionKind::Default {
+            // Only the default worker prelaunches. Collect its old diagnostic
+            // after prelaunch releases the worker and before cutting its output.
+            self.collect_eager_package_failure();
+        }
         let retirement = worker.finish_retirement().map_err(RestartFailure::new)?;
         if matches!(
             retirement,
@@ -1213,7 +1210,7 @@ impl Client {
         // Admission and idle collection acquire evaluation before lifecycle.
         // Retain both guards so an accepted cell keeps ownership of its failure.
         let evaluation = self.evaluation()?;
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
@@ -1222,7 +1219,7 @@ impl Client {
             return Ok(None);
         }
         // An accepted cell owns its startup failure and the accompanying output.
-        if evaluation.is_some() || !self.consume_startup_failure() {
+        if evaluation.is_some() || !self.consume_startup_failure(&mut lifecycle) {
             return Ok(None);
         }
         Ok(Some(self.0.output.take()))
@@ -1408,11 +1405,6 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::Commit);
         self.0.admission_changed.notify_waiters();
-        *self
-            .0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")? = Some(String::new());
         Ok(RestartContext {
             processes,
             deadline,
@@ -1557,13 +1549,7 @@ impl Client {
                         lifecycle.startup = None;
                         #[cfg(any(unix, windows))]
                         {
-                            let input = std::mem::take(
-                                &mut *self
-                                    .0
-                                    .startup_stdin
-                                    .lock()
-                                    .map_err(|_| "startup stdin lock poisoned")?,
-                            );
+                            let input = lifecycle.startup_stdin.take();
                             if let Some(input) = input.filter(|input| !input.is_empty()) {
                                 self.0
                                     .unused_default

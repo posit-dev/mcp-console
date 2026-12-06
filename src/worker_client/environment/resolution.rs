@@ -73,19 +73,25 @@ impl Client {
         {
             return Err(EnvironmentResolutionFailure::Operation(error));
         }
-        if let Some(local) = environment.pending_packages()
+        let result = if let Some(local) = environment.pending_packages()
             && delta.prepares_same_packages(
                 &RequirementDelta::calculate(environment, Default::default())
                     .map_err(EnvironmentResolutionFailure::Operation)?,
-            )
-        {
-            return self
-                .startup_packages()
+            ) {
+            self.startup_packages()
                 .expect("pending startup packages")
-                .resolve(self, generation, local, environment, delta, launch);
+                .resolve(self, generation, local, environment, delta, launch)
+        } else {
+            self.resolution(generation)
+                .prepare_environment(environment, delta)
+        };
+        if result.is_err() {
+            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+            if lifecycle.generation.is(generation) {
+                lifecycle.startup_stdin.take();
+            }
         }
-        self.resolution(generation)
-            .prepare_environment(environment, delta)
+        result
     }
 
     // Standalone Python chooses its initial interpreter and available DuckDB

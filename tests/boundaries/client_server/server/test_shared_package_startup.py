@@ -167,6 +167,13 @@ def test_shares_inflight_failure_and_retries_ordinary_cell(
         ) as client:
             client.initialize_and_list_tools()
             discovery.wait("both cells can be admitted before discovery completes")
+            # Register the name without executing its bundled cell while discovery is gated.
+            pending = client.send(
+                session="alpha", control="restart", python="withheld = 1", timeout_ms=0
+            )
+            assert pending["isError"] and "cell was not run" in str(pending), pending
+            queued = client.send(session="alpha", stdin="stale\n", timeout_ms=0)
+            assert not queued["isError"], queued
             for session, source in (("default", "1 + 1"), ("alpha", "6 * 7")):
                 client.send(session=session, python=source, timeout_ms=0)
                 assert phase_progress(last_tool_text(client)) == "startup"
@@ -201,7 +208,12 @@ def test_shares_inflight_failure_and_retries_ordinary_cell(
             assert len(attempts) == 1, [ir_requirements(run) for run in attempts]
 
             Path(environment["MCP_CONSOLE_TEST_IR_RECOVERED"]).touch()
-            client.expect("42\n", session="alpha", python="6 * 7")
+            client.expect(
+                '[input requested: ""]\nfresh 42\n',
+                session="alpha",
+                python="print(input(), 6 * 7)",
+                stdin="fresh\n",
+            )
             client.expect("2\n", session="default", python="1 + 1")
             assert len(ir_run_records(record)) == 2
             return client.finish()
@@ -484,6 +496,14 @@ def test_live_named_control_survives_unattended_package_failure(
                     assert result["result"]["content"] == [
                         {"type": "text", "text": "42\n"}
                     ], result
+                    inspection = client.send(
+                        session="alpha", requirements={"action": "get"}
+                    )
+                    assert inspection["structuredContent"]["requirements"]["r"] == [], (
+                        inspection
+                    )
+                    restarted = client.send(session="alpha", control="restart")
+                    assert not restarted["isError"], restarted
                     poll = client.send(session="default")
                     assert poll["isError"] and failure in str(poll), poll
                 return TranscriptWithCompanions(
@@ -625,6 +645,65 @@ def test_eof_retires_stalled_session_resolver(binary: Path) -> Transcript:
                 return normalize_recording(transcript, root) + [
                     {"stderr": errors, "session_resolver_retired": True}
                 ]
+
+
+@requires(POSIX, R, command("ir"))
+def test_restart_settles_failing_prelaunch_before_bundled_cell(
+    binary: Path,
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(
+            root, fail_requirement="praise", failure_output="package unavailable"
+        )
+        with (
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_RECOVERED=str(root / "missing"),
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            with McpClient(
+                binary,
+                startup_arguments(
+                    DIRECT, Path(sys.executable), "-c", 'r.packages=["praise"]'
+                ),
+                env,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                started.wait("old prelaunch is preparing", client=client)
+                restart = client.start_send(
+                    control="restart",
+                    requirements={"action": "set"},
+                    # fmt: python
+                    python=code("""
+                        answer = 42
+                        print(answer)
+                        """),
+                )
+                try:
+                    first = len(client.transcript)
+                    deadline = client.response_deadline()
+                    while True:
+                        probe = client.send(session="default", timeout_ms=0)
+                        if "session control is in progress" in str(probe):
+                            break
+                        assert not probe["isError"] and "worker starting" in str(
+                            probe
+                        ), probe
+                        assert time.monotonic() < deadline, probe
+                    client.transcript[first:] = client.transcript[-1:]
+                finally:
+                    release.release()
+                client.receive(restart)
+                text = restart["result"]["content"][0]["text"]
+                assert "package unavailable" in text and "42\n" in text, restart
+                client.expect("42\n", python="answer")
+                return normalize_recording(client.finish(), root)
 
 
 @requires(POSIX, command("uv"))
