@@ -246,6 +246,6 @@ result:
         inherited full access are unavailable
   isError: true
 ---
-stderr: >
-  a sandbox permission ceiling requires sandboxing; --no-sandbox and
-  inherited full access are unavailable
+stderr: |
+  Warning: the sandbox permission ceiling restricts explicit permissions requested by sandbox.network.proxy.domains.allow.
+  a sandbox permission ceiling requires sandboxing; --no-sandbox and inherited full access are unavailable

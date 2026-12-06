@@ -61,6 +61,14 @@ Pass one source option, either before or after the subcommand.
 Console rejects repeated or mixed source options before reading any ceiling document.
 Console reads the selected document once at startup and applies that copy across worker restarts.
 Start a new Console process to pick up changes.
+At startup, Console warns on stderr when the ceiling narrows an explicit permission in the resolved configuration or a `--writable-root` argument.
+The warning names the ordinary field and, for filesystem lists, its entry index.
+Worker and resolver warnings identify their respective settings.
+For example, a request to write `reports` can still allow writes to most of that directory while the ceiling protects `reports/archive`.
+Console warns about the write request in this case too.
+Built-in defaults produce no conflict warnings.
+If an explicit domain list is too large or complex to compare fully, Console reports that on stderr.
+The runner still checks every destination against both policies.
 Both inputs accept the same mapping and resolve relative filesystem paths against the launcher's working directory when it starts Console.
 On Windows, use a fully qualified path or a path relative to that directory.
 Console rejects drive-relative paths such as `C:notes` and root-relative paths such as `\notes`.

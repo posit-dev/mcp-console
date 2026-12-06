@@ -1,5 +1,58 @@
-use super::SandboxSettings;
-use serde_json::json;
+use super::{Network, SandboxSettings};
+use serde_json::{Value, json};
+
+impl Network {
+    pub(super) fn narrowed_fields(
+        &self,
+        requested: &Value,
+    ) -> (Vec<&'static str>, Option<&'static str>) {
+        let mut fields = Vec::new();
+        let mut uncompared = None;
+        if !self.domains.is_empty() {
+            if requested == "enabled" {
+                fields.push("network");
+            }
+            let domains = &requested["proxy"]["domains"];
+            if let Some(allow) = domains["allow"].as_array() {
+                let names = |values: &[Value]| {
+                    values
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                };
+                let deny = domains["deny"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
+                const FIELD: &str = "network.proxy.domains.allow";
+                match super::domains::narrowed(
+                    &names(allow),
+                    &names(deny),
+                    self.domains.allow_only.as_deref(),
+                    &self.domains.deny,
+                ) {
+                    Some(true) => fields.push(FIELD),
+                    Some(false) => {}
+                    None => uncompared = Some(FIELD),
+                }
+            }
+            if requested["proxy"]["allow_upstream_proxy"] == true {
+                fields.push("network.proxy.allow_upstream_proxy");
+            }
+            let sockets = &requested["sockets"]["unix_sockets"];
+            if sockets == "dangerously_allow_all"
+                || sockets.as_array().is_some_and(|paths| !paths.is_empty())
+            {
+                fields.push("network.sockets.unix_sockets");
+            }
+        }
+        if self.deny_local_binding && requested["allow_local_binding"] == true {
+            fields.push("network.allow_local_binding");
+        }
+        (fields, uncompared)
+    }
+}
 
 /// How the ceiling changes the ordinary network route for this launch.
 pub(crate) enum NetworkRoute {

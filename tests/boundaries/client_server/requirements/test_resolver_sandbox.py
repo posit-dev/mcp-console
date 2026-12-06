@@ -23,6 +23,7 @@ from support.checkpoints import FifoCheckpoint
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.python import python_script_header
+from support.sandbox_configuration import ceiling_warning
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript, TranscriptWithCompanions
 from support.r import r_test_environment
@@ -938,7 +939,16 @@ def permissions(
                     lambda output: worker_temp in Path(output.strip()).parents,
                     python="import tempfile; print(tempfile.gettempdir())",
                 )
-            client.finish()
+            _, stderr = client.finish_with_standard_error()
+            expected_warning = (
+                ceiling_warning(
+                    "resolver.sandbox.filesystem.read_only[0]",
+                    "resolver.sandbox.filesystem.read_write[1]",
+                )
+                if ceiling_source
+                else ""
+            )
+            assert stderr == expected_warning, stderr
         assert not (protected / "denied").exists()
         result = json.loads((cache / "probe.json").read_text())
         if tailored:
@@ -958,6 +968,7 @@ def permissions(
             )
         if ceiling_source:
             result.update(
+                stderr=stderr,
                 launcher_deny_within_custom_grant=True,
                 launcher_deny_write_within_custom_grant=True,
             )

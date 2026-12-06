@@ -17,17 +17,26 @@ fn capture_settings(
 ) -> Result<crate::settings::SandboxSettings, String> {
     let workspace = std::env::current_dir()
         .map_err(|error| format!("cannot find launch workspace: {error}"))?;
-    let crate::settings::Captured {
-        profile,
-        policy: mut settings,
-        ..
-    } = if let Some(name) = config_env {
+    let (
+        crate::settings::Captured {
+            profile,
+            policy: mut settings,
+            ..
+        },
+        configuration,
+    ) = if let Some(name) = config_env {
         crate::settings::from_configuration_environment(&workspace, name, overrides)?
     } else {
-        crate::settings::discover(&workspace, overrides)?
+        crate::settings::read(&workspace, overrides)?
     };
     if let Some(ceiling) = ceiling {
-        ceiling.apply(&mut settings);
+        ceiling.apply(
+            &mut settings,
+            &configuration["sandbox"],
+            "sandbox",
+            &workspace,
+            &roots,
+        );
     }
     if let Some(name) = config_env {
         // The selected document is launch input, including when its environment

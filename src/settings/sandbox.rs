@@ -737,7 +737,7 @@ pub(crate) fn revalidate_writable_roots(settings: &mut SandboxSettings) -> Resul
 
 /// A launch directory must not implicitly authorize the host or the entire home.
 /// Inspect aliases without rewriting the paths passed to native validation.
-fn is_broad_write_root(path: &Path) -> Result<bool, String> {
+pub(super) fn is_broad_write_root(path: &Path) -> Result<bool, String> {
     let normalized = normalize_permission_path(path);
     if normalized.parent().is_none() {
         return Ok(true);
@@ -757,7 +757,7 @@ fn is_broad_write_root(path: &Path) -> Result<bool, String> {
     Ok(home.starts_with(root))
 }
 
-fn normalize_permission_path(path: &Path) -> PathBuf {
+pub(super) fn normalize_permission_path(path: &Path) -> PathBuf {
     // Match the runner's lexical normalization, including absent/.. paths.
     let mut normalized = PathBuf::new();
     for component in path.components() {
@@ -776,7 +776,7 @@ fn normalize_permission_path(path: &Path) -> PathBuf {
 
 /// Resolve the existing prefix while retaining absent suffixes. Comparing only
 /// the existing ancestor would conflate unrelated missing sibling directories.
-fn inspect_path_identity(path: &Path) -> std::io::Result<PathBuf> {
+pub(super) fn inspect_path_identity(path: &Path) -> std::io::Result<PathBuf> {
     for ancestor in path.ancestors() {
         match ancestor.canonicalize() {
             Ok(canonical) => {

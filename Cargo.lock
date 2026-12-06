@@ -853,6 +853,7 @@ dependencies = [
  "libr",
  "pep440_rs",
  "pep508_rs",
+ "regex-automata",
  "rmcp",
  "rust-embed",
  "saphyr",

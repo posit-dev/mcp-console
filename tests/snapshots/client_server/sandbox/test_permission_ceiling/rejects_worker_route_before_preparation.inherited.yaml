@@ -244,6 +244,6 @@ result:
         upstream proxy
   isError: true
 ---
-stderr: >
-  sandbox permission ceiling: domain rules cannot be enforced with an
-  upstream proxy
+stderr: |
+  Warning: the sandbox permission ceiling restricts explicit permissions requested by sandbox.network.proxy.allow_upstream_proxy.
+  sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy

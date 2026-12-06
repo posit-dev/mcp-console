@@ -226,3 +226,7 @@ result:
                   type: string
                   minLength: 1
             additionalProperties: false
+---
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.

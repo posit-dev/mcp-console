@@ -1,0 +1,39 @@
+---
+configuration: partially narrowed wildcard
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.proxy.domains.allow.
+---
+configuration: wildcard union covers apex and descendants
+stderr: ""
+---
+configuration: ordinary deny removes overlap
+stderr: ""
+---
+configuration: equivalent numeric scope
+stderr: ""
+---
+configuration: different scope
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.proxy.domains.allow.
+---
+configuration: bare address covers every scope
+stderr: ""
+---
+configuration: scoped denial intersects a bare address
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.proxy.domains.allow.
+---
+configuration: scope case is significant
+stderr: ""
+---
+configuration: large comparison
+stderr: >
+  Notice: Console could not fully compare
+  sandbox.network.proxy.domains.allow with the sandbox permission ceiling.
+  The ceiling still applies.
+---
+configuration: identical large lists
+stderr: ""

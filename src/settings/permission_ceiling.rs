@@ -1,10 +1,12 @@
 //! Capture the trusted authority's sandbox permission ceiling once at launch.
 //! Ordinary configuration chooses permissions within it for each workload.
 
+mod domains;
+mod filesystem;
 mod network;
 pub(crate) use network::NetworkRoute;
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +23,7 @@ pub(crate) enum Source<'a> {
 
 pub(crate) struct Captured {
     environment: Option<String>,
-    policy: Option<Value>,
+    policy: Option<PermissionCeiling>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -205,14 +207,56 @@ impl Captured {
         }
         Ok(Self {
             environment,
-            policy: restrictive
-                .then(|| serde_json::to_value(ceiling).expect("permission ceiling serializes")),
+            policy: restrictive.then_some(ceiling),
         })
     }
 
-    pub(crate) fn apply(&self, settings: &mut SandboxSettings) {
-        if let Some(policy) = &self.policy {
-            settings.insert("permission_ceiling".into(), policy.clone());
+    pub(crate) fn apply(
+        &self,
+        settings: &mut SandboxSettings,
+        requested: &Value,
+        scope: &str,
+        workspace: &Path,
+        writable_roots: &[PathBuf],
+    ) {
+        if let Some(ceiling) = &self.policy {
+            // Only the public launch selectors reach this point. Private worker
+            // and preparation launches consume the already captured policy.
+            let mut fields = filesystem::narrowed_fields(
+                requested,
+                writable_roots,
+                workspace,
+                &ceiling.filesystem,
+                settings,
+            );
+            let (network_fields, uncompared) =
+                ceiling.network.narrowed_fields(&requested["network"]);
+            fields.extend(network_fields.into_iter().map(str::to_owned));
+            if !fields.is_empty() {
+                let fields = fields
+                    .into_iter()
+                    .map(|field| {
+                        if field.starts_with("--") {
+                            field
+                        } else {
+                            format!("{scope}.{field}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                eprintln!(
+                    "Warning: the sandbox permission ceiling restricts explicit permissions requested by {fields}."
+                );
+            }
+            if let Some(field) = uncompared {
+                eprintln!(
+                    "Notice: Console could not fully compare {scope}.{field} with the sandbox permission ceiling. The ceiling still applies."
+                );
+            }
+            settings.insert(
+                "permission_ceiling".into(),
+                serde_json::to_value(ceiling).expect("permission ceiling serializes"),
+            );
         }
         if let Some(name) = &self.environment {
             settings.insert(SOURCE_ENVIRONMENT.into(), name.as_str().into());

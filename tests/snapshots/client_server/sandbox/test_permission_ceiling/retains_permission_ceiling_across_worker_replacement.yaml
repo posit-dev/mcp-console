@@ -322,3 +322,8 @@ result:
       text: |
         fresh worker retains the filesystem permission ceiling
   isError: false
+---
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.filesystem.read_write[0],
+  sandbox.filesystem.read_write[1], --writable-root[0], sandbox.profile.

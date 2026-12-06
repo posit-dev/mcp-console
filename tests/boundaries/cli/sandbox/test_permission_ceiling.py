@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from support.normalization import code
 from support.records import Transcript
 from support.requirements import SANDBOX, requires
-from support.sandbox_configuration import host_tcp_ports
+from support.sandbox_configuration import ceiling_warning, host_tcp_ports
 from support.suites import run_this_suite
 
 
@@ -120,7 +120,9 @@ def test_domain_ceiling_rejects_upstream_proxy(binary: Path) -> Transcript:
             timeout=15,
         )
         assert result.returncode == 1 and result.stdout == "", result
-        assert result.stderr == (
+        assert result.stderr == ceiling_warning(
+            "sandbox.network.proxy.allow_upstream_proxy"
+        ) + (
             "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy\n"
         ), result
         return [
@@ -561,14 +563,22 @@ def test_permission_ceiling_closes_descendant_grants_and_retains_user_denials(
                 text=True,
                 timeout=30,
             )
-            assert (result.returncode, result.stderr) == (0, ""), result
+            assert result.returncode == 0, result
+            assert result.stderr == ceiling_warning(
+                "sandbox.filesystem.read_only[0]",
+                "sandbox.filesystem.read_write[0]",
+                "--writable-root[0]",
+                "sandbox.profile",
+            ), result
             assert result.stdout == (
                 "descendant grants capped; user denial retained; public write allowed\n"
             ), result
             assert (root / "protected/child/secret").read_text() == "protected"
             assert (root / "user-secret").read_text() == "user denial"
             assert (root / "public/created").read_text() == "permitted"
-            records.append({"source": source, "stdout": result.stdout})
+            records.append(
+                {"source": source, "stdout": result.stdout, "stderr": result.stderr}
+            )
     return records
 
 
@@ -624,10 +634,13 @@ def test_permission_ceiling_follows_symlink_grants_into_protected_subtrees(
             text=True,
             timeout=30,
         )
-        assert (result.returncode, result.stderr) == (0, ""), result
+        assert result.returncode == 0, result
+        assert result.stderr == ceiling_warning(
+            "sandbox.filesystem.read_only[0]", "--writable-root[0]"
+        ), result
         assert result.stdout == "direct and symlink access remain denied\n", result
         assert (root / "protected/child/secret").read_text() == "protected"
-        return [{"stdout": result.stdout}]
+        return [{"stdout": result.stdout, "stderr": result.stderr}]
 
 
 @requires(SANDBOX)
@@ -714,7 +727,15 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                 text=True,
                 timeout=30,
             )
-            assert (result.returncode, result.stderr) == (0, ""), result
+            assert result.returncode == 0, result
+            expected_warning = ""
+            if network == proxy and ceiling.get("deny_local_binding"):
+                expected_warning = ceiling_warning(
+                    "sandbox.network.allow_local_binding"
+                )
+            elif ceiling.get("domains"):
+                expected_warning = ceiling_warning("sandbox.network")
+            assert result.stderr == expected_warning, result
             assert result.stdout == (
                 f"bind and listen {outcome}; ordinary outbound connection retained\n"
             ), result
@@ -723,6 +744,7 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                     "network": network,
                     "network_ceiling": ceiling,
                     "stdout": result.stdout,
+                    "stderr": result.stderr,
                 }
             )
         return records
@@ -844,7 +866,18 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
                 text=True,
                 timeout=30,
             )
-            assert (result.returncode, result.stderr) == (0, ""), (name, result)
+            assert result.returncode == 0, (name, result)
+            expected_warning = ""
+            if network == "enabled":
+                expected_warning = ceiling_warning("sandbox.network")
+            elif name in (
+                "overlapping allowlists",
+                "allow_only includes a destination outside the ordinary allowlist",
+            ):
+                expected_warning = ceiling_warning(
+                    "sandbox.network.proxy.domains.allow"
+                )
+            assert result.stderr == expected_warning, (name, result)
             expected = (
                 "filtered denial; direct route closed\n"
                 if filtered
@@ -853,7 +886,9 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
             if name == "overlapping allowlists":
                 expected = "shared destination reached through the proxy\n" + expected
             assert result.stdout == expected, (name, result)
-            records.append({"case": name, "stdout": result.stdout})
+            records.append(
+                {"case": name, "stdout": result.stdout, "stderr": result.stderr}
+            )
     return records
 
 

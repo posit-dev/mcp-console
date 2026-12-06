@@ -1,3 +1,6 @@
 ---
 stdout: |
   direct and symlink access remain denied
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.filesystem.read_only[0], --writable-root[0].

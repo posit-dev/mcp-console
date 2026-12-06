@@ -266,25 +266,40 @@ fn run_server(
         return Err("--control-socket is available only on Unix".into());
     }
     let directory = std::env::current_dir()?;
-    let settings::Captured {
-        profile,
-        network_explicit,
-        preserve_tool_overrides: _,
-        tool,
-        sessions,
-        startup,
-        cache,
-        python,
-        r,
-        languages,
-        mut policy,
-        mut resolver,
-        sandbox_requested,
-        resolver_sandbox_requested,
-    } = settings::discover(&directory, overrides)?;
+    let (
+        settings::Captured {
+            profile,
+            network_explicit,
+            preserve_tool_overrides: _,
+            tool,
+            sessions,
+            startup,
+            cache,
+            python,
+            r,
+            languages,
+            mut policy,
+            mut resolver,
+            sandbox_requested,
+            resolver_sandbox_requested,
+        },
+        configuration,
+    ) = settings::read(&directory, overrides)?;
     if let Some(ceiling) = ceiling {
-        ceiling.apply(&mut policy);
-        ceiling.apply(&mut resolver);
+        ceiling.apply(
+            &mut policy,
+            &configuration["sandbox"],
+            "sandbox",
+            &directory,
+            &writable_roots,
+        );
+        ceiling.apply(
+            &mut resolver,
+            &configuration["resolver"]["sandbox"],
+            "resolver.sandbox",
+            &directory,
+            &[],
+        );
     }
     settings::permission_ceiling::require_enforcement(&policy, no_sandbox)?;
     if no_sandbox && (sandbox_requested || resolver_sandbox_requested) {

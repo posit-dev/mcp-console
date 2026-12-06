@@ -17,6 +17,7 @@ from support.execution import SANDBOXED
 from support.normalization import code, normalize_recording
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import PROCESS_EVENTS, SANDBOX, requires
+from support.sandbox_configuration import ceiling_warning
 from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 
@@ -50,6 +51,7 @@ def discover(
     profile: str = "workspace",
     network: str | None = "enabled",
     resolver_network: str = "restricted",
+    warned: tuple[str, ...] = (),
 ) -> tuple[str, Transcript]:
     with TemporaryDirectory() as directory:
         workspace = Path(directory)
@@ -92,10 +94,16 @@ def discover(
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )
-                assert stderr == error + "\n", (error, stderr)
+                assert stderr == ceiling_warning(*warned) + error + "\n", (
+                    error,
+                    stderr,
+                )
                 transcript.append({"stderr": stderr})
             else:
-                transcript = client.finish()
+                transcript, stderr = client.finish_with_standard_error()
+                assert stderr == ceiling_warning(*warned), stderr
+                if stderr:
+                    transcript.append({"stderr": stderr})
             return description, transcript
 
 
@@ -127,13 +135,13 @@ def test_describes_permission_ceiling_at_discovery(
     assert "permission ceiling" not in description
 
     empty_allowlist = {"network": {"domains": {"allow_only": []}}}
-    description, closed = discover(binary, empty_allowlist)
+    description, closed = discover(binary, empty_allowlist, warned=("sandbox.network",))
     assert (
         "cannot reach any network destinations" in description
         and "permission ceiling" in description
     )
     _, closed_from_proxy = discover(binary, empty_allowlist, network="{proxy: {}}")
-    assert closed == closed_from_proxy
+    assert closed[:-1] == closed_from_proxy
     description, inherited_closed = discover(
         binary, empty_allowlist, profile="inherit_codex", network=None
     )
@@ -141,7 +149,10 @@ def test_describes_permission_ceiling_at_discovery(
     assert "The sandbox base comes from Codex metadata" in description
 
     description, upstream = discover(
-        binary, sensitive, network="{proxy: {allow_upstream_proxy: true}}"
+        binary,
+        sensitive,
+        network="{proxy: {allow_upstream_proxy: true}}",
+        warned=("sandbox.profile", "sandbox.network.proxy.allow_upstream_proxy"),
     )
     assert description.endswith(
         "Evaluated code cannot start ("
@@ -152,6 +163,7 @@ def test_describes_permission_ceiling_at_discovery(
         {
             "no-op.yaml": McpTranscript(unrestricted),
             "empty-allowlist.yaml": McpTranscript(closed),
+            "empty-allowlist-proxy.yaml": McpTranscript(closed_from_proxy),
             "inherited-empty-allowlist.yaml": McpTranscript(inherited_closed),
             "upstream.yaml": McpTranscript(upstream),
         },
@@ -170,8 +182,15 @@ def test_describes_platform_network_ceiling_at_discovery(
         "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
     proxy = "{proxy: {domains: {allow: [ordinary.example.invalid]}}}"
-    description, selective = discover(binary, ceiling)
-    proxy_description, configured_proxy = discover(binary, ceiling, network=proxy)
+    description, selective = discover(
+        binary, ceiling, warned=("sandbox.profile", "sandbox.network")
+    )
+    proxy_description, configured_proxy = discover(
+        binary,
+        ceiling,
+        network=proxy,
+        warned=("sandbox.profile", "sandbox.network.proxy.domains.allow"),
+    )
     binding_description, binding = discover(
         binary, {"network": {"deny_local_binding": True}}
     )
@@ -185,8 +204,9 @@ def test_describes_platform_network_ceiling_at_discovery(
         "binding.yaml": McpTranscript(binding),
         "inherited-binding.yaml": McpTranscript(inherited_binding),
     }
+    companions["configured-proxy.yaml"] = McpTranscript(configured_proxy)
     if sys.platform == "win32":
-        assert configured_proxy == selective
+        assert configured_proxy[:-1] == selective[:-1]
         for found, error in [
             (
                 description,
@@ -200,7 +220,11 @@ def test_describes_platform_network_ceiling_at_discovery(
             ), found
     else:
         inherited_proxy_description, inherited_proxy = discover(
-            binary, ceiling, profile="inherit_codex", network=proxy
+            binary,
+            ceiling,
+            profile="inherit_codex",
+            network=proxy,
+            warned=("sandbox.network.proxy.domains.allow",),
         )
         for found in (proxy_description, inherited_proxy_description):
             assert (
@@ -208,7 +232,6 @@ def test_describes_platform_network_ceiling_at_discovery(
                 in found
             ), found
             assert "ordinary.example.invalid" not in found
-        companions["configured-proxy.yaml"] = McpTranscript(configured_proxy)
         companions["inherited-proxy.yaml"] = McpTranscript(inherited_proxy)
         assert "The sandbox base comes from Codex metadata" in inherited_description
         assert "must use a proxy that filters network destinations" in description, (
@@ -232,6 +255,7 @@ def test_rejects_worker_route_before_preparation(
     ceiling = {"network": {"domains": {"deny": ["private.example.invalid"]}}}
     reason = "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy"
     transcripts = {}
+    warning = ceiling_warning("sandbox.network.proxy.allow_upstream_proxy")
     for kind in ("workspace", "inherit_codex", "custom"):
         with TemporaryDirectory() as directory:
             workspace = Path(directory)
@@ -262,7 +286,8 @@ def test_rejects_worker_route_before_preparation(
             )
             with discovery_client(binary, workspace, ceiling, *options) as listing:
                 listing.initialize_and_list_tools()
-                discovery = listing.finish()
+                discovery, stderr = listing.finish_with_standard_error()
+                assert stderr == warning, stderr
                 assert not cache.exists()
             with discovery_client(binary, workspace, ceiling, *options) as client:
                 client.initialize_and_list_tools()
@@ -293,7 +318,7 @@ def test_rejects_worker_route_before_preparation(
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )
-                assert stderr == reason + "\n", stderr
+                assert stderr == warning + reason + "\n", stderr
                 transcript.append({"stderr": stderr})
                 transcripts[kind] = transcript
     return TranscriptWithCompanions(
@@ -311,6 +336,7 @@ def test_reports_fixed_resolver_conflict_at_discovery(
     ceiling = {"network": {"domains": {"deny": ["private.example.invalid"]}}}
     resolver_network = "{proxy: {allow_upstream_proxy: true}}"
     reason = "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy"
+    warning = ceiling_warning("resolver.sandbox.network.proxy.allow_upstream_proxy")
     transcripts = {}
     for profile in ("workspace", "inherit_codex"):
         with TemporaryDirectory() as directory:
@@ -347,7 +373,8 @@ def test_reports_fixed_resolver_conflict_at_discovery(
             )
             with discovery_client(binary, workspace, ceiling, *options) as listing:
                 listing.initialize_and_list_tools()
-                discovery = listing.finish()
+                discovery, stderr = listing.finish_with_standard_error()
+                assert stderr == warning, stderr
                 assert not marker.exists() and not cache.exists()
             with discovery_client(binary, workspace, ceiling, *options) as client:
                 client.initialize_and_list_tools()
@@ -365,11 +392,15 @@ def test_reports_fixed_resolver_conflict_at_discovery(
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )
-                assert stderr == reason + "\n", stderr
+                assert stderr == warning + reason + "\n", stderr
                 transcript.append({"stderr": stderr})
                 transcripts[profile] = transcript
     description, custom = discover(
-        binary, ceiling, network="restricted", resolver_network=resolver_network
+        binary,
+        ceiling,
+        network="restricted",
+        resolver_network=resolver_network,
+        warned=("resolver.sandbox.network.proxy.allow_upstream_proxy",),
     )
     assert (
         "cannot start" not in description
@@ -526,7 +557,15 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
             client.expect(expected, python=exercise)
             assert protected.read_text() == "protected"
             assert (workspace / "public/probe").read_text() == "permitted"
-            return normalize_recording(client.finish(), workspace)
+            transcript, stderr = client.finish_with_standard_error()
+            assert stderr == ceiling_warning(
+                "sandbox.filesystem.read_write[0]",
+                "sandbox.filesystem.read_write[1]",
+                "--writable-root[0]",
+                "sandbox.profile",
+            ), stderr
+            transcript.append({"stderr": stderr})
+            return normalize_recording(transcript, workspace)
 
 
 if __name__ == "__main__":

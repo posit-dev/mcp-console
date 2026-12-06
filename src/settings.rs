@@ -72,6 +72,24 @@ pub(crate) fn environment_path(settings: &SandboxSettings, name: &str) -> Option
         .filter(|path| !path.as_os_str().is_empty())
 }
 
+/// Host temporary write grants and the default Windows needs exported when none was supplied.
+pub(crate) fn host_temp_directories(
+    settings: &SandboxSettings,
+) -> (std::collections::BTreeSet<PathBuf>, Option<PathBuf>) {
+    let mut paths: std::collections::BTreeSet<_> = ["TMPDIR", "TEMP", "TMP"]
+        .into_iter()
+        .filter_map(|name| environment_path(settings, name))
+        .collect();
+    let default = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let export_default = (cfg!(windows) && paths.is_empty()).then(|| default.clone());
+    paths.insert(default);
+    (paths, export_default)
+}
+
 #[derive(Clone)]
 pub(crate) enum Cache {
     Managed,
@@ -262,13 +280,6 @@ pub(crate) struct Captured {
     pub resolver_sandbox_requested: bool,
 }
 
-pub fn discover(
-    directory: &Path,
-    overrides: &crate::cli::ConfigOverrides,
-) -> Result<Captured, String> {
-    read(directory, overrides).map(|(captured, _)| captured)
-}
-
 pub(crate) fn read(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
@@ -331,14 +342,14 @@ pub fn from_configuration_environment(
     directory: &Path,
     name: &str,
     overrides: &crate::cli::ConfigOverrides,
-) -> Result<Captured, String> {
+) -> Result<(Captured, Value), String> {
     let value =
         crate::config::load_environment(name, &overrides.default_values, &overrides.values)?;
     let mut source = format!("configuration environment '{name}'");
     if !overrides.values.is_empty() {
         source.push_str(" with CLI overrides");
     }
-    capture(directory, Some(value), source).map(|(captured, _)| captured)
+    capture(directory, Some(value), source)
 }
 
 fn capture(
