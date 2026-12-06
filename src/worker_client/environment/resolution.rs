@@ -130,9 +130,11 @@ impl Resolution<'_> {
                 .register_resolver_stop_handle(self.generation, current)
         });
         let handle = handle.into_inner();
-        self.client
-            .clear_resolver_stop_handle(self.generation)
-            .map_err(Operation)?;
+        if let Some(handle) = &handle {
+            self.client
+                .clear_resolver_stop_handle(handle)
+                .map_err(Operation)?;
+        }
         let result = classify_resolver_result(result, handle.as_ref())?;
         self.client
             .ensure_startup(self.generation)

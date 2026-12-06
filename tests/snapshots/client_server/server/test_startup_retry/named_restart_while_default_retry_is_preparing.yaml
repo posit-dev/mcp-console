@@ -1,0 +1,48 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: "selected Python inspection failed (exit status: 1): "
+  isError: true
+---
+send:
+  control: restart
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  session: alpha
+  requirements:
+    action: set
+    r: []
+  python: old = True
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: alpha
+  control: restart
+  python: "'old' in globals()"
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        False
+        [done]
+  isError: false

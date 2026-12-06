@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from boundaries.client_server.integrations.test_control import ControlClient
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.client import McpClient
-from support.execution import SANDBOXED, Execution, executions
+from support.discovery import discovery_environment
+from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import normalize_recording
 from support.r import r_test_environment
@@ -19,11 +20,62 @@ from support.records import TranscriptWithCompanions
 from support.requirements import (
     MACOS_SANDBOX,
     NATIVE_FIXTURES,
+    POSIX,
     PTHREAD_RUNTIME_PARKING,
     R,
+    command,
     requires,
 )
 from support.suites import run_this_suite
+
+
+@requires(POSIX, R, command("rustc"))
+def test_restart_after_detaching_from_discovery(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    r, _ = r_test_environment()
+    with (
+        discovery_environment(r_home=Path(r["R_HOME"])) as (env, discovery),
+        tempfile.TemporaryDirectory(dir="/tmp") as temporary,
+    ):
+        env["RETICULATE_PYTHON"] = sys.executable
+        endpoint = Path(temporary) / "control.sock"
+        with McpClient(
+            binary,
+            DIRECT.serve(
+                "--control-socket", str(endpoint), "-c", "r.resolution=disabled"
+            ),
+            env,
+        ) as client:
+            client.initialize_and_list_tools()
+            discovery.wait("default is discovering R")
+            client.send(session="alpha", python="42", timeout_ms=0)
+            try:
+                client.send(session="default", python="withheld = True", timeout_ms=0)
+                interrupted = client.send(session="default", control="interrupt")
+                assert interrupted["isError"] and "worker startup interrupted" in str(
+                    interrupted
+                ), interrupted
+            finally:
+                discovery.release()
+            client.expect("42\n", session="alpha")
+            with ControlClient(endpoint) as control:
+                restarted = control.request(op="restart")
+                assert restarted["result"] == {"accepted": True, "worker_id": 1}, (
+                    restarted
+                )
+                inspected = client.send(
+                    session="default", requirements={"action": "get"}
+                )
+                assert "requirements" in inspected["structuredContent"], inspected
+                poll = client.send(session="default")
+                assert not poll["isError"] and "starting new worker" in str(poll), poll
+                client.expect("False\n", python='print("withheld" in globals())')
+                control.wait_for_idle(client)
+            return TranscriptWithCompanions(
+                normalize_recording(client.finish(), discovery.root),
+                {"control.yaml": control.transcript},
+            )
 
 
 def assert_prelaunch_failure(

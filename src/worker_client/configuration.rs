@@ -47,7 +47,77 @@ pub(super) struct BuiltinSetup {
     pub(super) configured_python: Option<OsString>,
 }
 
+/// Launch settings and discovered runtime choices captured before a session can change them.
+/// A named session resumes a private resolver under the original permissions.
+pub(crate) struct SessionConfiguration {
+    initial: ClientConfiguration,
+    resolver: Option<crate::resolver::preparation::Snapshot>,
+}
+
+impl SessionConfiguration {
+    pub(crate) fn resume(
+        &self,
+        diagnostics: crate::process_output::Diagnostics,
+    ) -> ClientConfiguration {
+        self.initial
+            .for_session(self.resolver.as_ref(), diagnostics)
+    }
+}
+
 impl ClientConfiguration {
+    pub(crate) fn session_configuration(
+        &self,
+        diagnostics: crate::process_output::Diagnostics,
+        started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<SessionConfiguration, String> {
+        let preparation = self.resolver_preparation.lock().expect("preparation lock");
+        let resolver = preparation
+            .as_ref()
+            .map(|preparation| {
+                preparation
+                    .snapshot(started)
+                    .map_err(|error| match preparation.close() {
+                        Ok(()) => error,
+                        Err(cleanup) => format!("{error}; {cleanup}"),
+                    })
+            })
+            .transpose()?;
+        let initial = self.for_session(resolver.as_ref(), diagnostics);
+        Ok(SessionConfiguration { initial, resolver })
+    }
+
+    fn for_session(
+        &self,
+        resolver: Option<&crate::resolver::preparation::Snapshot>,
+        diagnostics: crate::process_output::Diagnostics,
+    ) -> Self {
+        let mut environment = self
+            .environment
+            .as_ref()
+            .expect("initial environment")
+            .lock()
+            .expect("environment lock")
+            .clone();
+        let preparation = resolver.map(|snapshot| snapshot.resume(diagnostics));
+        if let Some(preparation) = &preparation {
+            environment.rebind_preparation(preparation);
+        }
+        let mut session = Self::with_arguments(
+            self.program.clone(),
+            self.arguments.clone(),
+            self.relay.clone(),
+            self.no_sandbox,
+            self.sandbox_settings.clone(),
+            environment,
+        );
+        session.startup_source = self.startup_source.clone();
+        session.resolver_settings = self.resolver_settings.clone();
+        session.duckdb_extension_directory = self.duckdb_extension_directory.clone();
+        session.resolver_preparation = Mutex::new(preparation);
+        session.languages = self.languages;
+        session
+    }
+
     pub(crate) fn with_startup(
         mut self,
         startup: Option<crate::settings::startup::Startup>,

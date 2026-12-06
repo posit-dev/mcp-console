@@ -1,0 +1,68 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/python/bin/python
+  isError: true
+---
+send:
+  session: alpha
+  python: old = True
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/python/bin/python
+  isError: true
+---
+send:
+  control: restart
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |-
+        [runtime discovery retried]
+        42
+        [done]
+  isError: false
+---
+send:
+  session: alpha
+  python: withheld = True
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: alpha
+  control: interrupt
+  timeout_ms: 2000
+result:
+  content:
+    - type: text
+      text: worker startup interrupted
+  isError: true
+---
+send:
+  session: alpha
+  python: print("withheld" in globals() or "old" in globals())
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false

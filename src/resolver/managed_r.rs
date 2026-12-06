@@ -13,7 +13,7 @@ const MINIMUM_IR_VERSION: semver::Version = semver::Version::new(0, 4, 0);
 const PAK_SUBPROCESS_STARTUP_TIMEOUT_MILLISECONDS: &str = "60000";
 const UV_UNAVAILABLE_STATUSES: &[i32] = &[42, 43, 44];
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct IrCommand {
     program: OsString,
     display_program: OsString,
@@ -75,9 +75,10 @@ impl IrCommand {
 }
 
 /// Captures the chosen bootstrap without invoking installation or version checks.
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ManagedRBootstrap {
     ir: Option<IrCommand>,
+    #[serde(with = "crate::local_runtime::native_path")]
     rscript: PathBuf,
 }
 
@@ -112,9 +113,10 @@ impl ManagedRBootstrap {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ManagedRResolverConfiguration {
     ir: IrCommand,
+    #[serde(with = "crate::local_runtime::native_path")]
     rscript: PathBuf,
 }
 
