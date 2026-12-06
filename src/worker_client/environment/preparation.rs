@@ -108,7 +108,22 @@ impl Client {
         match environment.try_lock() {
             Ok(environment) => {
                 self.ensure_generation(generation)?;
-                if RequirementDelta::calculate(&environment, requirements.clone())?.is_empty() {
+                let unchanged = if matches!(
+                    environment.python,
+                    Some(super::state::PythonEnvironment::Pending(_))
+                ) {
+                    matches!(intent, PreparationIntent::Standalone)
+                        && requirements.action == super::RequirementsAction::Set
+                        && !environment
+                            .startup
+                            .python
+                            .resolution
+                            .permits_deliberate_changes()
+                        && requirements.clone().into_declaration() == environment.declaration()
+                } else {
+                    RequirementDelta::calculate(&environment, requirements.clone())?.is_empty()
+                };
+                if unchanged {
                     return Ok(PrepareResult::Prepared);
                 }
             }
@@ -163,7 +178,13 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = match self.initial_requirement_delta(generation, &mut environment, requirements)
+        {
+            Ok(delta) => delta,
+            Err(failure) => {
+                return self.finish_environment_resolution_failure(generation, intent, failure);
+            }
+        };
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
         }
@@ -221,8 +242,7 @@ impl Client {
                 ..
             } = delta;
             let managed_r = if r_changed {
-                match self.resolve_managed_r(
-                    generation,
+                match self.resolution(generation).resolve_managed_r(
                     &environment.r_resolver,
                     r_requirements,
                     Vec::new(),
@@ -238,12 +258,14 @@ impl Client {
             };
             if self.0.python_only && duckdb_changed && python_candidate.is_none() {
                 let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
-                    &environment,
-                    &extensions,
-                    &[],
-                ) {
+                if let Err(failure) = self
+                    .resolution(generation)
+                    .resolve_python_duckdb_extensions_for_environment(
+                        &environment,
+                        &extensions,
+                        &[],
+                    )
+                {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             } else if !self.0.python_only
@@ -258,9 +280,11 @@ impl Client {
                     push_duckdb_r_target(&mut targets, managed_r.clone());
                 }
                 let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) =
-                    self.resolve_duckdb_extensions(generation, &targets, &duckdb_extensions, &[])
-                {
+                if let Err(failure) = self.resolution(generation).resolve_duckdb_extensions(
+                    &targets,
+                    &duckdb_extensions,
+                    &[],
+                ) {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             }

@@ -602,13 +602,16 @@ def non_utf8_environment_preparation(binary: Path, execution: Execution) -> Tran
             # Host preparation accepts unrelated non-UTF-8 values. The explicit
             # resolver environment keeps native preparation usable while the
             # worker retains its UTF-8 environment requirement.
-            startup = client.send(requirements={"action": "get"})
-            assert startup["isError"] == (execution == SANDBOXED), startup
             if execution == SANDBOXED:
+                failure = client.send(session="default")
+                assert failure["isError"], failure
                 assert last_result_text(client) == (
                     "mcp-console-sandbox: environment key must be UTF-8\n"
                     "[worker relay exited before readiness]"
-                ), startup
+                ), failure
+            else:
+                startup = client.send(requirements={"action": "get"})
+                assert startup["structuredContent"]["prepared"], startup
             result = client.send(requirements={"python": ["py-yaml12"]})
             assert not result["isError"], result
             assert last_result_text(client) == "[prepared]"
@@ -2491,7 +2494,7 @@ def test_resolver_failure_does_not_fall_back(
         with McpClient(binary, execution.serve(), environment(path)) as client:
             error = client.startup_error()
             assert "fixture uv resolution failed" in error, error
-            client.finish_with_standard_error(expected_exit_status=1)
+            client.finish()
             return [{"error": error}]
 
 

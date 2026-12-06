@@ -598,6 +598,10 @@ impl Preparation {
         })
     }
 
+    pub(crate) fn request_close(&self) {
+        let _ = self.0.events.send(Event::Close);
+    }
+
     pub(crate) fn close(&self) -> Result<(), String> {
         // Hold the lock through the join so every close caller waits for the
         // owner to reap its child, even after Closed and EOF arrive.

@@ -560,7 +560,7 @@ class McpClient:
     def startup_error(self) -> str:
         """Complete MCP discovery and observe a failed runtime through send."""
         self.initialize_and_list_tools()
-        result = self.send(requirements={"action": "get"})
+        result = self.send(session="default")
         assert result["isError"], result
         assert all(part["type"] == "text" for part in result["content"]), result
         return "".join(part["text"] for part in result["content"])

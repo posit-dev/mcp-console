@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use super::environment::{Environment, RequirementDelta};
+use super::environment::Environment;
 use super::evaluation::{EvaluationReservation, RestartDelivery};
 use super::output::{Response, ResponseAcknowledgment, SendFailure};
 use super::{Client, WorkerRetirement, WorkerRetirementFailure, WorkerState, platform};
@@ -40,6 +40,8 @@ pub(super) struct LifecycleControl {
     pub(super) requirement_changes: RequirementChangeState,
     pub(super) processes: ProcessStopHandles,
     startup: Option<WorkerStartup>,
+    /// Input admitted before the current attempt publishes its worker transport.
+    pub(super) startup_stdin: Option<String>,
     // Registration transfers interrupt ownership before transport readiness.
     startup_transport: Option<Weak<AtomicBool>>,
 }
@@ -178,6 +180,7 @@ impl LifecycleControl {
             requirement_changes: RequirementChangeState::Available,
             processes: ProcessStopHandles::default(),
             startup: None,
+            startup_stdin: Some(String::new()),
             startup_transport: None,
         }
     }
@@ -198,6 +201,7 @@ impl LifecycleControl {
         self.generation = WorkerGeneration::new();
         self.processes.resolver = None;
         self.startup = None;
+        self.startup_stdin = Some(String::new());
         self.startup_transport = None;
         (stop_handles, deadline, self.generation.clone())
     }
@@ -522,7 +526,7 @@ impl Client {
         if input.is_empty() {
             return Ok(());
         }
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
@@ -534,18 +538,26 @@ impl Client {
                 .store(false, std::sync::atomic::Ordering::Release);
             worker.write_startup_stdin(input)
         } else {
-            self.0
-                .startup_stdin
-                .lock()
-                .map_err(|_| "startup stdin lock poisoned")?
-                .push_str(&input);
+            if let Some(buffer) = &mut lifecycle.startup_stdin {
+                buffer.push_str(&input);
+            }
             Ok(())
         }
     }
     pub(crate) async fn cancel_startup(&self, deadline: Instant) -> Result<(), String> {
         let processes = self.close_lifecycle(deadline)?.unwrap_or_default();
+        let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let errors = processes.request_shutdown(deadline);
+            // Prelaunch may be blocked in the resolver while EOF waits for readiness.
+            if let Some(configuration) = client.0.configuration.get()
+                && let Some(host) = &*configuration
+                    .resolver_preparation
+                    .lock()
+                    .expect("preparation lock")
+            {
+                host.request_close();
+            }
             processes.finish_shutdown(errors)
         })
         .await
@@ -857,7 +869,9 @@ impl Client {
         self.ensure_generation(&generation)?;
         let action = requirements.action;
         let call_id = requirements.call_id;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = self
+            .initial_requirement_delta(&generation, &mut environment, requirements)
+            .map_err(|failure| failure.into_message())?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
                 drop(environment);
@@ -926,11 +940,6 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::DiscardForReplacement);
         self.0.admission_changed.notify_waiters();
-        self.0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
         Ok(RestartContext {
             processes,
             deadline,
@@ -1190,7 +1199,7 @@ impl Client {
         // Admission and idle collection acquire evaluation before lifecycle.
         // Retain both guards so an accepted cell keeps ownership of its failure.
         let evaluation = self.evaluation()?;
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
@@ -1199,12 +1208,7 @@ impl Client {
             return Ok(None);
         }
         // An accepted cell owns its startup failure and the accompanying output.
-        if evaluation.is_some()
-            || !self
-                .0
-                .startup_failed
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
+        if evaluation.is_some() || !self.consume_startup_failure(&mut lifecycle) {
             return Ok(None);
         }
         Ok(Some(self.0.output.take()))
@@ -1390,11 +1394,6 @@ impl Client {
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::Commit);
         self.0.admission_changed.notify_waiters();
-        self.0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
         Ok(RestartContext {
             processes,
             deadline,
@@ -1539,14 +1538,8 @@ impl Client {
                         lifecycle.startup = None;
                         #[cfg(any(unix, windows))]
                         {
-                            let input = std::mem::take(
-                                &mut *self
-                                    .0
-                                    .startup_stdin
-                                    .lock()
-                                    .map_err(|_| "startup stdin lock poisoned")?,
-                            );
-                            if !input.is_empty() {
+                            let input = lifecycle.startup_stdin.take();
+                            if let Some(input) = input.filter(|input| !input.is_empty()) {
                                 self.0
                                     .unused_default
                                     .store(false, std::sync::atomic::Ordering::Release);

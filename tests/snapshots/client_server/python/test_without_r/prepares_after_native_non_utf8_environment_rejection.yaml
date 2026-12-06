@@ -1,7 +1,6 @@
 ---
 send:
-  requirements:
-    action: get
+  session: default
 result:
   content:
     - type: text

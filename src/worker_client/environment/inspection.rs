@@ -52,11 +52,10 @@ impl Environment {
             RResolver::Pending(setup) => {
                 PythonEnvironment::uses_managed(setup.configured_python.as_deref())
             }
-            _ => self
-                .python
-                .as_ref()
-                .and_then(PythonEnvironment::managed)
-                .is_some(),
+            _ => matches!(
+                self.python,
+                Some(PythonEnvironment::Pending(_) | PythonEnvironment::Managed { .. })
+            ),
         }
     }
 
@@ -98,7 +97,7 @@ impl Environment {
     }
 
     pub(super) fn declaration(&self) -> Declaration {
-        if matches!(self.r_resolver, RResolver::Pending(_)) {
+        if self.pending_packages().is_some() {
             return self.startup_declaration();
         }
         let python = self

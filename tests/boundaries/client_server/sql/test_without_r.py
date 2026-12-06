@@ -476,18 +476,20 @@ def test_default_extension_failure_preserves_close_failure(
                 records = transcript[3:] + [{"stderr": errors}]
                 return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
             assert failure.get("isError"), failure
-            diagnostic = (
-                "DuckDB extension preparation requires an absolute HOME at server startup; "
-                "resolver input closed"
+            diagnostic = "DuckDB extension preparation requires an absolute HOME at server startup"
+            assert last_result_text(client) == f"[{diagnostic}]", failure
+            assert (
+                client.send(requirements={"action": "get"})["structuredContent"][
+                    "prepared"
+                ]
+                is False
             )
-            assert last_result_text(client) == diagnostic, failure
-            assert marker.exists(), ("resolver did not receive Close", diagnostic)
-            assert client.send(requirements={"action": "get"}) == failure
             client.request("ping")
             transcript, errors = client.finish_with_standard_error(
                 expected_exit_status=1
             )
-            assert errors == diagnostic + "\n", errors
+            assert marker.exists(), ("resolver did not receive Close", errors)
+            assert errors == "resolver input closed\n", errors
             records = transcript[3:] + [{"stderr": errors}]
             return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
 
