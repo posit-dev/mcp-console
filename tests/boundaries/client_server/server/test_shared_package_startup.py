@@ -21,6 +21,7 @@ from support.client import McpClient
 from support.discovery import discovery_environment
 from support.events import Events
 from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import (
     code,
     normalize_python_resolution_error,
@@ -31,7 +32,14 @@ from support.progress import RUNNING, phase_progress, without_elapsed
 from support.python import isolated_python, write_test_wheel
 from support.r import r_test_environment
 from support.records import Transcript, TranscriptWithCompanions
-from support.requirements import POSIX, PROCESS_EVENTS, R, command, requires
+from support.requirements import (
+    NATIVE_FIXTURES,
+    POSIX,
+    PROCESS_EVENTS,
+    R,
+    command,
+    requires,
+)
 from support.resolvers import (
     checkpoint_uv_environment,
     ir_requirements,
@@ -513,6 +521,64 @@ def test_live_named_control_survives_unattended_package_failure(
                 return TranscriptWithCompanions(
                     client.finish(), {"control.yaml": control.transcript}
                 )
+
+
+@requires(POSIX, NATIVE_FIXTURES, R, command("ir"))
+def test_interrupt_during_shared_resolver_close(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(root, fail_requirement="praise")
+        recovered = root / "recovered"
+        armed = root / "hold-next-close"
+        with (
+            closing(FifoCheckpoint.create(root / "closing")) as closing_host,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+        ):
+            env.update(
+                {
+                    LOADER_VARIABLE: str(
+                        build_interposer(root, "preparation_close_failure")
+                    ),
+                    "MCP_CONSOLE_TEST_IR_RECOVERED": str(recovered),
+                    "MCP_CONSOLE_TEST_CLOSE_ARMED": str(armed),
+                    "MCP_CONSOLE_TEST_CLOSE_MARKER": str(closing_host.path),
+                    "MCP_CONSOLE_TEST_CLOSE_RELEASE": str(release.path),
+                }
+            )
+            with McpClient(
+                binary,
+                startup_arguments(
+                    DIRECT, Path(sys.executable), "-c", 'r.packages=["praise"]'
+                ),
+                env,
+                root,
+            ) as client:
+                client.initialize_and_list_tools()
+                failed = client.send(session="default")
+                assert failed["isError"] and "praise" in str(failed), failed
+                recovered.touch()
+                armed.touch()
+                restart = client.start_send(
+                    session="alpha",
+                    control="restart",
+                    requirements={"r": ["praise"]},
+                    python="ran = True",
+                )
+                try:
+                    closing_host.wait("shared preparation is retiring", client=client)
+                    interrupted = client.send(
+                        session="alpha", control="interrupt", timeout_ms=0
+                    )
+                    assert not interrupted["isError"], interrupted
+                finally:
+                    release.release()
+                client.receive(restart)
+                result = restart["result"]
+                assert result["isError"] and "interrupt" in str(result), result
+                client.expect(
+                    "False\n", session="alpha", python="print('ran' in globals())"
+                )
+                return client.finish()
 
 
 @requires(POSIX, PROCESS_EVENTS, R, command("ir"))

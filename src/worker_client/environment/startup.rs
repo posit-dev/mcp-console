@@ -287,6 +287,13 @@ impl PackageOperation {
             // Every session, including the last departing waiter, observes
             // the same retirement barrier before another attempt may start.
             let cleanup = host.close().and_then(|()| host.check_ready());
+            // Publication and the last subscriber's control have one ordering,
+            // including the interval after snapshot and before confirmed close.
+            let control = operation.control.lock().expect("package operation lock");
+            let result = result.and_then(|prepared| match control.cancelled {
+                Some(outcome) => Err(outcome.into()),
+                None => Ok(prepared),
+            });
             let result = match (result, &cleanup) {
                 (result, Ok(())) => result,
                 (Ok(_), Err(error)) => Err(Failure::Operation(error.clone())),
@@ -409,6 +416,9 @@ impl Subscription {
             .control
             .lock()
             .expect("package operation lock");
+        if self.operation.result.borrow().is_some() {
+            return Ok(false);
+        }
         match &*signal {
             SubscriptionState::Waiting(_) => {
                 control.subscribers.remove(&self.subscriber);
