@@ -558,7 +558,6 @@ def test_native_domain_character_classes_are_rejected(binary: Path) -> Transcrip
         )
         assert result.returncode == 1 and result.stdout == "", result
         assert result.stderr == (
-            "configuration with CLI overrides: sandbox preflight failed (exit status: 1): "
             "mcp-console-sandbox: brackets are only supported for IPv6 literals or [*]: "
             "api[0-9].example.org\n"
         ), result

@@ -261,7 +261,6 @@ fn run_server(
         python,
         r,
         languages,
-        source: _,
         policy,
         resolver,
         sandbox_requested,

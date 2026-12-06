@@ -56,7 +56,6 @@ It does rerun R's native startup files.
 | `R_HOME`            | Selects an R installation directory unless public `r` selection overrides it. Presence, including empty/invalid values, can cause a selection error instead of Python-only fallback.                                                                                                |
 | `RETICULATE_PYTHON` | Launch-time existing-Python selection, also recognized without R. Empty, absent, and literal `managed` are not explicit selections. Public `python` configuration wins.                                                                                                             |
 | `RETICULATE_UV`     | uv selection for R/reticulate-backed Python preparation. R-free preparation ignores it and uses PATH uv.                                                                                                                                                                            |
-| `SystemRoot`        | Windows supervisor preflight uses it to locate `System32/cmd.exe`.                                                                                                                                                                                                                  |
 
 Use [interpreter selection](RUNTIME_CONFIGURATION.md#python-environment-selection) for projects rather than depending on ambient activation.
 In particular, `VIRTUAL_ENV` selects Python only through the configured `active_venv` choice; `UV_PYTHON` is not a substitute for `python:`.
