@@ -78,8 +78,7 @@ Describe destination and socket-binding restrictions that apply regardless of wh
 When the worker already uses a managed proxy, describe the destination rules imposed by both that proxy and the ceiling.
 An explicit worker network stays fixed even when the client selects the sandbox profile on its first send.
 With a selective domain ceiling, describe a fixed restricted network without a proxy as offline.
-If the client selects the network, Unix permits filtered access when the client enables networking.
-Windows requires restricted networking.
+When client metadata determines the network, discovery can state a route requirement before the first send selects the actual route.
 The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
 Discovery reports a resolver conflict before that send.
 A custom worker skips startup preparation.

@@ -34,9 +34,8 @@ mcp-console serve --sandbox-permission-ceiling /etc/mcp-console/ceiling.yaml
 The authority setting the ceiling must control the file and the arguments that select it.
 Keep the file in a directory where the project and sandboxed workloads cannot change or replace it.
 
-The file is a mapping with optional `filesystem` and `network` fields at the top level.
-Use each key once.
-Console's YAML and JSON reader keeps the last occurrence of a repeated key.
+All fields are optional.
+This example protects existing private files, keeps existing reference data read-only, and closes network access.
 
 ```yaml
 filesystem:
@@ -44,9 +43,7 @@ filesystem:
   deny_write: [reference-data]
 network:
   domains:
-    allow_only: ["*.posit.co"]
-    deny: [blocked.posit.co]
-  deny_local_binding: true
+    allow_only: []
 ```
 
 A launcher that keeps the document in its environment can pass `--sandbox-permission-ceiling-env <NAME>` instead.
@@ -67,48 +64,32 @@ Console rejects drive-relative paths such as `C:notes` and root-relative paths s
 In either example, `private` names the `private` directory under that working directory, even if the ceiling file lives in `/etc/mcp-console`.
 `~` uses the launch user's home.
 Denied paths must be nonempty literals without `..` components.
-To deny a symlink target's parent, supply the path to that parent directly.
-The runner resolves existing symlink prefixes, including when the final components do not yet exist.
-On Unix, the resolved path and each intermediate spelling must be valid UTF-8.
-On Unix, if a symlink target contains a named component followed by `..`, supply the resolved path for either filesystem rule.
 
-`filesystem.deny` blocks reads and writes to each listed path and its descendants.
-`filesystem.deny_write` blocks writes throughout each listed subtree.
-Both restrictions apply to profile grants, writable roots, and more specific grants in ordinary configuration.
-For example, a worker can read an ordinarily readable file under `reference-data`.
-It cannot change that file or create another one there.
-A file that ordinary configuration makes unreadable stays unreadable.
-Omitting either list or supplying an empty list adds no restriction of that kind.
+Console checks each filesystem target when it launches a standalone command, a worker, or a dependency resolver.
+If a target is missing, Console skips that entry and the command can start with the remaining restrictions.
+For example, if `reference-data` is absent and ordinary configuration allows writing in its parent, the command can create and modify it throughout that launch.
+The next launch checks again.
+To protect the path from the first launch, create it beforehand.
+An error inspecting a target, such as a permissions error, stops the launch.
 
-On Linux, a missing parent directory can widen either restriction.
-Under a writable root, Linux masks the first missing component of the protected path for the duration of that launch.
-For example, if `output` does not exist, denying `output/private` also prevents creating `output/public`.
-Create `output` before launch if its other children must remain writable.
-Concurrent launches by the same user in the same host mount namespace share a private registry under `/tmp`, even when their `TMPDIR` settings differ.
-When the last launch ends, the runner uses a protected directory on the same mount to remove the temporary file.
-If neither `/tmp` nor `/var/tmp` provides one, the runner leaves the placeholder in place and prints a warning to stderr.
-If a full denial names a missing path on a live read-only mount, Linux rejects the launch because a host process could create the path later.
-With a scoped Linux filesystem and an active filesystem ceiling, give workloads that need scratch space an explicit writable directory.
-The runner makes the private root read-only and preserves writable mounts.
-The runner also checks generated permissions.
-If a rule would prevent required access to the runner's private storage, setup fails before the workload starts.
+`filesystem.deny` blocks reads and writes to the existing target and its descendants.
+`filesystem.deny_write` blocks writes while preserving ordinary read restrictions.
+An omitted or empty filesystem list adds no restriction.
 
-A destination must pass both the ordinary policy and the ceiling.
-Each uses the existing hostname-pattern rules, and a matching deny in either policy blocks the destination.
-An IPv6 literal matches equivalent compressed and expanded spellings.
-A scoped pattern also matches the interface identifier, including its case.
-The HTTP proxy cannot connect to an IPv6 destination with an interface identifier.
-An omitted or `null` `domains.allow_only` adds no destination restriction.
-An empty `domains.allow_only` list blocks host and external destinations.
-On Linux and macOS, an enabled network uses the managed proxy when the ceiling requires destination filtering.
-A restricted network without a proxy stays restricted.
-
-On Linux and macOS, `deny_local_binding: true` prevents the workload from binding a socket or listening for connections.
-On Linux this restriction also disables `io_uring`, including for file I/O.
-Applications that use it need an alternative I/O backend for these launches.
-With only this restriction, outbound connections keep their ordinary route, including access to private destinations permitted through a managed proxy.
-Omitting `deny_local_binding` or setting it to `false` preserves the ordinary binding policy.
-An empty mapping (`{}`) leaves all ordinary permissions in effect.
+`network.domains.allow_only` limits outbound destinations to the listed patterns.
+An omitted list adds no restriction, and an explicitly empty list closes host and external network access.
+`network.domains.deny` excludes additional destinations.
+A restricted network with no proxy stays closed.
+On Linux, an existing isolated managed proxy can apply both its ordinary DNS rules and the ceiling.
+For example, `allow_only: ["*.posit.co"]` limits destinations to ordinarily permitted subdomains of `posit.co`.
+Adding `deny: [blocked.posit.co]` excludes that host.
+Selective filtering on a managed proxy supports exact DNS names and leading DNS wildcards.
+IP literals and ordinary patterns outside this subset require a different configuration.
+Selective filtering requires a compatible route.
+Console reports an incompatible direct or upstream proxy route before launch.
+On macOS, `network.deny_local_binding: true` prevents binding and listening while preserving ordinary outbound connections.
+Linux and Windows reject this setting.
+Omitting it or setting it to `false` preserves the ordinary binding policy.
 
 The launcher must control the arguments and environment used to start Console.
 The ceiling applies to processes launched through that Console instance.
@@ -125,44 +106,18 @@ The private `--runner-config-env` and `--settings-env` inputs conflict with both
 Invalid documents and unsupported combinations fail before the workload starts.
 The runner reports native setup errors without retrying with weaker permissions.
 
-### Native enforcement
+### Filesystem support
 
-On Linux, the sandbox provides its own `/dev` and `/proc` mounts.
-Linux rejects either filesystem rule when it covers `/proc` or one of its entries, including through a symlink.
-It also rejects a `deny_write` path that intersects `/dev`.
-A full denial beneath a device directory, such as `/dev/shm/private`, requires the ordinary sandbox to mount that host directory.
-A rule on `/` covers both mounts.
-Linux rejects a write restriction whose path crosses a symlink the workload could replace.
-Under WSLg, use the distribution's normal paths instead of its duplicate mount at `/mnt/wslg/distro`.
-
-On macOS, a filesystem ceiling also disables file-descriptor operations for compression and extent transfer throughout the process.
-On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
-On Linux and macOS, the proxy checks requests for local destinations against the same domain rules, including when local binding is allowed.
-A domain-filtered proxy cannot use direct host Unix sockets or forward requests to an upstream proxy.
-Console rejects a requested upstream route because the managed proxy cannot enforce the ceiling on the upstream's choice of destination.
-
-On Windows, `network.domains.allow_only: []` disables host and external network access without starting the ordinary policy's proxy.
-Windows rejects selective domain filtering with an enabled network or managed proxy because MXC's host-loopback permission also makes other local services reachable.
-Windows also rejects `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
-For `deny_write`, use a native path that does not cross a junction or another reparse point.
-For `deny`, MXC can protect a directory junction and its target when it can hold the junction open.
-For either rule under a writable root, create the parent directories before launch.
-A full `deny` requires a Windows build with native MXC deny-path support.
-For `deny_write`, MXC can make an existing writable file or directory read-only.
-If the protected name is absent under a writable parent, MXC requires native deny-path support and rejects the launch on builds without it.
-While the workload runs, Windows holds its writable ancestor directories open.
-This also prevents a host process from renaming or deleting those directories during that time.
-A pinned directory without a pinned child holds a temporary guard file until the workload retires.
-If Windows cannot confirm retirement within five seconds, the runner reports the timeout and keeps those guards until the Job is empty.
-The runner can take longer to exit in this case.
-If an ancestor must be held open, it must be on a local disk.
-Windows rejects that ceiling on UNC shares and mapped network drives.
-
-Filesystem restrictions can be used independently of network restrictions on all three platforms.
-The native runner rejects externally enforced policies with an active ceiling.
-It also rejects the minimal-filesystem preset with `filesystem.deny` because it cannot verify which paths the preset makes readable.
-
-See [open work](TODO.md#sandbox-and-platforms) for remaining platform support and diagnostics.
+For an existing filesystem target, use the `read_only` profile and grant separate writable directories for output.
+The `workspace` profile is unsupported for these targets.
+Console can remove an ordinary write grant on a protected target or a descendant.
+An ordinary write grant on a parent of the target stops the launch.
+Supply physical paths to regular files or directories.
+Keep ordinary filesystem entries literal and existing, with ordinary denies separate from the protected paths.
+Existing symlinks and Windows reparse points are unsupported in a protected path.
+The rules apply to the configured names.
+Console reports the field and entry index if it cannot express a restriction using the ordinary sandbox.
+Launchers can use filesystem rules independently of network restrictions.
 
 ## Choose a base profile {#profiles-and-temporary-storage}
 
