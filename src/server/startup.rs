@@ -186,58 +186,47 @@ impl Startup {
         // this name. Finished sessions still drain through ShutdownReader.
         #[cfg(windows)]
         self.input_closed.cancel_startup_after_physical_eof();
-        if launch && let Source::Discover(initialize) = &self.source {
-            let initialize = initialize.clone();
-            let owner = self.clone();
-            let attempt = attempt.clone();
-            tokio::spawn(async move {
-                let target = attempt.clone();
-                let result = tokio::task::spawn_blocking(move || {
-                    let result = owner.discover(&*initialize, &target);
-                    if let Err(error) = &result {
-                        owner.runtime.transcript.startup_failed(error);
-                    }
-                    result
-                })
-                .await
-                .map_err(|error| format!("runtime preparation task failed: {error}"))
-                .and_then(|result| result);
-                attempt.result.send_replace(Some(result));
-            });
-        }
+        let observation = match &self.source {
+            Source::Discover(initialize) if launch => {
+                let (admit, admitted) = tokio::sync::oneshot::channel();
+                let watcher = tokio::spawn(self.clone().observe_discovery(
+                    initialize.clone(),
+                    attempt.clone(),
+                    generation.clone(),
+                    admitted,
+                ));
+                Some((admit, watcher))
+            }
+            Source::Shared(_) | Source::Discover(_) => None,
+        };
         let startup = self.clone();
         tokio::spawn(async move {
             // Startup owns capacity independently of the initiating request.
             let _activation = activation;
-            let (result, interrupted_wait) = if default {
+            let (mut result, interrupted_wait) = startup
+                .wait_for_discovery(&attempt, &generation, &mut detached)
+                .await;
+            if let Some((admit, watcher)) = observation {
+                let _ = admit.send(result.is_ok());
+                if !interrupted_wait {
+                    result = watcher
+                        .await
+                        .expect("discovery observer returned")
+                        .and(result);
+                }
+            } else if result.is_ok() && default && startup.prelaunch {
+                // A rejoining default owns a fresh prelaunch after detachment.
                 let owner = startup.clone();
-                let discovery = attempt.clone();
-                tokio::task::spawn_blocking(move || {
-                    let mut interrupted = false;
-                    // Observe physical EOF continuously from discovery admission
-                    // through publication of the default worker's transport.
-                    let result = observe_input(owner.input_closed.clone(), || {
-                        let (discovered, left) = tokio::runtime::Handle::current().block_on(
-                            owner.wait_for_discovery(&discovery, &generation, &mut detached),
-                        );
-                        interrupted = left;
-                        discovered?;
-                        if owner.prelaunch {
-                            owner.runtime.worker.prelaunch(&generation);
-                        }
+                result = tokio::task::spawn_blocking(move || {
+                    observe_input(owner.input_closed.clone(), || {
+                        owner.runtime.worker.prelaunch(&generation);
                         Ok(())
-                    });
-                    (result, interrupted)
+                    })
                 })
                 .await
-                .unwrap_or_else(|error| {
-                    (Err(format!("worker startup task failed: {error}")), false)
-                })
-            } else {
-                startup
-                    .wait_for_discovery(&attempt, &generation, &mut detached)
-                    .await
-            };
+                .map_err(|error| format!("worker startup task failed: {error}"))
+                .and_then(|result| result);
+            }
             drop(startup_admission);
             let worker = &startup.runtime.worker;
             let mut control = startup
@@ -266,6 +255,41 @@ impl Startup {
             }
         });
         Ok(())
+    }
+
+    async fn observe_discovery(
+        self,
+        initialize: Arc<Initializer>,
+        attempt: Attempt,
+        generation: crate::worker_client::WorkerGeneration,
+        admitted: tokio::sync::oneshot::Receiver<bool>,
+    ) -> Result<(), String> {
+        let target = attempt.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            // The observer is live before discovery admits a resolver. It stays
+            // through prelaunch even if the transport cannot read physical EOF.
+            observe_input(self.input_closed.clone(), || {
+                let discovered = self.discover(&*initialize, &target);
+                if let Err(error) = &discovered {
+                    self.runtime.transcript.startup_failed(error);
+                }
+                target.result.send_replace(Some(discovered));
+                // Only prelaunch if the original default subscription is still attached.
+                if matches!(admitted.blocking_recv(), Ok(true)) && self.prelaunch {
+                    self.runtime.worker.prelaunch(&generation);
+                }
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|error| format!("runtime preparation task failed: {error}"))
+        .and_then(|result| result);
+        if let Err(error) = &result
+            && attempt.result.borrow().is_none()
+        {
+            attempt.result.send_replace(Some(Err(error.clone())));
+        }
+        result
     }
 
     async fn wait_for_discovery(
