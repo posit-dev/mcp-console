@@ -488,7 +488,7 @@ fn description_for_launch(
     };
     if uses_client_profile {
         let destination_notice = if no_destinations {
-            " Evaluated code cannot reach any network destinations."
+            " Evaluated code cannot reach host or external network destinations."
         } else if configured_proxy_filter {
             " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
         } else if matches!(route, NetworkRoute::FilterThroughProxy) {
@@ -517,7 +517,7 @@ fn description_for_launch(
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
     let network_access = if no_destinations {
-        "cannot reach any network destinations"
+        "cannot reach host or external network destinations"
     } else if configured_proxy_filter {
         "can reach only destinations allowed by both the configured proxy and the sandbox permission ceiling"
     } else if matches!(route, NetworkRoute::FilterThroughProxy) {

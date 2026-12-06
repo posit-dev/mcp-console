@@ -15,6 +15,7 @@ from boundaries.client_server.sandbox.test_codex_inheritance import send_with_st
 from support.client import McpClient
 from support.execution import SANDBOXED
 from support.normalization import code, normalize_recording
+from support.previews import recording_events
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import PROCESS_EVENTS, SANDBOX, requires
 from support.snapshots import platform_snapshots
@@ -129,7 +130,7 @@ def test_describes_permission_ceiling_at_discovery(
     empty_allowlist = {"network": {"domains": {"allow_only": []}}}
     description, closed = discover(binary, empty_allowlist)
     assert (
-        "cannot reach any network destinations" in description
+        "cannot reach host or external network destinations" in description
         and "permission ceiling" in description
     )
     _, closed_from_proxy = discover(binary, empty_allowlist, network="{proxy: {}}")
@@ -137,7 +138,10 @@ def test_describes_permission_ceiling_at_discovery(
     description, inherited_closed = discover(
         binary, empty_allowlist, profile="inherit_codex", network=None
     )
-    assert "Evaluated code cannot reach any network destinations." in description
+    assert (
+        "Evaluated code cannot reach host or external network destinations."
+        in description
+    )
     assert "The sandbox base comes from Codex metadata" in description
 
     description, upstream = discover(
@@ -304,12 +308,27 @@ def test_rejects_worker_route_before_preparation(
                 assert result["isError"], result
                 assert not cache.exists(), "preparation created its cache"
                 assert result["content"][0]["text"] == reason, result
+                if kind == "custom":
+                    for operation in ({"r": "1"}, {"control": "restart"}):
+                        named = client.send(session="analysis", **operation)
+                        assert named["isError"], named
+                        assert named["content"][0]["text"] == reason, named
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )
                 assert stderr == reason + "\n", stderr
                 transcript.append({"stderr": stderr})
                 transcripts[kind] = transcript
+            if kind == "custom":
+                (recording,) = (workspace / ".agents/console/sessions").iterdir()
+                failures = [
+                    event["message"]
+                    for event in recording_events(recording)
+                    if event["event"] == "startup_failed"
+                ]
+                # One failure for the default session and one for the named
+                # session, including its explicit restart.
+                assert failures == [reason, reason], failures
     return TranscriptWithCompanions(
         transcripts["workspace"],
         {
@@ -455,6 +474,8 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         environment = python_only_environment(tools)
         environment["MCP_CONSOLE_LANGUAGES"] = "python"
         environment["CEILING_FIXTURE_SOURCE"] = source
+        host_cache = workspace / "host-ir"
+        environment["IR_CACHE_DIR"] = str(host_cache)
         payload = "filesystem: {deny: [./protected], deny_write: [./reference]}"
         ceiling_file = workspace / "ceiling.yaml"
         if source == "file":
@@ -479,7 +500,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
         config.write_text(
             json.dumps(
                 {
-                    "cache": "host",
+                    "cache": {"directory": "cache"},
                     "python": sys.executable,
                     "languages": ["python"],
                     "environment": ordinary_environment,
@@ -522,6 +543,7 @@ def restart_with_ceiling(binary: Path, *, source: str) -> Transcript:
                 assert str(workspace / requested) in description, description
             expected = "fresh worker retains the filesystem permission ceiling\n"
             client.expect(expected, python=exercise)
+            assert not host_cache.exists(), host_cache
             assert protected.read_text() == "protected"
             assert reference.read_text() == "published"
             assert (workspace / "public/probe").read_text() == "permitted"

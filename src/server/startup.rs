@@ -107,7 +107,6 @@ impl Startup {
                     // Even a zero-timeout poll can report a fixed launch error.
                     self.runtime.transcript.startup_failed(reason);
                     self.runtime.worker.finish_startup(Err((*reason).into()));
-                    control.retrying = false;
                     return Ok(());
                 }
             }
@@ -206,7 +205,11 @@ impl Startup {
         if control.retrying {
             return Ok(true);
         }
-        if self.runtime.worker.is_configured() || !self.runtime.worker.startup_finished() {
+        // A fixed configuration error has no initializer to retry.
+        if self.initialize.is_err()
+            || self.runtime.worker.is_configured()
+            || !self.runtime.worker.startup_finished()
+        {
             return Ok(false);
         }
         if control
