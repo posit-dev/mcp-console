@@ -224,7 +224,8 @@ result:
             additionalProperties: false
 ---
 send:
-  python: 1 + 1
+  requirements:
+    action: get
 result:
   content:
     - type: text

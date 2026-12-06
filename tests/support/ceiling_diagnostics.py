@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from support.assertions import last_result_text
 from support.client import McpClient
 from support.records import Transcript
 
@@ -54,10 +53,9 @@ def rejected_preparation(
         root,
         recording_receipts=False,
     ) as client:
-        client.initialize_and_list_tools()
-        failure = client.send(python="1 + 1")
-        assert failure.get("isError"), failure
-        message = last_result_text(client)
+        # Preparation starts at connection. Inspect its terminal error without
+        # racing a cell submission against startup diagnostics.
+        message = client.startup_error()
         transcript, stderr = client.finish_with_standard_error(expected_exit_status=1)
         for private in private_values:
             assert private not in message and private not in stderr, (message, stderr)

@@ -225,13 +225,14 @@ result:
             additionalProperties: false
 ---
 send:
-  python: 1 + 1
+  requirements:
+    action: get
 result:
   content:
     - type: text
-      text: |
-        local resolver retirement is unconfirmed: resolver input closed; resolver input closed; local resolver sandbox exited with exit status: 1
+      text: |-
         mcp-console-sandbox: resolve filesystem.deny[1]: a path component is not a directory
+        local resolver retirement is unconfirmed: resolver input closed; resolver input closed; local resolver sandbox exited with exit status: 1
   isError: true
 ---
 stderr: >

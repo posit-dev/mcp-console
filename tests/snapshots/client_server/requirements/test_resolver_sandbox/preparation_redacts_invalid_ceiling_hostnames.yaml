@@ -223,13 +223,14 @@ result:
             additionalProperties: false
 ---
 send:
-  python: 1 + 1
+  requirements:
+    action: get
 result:
   content:
     - type: text
-      text: |
-        local resolver retirement is unconfirmed: resolver input closed; resolver input closed; local resolver sandbox exited with exit status: 1
+      text: |-
         mcp-console-sandbox: sandbox permission ceiling network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]
+        local resolver retirement is unconfirmed: resolver input closed; resolver input closed; local resolver sandbox exited with exit status: 1
   isError: true
 ---
 stderr: >
