@@ -236,10 +236,8 @@ result:
   content:
     - type: text
       text: >-
-        a sandbox permission ceiling requires sandboxing; --no-sandbox and
-        inherited full access are unavailable
+        sandbox permission ceiling: Windows MXC cannot prohibit socket binding
   isError: true
 ---
-stderr: >
-  a sandbox permission ceiling requires sandboxing; --no-sandbox and
-  inherited full access are unavailable
+stderr: |
+  sandbox permission ceiling: Windows MXC cannot prohibit socket binding

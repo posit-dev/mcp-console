@@ -47,10 +47,11 @@ def discovery_client(
 def discover(
     binary: Path,
     ceiling: dict,
-    *,
+    *options: str,
     profile: str = "workspace",
     network: str | None = "enabled",
     resolver_network: str = "restricted",
+    fixed_route_error: str | None = None,
 ) -> tuple[str, Transcript]:
     with TemporaryDirectory() as directory:
         workspace = Path(directory)
@@ -66,6 +67,7 @@ def discover(
             workspace,
             ceiling,
             *worker,
+            *options,
             "-c",
             f"sandbox.profile={profile}",
             *(("-c", f"sandbox.network={network}") if network is not None else ()),
@@ -88,7 +90,13 @@ def discover(
                 )["result"]
                 assert result["isError"], result
                 error = result["content"][0]["text"]
-                assert "permission ceiling requires sandboxing" in error, error
+                # A fixed worker route can already have failed before the client
+                # selects full access. Otherwise that selection is the conflict.
+                expected = fixed_route_error or (
+                    "a sandbox permission ceiling requires sandboxing; "
+                    "--no-sandbox and inherited full access are unavailable"
+                )
+                assert error == expected, error
                 assert not (workspace / "ran").exists()
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
@@ -174,9 +182,20 @@ def test_describes_platform_network_ceiling_at_discovery(
         "network": {"domains": {"allow_only": ["private.example.invalid"]}},
     }
     proxy = "{proxy: {domains: {allow: [ordinary.example.invalid]}}}"
+    selective_error = (
+        "sandbox permission ceiling: Windows MXC cannot enforce selective domain "
+        "filtering with an enabled network or managed proxy"
+    )
+    binding_error = (
+        "sandbox permission ceiling: Windows MXC cannot prohibit socket binding"
+    )
     description, selective = discover(binary, ceiling)
     inherited_enabled_description, inherited_enabled = discover(
-        binary, ceiling, profile="inherit_codex", network="enabled"
+        binary,
+        ceiling,
+        profile="inherit_codex",
+        network="enabled",
+        fixed_route_error=selective_error if sys.platform == "win32" else None,
     )
     proxy_description, configured_proxy = discover(binary, ceiling, network=proxy)
     binding_description, binding = discover(
@@ -187,6 +206,7 @@ def test_describes_platform_network_ceiling_at_discovery(
         {"network": {"deny_local_binding": True}},
         profile="inherit_codex",
         network=None,
+        fixed_route_error=binding_error if sys.platform == "win32" else None,
     )
     companions = {
         "binding.yaml": McpTranscript(binding),
@@ -194,16 +214,13 @@ def test_describes_platform_network_ceiling_at_discovery(
     }
     if sys.platform == "win32":
         assert configured_proxy == selective
-        unavailable = "Windows MXC cannot enforce selective domain filtering with an enabled network or managed proxy"
         for found, error in [
-            (description, unavailable),
-            (inherited_enabled_description, unavailable),
-            (binding_description, "Windows MXC cannot prohibit socket binding"),
-            (inherited_description, "Windows MXC cannot prohibit socket binding"),
+            (description, selective_error),
+            (inherited_enabled_description, selective_error),
+            (binding_description, binding_error),
+            (inherited_description, binding_error),
         ]:
-            assert found.endswith(
-                f"Evaluated code cannot start (sandbox permission ceiling: {error})."
-            ), found
+            assert found.endswith(f"Evaluated code cannot start ({error})."), found
     else:
         assert (
             "must use a proxy that filters network destinations"
@@ -423,15 +440,28 @@ def test_reports_fixed_resolver_conflict_at_discovery(
         binary, ceiling, network="restricted", resolver_network=resolver_network
     )
     assert (
-        f"R package preparation is unavailable ({reason})." in description
+        f"R package and DuckDB extension preparation is unavailable ({reason})."
+        in description
         and "cannot start" not in description
         and "cannot directly access the network" in description
     ), description
+    duckdb_only, duckdb_transcript = discover(
+        binary,
+        ceiling,
+        "-c",
+        "tool.parameters.requirements.parameters.r.enabled=false",
+        network="restricted",
+        resolver_network=resolver_network,
+    )
+    assert f"DuckDB extension preparation is unavailable ({reason})." in duckdb_only, (
+        duckdb_only
+    )
     return TranscriptWithCompanions(
         transcripts["workspace"],
         {
             "inherited.yaml": McpTranscript(transcripts["inherit_codex"]),
             "custom.yaml": McpTranscript(custom),
+            "duckdb.yaml": McpTranscript(duckdb_transcript),
         },
     )
 

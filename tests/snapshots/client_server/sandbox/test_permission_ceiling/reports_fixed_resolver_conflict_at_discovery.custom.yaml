@@ -68,8 +68,8 @@ result:
         execute installation or build code with separate filesystem and network
         permissions; use only trusted dependencies. The sandbox permission
         ceiling bounds both evaluated code and package preparation. R package
-        preparation is unavailable (sandbox permission ceiling: domain rules
-        cannot be enforced with an upstream proxy).
+        and DuckDB extension preparation is unavailable (sandbox permission
+        ceiling: domain rules cannot be enforced with an upstream proxy).
       inputSchema:
         $schema: https://json-schema.org/draft/2020-12/schema
         additionalProperties: false

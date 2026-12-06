@@ -79,7 +79,8 @@ When the worker already uses a managed proxy, describe the destination rules imp
 An explicit worker network stays fixed even when the client selects the sandbox profile on its first send.
 The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
 Discovery reports a resolver conflict before that send.
-A custom worker skips this preparation.
+A custom worker skips startup preparation.
+If its tool exposes R package or DuckDB extension requirements, discovery identifies which of those operations a resolver conflict prevents.
 Keep the ceiling file, source variable, private paths, and domain lists out of the tool description.
 A read entry grants reads as well as narrowing writes; metadata protection is a default rather than a mandatory ceiling.
 Language visibility is not a security boundary.

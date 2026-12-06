@@ -142,8 +142,7 @@ impl ConsoleServer {
                         &profile.summary(),
                         &sandbox.policy,
                         sandbox.no_sandbox,
-                        (sandbox.builtin_worker || tool.enabled("requirements.r"))
-                            .then_some(&sandbox.resolver),
+                        Some((&sandbox.resolver, tool)),
                     )
                 })
                 .into(),
@@ -259,7 +258,7 @@ impl Profile {
         summary: &str,
         policy: &SandboxSettings,
         no_sandbox: bool,
-        resolver: Option<&SandboxSettings>,
+        resolver: Option<(&SandboxSettings, &crate::settings::Tool)>,
     ) -> String {
         let mut description = summary.to_string();
         description.push_str("\n\nSend one complete ");
@@ -458,7 +457,7 @@ fn description_for_launch(
     profile: &Profile,
     policy: &SandboxSettings,
     no_sandbox: bool,
-    resolver: Option<&SandboxSettings>,
+    resolver: Option<(&SandboxSettings, &crate::settings::Tool)>,
 ) -> String {
     let ceiling = policy.get("permission_ceiling");
     // Before client capture, an unspecified worker network is restricted. An
@@ -467,14 +466,26 @@ fn description_for_launch(
         Ok(route) => route,
         Err(reason) => return format!("Evaluated code cannot start ({reason})."),
     };
-    let resolver_notice = match resolver.and_then(|policy| NetworkRoute::for_settings(policy).err())
+    let mut resolver_notice = String::new();
+    if let Some((resolver, tool)) = resolver
+        && let Err(reason) = NetworkRoute::for_settings(resolver)
     {
-        Some(reason) if profile.builtin => {
+        if profile.builtin {
             return format!("Runtime preparation cannot start ({reason}).");
         }
-        Some(reason) => format!(" R package preparation is unavailable ({reason})."),
-        None => String::new(),
-    };
+        let preparation = match (
+            tool.enabled("requirements.r"),
+            tool.enabled("requirements.duckdb"),
+        ) {
+            (true, true) => Some("R package and DuckDB extension preparation"),
+            (true, false) => Some("R package preparation"),
+            (false, true) => Some("DuckDB extension preparation"),
+            (false, false) => None,
+        };
+        if let Some(preparation) = preparation {
+            resolver_notice = format!(" {preparation} is unavailable ({reason}).");
+        }
+    }
     let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let no_destinations = domains
         .and_then(|domains| domains["allow_only"].as_array())
