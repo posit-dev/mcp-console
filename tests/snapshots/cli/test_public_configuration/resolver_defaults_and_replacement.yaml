@@ -1,6 +1,7 @@
 ---
 resolver_launches:
   - omitted
+  - offline_ceiling
   - restricted
   - enabled
   - limited

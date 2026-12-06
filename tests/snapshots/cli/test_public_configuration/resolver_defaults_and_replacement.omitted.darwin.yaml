@@ -4,6 +4,8 @@ python: <selected Python>
 languages:
   - python
 resolver: {}
+sandbox:
+  network: enabled
 ---
 network: restricted
 proxy:

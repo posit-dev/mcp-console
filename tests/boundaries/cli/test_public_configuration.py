@@ -265,6 +265,7 @@ def test_rejects_session_profiles_in_resolver(binary: Path) -> Transcript:
 def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompanions:
     variants = {
         "omitted": {},
+        "offline_ceiling": {},
         "restricted": {"sandbox": {"network": "restricted"}},
         "enabled": {"sandbox": {"network": "enabled"}},
         "limited": {"sandbox": {"network": {"proxy": {"mode": "limited"}}}},
@@ -318,6 +319,7 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
         (root / "output").mkdir()
         (root / "reference").touch()
         (root / "ceiling.yaml").write_text("filesystem: {deny_write: [reference]}")
+        (root / "offline.yaml").write_text("network: {domains: {allow_only: []}}")
         for name, resolver in variants.items():
             for path in captures.values():
                 path.unlink(missing_ok=True)
@@ -327,8 +329,11 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
                 "languages": ["python"],
                 "resolver": resolver,
             }
+            if name in {"omitted", "offline_ceiling"}:
+                document["sandbox"] = {"network": "enabled"}
             configure(root, document)
             overrides = {
+                "offline_ceiling": ("--sandbox-permission-ceiling", "offline.yaml"),
                 "mapping_to_enabled": ("-c", "resolver.sandbox.network=enabled"),
                 "mapping_to_restricted": ("-c", "resolver.sandbox.network=restricted"),
                 "scalar_to_limited": (
@@ -356,6 +361,24 @@ def test_resolver_defaults_and_replacement(binary: Path) -> TranscriptWithCompan
             # Discovery owns the first resolver launch. Later explicit Python
             # inspection has the same private transport with worker permissions.
             native = json.loads(captures["resolver"].read_text().splitlines()[0])
+            if name in {"omitted", "offline_ceiling"}:
+                (worker,) = map(json.loads, captures["worker"].read_text().splitlines())
+                for policy in (native, worker):
+                    if "parent_pid" in policy["lifecycle"]:
+                        policy["lifecycle"]["parent_pid"] = "<caller pid>"
+                if name == "omitted":
+                    assert worker["network"] == "enabled" and "proxy" not in worker, (
+                        worker
+                    )
+                    expected_offline = [
+                        {key: value for key, value in policy.items() if key != "proxy"}
+                        | {"network": "restricted"}
+                        for policy in (native, worker)
+                    ]
+                else:
+                    # Compare both complete launches against the uncapped control.
+                    assert [native, worker] == expected_offline, (native, worker)
+                    continue
             proxy = native.get("proxy")
             if name in {
                 "restricted",
