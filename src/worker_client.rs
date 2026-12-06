@@ -132,6 +132,7 @@ pub(crate) struct Client(Arc<ClientInner>);
 enum WorkerLaunch {
     Prelaunch,
     Ordinary,
+    Preparation,
     Restart,
 }
 
@@ -406,26 +407,7 @@ impl Client {
     }
 
     fn startup_packages(&self) -> Option<Arc<environment::StartupPackages>> {
-        self.0
-            .configuration
-            .get()?
-            .startup_packages
-            .lock()
-            .expect("startup packages lock")
-            .clone()
-    }
-
-    fn commit_prestart_environment(&self, target: &mut Environment, resolved: Environment) {
-        *target = resolved;
-        // An unchanged set/reset can carry pending startup into a new generation.
-        // Only a prepared session can retire its claim on the shared baseline.
-        if !matches!(target.r_resolver, RResolver::Pending(_)) {
-            self.0
-                .startup_packages
-                .lock()
-                .expect("startup packages lock")
-                .take();
-        }
+        self.0.configuration.get()?.startup_packages.clone()
     }
 
     fn consume_startup_failure(&self) -> bool {

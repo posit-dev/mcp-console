@@ -108,7 +108,11 @@ impl Client {
         match environment.try_lock() {
             Ok(environment) => {
                 self.ensure_generation(generation)?;
-                if RequirementDelta::calculate(&environment, requirements.clone())?.is_empty() {
+                if !matches!(
+                    environment.python,
+                    Some(super::state::PythonEnvironment::Pending(_))
+                ) && RequirementDelta::calculate(&environment, requirements.clone())?.is_empty()
+                {
                     return Ok(PrepareResult::Prepared);
                 }
             }
@@ -163,6 +167,15 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
+        let launch = match intent {
+            PreparationIntent::Standalone => super::super::WorkerLaunch::Preparation,
+            PreparationIntent::BeforeEvaluation | PreparationIntent::StartupEvaluation => {
+                super::super::WorkerLaunch::Ordinary
+            }
+        };
+        if let Err(failure) = self.prepare_initial_python(generation, &mut environment, launch) {
+            return self.finish_environment_resolution_failure(generation, intent, failure);
+        }
         let delta = RequirementDelta::calculate(&environment, requirements)?;
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
@@ -221,8 +234,7 @@ impl Client {
                 ..
             } = delta;
             let managed_r = if r_changed {
-                match self.resolve_managed_r(
-                    generation,
+                match self.resolution(generation).resolve_managed_r(
                     &environment.r_resolver,
                     r_requirements,
                     Vec::new(),
@@ -238,12 +250,14 @@ impl Client {
             };
             if self.0.python_only && duckdb_changed && python_candidate.is_none() {
                 let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
-                    &environment,
-                    &extensions,
-                    &[],
-                ) {
+                if let Err(failure) = self
+                    .resolution(generation)
+                    .resolve_python_duckdb_extensions_for_environment(
+                        &environment,
+                        &extensions,
+                        &[],
+                    )
+                {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             } else if !self.0.python_only
@@ -258,9 +272,11 @@ impl Client {
                     push_duckdb_r_target(&mut targets, managed_r.clone());
                 }
                 let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) =
-                    self.resolve_duckdb_extensions(generation, &targets, &duckdb_extensions, &[])
-                {
+                if let Err(failure) = self.resolution(generation).resolve_duckdb_extensions(
+                    &targets,
+                    &duckdb_extensions,
+                    &[],
+                ) {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             }
@@ -291,17 +307,13 @@ impl Client {
             );
         }
 
-        let resolved = match self.resolve_prestart_environment(
-            generation,
-            &environment,
-            delta,
-            super::super::WorkerLaunch::Ordinary,
-        ) {
-            Ok(resolved) => resolved,
-            Err(failure) => {
-                return self.finish_environment_resolution_failure(generation, intent, failure);
-            }
-        };
+        let resolved =
+            match self.resolve_prestart_environment(generation, &environment, delta, launch) {
+                Ok(resolved) => resolved,
+                Err(failure) => {
+                    return self.finish_environment_resolution_failure(generation, intent, failure);
+                }
+            };
 
         if replace_default {
             // Resolve the complete candidate first: failed preparation must
@@ -325,7 +337,7 @@ impl Client {
         match lifecycle.state {
             LifecycleState::Ready if lifecycle.generation.is(generation) => {
                 lifecycle.processes.resolver = None;
-                self.commit_prestart_environment(&mut environment, resolved);
+                *environment = resolved;
                 self.record_accepted_python(&environment);
                 if stopped_named {
                     self.publish_replacement_requirements(&environment);

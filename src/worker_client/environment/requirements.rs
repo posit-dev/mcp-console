@@ -155,7 +155,12 @@ impl RequirementDelta {
             startup
                 .r
                 .into_iter()
-                .filter(|package| !r.contains(package))
+                .filter(|package| {
+                    !r.contains(package)
+                        && !environment
+                            .runtime_r_requirements()
+                            .contains(&package.as_str())
+                })
                 .collect()
         } else {
             Vec::new()
@@ -272,7 +277,15 @@ impl RequirementDelta {
                     || (environment.custom_worker && environment.r.is_none())),
             r_requirements: candidate.r,
             r_defaults: if environment.startup.r.is_none() {
-                defaults.r
+                defaults
+                    .r
+                    .into_iter()
+                    .filter(|package| {
+                        !environment
+                            .runtime_r_requirements()
+                            .contains(&package.as_str())
+                    })
+                    .collect()
             } else {
                 Vec::new()
             },

@@ -36,6 +36,18 @@ pub(in crate::worker_client) struct Environment {
 }
 
 impl Environment {
+    pub(in crate::worker_client) fn pending_packages(
+        &self,
+    ) -> Option<&crate::resolver::preparation::Preparation> {
+        match &self.r_resolver {
+            super::super::RResolver::Pending(setup) => Some(&setup.bootstrap),
+            _ => match &self.python {
+                Some(PythonEnvironment::Pending(resolver)) => Some(&resolver.preparation),
+                _ => None,
+            },
+        }
+    }
+
     pub(in crate::worker_client) fn rebind_preparation(
         &mut self,
         preparation: &crate::resolver::preparation::Preparation,
@@ -49,7 +61,10 @@ impl Environment {
             RResolver::Configured(resolver) => *resolver = preparation.clone(),
             RResolver::Disabled | RResolver::Discover => {}
         }
-        if let Some(PythonEnvironment::Managed { resolver, .. }) = &mut self.python {
+        if let Some(
+            PythonEnvironment::Managed { resolver, .. } | PythonEnvironment::Pending(resolver),
+        ) = &mut self.python
+        {
             resolver.preparation = preparation.clone();
         }
     }
@@ -68,6 +83,7 @@ const USER_SELECTED_PYTHON_ERROR: &str = "managed Python requirements are disabl
 
 #[derive(Clone)]
 pub(in crate::worker_client) enum PythonEnvironment {
+    Pending(crate::resolver::execution::PythonConfiguration),
     Managed {
         selected: crate::resolver::ManagedPython,
         resolver: crate::resolver::execution::PythonConfiguration,
@@ -95,7 +111,7 @@ impl PythonEnvironment {
     pub(in crate::worker_client) fn managed(&self) -> Option<&crate::resolver::ManagedPython> {
         match self {
             Self::Managed { selected, .. } => Some(selected),
-            Self::UserSelected(_) | Self::Ambient => None,
+            Self::Pending(_) | Self::UserSelected(_) | Self::Ambient => None,
         }
     }
 
@@ -110,6 +126,7 @@ impl PythonEnvironment {
     > {
         match self {
             Self::Managed { selected, resolver } => Ok((selected, resolver)),
+            Self::Pending(_) => unreachable!("startup Python must be prepared before activation"),
             Self::UserSelected(_) => Err(USER_SELECTED_PYTHON_ERROR.to_string()),
             Self::Ambient => Err("dynamic environment resolution is unavailable".to_string()),
         }
@@ -124,6 +141,7 @@ impl PythonEnvironment {
                 *selected = managed;
                 Ok(())
             }
+            Self::Pending(_) => unreachable!("startup Python must be prepared before activation"),
             Self::UserSelected(_) => Err(USER_SELECTED_PYTHON_ERROR.to_string()),
             Self::Ambient => Err("dynamic environment resolution is unavailable".to_string()),
         }
@@ -133,6 +151,7 @@ impl PythonEnvironment {
     pub(in crate::worker_client) fn configure_worker(&self, command: &mut Command) {
         match self {
             Self::Managed { selected, .. } => selected.configure_worker(command),
+            Self::Pending(_) => unreachable!("worker requires a prepared Python environment"),
             Self::UserSelected(python) => {
                 command
                     .env("RETICULATE_PYTHON", python)
@@ -159,7 +178,7 @@ pub(super) fn ensure_managed_python_available(environment: &Environment) -> Resu
         };
     }
     match environment.python.as_ref() {
-        Some(PythonEnvironment::Managed { .. }) => Ok(()),
+        Some(PythonEnvironment::Managed { .. } | PythonEnvironment::Pending(_)) => Ok(()),
         Some(PythonEnvironment::UserSelected(_)) => Err(USER_SELECTED_PYTHON_ERROR.to_string()),
         Some(PythonEnvironment::Ambient) => {
             Err("dynamic environment resolution is unavailable".to_string())

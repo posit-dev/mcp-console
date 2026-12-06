@@ -871,6 +871,8 @@ impl Client {
         self.ensure_generation(&generation)?;
         let action = requirements.action;
         let call_id = requirements.call_id;
+        self.prepare_initial_python(&generation, &mut environment, super::WorkerLaunch::Restart)
+            .map_err(|failure| failure.into_message())?;
         let delta = RequirementDelta::calculate(&environment, requirements)?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
@@ -939,7 +941,7 @@ impl Client {
             .take()
             .map(|active| active.evaluation.reserve_for_restart())
             .transpose()?;
-        self.commit_prestart_environment(environment, resolved);
+        *environment = resolved;
         self.record_accepted_python(environment);
         self.publish_replacement_requirements(environment);
         let (processes, deadline, generation) =
@@ -1779,6 +1781,18 @@ impl Client {
                 task.join()
                     .map_err(|_| "preparation shutdown task panicked")?
             });
+            let preparation = if let Some((host, error)) = client
+                .startup_packages()
+                .and_then(|packages| packages.unretired())
+            {
+                let _ = host.close();
+                Err(match preparation {
+                    Ok(()) => error,
+                    Err(local) => format!("{local}; {error}"),
+                })
+            } else {
+                preparation
+            };
             let worker = match (stopped, retired) {
                 (Ok(()), Ok(())) => Ok(()),
                 (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),

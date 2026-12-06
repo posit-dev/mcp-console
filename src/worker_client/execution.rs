@@ -5,8 +5,8 @@ use super::evaluation::{self, Evaluation};
 use super::lifecycle::{self, ControlledSendAdmission, WorkerGeneration};
 use super::output::SendFailure;
 use super::{
-    ActiveEvaluation, Client, RResolver, Requirements, Response, WorkerCallbacks, WorkerSpec,
-    WorkerState, environment, output, platform,
+    ActiveEvaluation, Client, Requirements, Response, WorkerCallbacks, WorkerSpec, WorkerState,
+    environment, output, platform,
 };
 
 pub(super) enum EvaluationStartError {
@@ -477,7 +477,7 @@ impl Client {
                 None => None,
             };
             if let Some(environment) = environment.as_mut()
-                && matches!(environment.r_resolver, RResolver::Pending(_))
+                && environment.pending_packages().is_some()
             {
                 let delta =
                     environment::RequirementDelta::calculate(environment, Requirements::default())?;
@@ -489,7 +489,7 @@ impl Client {
                     .lock()
                     .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
                 lifecycle.ensure_startup(&generation)?;
-                self.commit_prestart_environment(environment, prepared);
+                **environment = prepared;
                 self.publish_requirements(environment);
             }
             let python = environment

@@ -285,7 +285,7 @@ impl Startup {
                 }
                 worker.register_resolver_stop_handle(&generation, resolver)
             };
-            let prepared = initialize(&started, worker.diagnostics())?;
+            let mut prepared = initialize(&started, worker.diagnostics())?;
             let configuration = prepared
                 .configuration
                 .session_configuration(worker.diagnostics(), &started)?;

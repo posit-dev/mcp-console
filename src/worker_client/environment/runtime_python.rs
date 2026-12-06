@@ -82,7 +82,8 @@ impl Client {
         if current.requirements() == &retained_requirements && import_resolution.is_none() {
             self.ensure_generation(&generation)?;
             let inspected = self
-                .inspect_managed_python(&generation, &current, resolver)
+                .resolution(&generation)
+                .inspect_managed_python(&current, resolver)
                 .map_err(|failure| failure.into_message())?;
             return Ok((current, inspected));
         }
@@ -106,8 +107,8 @@ impl Client {
             // executable, just like a reached import. Do not select a newer
             // interpreter while the worker retains the current library.
             let (candidate, inspected) = self
+                .resolution(&generation)
                 .resolve_live_native_python(
-                    &generation,
                     &environment,
                     requirements,
                     duckdb_extensions
@@ -146,12 +147,8 @@ impl Client {
                 return Err("requirement changes are unavailable until session restart".into());
             }
             let (candidate, inspected) = self
-                .resolve_live_native_python(
-                    &generation,
-                    &environment,
-                    expected,
-                    &environment.duckdb_extensions,
-                )
+                .resolution(&generation)
+                .resolve_live_native_python(&environment, expected, &environment.duckdb_extensions)
                 .map_err(|failure| failure.into_message())?;
             return Ok((candidate, inspected));
         }
@@ -179,7 +176,8 @@ impl Client {
         self.clear_resolver_stop_handle(&generation)?;
         self.ensure_generation(&generation)?;
         let inspected = self
-            .inspect_managed_python(&generation, &managed, resolver)
+            .resolution(&generation)
+            .inspect_managed_python(&managed, resolver)
             .map_err(|failure| failure.into_message())?;
         Ok((
             managed.with_retained_requirements(retained_requirements),

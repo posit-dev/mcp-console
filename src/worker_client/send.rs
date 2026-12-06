@@ -306,6 +306,9 @@ impl Client {
                 return Ok(PreparedEvaluation::Failed(response));
             }
         };
+        if let Some(failure) = self.take_prelaunch_failure()? {
+            return Ok(self.recover_failed_evaluation(failure));
+        }
         let prepared = match self.prepare_admitted(
             requirements,
             &generation,
