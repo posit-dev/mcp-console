@@ -194,8 +194,10 @@ Console can remove a write grant on a protected file, directory, or descendant.
 A parent directory that remains writable prevents enforcement.
 The `workspace` profile is unsupported for existing protected targets.
 A resolver can keep its narrower read grants when the ceiling leaves its writes alone.
-If `deny_write` must remove a write grant, Console requires an ordinary root read grant to preserve the reads that grant allowed.
+If `deny_write` removes a write grant, an ordinary read grant must cover that path to preserve its read access.
 Use physical paths to regular files or directories.
+On Windows, existing targets must be below a directory on a local drive, such as `C:\work\reference`.
+A drive root and its immediate children are unsupported.
 Existing symlinks and Windows reparse points are unsupported in a protected path.
 The rules apply to the configured names.
 Keep ordinary filesystem entries literal and existing, and ordinary denies separate from the protected paths.

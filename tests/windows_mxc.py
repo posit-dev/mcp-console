@@ -208,13 +208,6 @@ class WindowsMxc(unittest.TestCase):
             first = sys.argv[1] == "first"
             assert os.environ.get("TEST_CEILING") == (None if first else "ordinary value")
             Path("public.txt").write_text(sys.argv[1])
-            for name in ("ordinary.txt", "private.txt"):
-                try:
-                    Path(name).read_text()
-                except (PermissionError, FileNotFoundError):
-                    pass
-                else:
-                    raise AssertionError(name)
             target = Path("work/note.txt")
             if first:
                 target.write_text("created")
@@ -229,18 +222,9 @@ class WindowsMxc(unittest.TestCase):
             print(sys.argv[1])
             """)
         with workspace() as root:
-            deny_paths = mxc_requirement(BINARY, deny_paths=True)
             (root / "work").mkdir()
-            for name in ("ordinary.txt", "private.txt", "public.txt"):
-                (root / name).write_text(name)
-            document = json.dumps(
-                {
-                    "filesystem": {
-                        "deny": ["private.txt"],
-                        "deny_write": ["work/note.txt"],
-                    }
-                }
-            )
+            (root / "public.txt").touch()
+            document = json.dumps({"filesystem": {"deny_write": ["work/note.txt"]}})
             (root / "ceiling.json").write_text(document, encoding="utf-8")
             for phase, source, writable in (
                 ("first", ["--sandbox-permission-ceiling-env", "Test_Ceiling"], "work"),
@@ -258,8 +242,6 @@ class WindowsMxc(unittest.TestCase):
                         *source,
                         "-c",
                         "sandbox.profile=read_only",
-                        "-c",
-                        "sandbox.filesystem.deny=[ordinary.txt]",
                         "-c",
                         'environment={test_ceiling: "ordinary value"}',
                         "--writable-root",
@@ -283,17 +265,134 @@ class WindowsMxc(unittest.TestCase):
                     text=True,
                     timeout=30,
                 )
-                if not deny_paths.available:
-                    self.assertEqual(
-                        (result.returncode, result.stdout, result.stderr),
-                        (1, "", deny_paths.reason + "\n"),
-                    )
-                    self.assertEqual((root / "public.txt").read_text(), "public.txt")
-                    return
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), phase)
                 self.assertEqual((root / "public.txt").read_text(), phase)
                 self.assertEqual((root / "work/note.txt").read_text(), "created")
+
+    @requires_mxc(BINARY)
+    def test_filesystem_ceiling_preserves_ordinary_and_ceiling_denies(self):
+        # fmt: python
+        program = code("""
+            from pathlib import Path
+
+            for name in ("ordinary.txt", "private.txt"):
+                try:
+                    Path(name).read_text()
+                except (PermissionError, FileNotFoundError):
+                    pass
+                else:
+                    raise AssertionError(name)
+            print("denied")
+            """)
+        with workspace() as root:
+            for name in ("ordinary.txt", "private.txt"):
+                (root / name).touch()
+            (root / "ceiling.json").write_text(
+                '{"filesystem":{"deny":["private.txt"]}}', encoding="utf-8"
+            )
+            deny_paths = mxc_requirement(BINARY, deny_paths=True)
+            result = subprocess.run(
+                [
+                    BINARY,
+                    "sandbox",
+                    "--no-config",
+                    "--sandbox-permission-ceiling",
+                    "ceiling.json",
+                    "-c",
+                    "sandbox.profile=read_only",
+                    "-c",
+                    "sandbox.filesystem.deny=[ordinary.txt]",
+                    "--",
+                    sys.executable,
+                    "-I",
+                    "-c",
+                    program,
+                ],
+                cwd=root,
+                env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            expected = (
+                (0, "denied\n", "")
+                if deny_paths.available
+                else (1, "", deny_paths.reason + "\n")
+            )
+            self.assertEqual(
+                (result.returncode, result.stdout, result.stderr), expected
+            )
+
+    @requires_mxc(BINARY)
+    def test_resolver_ceiling_preserves_reads_from_an_explicit_drive(self):
+        from support.client import McpClient
+        from support.python import isolated_python
+
+        with workspace() as root:
+            python, site = isolated_python(root)
+            reference = root / "reference"
+            reference.write_text("resolver reference")
+            output = root / "output"
+            output.mkdir()
+            # The selected environment's startup hook runs during real Python
+            # inspection. Only the resolver receives this output directory.
+            # fmt: python
+            probe = code("""
+                import os
+                from pathlib import Path
+
+                if directory := os.environ.get("CEILING_INSPECTION_OUTPUT"):
+                    output = Path(directory)
+                    reference = output.parent / "reference"
+                    content = reference.read_text()
+                    try:
+                        reference.open("r+").close()
+                    except PermissionError:
+                        (output / "result").write_text(content)
+                """)
+            (site / "sitecustomize.py").write_text(probe, encoding="utf-8")
+            (root / "ceiling.json").write_text(
+                '{"filesystem":{"deny_write":["reference"]}}', encoding="utf-8"
+            )
+            filesystem = {
+                "read_only": [root.anchor],
+                "read_write": [str(reference), str(output)],
+            }
+            environment = os.environ | {
+                "MCP_CONSOLE_HOME": str(root / "home"),
+                "PATH": str(Path(os.environ["SystemRoot"]) / "System32"),
+            }
+            environment.pop("R_HOME", None)
+            with McpClient(
+                BINARY,
+                (
+                    "serve",
+                    "--no-config",
+                    "--sandbox-permission-ceiling",
+                    "ceiling.json",
+                    "-c",
+                    "languages=[python]",
+                    "-c",
+                    "r=null",
+                    "-c",
+                    "python=" + json.dumps(str(python)),
+                    "-c",
+                    "cache.directory=cache",
+                    "-c",
+                    "resolver.sandbox.filesystem=" + json.dumps(filesystem),
+                    "-c",
+                    "resolver.environment="
+                    + json.dumps({"CEILING_INSPECTION_OUTPUT": str(output)}),
+                ),
+                environment,
+                root,
+                recording_receipts=False,
+            ) as client:
+                client.initialize_and_list_tools()
+                client.expect("ready\n", python="print('ready')")
+                client.finish()
+            self.assertEqual((output / "result").read_text(), "resolver reference")
 
     @requires_mxc(BINARY)
     def test_filesystem_ceiling_preserves_output_below_an_unlistable_directory(self):

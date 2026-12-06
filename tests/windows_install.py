@@ -72,6 +72,7 @@ def accept(binary: Path, native: Path, *, preinstalled_r: bool) -> None:
         "WindowsSandbox.test_cwd_alias_does_not_require_parent_enumeration",
         "WindowsSandbox.test_stdio_write_policy_and_exit_status",
         "WindowsMxc.test_filesystem_ceiling_applies_to_existing_targets",
+        "WindowsMxc.test_filesystem_ceiling_preserves_ordinary_and_ceiling_denies",
         "WindowsConsole.test_python_without_r",
         "WindowsConsole.test_r_without_python",
     ]

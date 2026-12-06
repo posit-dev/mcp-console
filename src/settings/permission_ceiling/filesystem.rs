@@ -213,14 +213,6 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
         .ok_or_else(|| {
             first.error("the native sandbox requires a materialized filesystem policy")
         })?;
-    let root_read = entries
-        .iter()
-        .any(|e| e["access"] == "read" && e["path"]["value"]["kind"] == "root");
-    #[cfg(unix)]
-    let root_read = root_read
-        || entries
-            .iter()
-            .any(|e| e["access"] == "read" && e["path"]["path"] == "/");
     #[cfg(unix)]
     for rule in rules {
         if rule.path.parent().is_none()
@@ -244,12 +236,16 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
     }
 
     let mut retained = Vec::new();
+    let mut root_read = false;
+    let mut read_paths = Vec::new();
+    let mut removed_writes = Vec::new();
     for entry in entries.iter() {
         let access = entry["access"].as_str();
         if access == Some("read")
             && entry["path"]["type"] == "special"
             && entry["path"]["value"]["kind"] == "root"
         {
+            root_read = true;
             retained.push(entry.clone());
             continue;
         }
@@ -305,17 +301,27 @@ fn lower(settings: &mut SandboxSettings, rules: &[Rule]) -> Result<(), String> {
         if let Some(rule) = covered_write {
             // A full deny also removes reads. For deny_write, dropping
             // the write grant must leave its ordinary read access intact.
-            if !fully_denied && !root_read {
-                return Err(
-                    rule.error("removing this write grant requires an ordinary root read grant")
-                );
+            if !fully_denied {
+                removed_writes.push((rule, path));
             }
         } else if let Some(rule) = writable_ancestor {
             return Err(
                 rule.error("the native sandbox cannot enforce this rule below a writable ancestor")
             );
         } else {
+            if access == Some("read") {
+                read_paths.push(path);
+            }
             retained.push(entry.clone());
+        }
+    }
+    if !root_read {
+        for (rule, path) in removed_writes {
+            if !read_paths.iter().any(|read| path.starts_with(read)) {
+                return Err(rule.error(
+                    "removing this write grant requires an ordinary read grant covering it",
+                ));
+            }
         }
     }
     let mut full: Vec<_> = rules
