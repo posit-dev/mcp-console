@@ -54,18 +54,16 @@ impl Startup {
             worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
             transcript: self.runtime.transcript.for_session(name),
         });
-        runtime.worker.record_with(runtime.transcript.clone());
         runtime
             .worker
             .inherit_integrator_output(&self.runtime.worker);
-        Ok(Self {
+        Ok(Self::with_initializer(
+            self.input_closed.clone(),
             runtime,
-            cancellation: Arc::new(Mutex::new(Cancellation::default())),
-            input_closed: self.input_closed.clone(),
-            prelaunch: false,
-            session_pool: self.session_pool.clone(),
-            initialize: self.initialize.clone(),
-        })
+            /* prelaunch */ false,
+            self.session_pool.clone(),
+            self.initialize.clone(),
+        ))
     }
 
     pub fn new(
@@ -82,14 +80,34 @@ impl Startup {
         + Sync
         + 'static,
     ) -> Self {
+        Self::with_initializer(
+            input_closed,
+            runtime,
+            prelaunch,
+            session_pool,
+            fixed_route.map(|()| Arc::new(initialize) as Arc<Initializer>),
+        )
+    }
+
+    fn with_initializer(
+        input_closed: super::InputClosed,
+        runtime: Arc<Runtime>,
+        prelaunch: bool,
+        session_pool: crate::worker_client::SessionPool,
+        initialize: Result<Arc<Initializer>, &'static str>,
+    ) -> Self {
         runtime.worker.record_with(runtime.transcript.clone());
+        if let Err(reason) = &initialize {
+            // Status can observe immutable configuration before the first request.
+            runtime.worker.finish_startup(Err((*reason).into()));
+        }
         Self {
             runtime,
             cancellation: Arc::new(Mutex::new(Cancellation::default())),
             input_closed,
             prelaunch,
             session_pool,
-            initialize: fixed_route.map(|()| Arc::new(initialize) as Arc<Initializer>),
+            initialize,
         }
     }
 
@@ -104,9 +122,8 @@ impl Startup {
             match &self.initialize {
                 Ok(initialize) => (activation, initialize.clone()),
                 Err(reason) => {
-                    // Even a zero-timeout poll can report a fixed launch error.
+                    // Record the error only when a request actually attempts startup.
                     self.runtime.transcript.startup_failed(reason);
-                    self.runtime.worker.finish_startup(Err((*reason).into()));
                     return Ok(());
                 }
             }
@@ -262,11 +279,12 @@ impl Startup {
 
     pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
         // A failed initializer has no installed configuration to own shutdown. Suppress only
-        // connection refusal before admission or resolver cancellation with confirmed
-        // cleanup. Completed setup errors must survive even without a resolver handle.
+        // errors when no request attempted startup, admission was cancelled on close,
+        // or resolver cancellation completed. Other setup errors must survive.
         let control = self.cancellation.lock().expect("startup cancellation lock");
         if control.closed
-            && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
+            && (!control.started
+                || (control.admission_cancelled && error == REGISTRATION_CLOSED)
                 || (control.resolvers.iter().all(|resolver| {
                     resolver.cleanup_confirmed() && resolver.retirement_confirmed()
                 }) && control.resolvers.last().is_some_and(|resolver| {
