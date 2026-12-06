@@ -196,6 +196,8 @@ The `workspace` profile is unsupported for existing protected targets.
 A resolver can keep its narrower read grants when the ceiling leaves its writes alone.
 If `deny_write` removes a write grant, an ordinary read grant must cover that path to preserve its read access.
 Use physical paths to regular files or directories.
+On Linux and macOS, Console rejects the filesystem root (`/`) and existing targets in the `/dev`, `/proc`, `/sys`, and `/run` trees, including those directories themselves.
+On macOS, a protected path containing a double quote, a backslash, or a control character also prevents launch.
 On Windows, existing targets must be below a directory on a local drive, such as `C:\work\reference`.
 A drive root and its immediate children are unsupported.
 Existing symlinks and Windows reparse points are unsupported in a protected path.

@@ -15,20 +15,20 @@ case: explicit null is invalid
 exit: 1
 stdout: ""
 stderr: >
-  sandbox permission ceiling environment variable 'TEST_CEILING': invalid fields
-  or types; expected filesystem.deny or filesystem.deny_write; only
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected filesystem.deny or filesystem.deny_write; only
   network.domains.allow_only: [] is supported for network restrictions
 ---
 case: repeated wildcard is invalid
 exit: 1
 stdout: ""
 stderr: >
-  sandbox permission ceiling: cannot validate the configured proxy domain rules
-  before closing the network
+  sandbox permission ceiling: cannot validate the configured proxy domain
+  rules before closing the network
 ---
 case: global deny is invalid
 exit: 1
 stdout: ""
 stderr: >
-  sandbox permission ceiling: cannot validate the configured proxy domain rules
-  before closing the network
+  sandbox permission ceiling: cannot validate the configured proxy domain
+  rules before closing the network
