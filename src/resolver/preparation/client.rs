@@ -829,6 +829,7 @@ fn run(
     blocked: &Mutex<Option<String>>,
     diagnostics: &crate::process_output::Diagnostics,
 ) -> Result<(), String> {
+    const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(7);
     let owner = LABEL;
     let mut diagnostic = diagnostics();
     let mut active = Some(initial);
@@ -874,6 +875,13 @@ fn run(
                         outgoing
                             .send(Input::Control { id, control })
                             .map_err(|_| format!("{owner} writer stopped"))?;
+                        // Discovery can still own this connection before any worker
+                        // can close it. A cancelled operation must settle or retire
+                        // its unresponsive host under the same deadline as Close.
+                        if control == ResolverControlOutcome::Cancelled {
+                            retirement_deadline
+                                .get_or_insert_with(|| Instant::now() + RETIREMENT_TIMEOUT);
+                        }
                         controls.push_back((id, control, reply));
                     } else if let Some(reply) = reply {
                         let _ = reply.send(Ok(false));
@@ -990,7 +998,8 @@ fn run(
                             .send(Input::Close)
                             .map_err(|_| format!("{owner} writer stopped"))?;
                         close_requested = true;
-                        retirement_deadline = Some(Instant::now() + Duration::from_secs(7));
+                        retirement_deadline
+                            .get_or_insert_with(|| Instant::now() + RETIREMENT_TIMEOUT);
                     }
                 }
                 Event::Received(Ok(Output::Closed)) if close_requested && active.is_none() => {

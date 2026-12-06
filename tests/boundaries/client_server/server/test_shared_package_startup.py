@@ -594,6 +594,15 @@ def stalled_shared_retry(binary: Path, *, restart: bool) -> Transcript:
 
 @requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
 def test_eof_retires_stalled_session_resolver(binary: Path) -> Transcript:
+    return stalled_session_resolver(binary, capture=False)
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
+def test_eof_retires_stalled_discovery_capture(binary: Path) -> Transcript:
+    return stalled_session_resolver(binary, capture=True)
+
+
+def stalled_session_resolver(binary: Path, *, capture: bool) -> Transcript:
     r, _ = r_test_environment()
     with discovery_environment(r_home=Path(r["R_HOME"])) as (probe, discovery):
         root = discovery.root
@@ -601,35 +610,70 @@ def test_eof_retires_stalled_session_resolver(binary: Path) -> Transcript:
         env.pop("R_HOME")
         env["PATH"] = os.pathsep.join((probe["PATH"], env["PATH"]))
         with (
-            closing(FifoCheckpoint.create(root / "started-ir")) as started,
-            closing(FifoCheckpoint.create(root / "release-ir")) as release,
+            closing(FifoCheckpoint.create(root / "resolver-started")) as started,
+            closing(FifoCheckpoint.create(root / "resolver-release")) as release,
         ):
-            env.update(
-                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="DBI",
-                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
-                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
-            )
+            python = Path(sys.executable)
+            if capture:
+                # A separate resolver inspects Python before discovery captures
+                # the original resolver; package preparation precedes adoption.
+                python, site = isolated_python(root)
+                (site / "sitecustomize.py").write_text(
+                    # fmt: python
+                    code(f"""
+                        import sys
+                        if sys.argv[0] == "-c":
+                            with open({str(started.path)!r}, "wb", buffering=0) as gate:
+                                gate.write(b"1")
+                            with open({str(release.path)!r}, "rb", buffering=0) as gate:
+                                assert gate.read(1) == b"1"
+                        """)
+                )
+            else:
+                env.update(
+                    MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="DBI",
+                    MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                    MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+                )
             with McpClient(
-                binary, startup_arguments(DIRECT, Path(sys.executable)), env, root
+                binary, startup_arguments(DIRECT, python), env, root
             ) as client:
                 client.initialize_and_list_tools()
                 discovery.wait("session resolver is discovering R")
                 server = capture_process_identity(client.process.pid)
                 local = local_resolver_owner(server, binary)
                 discovery.release()
-                started.wait("startup package resolver is preparing", client=client)
-                shared = local_resolver_owner(server, binary, exclude=local)
+                started.wait(
+                    "auxiliary resolver is active before capture or adoption",
+                    client=client,
+                )
+                auxiliary = local_resolver_owner(server, binary, exclude=local)
                 assert signal_process(local, signal.SIGSTOP)
                 try:
                     wait_for_stopped_process(
                         local[0], os.getpgid(local[0]), client, "session resolver"
                     )
                     with Events() as events:
-                        events.watch_process(shared[0])
+                        events.watch_process(auxiliary[0])
                         release.release()
-                        assert events.wait(15) == {shared[0]}, (
-                            "package resolver did not retire"
+                        assert events.wait(15) == {auxiliary[0]}, (
+                            "auxiliary resolver did not retire"
                         )
+                    if capture:
+                        # After the inspection peer exits, only Capture can report
+                        # dependency preparation on the stopped discovery peer.
+                        first = len(client.transcript)
+                        deadline = client.response_deadline()
+                        while True:
+                            client.send(requirements={"action": "get"}, timeout_ms=0)
+                            observed = last_tool_text(client)
+                            if phase_progress(observed) == "dependency preparation":
+                                break
+                            assert (
+                                "worker starting" in observed
+                                and time.monotonic() < deadline
+                            ), observed
+                        client.transcript[first:] = client.transcript[-1:]
                     client.stdin.close()
                     client.process.wait(timeout=15)
                 finally:
@@ -641,7 +685,7 @@ def test_eof_retires_stalled_session_resolver(binary: Path) -> Transcript:
                 assert (
                     "local resolver setup or retirement deadline exceeded" in errors
                 ), errors
-                assert not live_processes([local, shared])
+                assert not live_processes([local, auxiliary])
                 return normalize_recording(transcript, root) + [
                     {"stderr": errors, "session_resolver_retired": True}
                 ]
