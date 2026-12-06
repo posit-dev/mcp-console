@@ -31,7 +31,7 @@ RUNNING = "\n[running; poll with an empty send]"
 
 @contextmanager
 def before_resolver_spawn(
-    binary: Path, execution: Execution, ordinal: int
+    binary: Path, execution: Execution, ordinal: int, *, shared_host: bool = False
 ) -> Iterator[tuple[McpClient, FifoCheckpoint, Path]]:
     # fmt: python
     server = code("""
@@ -39,7 +39,6 @@ def before_resolver_spawn(
         import sys
 
         os.environ["MCP_CONSOLE_TEST_SPAWN_SERVER"] = str(os.getpid())
-        os.environ["MCP_CONSOLE_TEST_SPAWN_CHILD"] = "1"
         os.environ["DYLD_INSERT_LIBRARIES" if sys.platform == "darwin" else "LD_PRELOAD"] = (
             os.environ.pop("MCP_CONSOLE_TEST_SPAWN_LIBRARY")
         )
@@ -79,6 +78,8 @@ def before_resolver_spawn(
                 "MCP_CONSOLE_TEST_SPAWN_RELEASE": str(release.path),
             }
         )
+        if not shared_host:
+            environment["MCP_CONSOLE_TEST_SPAWN_CHILD"] = "1"
         (root / "armed").touch()
         config = root / ".agents/console/config.yaml"
         config.parent.mkdir(parents=True)
@@ -87,7 +88,9 @@ def before_resolver_spawn(
                 {
                     "cache": "host",
                     "resolver": {
-                        "environment": {
+                        "environment": {}
+                        if shared_host
+                        else {
                             LOADER_VARIABLE: environment[
                                 "MCP_CONSOLE_TEST_SPAWN_LIBRARY"
                             ],
@@ -188,7 +191,13 @@ def test_interrupts_first_cell_admitted_during_stdin_startup(
     binary: Path,
     execution: Execution,
 ) -> Transcript:
-    with before_resolver_spawn(binary, execution, 1) as (client, release, root):
+    # The first server fork opens discovery. Hold the shared package host's
+    # launch before its first resolver handle can receive the interrupt.
+    with before_resolver_spawn(binary, execution, 2, shared_host=True) as (
+        client,
+        release,
+        root,
+    ):
         assert not (root / "resolver.jsonl").exists()
         client.send(stdin="old input\n", timeout_ms=0)
         assert last_tool_text(client) == (

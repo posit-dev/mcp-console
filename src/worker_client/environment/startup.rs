@@ -40,6 +40,17 @@ struct Completion {
     retirement: Result<(), String>,
 }
 
+impl From<ResolverControlOutcome> for Failure {
+    fn from(outcome: ResolverControlOutcome) -> Self {
+        match outcome {
+            ResolverControlOutcome::Interrupted => {
+                Self::Interrupted("worker startup interrupted".into())
+            }
+            ResolverControlOutcome::Cancelled => Self::Cancelled("worker startup cancelled".into()),
+        }
+    }
+}
+
 pub(super) struct PackageOperation {
     result: watch::Receiver<Option<Completion>>,
     control: Arc<Mutex<Control>>,
@@ -295,12 +306,13 @@ impl PackageOperation {
         }
     }
 
-    pub(super) fn register(&self, resolver: ResolverStopHandle) -> Result<(), String> {
+    pub(super) fn register(
+        &self,
+        resolver: ResolverStopHandle,
+    ) -> Result<(), ResolverControlOutcome> {
         let mut control = self.control.lock().expect("package operation lock");
-        if control.cancelled.is_some() {
-            drop(control);
-            resolver.stop()?;
-            return Err("worker startup cancelled".into());
+        if let Some(outcome) = control.cancelled {
+            return Err(outcome);
         }
         control.resolver = Some(resolver);
         Ok(())
@@ -335,10 +347,7 @@ impl PackageOperation {
         let outcome = tokio::runtime::Handle::current().block_on(async {
             tokio::select! {
                 biased;
-                Ok(outcome) = detached => match outcome {
-                    ResolverControlOutcome::Interrupted => Err(Failure::Interrupted("worker startup interrupted".into())),
-                    ResolverControlOutcome::Cancelled => Err(Failure::Cancelled("worker startup cancelled".into())),
-                },
+                Ok(outcome) = detached => Err(outcome.into()),
                 resolved = result.wait_for(Option::is_some) => resolved.map_err(|_| Failure::Operation("startup preparation task stopped without a result".into()))?.as_ref().expect("published result").result.clone(),
             }
         });

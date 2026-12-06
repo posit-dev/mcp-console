@@ -159,13 +159,19 @@ impl<'a> Resolution<'a> {
             self.client.ensure_startup(generation).map_err(Operation)?;
         }
         let handle = std::cell::RefCell::new(None);
+        let refused = std::cell::Cell::new(None);
         let result = run(&|current| {
             handle.replace(Some(current.clone()));
             match self.owner {
                 Owner::Session(generation) => self
                     .client
                     .register_resolver_stop_handle(generation, current),
-                Owner::Shared(operation, _) => operation.register(current),
+                Owner::Shared(operation, _) => operation.register(current).map_err(|outcome| {
+                    // The preparation host retires a refused stage. Its cleanup
+                    // cannot change the control already accepted between stages.
+                    refused.set(Some(outcome));
+                    EnvironmentResolutionFailure::from(outcome).into_message()
+                }),
             }
         });
         let handle = handle.into_inner();
@@ -178,6 +184,9 @@ impl<'a> Resolution<'a> {
                 }
             }
             Owner::Shared(operation, _) => operation.clear(),
+        }
+        if let Some(outcome) = refused.get() {
+            return Err(outcome.into());
         }
         let result = classify_resolver_result(result, handle.as_ref())?;
         if let Owner::Session(generation) = self.owner {
