@@ -16,6 +16,7 @@ from boundaries.client_server.server.test_startup_retry import (
 from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
+from support.control import ControlClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, RUNTIME, Execution, executions
 from support.normalization import normalize_process_diagnostic
@@ -28,7 +29,7 @@ from support.processes import (
     kill_processes,
     live_processes,
 )
-from support.records import Transcript
+from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import (
     NATIVE_FIXTURES,
     POSIX,
@@ -313,8 +314,10 @@ def test_default_keeps_its_slot_through_discovery_failure(binary: Path) -> Trans
 
 
 @requires(POSIX, NATIVE_FIXTURES, PROCESS_EVENTS)
-def test_unconfirmed_shared_discovery_blocks_replacement(binary: Path) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary:
+def test_unconfirmed_shared_discovery_blocks_replacement(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
         root = Path(temporary).resolve()
         environment = preparation_reap_environment(root, root / "missing-python")
         environment.update(
@@ -327,7 +330,15 @@ def test_unconfirmed_shared_discovery_blocks_replacement(binary: Path) -> Transc
         with (
             closing(FifoCheckpoint.create(root / "blocked-close")) as blocked,
             McpClient(
-                binary, DIRECT.serve("-c", "sessions.max=2"), environment, root
+                binary,
+                DIRECT.serve(
+                    "-c",
+                    "sessions.max=2",
+                    "--control-socket",
+                    str(root / "control.sock"),
+                ),
+                environment,
+                root,
             ) as client,
         ):
             try:
@@ -342,6 +353,14 @@ def test_unconfirmed_shared_discovery_blocks_replacement(binary: Path) -> Transc
                 failure = first["result"]
                 assert failure["isError"] is True, failure
                 assert "retirement unconfirmed" in str(failure), failure
+                with ControlClient(root / "control.sock") as control:
+                    refused = control.request(op="create", session="refused")
+                    assert (
+                        "requires confirmed preparation cleanup"
+                        in refused["error"]["message"]
+                    ), refused
+                    listed = control.request(op="sessions")["result"]["sessions"]
+                    assert [entry["name"] for entry in listed] == ["default"], listed
                 for session in ("alpha", "beta"):
                     assert client.send(session=session, python="print(42)") == failure
                     rejected = client.send(session=session, control="restart")
@@ -359,10 +378,13 @@ def test_unconfirmed_shared_discovery_blocks_replacement(binary: Path) -> Transc
                     expected_exit_status=1
                 )
                 assert "retirement unconfirmed" in stderr, stderr
-                return json.loads(
-                    json.dumps(transcript + [{"stderr": stderr}]).replace(
-                        str(root), "<workspace>"
-                    )
+                return TranscriptWithCompanions(
+                    json.loads(
+                        json.dumps(transcript + [{"stderr": stderr}]).replace(
+                            str(root), "<workspace>"
+                        )
+                    ),
+                    {"control.yaml": control.transcript},
                 )
             finally:
                 if client.process.poll() is None:

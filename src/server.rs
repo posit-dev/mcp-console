@@ -279,35 +279,35 @@ impl ConsoleServer {
             transcript,
             call_id: call.id(),
         };
-        let (startup, _activation, initial_restart) = match request
-            .validate(true)
-            .and_then(|()| self.sessions.select(&session, request.cell.is_some()))
-            .and_then(|startup| {
-                let worker = startup.runtime().worker.clone();
-                let activating = request.cell.is_some()
-                    || request
-                        .stdin
-                        .as_ref()
-                        .is_some_and(|input| !input.is_empty())
-                    || request.requirements.as_ref().is_some_and(|requirements| {
-                        requirements.action != crate::worker_client::RequirementsAction::Get
-                    })
-                    || (matches!(
-                        request.control,
-                        Some(crate::worker_client::SendControl::Restart)
-                    ) && !worker.is_configured());
-                let activation = activating.then(|| worker.activate_session()).transpose()?;
-                let initial_restart = matches!(
-                    request.control,
-                    Some(crate::worker_client::SendControl::Restart)
-                ) && startup.retry_failed()?;
-                startup.start(if activating {
-                    startup::Admission::Activate
-                } else {
-                    startup::Admission::Observe
-                })?;
-                Ok((startup, activation, initial_restart))
-            }) {
+        let admit = |startup: &startup::Startup| {
+            let worker = startup.runtime().worker.clone();
+            let restart = matches!(
+                request.control,
+                Some(crate::worker_client::SendControl::Restart)
+            );
+            let activating = request.cell.is_some()
+                || request
+                    .stdin
+                    .as_ref()
+                    .is_some_and(|input| !input.is_empty())
+                || request.requirements.as_ref().is_some_and(|requirements| {
+                    requirements.action != crate::worker_client::RequirementsAction::Get
+                })
+                || (restart && !worker.is_configured());
+            let activation = activating.then(|| worker.activate_session()).transpose()?;
+            let initial_restart = restart && startup.retry_failed()?;
+            startup.start(if activating {
+                startup::Admission::Activate
+            } else {
+                startup::Admission::Observe
+            })?;
+            Ok((activation, initial_restart))
+        };
+        let selected = request.validate(true).and_then(|()| {
+            self.sessions
+                .select(&session, request.cell.is_some(), admit)
+        });
+        let (startup, (_activation, initial_restart)) = match selected {
             Ok(startup) => startup,
             Err(error) => {
                 return Ok(response_to_tool_result(

@@ -529,8 +529,18 @@ async fn handle(
             None,
         );
     }
-    let startup = match server.sessions.select(&session, creates) {
-        Ok(startup) => startup,
+    // Install the independent startup owner before publishing a new name or
+    // yielding to recording and control-socket disconnects.
+    let startup = match server.sessions.select(&session, creates, |startup| {
+        if matches!(request, Request::Create { .. }) {
+            startup.retry_failed()?;
+        }
+        if creates {
+            startup.start(super::startup::Admission::Activate)?;
+        }
+        Ok(())
+    }) {
+        Ok((startup, ())) => startup,
         Err(error) => {
             return (
                 failure(
@@ -546,19 +556,6 @@ async fn handle(
             );
         }
     };
-    if creates {
-        // Like MCP admission, install the independent startup owner before
-        // yielding to recording or observing a control-socket disconnect.
-        let started = (|| {
-            if matches!(request, Request::Create { .. }) {
-                startup.retry_failed()?;
-            }
-            startup.start(super::startup::Admission::Activate)
-        })();
-        if let Err(error) = started {
-            return (failure(id, "execution_failed", error), None);
-        }
-    }
     let runtime = startup.runtime();
     let evaluation = matches!(&request, Request::Evaluate { .. });
     let output_snapshot = matches!(&request, Request::Output { .. });
