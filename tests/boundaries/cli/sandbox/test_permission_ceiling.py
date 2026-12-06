@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from support.normalization import code
 from support.records import Transcript
 from support.requirements import SANDBOX, requires
-from support.sandbox_configuration import host_tcp_ports
+from support.sandbox_configuration import host_tcp_ports, http_origin_port
 from support.suites import run_this_suite
 
 
@@ -661,14 +661,15 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
             proxy = urlsplit(os.environ["HTTP_PROXY"])
             connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=3)
             connection.set_tunnel("127.0.0.1", port)
-            connection.connect()
-            connection.close()
         else:
-            with socket.create_connection(("127.0.0.1", port), timeout=3):
-                pass
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+        connection.request("GET", "/")
+        response = connection.getresponse()
+        assert (response.status, response.read()) == (200, b"allowed")
+        connection.close()
         print(f"bind and listen {sys.argv[2]}; ordinary outbound connection retained")
         """)
-    with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
+    with TemporaryDirectory() as temporary, http_origin_port() as origin_port:
         root = Path(temporary).resolve()
         records = []
         proxy = (
@@ -700,7 +701,7 @@ def test_binding_ceiling_denies_servers_and_preserves_outbound_connections(
                     sys.executable,
                     "-c",
                     script,
-                    str(ports[0]),
+                    str(origin_port),
                     outcome,
                     route,
                 ],
@@ -757,10 +758,12 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
             assert response.status == 403, (response.status, response.read())
             connection.close()
         port = next(port for port in json.loads(sys.argv[2]) if port not in proxy_ports)
-        if sys.argv[3] == "overlap":
+        if sys.argv[3]:
             tunnel = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=5)
-            tunnel.set_tunnel("127.0.0.1", port)
-            tunnel.connect()
+            tunnel.set_tunnel("127.0.0.1", int(sys.argv[3]))
+            tunnel.request("GET", "/")
+            response = tunnel.getresponse()
+            assert (response.status, response.read()) == (200, b"allowed")
             tunnel.close()
             print("shared destination reached through the proxy")
         try:
@@ -774,7 +777,11 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
         )
         """)
     records = []
-    with TemporaryDirectory() as temporary, host_tcp_ports() as ports:
+    with (
+        TemporaryDirectory() as temporary,
+        host_tcp_ports() as ports,
+        http_origin_port() as origin_port,
+    ):
         root = Path(temporary).resolve()
         for name, network, domains, filtered in (
             ("enabled with empty allow_only", "enabled", {"allow_only": []}, True),
@@ -836,7 +843,7 @@ def test_network_ceiling_forces_filtering_without_enabling_network(
                     script,
                     "filtered" if filtered else "disabled",
                     json.dumps(ports),
-                    "overlap" if name == "overlapping allowlists" else "",
+                    str(origin_port) if name == "overlapping allowlists" else "",
                 ],
                 cwd=root,
                 env=environment,

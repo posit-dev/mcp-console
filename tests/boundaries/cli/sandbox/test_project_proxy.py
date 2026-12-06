@@ -5,8 +5,6 @@ import os
 import socket
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -16,21 +14,8 @@ from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.records import Transcript
 from support.requirements import MACOS_SANDBOX, NATIVE_FIXTURES, SANDBOX, requires
-from support.sandbox_configuration import host_tcp_ports
+from support.sandbox_configuration import host_tcp_ports, http_origin_port
 from support.suites import run_this_suite
-
-
-class Origin(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-Length", "7")
-        self.end_headers()
-        self.wfile.write(b"allowed")
-
-    do_POST = do_GET
-
-    def log_message(self, *_):
-        pass
 
 
 def _enforces_native_proxy_settings(binary: Path) -> Transcript:
@@ -120,14 +105,8 @@ def _enforces_native_proxy_settings(binary: Path) -> Transcript:
         ),
     )
     transcript = []
-    with (
-        TemporaryDirectory() as directory,
-        ThreadingHTTPServer(("127.0.0.1", 0), Origin) as origin,
-        host_tcp_ports() as ports,
-    ):
-        thread = threading.Thread(target=origin.serve_forever)
-        thread.start()
-        try:
+    with TemporaryDirectory() as directory:
+        with http_origin_port() as origin_port, host_tcp_ports() as ports:
             host = Path(directory).resolve()
             config = host / ".agents/console/config.yaml"
             config.parent.mkdir(parents=True)
@@ -159,9 +138,9 @@ def _enforces_native_proxy_settings(binary: Path) -> Transcript:
                         sys.executable,
                         "-c",
                         script,
-                        f"127.0.0.1:{origin.server_port}"
+                        f"127.0.0.1:{origin_port}"
                         if method == "CONNECT"
-                        else f"http://127.0.0.1:{origin.server_port}/",
+                        else f"http://127.0.0.1:{origin_port}/",
                         method,
                         str(status),
                         "http:"
@@ -186,9 +165,6 @@ def _enforces_native_proxy_settings(binary: Path) -> Transcript:
                         "stdout": result.stdout,
                     }
                 )
-        finally:
-            origin.shutdown()
-            thread.join()
     return transcript
 
 
