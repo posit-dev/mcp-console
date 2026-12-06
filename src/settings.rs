@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 pub(crate) mod materialize;
+pub(crate) mod permission_ceiling;
 mod python;
 mod resolution;
 mod sandbox;
@@ -39,6 +40,7 @@ pub fn configure_environment(command: &mut std::process::Command, settings: &San
                 .map(|(name, value)| (name, value.as_str().expect("captured string environment"))),
         );
     }
+    permission_ceiling::remove_source_environment(command, settings);
 }
 
 /// Captured native policy and Console launch metadata. The frontend consumes
@@ -68,6 +70,24 @@ pub(crate) fn environment_path(settings: &SandboxSettings, name: &str) -> Option
                 .flatten()
         })
         .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Host temporary write grants and the default Windows needs exported when none was supplied.
+pub(crate) fn host_temp_directories(
+    settings: &SandboxSettings,
+) -> (std::collections::BTreeSet<PathBuf>, Option<PathBuf>) {
+    let mut paths: std::collections::BTreeSet<_> = ["TMPDIR", "TEMP", "TMP"]
+        .into_iter()
+        .filter_map(|name| environment_path(settings, name))
+        .collect();
+    let default = if cfg!(unix) {
+        "/tmp".into()
+    } else {
+        std::env::temp_dir()
+    };
+    let export_default = (cfg!(windows) && paths.is_empty()).then(|| default.clone());
+    paths.insert(default);
+    (paths, export_default)
 }
 
 #[derive(Clone)]
@@ -254,18 +274,10 @@ pub(crate) struct Captured {
     pub python: Option<PythonChoice>,
     pub r: Option<R>,
     pub languages: Option<crate::cell::Languages>,
-    pub source: Option<String>,
     pub policy: SandboxSettings,
     pub resolver: SandboxSettings,
     pub sandbox_requested: bool,
     pub resolver_sandbox_requested: bool,
-}
-
-pub fn discover(
-    directory: &Path,
-    overrides: &crate::cli::ConfigOverrides,
-) -> Result<Captured, String> {
-    read(directory, overrides).map(|(captured, _)| captured)
 }
 
 pub(crate) fn read(
@@ -330,14 +342,14 @@ pub fn from_configuration_environment(
     directory: &Path,
     name: &str,
     overrides: &crate::cli::ConfigOverrides,
-) -> Result<Captured, String> {
+) -> Result<(Captured, Value), String> {
     let value =
         crate::config::load_environment(name, &overrides.default_values, &overrides.values)?;
     let mut source = format!("configuration environment '{name}'");
     if !overrides.values.is_empty() {
         source.push_str(" with CLI overrides");
     }
-    capture(directory, Some(value), source).map(|(captured, _)| captured)
+    capture(directory, Some(value), source)
 }
 
 fn capture(
@@ -345,7 +357,6 @@ fn capture(
     value: Option<Value>,
     name: String,
 ) -> Result<(Captured, Value), String> {
-    let configured = value.is_some();
     let mut value = value.unwrap_or_else(|| serde_json::json!({}));
     let mut project: Project =
         serde_path_to_error::deserialize(value.clone()).map_err(|error| {
@@ -490,7 +501,6 @@ fn capture(
             cache: project.cache,
             languages,
             python,
-            source: configured.then_some(name),
             policy,
             resolver,
             sandbox_requested,

@@ -1,0 +1,24 @@
+---
+source: YAML file
+stdout: |
+  descendant grants capped; user denial retained; public write allowed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.filesystem.read_only[0],
+  sandbox.filesystem.read_write[0], --writable-root[0], sandbox.profile.
+---
+source: JSON file
+stdout: |
+  descendant grants capped; user denial retained; public write allowed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.filesystem.read_only[0],
+  sandbox.filesystem.read_write[0], --writable-root[0], sandbox.profile.
+---
+source: environment
+stdout: |
+  descendant grants capped; user denial retained; public write allowed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.filesystem.read_only[0],
+  sandbox.filesystem.read_write[0], --writable-root[0], sandbox.profile.

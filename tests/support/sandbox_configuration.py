@@ -15,6 +15,12 @@ NATIVE_PROXY = {
 }
 
 
+def ceiling_warning(*fields: str) -> str:
+    if not fields:
+        return ""
+    return f"Warning: the sandbox permission ceiling restricts explicit permissions requested by {', '.join(fields)}.\n"
+
+
 @contextmanager
 def host_tcp_ports() -> Iterator[list[int]]:
     # The Linux sandbox has up to two loopback proxy listeners in its own network

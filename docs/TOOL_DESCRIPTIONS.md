@@ -70,6 +70,17 @@ Dependency declarations are not installed-package inventories.
 Preparation and worker sandbox settings govern separate boundaries.
 
 Describe selected native permissions and concrete temporary/workspace write grants, including narrower read/deny rules.
+When the launcher sets a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling), describe how it restricts evaluated code and package preparation.
+When the ceiling denies filesystem paths, describe listed write locations as requests from ordinary configuration.
+The ceiling can exclude a listed location in full.
+Report a conflict between the ceiling and fixed network settings during discovery.
+Describe destination and socket-binding restrictions that apply regardless of which profile the client selects.
+When the worker already uses a managed proxy, describe the destination rules imposed by both that proxy and the ceiling.
+An explicit worker network stays fixed even when the client selects the sandbox profile on its first send.
+The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
+Discovery reports a resolver conflict before that send.
+A custom worker skips this preparation.
+Keep the ceiling file, source variable, private paths, and domain lists out of the tool description.
 A read entry grants reads as well as narrowing writes; metadata protection is a default rather than a mandatory ceiling.
 Language visibility is not a security boundary.
 

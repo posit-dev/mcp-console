@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use super::ConsoleServer;
 use crate::cell::Languages;
+use crate::settings::permission_ceiling::NetworkRoute;
 use crate::settings::{PythonChoice, Resolution, SandboxSettings};
 
 /// Requested interface and preparation mode, never discovered runtime availability.
@@ -88,7 +89,7 @@ pub(crate) fn materialized_tool(
     };
     tool.instructions.get_or_insert_with(|| profile.summary());
     tool.description
-        .get_or_insert_with(|| profile.description(&profile.summary(), policy, no_sandbox));
+        .get_or_insert_with(|| profile.description(&profile.summary(), policy, no_sandbox, None));
     let mut schema = parameter_schema(languages);
     let fields = schema
         .get_mut("properties")
@@ -110,16 +111,14 @@ pub(crate) fn materialized_tool(
 impl ConsoleServer {
     pub(super) fn configured_presentation(
         languages: Languages,
-        builtin: bool,
         python: Option<&PythonChoice>,
-        policy: &SandboxSettings,
-        no_sandbox: bool,
+        sandbox: &super::SandboxConfiguration,
         uses_client_profile: bool,
         tool: &crate::settings::Tool,
     ) -> Result<(ToolRouter<Self>, String), String> {
         let profile = Profile {
             languages,
-            builtin,
+            builtin: sandbox.builtin_worker,
             timeout: tool.enabled("timeout_ms"),
             uses_client_profile,
             python: PythonSelection::capture(python),
@@ -138,7 +137,14 @@ impl ConsoleServer {
         send.attr.description = Some(
             tool.description
                 .clone()
-                .unwrap_or_else(|| profile.description(&profile.summary(), policy, no_sandbox))
+                .unwrap_or_else(|| {
+                    profile.description(
+                        &profile.summary(),
+                        &sandbox.policy,
+                        sandbox.no_sandbox,
+                        sandbox.builtin_worker.then_some(&sandbox.resolver),
+                    )
+                })
                 .into(),
         );
         let mut schema = parameter_schema(languages);
@@ -247,7 +253,13 @@ impl Profile {
         )
     }
 
-    fn description(&self, summary: &str, policy: &SandboxSettings, no_sandbox: bool) -> String {
+    fn description(
+        &self,
+        summary: &str,
+        policy: &SandboxSettings,
+        no_sandbox: bool,
+        resolver: Option<&SandboxSettings>,
+    ) -> String {
         let mut description = summary.to_string();
         description.push_str("\n\nSend one complete ");
         description.push_str(&self.languages.cell_fields());
@@ -283,6 +295,7 @@ impl Profile {
             policy,
             no_sandbox,
             self.uses_client_profile,
+            resolver,
         ));
         description
     }
@@ -449,14 +462,65 @@ fn description_for_launch(
     policy: &SandboxSettings,
     no_sandbox: bool,
     uses_client_profile: bool,
+    resolver: Option<&SandboxSettings>,
 ) -> String {
+    let ceiling = policy.get("permission_ceiling");
+    // Before client capture, an unspecified worker network is restricted. An
+    // error here is either unconditional or due to an explicit local override.
+    let route = match NetworkRoute::for_settings(policy) {
+        Ok(route) => route,
+        Err(reason) => return format!("Evaluated code cannot start ({reason})."),
+    };
+    if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
+        return format!("Runtime preparation cannot start ({reason}).");
+    }
+    let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
+    let no_destinations = domains
+        .and_then(|domains| domains["allow_only"].as_array())
+        .is_some_and(Vec::is_empty);
+    let configured_proxy_filter = domains.is_some() && policy.contains_key("proxy");
+    let binding_notice = if ceiling
+        .is_some_and(|ceiling| ceiling["network"]["deny_local_binding"] == true)
+    {
+        " The sandbox permission ceiling prohibits binding sockets and listening for connections."
+    } else {
+        ""
+    };
     if uses_client_profile {
-        return "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. Full access disables Console's sandbox. Reconnect to change client permissions. Package preparation has separate permissions unless sandboxing is disabled; use only trusted dependencies.".into();
+        let destination_notice = if no_destinations {
+            " Evaluated code cannot reach any network destinations."
+        } else if configured_proxy_filter {
+            " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
+        } else if domains.is_some() {
+            " Network destinations must satisfy the domain rules in the sandbox permission ceiling."
+        } else {
+            ""
+        };
+        let (full_access, preparation) = if ceiling.is_some() {
+            (
+                "Full access is incompatible with the sandbox permission ceiling.",
+                "Package preparation has separate permissions subject to the same ceiling. Use only trusted dependencies.",
+            )
+        } else {
+            (
+                "Full access disables Console's sandbox.",
+                "Package preparation has separate permissions unless sandboxing is disabled; use only trusted dependencies.",
+            )
+        };
+        return format!(
+            "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. {full_access}{destination_notice}{binding_notice} Reconnect to change client permissions. {preparation}"
+        );
     }
     if no_sandbox {
         return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
     }
-    let network_access = if policy.contains_key("proxy") {
+    let network_access = if no_destinations {
+        "cannot reach any network destinations"
+    } else if configured_proxy_filter {
+        "can reach only destinations allowed by both the configured proxy and the sandbox permission ceiling"
+    } else if matches!(route, NetworkRoute::FilterThroughProxy) {
+        "must use a proxy that filters network destinations"
+    } else if policy.contains_key("proxy") {
         "can access the network subject to the launcher's proxy settings"
     } else {
         match policy.get("network").and_then(serde_json::Value::as_str) {
@@ -493,16 +557,26 @@ fn description_for_launch(
             }
         }
     }
-    let writable = format!(
-        "Writable locations: {}; subject to more specific read/deny rules",
-        if writable.is_empty() {
-            "none".to_string()
-        } else {
+    let writable = if writable.is_empty() {
+        "Writable locations: none; subject to more specific read/deny rules".to_string()
+    } else if ceiling.is_some_and(|ceiling| ceiling.get("filesystem").is_some()) {
+        format!(
+            "Ordinary configuration requests write access to {}. Read and deny rules still apply, and the sandbox permission ceiling can exclude any of these locations",
             writable.join(", ")
-        }
-    );
+        )
+    } else {
+        format!(
+            "Writable locations: {}; subject to more specific read/deny rules",
+            writable.join(", ")
+        )
+    };
+    let ceiling_notice = if ceiling.is_some() {
+        " The sandbox permission ceiling bounds both evaluated code and package preparation."
+    } else {
+        ""
+    };
     format!(
-        "Evaluated code can read host files subject to configured restrictions and {network_access}. {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies."
+        "Evaluated code can read host files subject to configured restrictions and {network_access}.{binding_notice} {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}"
     )
 }
 

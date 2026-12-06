@@ -1,0 +1,39 @@
+---
+case: enabled with empty allow_only
+stdout: |
+  filtered denial; direct route closed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.
+---
+case: enabled with deny
+stdout: |
+  filtered denial; direct route closed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.
+---
+case: empty requested allowlist
+stdout: |
+  filtered denial; direct route closed
+stderr: ""
+---
+case: overlapping allowlists
+stdout: |
+  shared destination reached through the proxy
+  filtered denial; direct route closed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.proxy.domains.allow.
+---
+case: allow_only includes a destination outside the ordinary allowlist
+stdout: |
+  filtered denial; direct route closed
+stderr: >
+  Warning: the sandbox permission ceiling restricts explicit permissions
+  requested by sandbox.network.proxy.domains.allow.
+---
+case: disabled stays disabled
+stdout: |
+  network remains disabled
+stderr: ""

@@ -53,6 +53,7 @@ pub(super) fn run(
     if let Some(name) = consumed_env {
         runner.env_remove(name);
     }
+    crate::settings::permission_ceiling::prepare_runner(&mut runner, &mut settings)?;
     if runner_config_env != Some(crate::settings::ENVIRONMENT) {
         runner.env_remove(crate::settings::ENVIRONMENT);
     }
@@ -74,20 +75,13 @@ pub(super) fn run(
                 // Resolve from the workload environment, not the supervisor's
                 // TMPDIR: trusted YAML can select another host temp directory.
                 let workspace = std::env::current_dir().map_err(|error| error.to_string())?;
-                let mut directories: std::collections::BTreeSet<_> = ["TMPDIR", "TEMP", "TMP"]
-                    .into_iter()
-                    .filter_map(|name| crate::settings::environment_path(&settings, name))
-                    .collect();
-                let default = if cfg!(unix) {
-                    "/tmp".into()
-                } else {
-                    std::env::temp_dir()
-                };
-                if cfg!(windows) && directories.is_empty() {
+                let (directories, export_default) =
+                    crate::settings::host_temp_directories(&settings);
+                if let Some(default) = export_default {
                     // Windows runtimes cannot discover a supervisor-only temp
                     // selection after environment clearing. Export the same
                     // default we grant, without creating or owning storage.
-                    let path = crate::settings::resolve_writable_root(default.clone(), &workspace)?;
+                    let path = crate::settings::resolve_writable_root(default, &workspace)?;
                     let environment = settings
                         .entry("environment")
                         .or_insert_with(|| json!({}))
@@ -98,7 +92,6 @@ pub(super) fn run(
                         environment.insert(name.into(), path.clone().into());
                     }
                 }
-                directories.insert(default);
                 let entries = settings
                     .entry("filesystem")
                     .or_insert_with(|| json!({"kind": "restricted", "entries": []}))
