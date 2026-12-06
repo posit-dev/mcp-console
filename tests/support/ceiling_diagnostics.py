@@ -43,7 +43,7 @@ def rejected_preparation(
             "-c",
             "python=" + json.dumps(sys.executable),
             "-c",
-            "cache=host",
+            "cache.directory=cache",
             "-c",
             "sandbox.network=restricted",
             "-c",
