@@ -44,7 +44,8 @@ use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
 use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
-use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
+pub(crate) use lifecycle::WorkerGeneration;
+use lifecycle::{LifecycleControl, OldGenerationCommitDisposition};
 pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
 #[cfg(unix)]
@@ -475,7 +476,6 @@ impl Client {
     }
 
     pub(crate) fn retry_failed_startup(&self) -> bool {
-        assert!(!self.is_configured());
         let active = self.0.evaluation.lock().expect("worker evaluation lock");
         let mut startup = self.0.startup.lock().expect("startup result lock");
         if !matches!(*startup.borrow(), Some(Err(_))) {

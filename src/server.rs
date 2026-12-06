@@ -7,6 +7,7 @@ mod presentation;
 mod sandbox;
 pub(crate) use presentation::{materialized_tool, parameter_schema};
 pub(crate) use sandbox::Configuration as SandboxConfiguration;
+mod discovery;
 mod sessions;
 mod startup;
 use std::error::Error;

@@ -46,6 +46,40 @@ def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
 
 
 @requires(R, command("rustc"))
+def test_interrupt_default_during_shared_discovery(binary: Path) -> Transcript:
+    runtime, _ = r_test_environment()
+    with discovery_environment(r_home=Path(runtime["R_HOME"])) as (
+        environment,
+        discovery,
+    ):
+        environment["RETICULATE_PYTHON"] = sys.executable
+        with McpClient(
+            binary, DIRECT.serve("-c", "r.resolution=disabled"), environment
+        ) as client:
+            client.initialize_and_list_tools()
+            discovery.wait("connection discovery is blocked")
+            client.send(session="default", python="withheld = True", timeout_ms=0)
+            client.send(
+                session="alpha", python="answer = 42; print(answer)", timeout_ms=0
+            )
+            try:
+                interrupted = client.send(
+                    session="default", control="interrupt", timeout_ms=2000
+                )
+                assert interrupted["isError"] and "interrupt" in str(interrupted), (
+                    interrupted
+                )
+            finally:
+                discovery.release()
+            client.expect("42\n", session="alpha")
+            client.expect("42\n", session="alpha", python="answer")
+            client.expect(
+                "False\n", session="default", python='print("withheld" in globals())'
+            )
+            return normalize_recording(client.finish(), discovery.root)
+
+
+@requires(R, command("rustc"))
 def test_interrupt_named_wait_releases_capacity_during_discovery(
     binary: Path,
 ) -> Transcript:
