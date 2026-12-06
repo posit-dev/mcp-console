@@ -89,6 +89,18 @@ def test_permission_ceiling_skips_background_warmup(binary: Path) -> Transcript:
             records.append(
                 {"source": source, "arguments": arguments, "warmup": "skipped"}
             )
+        for arguments in (
+            ["--sandbox-permission-ceiling-env", "CLIENT_ONLY_CEILING"],
+            ["--sandbox-permission-ceiling-env=CLIENT_ONLY_CEILING"],
+        ):
+            result = configure(binary, root, "codex", "--no-warmup", "--", *arguments)
+            assert result.returncode == 0 and not result.stderr, result
+            guidance = (
+                "List the ceiling variable's name in this server's env_vars "
+                "so Codex forwards it to Console."
+            )
+            assert guidance in result.stdout.splitlines(), result
+            records.append({"arguments": arguments, "registration_notice": guidance})
         # Older and newer registered releases can have their own serve options.
         for arguments, skipped in (
             (["--config-file=--sandbox-permission-ceiling"], False),

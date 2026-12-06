@@ -11,6 +11,19 @@ arguments:
 warmup: skipped
 ---
 arguments:
+  - --sandbox-permission-ceiling-env
+  - CLIENT_ONLY_CEILING
+registration_notice: >-
+  List the ceiling variable's name in this server's env_vars so Codex
+  forwards it to Console.
+---
+arguments:
+  - --sandbox-permission-ceiling-env=CLIENT_ONLY_CEILING
+registration_notice: >-
+  List the ceiling variable's name in this server's env_vars so Codex
+  forwards it to Console.
+---
+arguments:
   - --config-file=--sandbox-permission-ceiling
 report: Would start background warmup.
 ---
