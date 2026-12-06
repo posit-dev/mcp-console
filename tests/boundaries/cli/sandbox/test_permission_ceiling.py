@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.normalization import code, normalize_process_diagnostic
+from support.normalization import code
 from support.records import Transcript
 from support.requirements import SANDBOX, requires
 from support.sandbox_configuration import host_tcp_ports
@@ -120,13 +120,13 @@ def test_domain_ceiling_rejects_upstream_proxy(binary: Path) -> Transcript:
             timeout=15,
         )
         assert result.returncode == 1 and result.stdout == "", result
-        assert (
-            "domain rules cannot be enforced with an upstream proxy" in result.stderr
+        assert result.stderr == (
+            "sandbox permission ceiling: domain rules cannot be enforced with an upstream proxy\n"
         ), result
         return [
             {
                 "exit_code": result.returncode,
-                "stderr": normalize_process_diagnostic(result.stderr),
+                "stderr": result.stderr,
             }
         ]
 

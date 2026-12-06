@@ -277,7 +277,6 @@ fn run_server(
         python,
         r,
         languages,
-        source: _,
         mut policy,
         mut resolver,
         sandbox_requested,

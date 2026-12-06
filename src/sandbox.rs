@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::{Command, ExitCode, Stdio};
+use std::process::ExitCode;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod installation;
@@ -18,7 +18,6 @@ fn capture_settings(
     let workspace = std::env::current_dir()
         .map_err(|error| format!("cannot find launch workspace: {error}"))?;
     let crate::settings::Captured {
-        source,
         profile,
         policy: mut settings,
         ..
@@ -46,65 +45,12 @@ fn capture_settings(
             }
         }
     }
-    capture_policy(source.as_deref(), settings, roots, &workspace)
-}
-
-fn capture_policy(
-    source: Option<&str>,
-    settings: crate::settings::SandboxSettings,
-    roots: Vec<PathBuf>,
-    workspace: &std::path::Path,
-) -> Result<crate::settings::SandboxSettings, String> {
-    let settings = crate::settings::materialize_sandbox(
+    crate::settings::materialize_sandbox(
         settings,
         roots,
-        workspace,
+        &workspace,
         crate::settings::PolicyContext::Launch,
-    )?;
-    if let Some(source) = source {
-        preflight(&settings).map_err(|error| format!("{source}: {error}"))?;
-    }
-    Ok(settings)
-}
-
-/// Validate native policy and setup for the standalone sandbox command.
-/// The child explicitly consumes the snapshot, so it cannot rediscover settings.
-fn preflight(settings: &crate::settings::SandboxSettings) -> Result<(), String> {
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("cannot locate sandbox launcher: {error}"))?;
-    let payload = serde_json::to_string(settings)
-        .map_err(|error| format!("cannot encode sandbox settings: {error}"))?;
-    let mut command = Command::new(executable);
-    command
-        .args(["sandbox", "--exit-with-parent"])
-        .arg(std::process::id().to_string())
-        .args(["--settings-env", crate::settings::ENVIRONMENT, "--"])
-        .env(crate::settings::ENVIRONMENT, payload)
-        .stdin(Stdio::null());
-    crate::settings::permission_ceiling::remove_source_environment(&mut command, settings);
-    #[cfg(unix)]
-    command.arg("/usr/bin/true");
-    #[cfg(windows)]
-    command
-        .arg(
-            std::path::PathBuf::from(
-                std::env::var_os("SystemRoot").ok_or("SystemRoot is unavailable")?,
-            )
-            .join("System32")
-            .join("cmd.exe"),
-        )
-        .args(["/d", "/c", "exit", "0"]);
-    let output = command
-        .output()
-        .map_err(|error| format!("cannot start sandbox preflight: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "sandbox preflight failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        ));
-    }
-    Ok(())
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
