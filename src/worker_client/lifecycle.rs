@@ -46,7 +46,7 @@ pub(super) struct LifecycleControl {
 
 struct WorkerStartup {
     owner: Weak<WorkerStartupAdmission>,
-    interrupted: bool,
+    interrupted: tokio::sync::watch::Sender<bool>,
 }
 
 /// Keeps startup interruptible before and between its resolver processes.
@@ -54,7 +54,18 @@ pub(crate) struct WorkerStartupAdmission {
     _session: super::SessionActivation,
     client: Client,
     generation: WorkerGeneration,
+    interrupt: tokio::sync::watch::Receiver<bool>,
     pub(super) transport_ready: Arc<AtomicBool>,
+}
+
+impl WorkerStartupAdmission {
+    pub(crate) async fn interrupted(&self) {
+        self.interrupt
+            .clone()
+            .wait_for(|value| *value)
+            .await
+            .expect("startup owns its interrupt signal");
+    }
 }
 
 pub(super) enum SelectedInterruptTarget {
@@ -227,9 +238,9 @@ impl LifecycleControl {
     }
 
     fn startup_interrupted(&self) -> bool {
-        self.startup
-            .as_ref()
-            .is_some_and(|startup| startup.interrupted && startup.owner.strong_count() != 0)
+        self.startup.as_ref().is_some_and(|startup| {
+            *startup.interrupted.borrow() && startup.owner.strong_count() != 0
+        })
     }
 
     pub(super) fn starting(&self) -> bool {
@@ -285,7 +296,7 @@ impl LifecycleControl {
     fn interrupt_startup(&mut self) -> Option<Arc<WorkerStartupAdmission>> {
         let startup = self.startup.as_mut()?;
         let owner = startup.owner.upgrade()?;
-        startup.interrupted = true;
+        startup.interrupted.send_replace(true);
         Some(owner)
     }
 
@@ -583,7 +594,9 @@ impl Client {
         {
             return Ok(Some(owner));
         }
+        let (interrupted, interrupt) = tokio::sync::watch::channel(false);
         let owner = Arc::new(WorkerStartupAdmission {
+            interrupt,
             _session: lifecycle.session.activate()?,
             client: self.clone(),
             generation: generation.clone(),
@@ -592,7 +605,7 @@ impl Client {
         lifecycle.startup_transport = Some(Arc::downgrade(&owner.transport_ready));
         lifecycle.startup = Some(WorkerStartup {
             owner: Arc::downgrade(&owner),
-            interrupted: false,
+            interrupted,
         });
         Ok(Some(owner))
     }

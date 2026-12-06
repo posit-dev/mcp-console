@@ -107,6 +107,16 @@ result:
   isError: false
 ---
 send:
+  session: gamma
+result:
+  content:
+    - type: text
+      text: >-
+        session limit reached (sessions.max = 3); stop a named session before
+        starting another
+  isError: true
+---
+send:
   session: beta
   control: restart
 result:

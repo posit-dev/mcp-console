@@ -112,16 +112,31 @@ impl Startup {
     }
 
     pub fn start(&self) -> Result<(), String> {
-        let (activation, attempt) = {
+        if let Source::Shared(owner) = &self.source {
+            owner.start()?;
+        }
+        let (activation, attempt, named_wait) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             let attempt = self.discovery.lock().expect("discovery lock").clone();
             if control.closed {
                 return Ok(());
             }
+            if control
+                .started
+                .as_ref()
+                .is_some_and(|previous| Arc::ptr_eq(previous, &attempt))
+            {
+                return Ok(());
+            }
+            // Readiness belongs to the previous attempt until the new attempt owns capacity.
+            let activation = self.runtime.worker.activate_session()?;
+            let named_wait = if matches!(self.source, Source::Shared(_)) {
+                let worker = &self.runtime.worker;
+                worker.reserve_worker_startup(&worker.admit()?)?
+            } else {
+                None
+            };
             if let Some(previous) = &control.started {
-                if Arc::ptr_eq(previous, &attempt) {
-                    return Ok(());
-                }
                 // A restart elsewhere replaced a failed shared attempt. Existing
                 // callers keep its result, and the next call joins the new attempt.
                 let error = previous
@@ -134,9 +149,8 @@ impl Startup {
                 self.runtime.worker.retry_failed_startup();
                 control.resolvers.clear();
             }
-            let activation = self.runtime.worker.activate_session()?;
             control.started = Some(attempt.clone());
-            (activation, attempt)
+            (activation, attempt, named_wait)
         };
         // Windows' reader can observe EOF before queued MCP input registers
         // this name. Finished sessions still drain through ShutdownReader.
@@ -150,13 +164,15 @@ impl Startup {
             let result = match &startup.source {
                 Source::Shared(_) => {
                     let mut result = attempt.subscribe();
-                    let discovered = result
-                        .wait_for(|result| result.is_some())
-                        .await
-                        .expect("discovery owner is retained")
-                        .as_ref()
-                        .expect("completed discovery")
-                        .clone();
+                    let admission =
+                        named_wait.expect("named session awaits discovery before launch");
+                    let discovered = tokio::select! {
+                        biased;
+                        () = admission.interrupted() => Err("worker startup interrupted".into()),
+                        result = result.wait_for(Option::is_some) => result
+                            .expect("discovery owner is retained")
+                            .as_ref().expect("completed discovery").clone(),
+                    };
                     discovered.and_then(|discovered| {
                         let mut control = startup
                             .cancellation
@@ -289,7 +305,10 @@ impl Startup {
         if control.retrying {
             return Ok(true);
         }
-        if self.runtime.worker.is_configured() || !self.runtime.worker.startup_finished() {
+        if self.runtime.worker.is_configured() {
+            return Ok(false);
+        }
+        if !self.runtime.worker.startup_finished() {
             return Ok(shared_retry);
         }
         if control
@@ -356,12 +375,13 @@ impl Startup {
         let control = self.cancellation.lock().expect("startup cancellation lock");
         // Shared discovery failures are reported and retired by the default owner.
         if matches!(self.source, Source::Shared(_))
-            && control.started.as_ref().is_some_and(|attempt| {
-                attempt
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|result| result.as_ref().is_err_and(|shared| shared == &error))
-            })
+            && (error == "worker startup interrupted"
+                || control.started.as_ref().is_some_and(|attempt| {
+                    attempt
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|result| result.as_ref().is_err_and(|shared| shared == &error))
+                }))
         {
             return Ok(());
         }

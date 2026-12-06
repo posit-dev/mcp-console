@@ -52,7 +52,11 @@ from support.requirements import (
     command,
     requires,
 )
-from support.resolvers import checkpoint_uv_environment, expose_uv
+from support.resolvers import (
+    checkpoint_uv_environment,
+    expose_uv,
+    recording_ir_environment,
+)
 from support.suites import run_this_suite
 
 
@@ -466,7 +470,9 @@ def test_sessions_share_discovery_failure_until_restart(
         python = root / "selected-python"
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
-        with McpClient(binary, execution.serve(), environment, root) as client:
+        with McpClient(
+            binary, execution.serve("-c", "sessions.max=3"), environment, root
+        ) as client:
             client.initialize_and_list_tools()
             failure = client.send(session="default", python="rejected_cell = True")
             assert failure.get("isError"), failure
@@ -495,6 +501,10 @@ def test_sessions_share_discovery_failure_until_restart(
                 stdin="accepted input\n",
             )
             client.expect("42\n", session="default", python="6 * 7")
+            # Gamma still holds the old failure. A rejected poll must leave
+            # readiness settled so EOF can retire it without another admission.
+            full = client.send(session="gamma")
+            assert full["isError"] and "sessions.max = 3" in str(full), full
             client.expect(
                 "[worker stopped: in-memory state lost]\n[stopped]",
                 session="beta",
@@ -516,6 +526,68 @@ def test_sessions_share_discovery_failure_until_restart(
             return json.loads(
                 json.dumps(client.finish()).replace(str(root), "<workspace>")
             )
+
+
+@requires(POSIX, R, command("ir"))
+def test_named_restart_while_default_retry_is_preparing(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment, _ = recording_ir_environment(root)
+        python = root / "selected-python"
+        python.write_text("#!/bin/sh\nexit 1\n")
+        python.chmod(0o755)
+        with (
+            closing(FifoCheckpoint.create(root / "ir-started")) as started,
+            closing(FifoCheckpoint.create(root / "ir-release")) as release,
+        ):
+            environment.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            arguments = DIRECT.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                f"python={json.dumps(str(python))}",
+                "-c",
+                'r.packages=["praise"]',
+            )
+            with McpClient(binary, arguments, environment, root) as client:
+                client.initialize_and_list_tools()
+                failure = client.send(session="default")
+                assert failure[
+                    "isError"
+                ] and "selected Python inspection failed" in str(failure), failure
+                python.unlink()
+                python.symlink_to(sys.executable)
+                retry = client.start_send(control="restart", timeout_ms=60_000)
+                started.wait(
+                    "default retry is preparing its startup declaration", client=client
+                )
+                try:
+                    client.expect(
+                        session="alpha",
+                        requirements={"action": "set", "r": []},
+                        python="old = True",
+                    )
+                    restarted = client.send(
+                        session="alpha",
+                        control="restart",
+                        python="'old' in globals()",
+                        timeout_ms=60_000,
+                    )
+                    assert (
+                        not restarted["isError"]
+                        and "False\n" in restarted["content"][0]["text"]
+                    ), restarted
+                finally:
+                    release.release()
+                client.receive(retry)
+                assert not retry["result"]["isError"], retry
+                return json.loads(
+                    json.dumps(client.finish()).replace(str(root), "<workspace>")
+                )
 
 
 @requires(R, command("rustc"))

@@ -44,6 +44,32 @@ def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
         )
 
 
+@requires(command("rustc"))
+def test_interrupt_named_wait_releases_capacity_during_discovery(
+    binary: Path,
+) -> Transcript:
+    with discovery_environment() as (environment, discovery):
+        environment["RETICULATE_PYTHON"] = sys.executable
+        with McpClient(
+            binary, DIRECT.serve("-c", "sessions.max=2"), environment
+        ) as client:
+            client.initialize_and_list_tools()
+            discovery.wait("shared discovery is blocked")
+            admitted = client.send(
+                session="alpha", python="raise AssertionError('ran')", timeout_ms=0
+            )
+            assert not admitted["isError"], admitted
+            interrupted = client.send(
+                session="alpha", control="interrupt", timeout_ms=2000
+            )
+            assert interrupted["isError"] and "interrupt" in str(interrupted), (
+                interrupted
+            )
+            replacement = client.send(session="beta", python="42", timeout_ms=0)
+            assert not replacement["isError"], replacement
+            return normalize_recording(client.finish(), discovery.root)
+
+
 @requires(NATIVE_FIXTURES, PROCESS_EVENTS, command("rustc"))
 def test_cancelled_aggregate_poll_releases_named_startup_observation(
     binary: Path,
