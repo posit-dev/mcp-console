@@ -8,6 +8,7 @@ enum PythonPreparation<'a> {
     Live(&'a std::path::Path),
 }
 
+#[derive(Clone)]
 pub(in crate::worker_client) enum EnvironmentResolutionFailure {
     Host(String),
     Interrupted(String),
@@ -34,7 +35,10 @@ fn classify_resolver_result<T>(
         if handle.is_some_and(|handle| !handle.cleanup_confirmed()) {
             EnvironmentResolutionFailure::Operation(message)
         } else {
-            match handle.and_then(|handle| handle.control_outcome()) {
+            match handle
+                .and_then(|handle| handle.terminal_report())
+                .and_then(|report| report.control)
+            {
                 Some(crate::resolver::ResolverControlOutcome::Interrupted) => {
                     EnvironmentResolutionFailure::Interrupted(message)
                 }
@@ -54,8 +58,132 @@ impl Client {
         environment: &Environment,
         delta: RequirementDelta,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
+        let result = self
+            .resolution(generation)
+            .prepare_environment(environment, delta);
+        if result.is_err() {
+            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+            if lifecycle.generation.is(generation) {
+                lifecycle.startup_stdin.take();
+            }
+        }
+        result
+    }
+
+    // Standalone Python chooses its initial interpreter and available DuckDB
+    // extensions before applying a session's first changed declaration.
+    pub(in crate::worker_client) fn initial_requirement_delta(
+        &self,
+        generation: &WorkerGeneration,
+        environment: &mut Environment,
+        requirements: super::Requirements,
+    ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
+        use EnvironmentResolutionFailure::Operation;
+        if matches!(environment.python, Some(PythonEnvironment::Pending(_))) {
+            let unchanged_fixed = requirements.action == super::RequirementsAction::Set
+                && !environment
+                    .startup
+                    .python
+                    .resolution
+                    .permits_deliberate_changes()
+                && requirements.clone().into_declaration() == environment.declaration();
+            let baseline =
+                RequirementDelta::calculate(environment, Default::default()).map_err(Operation)?;
+            *environment = self.resolve_prestart_environment(generation, environment, baseline)?;
+            self.publish_requirements(environment);
+            if unchanged_fixed {
+                return RequirementDelta::calculate(environment, Default::default())
+                    .map_err(Operation);
+            }
+        }
+        RequirementDelta::calculate(environment, requirements).map_err(Operation)
+    }
+
+    pub(super) fn resolution<'a>(&'a self, generation: &'a WorkerGeneration) -> Resolution<'a> {
+        Resolution {
+            client: self,
+            generation,
+        }
+    }
+}
+
+pub(super) struct Resolution<'a> {
+    client: &'a Client,
+    generation: &'a WorkerGeneration,
+}
+
+impl Resolution<'_> {
+    pub(super) fn call<T>(
+        &self,
+        run: impl FnOnce(
+            &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
+        ) -> Result<T, String>,
+    ) -> Result<T, EnvironmentResolutionFailure> {
+        use EnvironmentResolutionFailure::Operation;
+        self.client
+            .ensure_startup(self.generation)
+            .map_err(Operation)?;
+        let handle = std::cell::RefCell::new(None);
+        let result = run(&|current| {
+            handle.replace(Some(current.clone()));
+            self.client
+                .register_resolver_stop_handle(self.generation, current)
+        });
+        let handle = handle.into_inner();
+        self.client
+            .clear_resolver_stop_handle(self.generation)
+            .map_err(Operation)?;
+        let result = classify_resolver_result(result, handle.as_ref())?;
+        self.client
+            .ensure_startup(self.generation)
+            .map_err(Operation)?;
+        Ok(result)
+    }
+
+    pub(super) fn prepare_environment(
+        &self,
+        environment: &Environment,
+        delta: RequirementDelta,
+    ) -> Result<Environment, EnvironmentResolutionFailure> {
+        if let Some(PythonEnvironment::Pending(resolver)) = &environment.python {
+            let mut prepared = environment.clone();
+            let runtime = prepared.local_runtime.as_mut().expect("built-in runtime");
+            let manifest = prepared.startup.python.manifest(runtime.python_only());
+            let defaults = if prepared.startup.python.packages.is_none() {
+                manifest.packages.clone()
+            } else {
+                Vec::new()
+            };
+            let selected = self.resolve_managed_python_host(
+                manifest,
+                resolver,
+                None,
+                PythonPreparation::StartupDefaults(defaults),
+            )?;
+            let inspected = self.inspect_managed_python(&selected, resolver)?;
+            runtime.python = Some(crate::local_runtime::Python {
+                selected: Box::new(inspected),
+                explicit: None,
+                managed: true,
+                duckdb_extension_directory: self.client.0.duckdb_extension_directory.clone(),
+            });
+            if runtime.python_only()
+                && let Some(extensions) = self.call(|started| {
+                    runtime.prepare_default_duckdb_extensions(&selected, resolver, started)
+                })?
+            {
+                prepared.startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
+                    .iter()
+                    .map(|extension| (*extension).into())
+                    .collect();
+                prepared.duckdb_extensions = extensions;
+            }
+            prepared.python = Some(PythonEnvironment::Managed {
+                selected,
+                resolver: resolver.clone(),
+            });
+            return Ok(prepared);
+        }
         let RequirementDelta {
             duckdb_extensions,
             duckdb_changed,
@@ -84,7 +212,6 @@ impl Client {
         let early_python = match (&python_candidate, early_resolver) {
             (Some(candidate), Some(resolver)) if resolver.has_uv() => {
                 Some(self.resolve_managed_python_host(
-                    generation,
                     candidate.clone(),
                     resolver,
                     None,
@@ -95,16 +222,7 @@ impl Client {
         };
         let pending_python = if let RResolver::Pending(setup) = &environment.r_resolver {
             let python = setup.python_resolver.clone();
-            let mut stop_handle = None;
-            let result = setup
-                .bootstrap
-                .prepare(|handle: crate::resolver::ResolverStopHandle| {
-                    stop_handle = Some(handle.clone());
-                    self.register_resolver_stop_handle(generation, handle)
-                });
-            self.clear_resolver_stop_handle(generation)
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            let resolver = classify_resolver_result(result, stop_handle.as_ref())?;
+            let resolver = self.call(|started| setup.bootstrap.prepare(started))?;
             let python = if PythonEnvironment::uses_managed(setup.configured_python.as_deref()) {
                 Some(python)
             } else {
@@ -118,7 +236,6 @@ impl Client {
         };
         if r_changed {
             environment.r = Some(self.resolve_managed_r(
-                generation,
                 &environment.r_resolver,
                 r_requirements,
                 r_defaults,
@@ -127,7 +244,6 @@ impl Client {
         let duckdb_extensions =
             if !python_only && !duckdb_extensions.is_empty() && (duckdb_changed || r_changed) {
                 self.resolve_duckdb_extensions(
-                    generation,
                     environment.r.as_slice(),
                     &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
                     &duckdb_defaults,
@@ -157,8 +273,6 @@ impl Client {
                 selected
             } else {
                 if !resolver.has_uv() {
-                    self.ensure_startup(generation)
-                        .map_err(EnvironmentResolutionFailure::Operation)?;
                     let RResolver::Configured(r_resolver) = &environment.r_resolver else {
                         unreachable!("managed Python bootstrap requires a configured R resolver");
                     };
@@ -166,21 +280,11 @@ impl Client {
                         .r
                         .as_ref()
                         .expect("managed Python bootstrap has resolved R");
-                    let mut stop_handle = None;
-                    let result = r_resolver.resolve_uv(
-                        managed_r,
-                        |handle: crate::resolver::ResolverStopHandle| {
-                            stop_handle = Some(handle.clone());
-                            self.register_resolver_stop_handle(generation, handle)
-                        },
+                    resolver.set_resolved_uv(
+                        self.call(|started| r_resolver.resolve_uv(managed_r, started))?,
                     );
-                    self.clear_resolver_stop_handle(generation)
-                        .map_err(EnvironmentResolutionFailure::Operation)?;
-                    resolver
-                        .set_resolved_uv(classify_resolver_result(result, stop_handle.as_ref())?);
                 }
                 self.resolve_managed_python_host(
-                    generation,
                     candidate,
                     &resolver,
                     environment.r.as_ref(),
@@ -188,7 +292,7 @@ impl Client {
                 )?
             };
             if !environment.custom_worker {
-                let inspected = self.inspect_managed_python(generation, &selected, &resolver)?;
+                let inspected = self.inspect_managed_python(&selected, &resolver)?;
                 let runtime = environment
                     .local_runtime
                     .as_mut()
@@ -209,7 +313,6 @@ impl Client {
         let duckdb_extensions =
             if python_only && !duckdb_extensions.is_empty() && (duckdb_changed || python_changed) {
                 self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
                     &environment,
                     &duckdb_extensions.iter().cloned().collect::<Vec<_>>(),
                     &duckdb_defaults,
@@ -219,8 +322,6 @@ impl Client {
             } else {
                 duckdb_extensions
             };
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
         environment.duckdb_extensions = duckdb_extensions;
         Ok(environment)
     }
@@ -230,7 +331,6 @@ impl Client {
     /// it never becomes a user declaration.
     pub(super) fn resolve_live_native_python(
         &self,
-        generation: &WorkerGeneration,
         environment: &Environment,
         requirements: crate::worker_protocol::PythonRequirementManifest,
         extensions: &std::collections::BTreeSet<String>,
@@ -258,16 +358,15 @@ impl Client {
             // supplies a launch identity. Inspect the accepted executable on
             // its execution host; the worker also checks its actual live
             // library before mutating an adopted interpreter.
-            None => self.inspect_managed_python(generation, current, resolver)?,
+            None => self.inspect_managed_python(current, resolver)?,
         };
         let candidate = self.resolve_managed_python_host(
-            generation,
             requirements,
             resolver,
             environment.r.as_ref(),
             PythonPreparation::Live(current.python()),
         )?;
-        let inspected = self.inspect_managed_python(generation, &candidate, resolver)?;
+        let inspected = self.inspect_managed_python(&candidate, resolver)?;
         crate::python::ensure_libpython_compatible(
             &inspected.embedding.libpython,
             &running.embedding.libpython,
@@ -282,7 +381,6 @@ impl Client {
                 .is_some()
         {
             self.resolve_python_duckdb_extensions(
-                generation,
                 &candidate,
                 resolver,
                 &extensions.iter().cloned().collect::<Vec<_>>(),
@@ -295,55 +393,31 @@ impl Client {
 
     pub(super) fn inspect_managed_python(
         &self,
-        generation: &WorkerGeneration,
         candidate: &crate::resolver::ManagedPython,
         resolver: &crate::resolver::execution::PythonConfiguration,
     ) -> Result<crate::python::NativePython, EnvironmentResolutionFailure> {
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        let mut stop_handle = None;
-        let result =
-            crate::resolver::execution::inspect_native(resolver, candidate.python(), |handle| {
-                stop_handle = Some(handle.clone());
-                self.register_resolver_stop_handle(generation, handle)
-            });
-        self.clear_resolver_stop_handle(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        classify_resolver_result(result, stop_handle.as_ref())
+        self.call(|started| {
+            crate::resolver::execution::inspect_native(resolver, candidate.python(), started)
+        })
     }
 
     pub(super) fn resolve_managed_r(
         &self,
-        generation: &WorkerGeneration,
         resolver: &RResolver,
         requirements: Vec<String>,
         defaults: Vec<String>,
     ) -> Result<crate::resolver::ManagedR, EnvironmentResolutionFailure> {
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        let mut stop_handle = None;
-        let on_started = |handle: crate::resolver::ResolverStopHandle| {
-            stop_handle = Some(handle.clone());
-            self.register_resolver_stop_handle(generation, handle)
-        };
         let mut retained = requirements.clone();
-        // Several built-in list entries are also runtime infrastructure.
-        // They remain required even when the convenience defaults are optional.
-        let defaults = defaults
-            .into_iter()
-            .filter(|requirement| !self.0.runtime_r_requirements.contains(requirement))
-            .collect();
         let requirements = requirements
             .into_iter()
-            .chain(self.0.runtime_r_requirements.iter().cloned())
+            .chain(self.client.0.runtime_r_requirements.iter().cloned())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
         let result = match resolver {
             super::super::RResolver::Discover => {
                 let existing = self
+                    .client
                     .0
                     .resolver_preparation
                     .lock()
@@ -352,33 +426,36 @@ impl Client {
                 let preparation = if let Some(existing) = existing {
                     existing
                 } else {
-                    let opened = crate::resolver::preparation::Preparation::open_local(
-                        crate::resolver::preparation::Mode::Custom,
-                        self.0.resolver_settings.clone(),
-                        self.0.no_sandbox,
-                        std::env::var_os("RETICULATE_PYTHON").as_deref(),
-                        None,
-                        self.0.output.diagnostics(),
-                        &|handle| self.register_resolver_stop_handle(generation, handle),
-                    );
-                    self.clear_resolver_stop_handle(generation)
-                        .map_err(EnvironmentResolutionFailure::Operation)?;
-                    let (preparation, _) =
-                        opened.map_err(EnvironmentResolutionFailure::Operation)?;
+                    let (preparation, _) = self.call(|started| {
+                        crate::resolver::preparation::Preparation::open_local(
+                            crate::resolver::preparation::Mode::Custom,
+                            self.client.0.resolver_settings.clone(),
+                            self.client.0.no_sandbox,
+                            std::env::var_os("RETICULATE_PYTHON").as_deref(),
+                            None,
+                            self.client.diagnostics(),
+                            started,
+                        )
+                    })?;
                     *self
+                        .client
                         .0
                         .resolver_preparation
                         .lock()
                         .expect("preparation lock") = Some(preparation.clone());
                     preparation
                 };
-                preparation.call(
-                    crate::resolver::preparation::Operation::ResolveRStandalone { requirements },
-                    on_started,
-                )
+                self.call(|started| {
+                    preparation.call(
+                        crate::resolver::preparation::Operation::ResolveRStandalone {
+                            requirements,
+                        },
+                        started,
+                    )
+                })
             }
             super::super::RResolver::Configured(configuration) => {
-                configuration.resolve_r(requirements, defaults, on_started)
+                self.call(|started| configuration.resolve_r(requirements, defaults, started))
             }
             super::super::RResolver::Disabled => {
                 return Err(EnvironmentResolutionFailure::Host(
@@ -389,9 +466,7 @@ impl Client {
                 unreachable!("built-in bootstrap must be prepared before R resolution")
             }
         };
-        self.clear_resolver_stop_handle(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        classify_resolver_result(result, stop_handle.as_ref()).map(|managed| {
+        result.map(|managed| {
             retained.retain(|requirement| managed.requirements().contains(requirement));
             managed.with_retained_requirements(retained)
         })
@@ -399,40 +474,37 @@ impl Client {
 
     fn resolve_managed_python_host(
         &self,
-        generation: &WorkerGeneration,
         requirements: crate::worker_protocol::PythonRequirementManifest,
         resolver: &crate::resolver::execution::PythonConfiguration,
         managed_r: Option<&crate::resolver::ManagedR>,
         preparation: PythonPreparation<'_>,
     ) -> Result<crate::resolver::ManagedPython, EnvironmentResolutionFailure> {
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        let mut stop_handle = None;
         let (defaults, selected_python) = match preparation {
             PythonPreparation::StartupDefaults(defaults) => (defaults, None),
             PythonPreparation::Live(selected) => (Vec::new(), Some(selected)),
         };
-        let result = crate::resolver::execution::resolve_python_manifest(
-            requirements,
-            defaults,
-            resolver,
-            managed_r,
-            selected_python,
-            |handle| {
-                stop_handle = Some(handle.clone());
-                self.register_resolver_stop_handle(generation, handle)
-            },
-        );
-        self.clear_resolver_stop_handle(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        classify_resolver_result(result, stop_handle.as_ref())
+        let resolved = self.call(|started| {
+            crate::resolver::execution::resolve_python_manifest(
+                requirements,
+                defaults,
+                resolver,
+                managed_r,
+                selected_python,
+                started,
+            )
+        });
+        // Before Python is selected, a startup interrupt withholds the cell.
+        // The child process used to choose its interpreter may vary by host.
+        if let Err(EnvironmentResolutionFailure::Interrupted(_)) = &resolved {
+            self.client
+                .ensure_startup(self.generation)
+                .map_err(EnvironmentResolutionFailure::Operation)?;
+        }
+        resolved
     }
 
     pub(super) fn resolve_duckdb_extensions(
         &self,
-        generation: &WorkerGeneration,
         managed_r: &[crate::resolver::ManagedR],
         extensions: &[String],
         defaults: &[String],
@@ -445,37 +517,28 @@ impl Client {
         // Startup has one target; live changes require every retained R library.
         let mut accepted = extensions.to_vec();
         for managed_r in managed_r {
-            self.ensure_startup(generation)
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            let mut stop_handle = None;
             let local = self
+                .client
                 .0
                 .resolver_preparation
                 .lock()
                 .expect("preparation lock")
                 .clone();
-            let result = crate::resolver::execution::resolve_duckdb_extensions(
-                local.as_ref(),
-                managed_r,
-                extensions,
-                defaults,
-                |handle| {
-                    stop_handle = Some(handle.clone());
-                    self.register_resolver_stop_handle(generation, handle)
-                },
-            );
-            self.clear_resolver_stop_handle(generation)
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            self.ensure_startup(generation)
-                .map_err(EnvironmentResolutionFailure::Operation)?;
-            accepted = classify_resolver_result(result, stop_handle.as_ref())?;
+            accepted = self.call(|started| {
+                crate::resolver::execution::resolve_duckdb_extensions(
+                    local.as_ref(),
+                    managed_r,
+                    extensions,
+                    defaults,
+                    started,
+                )
+            })?;
         }
         Ok(accepted)
     }
 
     pub(super) fn resolve_python_duckdb_extensions_for_environment(
         &self,
-        generation: &WorkerGeneration,
         environment: &Environment,
         extensions: &[String],
         defaults: &[String],
@@ -491,7 +554,6 @@ impl Client {
             .managed_parts()
             .map_err(EnvironmentResolutionFailure::Operation)?;
         self.resolve_python_duckdb_extensions(
-            generation,
             selected,
             resolver,
             extensions,
@@ -502,7 +564,6 @@ impl Client {
 
     fn resolve_python_duckdb_extensions(
         &self,
-        generation: &WorkerGeneration,
         selected: &crate::resolver::ManagedPython,
         resolver: &crate::resolver::execution::PythonConfiguration,
         extensions: &[String],
@@ -517,24 +578,15 @@ impl Client {
                         .to_string(),
                 )
             })?;
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        let mut stop_handle = None;
-        let result = crate::resolver::execution::resolve_python_duckdb_extensions(
-            resolver,
-            selected,
-            extensions,
-            defaults,
-            extension_directory,
-            |handle| {
-                stop_handle = Some(handle.clone());
-                self.register_resolver_stop_handle(generation, handle)
-            },
-        );
-        self.clear_resolver_stop_handle(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        self.ensure_startup(generation)
-            .map_err(EnvironmentResolutionFailure::Operation)?;
-        classify_resolver_result(result, stop_handle.as_ref())
+        self.call(|started| {
+            crate::resolver::execution::resolve_python_duckdb_extensions(
+                resolver,
+                selected,
+                extensions,
+                defaults,
+                extension_directory,
+                started,
+            )
+        })
     }
 }

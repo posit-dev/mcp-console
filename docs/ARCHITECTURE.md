@@ -77,7 +77,8 @@ Early code can reserve the ordinary evaluation slot, but there is no cell queue 
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
-Initial discovery or preparation failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+Initial discovery failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+After discovery succeeds, each session can retry its startup packages on a later cell.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.
 A later successful stage cannot erase earlier missing cleanup evidence.
 

@@ -160,7 +160,6 @@ struct ClientInner {
     lifecycle: Mutex<LifecycleControl>,
     recording: Mutex<Option<crate::transcript::Transcript>>,
     startup_failed: AtomicBool,
-    startup_stdin: Mutex<String>,
 }
 
 impl std::ops::Deref for ClientInner {
@@ -352,7 +351,6 @@ impl Client {
             lifecycle: Mutex::new(lifecycle),
             recording: Mutex::new(None),
             startup_failed: AtomicBool::new(false),
-            startup_stdin: Mutex::new(String::new()),
         }))
     }
 
@@ -389,13 +387,21 @@ impl Client {
     }
 
     fn take_startup_failure(&self, generation: &WorkerGeneration) -> Result<bool, String> {
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned")?;
         lifecycle.ensure_generation(generation)?;
-        Ok(self.0.startup_failed.swap(false, Ordering::AcqRel))
+        Ok(self.consume_startup_failure(&mut lifecycle))
+    }
+
+    fn consume_startup_failure(&self, lifecycle: &mut LifecycleControl) -> bool {
+        let failed = self.0.startup_failed.swap(false, Ordering::AcqRel);
+        if failed {
+            lifecycle.startup_stdin.take();
+        }
+        failed
     }
 
     pub(crate) async fn ready(&self) -> Result<(), String> {
@@ -441,8 +447,8 @@ impl Client {
     }
 
     pub(crate) fn retry_failed_startup(&self) -> bool {
-        assert!(!self.is_configured());
         let active = self.0.evaluation.lock().expect("worker evaluation lock");
+        let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
         let mut startup = self.0.startup.lock().expect("startup result lock");
         if !matches!(*startup.borrow(), Some(Err(_))) {
             return false;
@@ -461,11 +467,7 @@ impl Client {
         self.0
             .startup_observation_complete
             .store(false, Ordering::Release);
-        self.0
-            .startup_stdin
-            .lock()
-            .expect("startup stdin lock")
-            .clear();
+        lifecycle.startup_stdin = Some(String::new());
         true
     }
 
@@ -515,10 +517,13 @@ impl Client {
             Ok(())
         })();
         if let Err(failure) = result {
-            let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
             if lifecycle.state == lifecycle::LifecycleState::Ready
                 && lifecycle.generation.is(generation)
             {
+                // Input admitted before worker publication belongs to this attempt.
+                // Close the buffer before making the failure observable.
+                lifecycle.startup_stdin.take();
                 if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
                     recording.startup_failed(&failure.message);
                 }

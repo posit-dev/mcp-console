@@ -342,16 +342,6 @@ impl ConsoleServer {
                     .await);
                 }
             }
-            if let Some(response) = runtime.worker.take_prelaunch_failure()? {
-                return Ok(response_to_tool_result(
-                    response,
-                    &call,
-                    &runtime.transcript,
-                    &self.deliveries,
-                    &delivery,
-                )
-                .await);
-            }
             let snapshot = runtime.worker.inspect_requirements();
             let json = serde_json::to_string_pretty(&snapshot).expect("requirements JSON");
             let text = if json.len() <= 8 * 1024 {

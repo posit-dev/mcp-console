@@ -465,8 +465,7 @@ def test_configured_python_default_stays_required(
                 text
             )
             result["content"][0]["text"] = normalize_python_resolution_error(text)
-            transcript, _ = client.finish_with_standard_error(expected_exit_status=1)
-            return transcript
+            return client.finish()
 
 
 @requires(POSIX, R, command("ir"), command("uv"))
