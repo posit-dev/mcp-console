@@ -22,6 +22,46 @@ from windows_sandbox import BINARY, workspace
 
 @unittest.skipUnless(os.name == "nt", "native Windows MXC")
 class WindowsMxc(unittest.TestCase):
+    def test_ceiling_rejects_drive_relative_and_root_relative_paths(self):
+        with workspace() as root:
+            for field in ("deny", "deny_write"):
+                for path in (
+                    root.drive + "private-note",
+                    r"\private-note",
+                    "/private-note",
+                ):
+                    with self.subTest(field=field, path=path):
+                        (root / "ceiling.json").write_text(
+                            json.dumps({"filesystem": {field: ["./other", path]}}),
+                            encoding="utf-8",
+                        )
+                        result = subprocess.run(
+                            [
+                                BINARY,
+                                "sandbox",
+                                "--no-config",
+                                "--sandbox-permission-ceiling",
+                                "ceiling.json",
+                                "--",
+                                sys.executable,
+                                "-I",
+                                "-c",
+                                "print('workload started')",
+                            ],
+                            cwd=root,
+                            env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertEqual(result.returncode, 1, result)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(
+                            result.stderr,
+                            f"sandbox permission ceiling filesystem.{field}[1]: "
+                            "drive-relative and root-relative paths are not supported\n",
+                        )
+
     @unittest.skipUnless(sysconfig.get_platform() == "win-amd64", "requires x64 Python")
     def test_x64_fault_fixture_skips_a_non_x64_companion(self):
         from support.windows_faults import run_with_unavailable_mxc

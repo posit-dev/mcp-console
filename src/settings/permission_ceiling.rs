@@ -80,6 +80,13 @@ fn resolve_literal_path(path: &str) -> Result<String, &'static str> {
     }
     let expanded = crate::console_paths::expand_home(Path::new(path))
         .map_err(|_| "cannot expand home directory")?;
+    #[cfg(windows)]
+    if !expanded.is_absolute()
+        && (expanded.has_root()
+            || matches!(expanded.components().next(), Some(Component::Prefix(_))))
+    {
+        return Err("drive-relative and root-relative paths are not supported");
+    }
     // The runner normalizes absolute paths before resolving symlinks.
     // A parent component after a symlink can name a different subtree.
     if expanded
