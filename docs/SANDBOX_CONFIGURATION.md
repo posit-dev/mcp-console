@@ -69,7 +69,7 @@ In either example, `private` names the `private` directory under that working di
 Denied paths must be nonempty literals without `..` components.
 To deny a symlink target's parent, supply the path to that parent directly.
 The runner resolves existing symlink prefixes, including when the final components do not yet exist.
-On Unix, if a symlink target contains a named component followed by `..`, use the resolved path for `deny_write`.
+On Unix, if a symlink target contains a named component followed by `..`, supply the resolved path for either filesystem rule.
 
 `filesystem.deny` blocks reads and writes to each listed path and its descendants.
 `filesystem.deny_write` blocks writes throughout each listed subtree.
@@ -88,6 +88,8 @@ If a rule would prevent required access to the runner's private storage, setup f
 
 A destination must pass both the ordinary policy and the ceiling.
 Each uses the existing hostname-pattern rules, and a matching deny in either policy blocks the destination.
+An IPv6 literal matches equivalent compressed and expanded spellings.
+A scoped literal retains its interface identifier.
 An omitted or `null` `domains.allow_only` adds no destination restriction.
 An empty `domains.allow_only` list permits no destinations.
 On Linux and macOS, an enabled network uses the managed proxy when the ceiling requires destination filtering.
@@ -116,8 +118,11 @@ The runner reports native setup errors without retrying with weaker permissions.
 ### Native enforcement
 
 On Linux, the sandbox provides its own `/dev` and `/proc` mounts.
-Linux rejects a `deny_write` path that intersects either mount, including `/` or a symlink that resolves into one of them.
-It also rejects a write restriction whose path crosses a symlink the workload could replace.
+Linux rejects either filesystem rule when it covers `/proc` or one of its entries, including through a symlink.
+It also rejects a `deny_write` path that intersects `/dev`.
+A full denial beneath a device directory, such as `/dev/shm/private`, requires the ordinary sandbox to mount that host directory.
+A rule on `/` covers both mounts.
+Linux rejects a write restriction whose path crosses a symlink the workload could replace.
 Under WSLg, use the distribution's normal paths instead of its duplicate mount at `/mnt/wslg/distro`.
 
 On macOS, the runner applies the network ceiling after Console's Seatbelt extension.
@@ -129,8 +134,8 @@ On Windows, `network.domains.allow_only: []` disables host and external network 
 Windows rejects selective domain filtering with an enabled network or managed proxy because MXC's host-loopback permission also makes other local services reachable.
 Windows also rejects `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
 For `deny_write`, use a native path that does not cross a junction or another reparse point.
-MXC rejects those paths before starting the workload.
-Under a writable root, create the parent directories before launch.
+For `deny`, MXC can protect a directory junction and its target when it can hold the junction open.
+For either rule under a writable root, create the parent directories before launch.
 The protected file or directory itself can be absent.
 While the workload runs, Windows holds its writable ancestor directories open.
 This also prevents a host process from renaming or deleting those directories during that time.

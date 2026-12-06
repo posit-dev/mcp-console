@@ -526,47 +526,75 @@ def test_preparation_redacts_invalid_ceiling_hostnames(binary: Path) -> Transcri
                 "domains": {"deny": ["other.invalid", "private-mirror[12].invalid"]}
             }
         }
-        (root / "ceiling.json").write_text(json.dumps(ceiling), encoding="utf-8")
-        with McpClient(
+        return rejected_preparation(
             binary,
-            (
-                "serve",
-                "--no-config",
-                "--sandbox-permission-ceiling",
-                "ceiling.json",
-                "-c",
-                "languages=[python]",
-                "-c",
-                "python=" + json.dumps(sys.executable),
-                "-c",
-                "cache=host",
-                "-c",
-                "sandbox.network=restricted",
-                "-c",
-                "resolver.sandbox.network=restricted",
-            ),
-            os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
             root,
-            recording_receipts=False,
-        ) as client:
-            client.initialize_and_list_tools()
-            failure = client.send(python="1 + 1")
-            assert failure.get("isError"), failure
-            message = last_result_text(client)
-            transcript, stderr = client.finish_with_standard_error(
-                expected_exit_status=1
-            )
-            for output in (message, stderr):
-                assert (
-                    "private-mirror" not in output and "other.invalid" not in output
-                ), output
-            diagnostic = "network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]"
-            assert diagnostic in (stderr if os.name == "nt" else message), (
-                message,
-                stderr,
-            )
-            transcript.append({"stderr": stderr})
-            return transcript
+            ceiling,
+            "network.domains.deny[1]: brackets are only supported for IPv6 literals or [*]",
+            ("private-mirror", "other.invalid"),
+        )
+
+
+@platform_snapshots(
+    "win32",
+    reason="Windows returns native setup diagnostics on stderr; Unix returns them to the MCP client.",
+)
+def test_preparation_redacts_unresolvable_ceiling_paths(binary: Path) -> Transcript:
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "private-not-a-directory").write_text("fixture", encoding="utf-8")
+        return rejected_preparation(
+            binary,
+            root,
+            {"filesystem": {"deny": ["ordinary", "private-not-a-directory/child"]}},
+            "filesystem.deny[1]: a path component is not a directory",
+            ("private-not-a-directory",),
+        )
+
+
+def rejected_preparation(
+    binary: Path,
+    root: Path,
+    ceiling: dict,
+    diagnostic: str,
+    private_values: tuple[str, ...],
+) -> Transcript:
+    (root / "ceiling.json").write_text(json.dumps(ceiling), encoding="utf-8")
+    with McpClient(
+        binary,
+        (
+            "serve",
+            "--no-config",
+            "--sandbox-permission-ceiling",
+            "ceiling.json",
+            "-c",
+            "languages=[python]",
+            "-c",
+            "python=" + json.dumps(sys.executable),
+            "-c",
+            "cache=host",
+            "-c",
+            "sandbox.network=restricted",
+            "-c",
+            "resolver.sandbox.network=restricted",
+        ),
+        os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
+        root,
+        recording_receipts=False,
+    ) as client:
+        client.initialize_and_list_tools()
+        failure = client.send(python="1 + 1")
+        assert failure.get("isError"), failure
+        message = last_result_text(client)
+        transcript, stderr = client.finish_with_standard_error(expected_exit_status=1)
+        for private in private_values:
+            assert private not in message and private not in stderr, (message, stderr)
+        assert diagnostic in (stderr if os.name == "nt" else message), (
+            message,
+            stderr,
+        )
+        transcript.append({"stderr": stderr})
+        return transcript
 
 
 @requires(SANDBOX)
