@@ -1,0 +1,33 @@
+---
+arguments:
+  - --sandbox-permission-ceiling
+  - ceiling.yaml
+  - sandbox
+  - --sandbox-permission-ceiling-env
+  - TEST_CEILING
+exit_code: 1
+stderr: >
+  --sandbox-permission-ceiling and --sandbox-permission-ceiling-env are
+  mutually exclusive
+---
+arguments:
+  - --sandbox-permission-ceiling-env
+  - TEST_CEILING
+  - sandbox
+  - --sandbox-permission-ceiling
+  - ceiling.yaml
+exit_code: 1
+stderr: >
+  --sandbox-permission-ceiling and --sandbox-permission-ceiling-env are
+  mutually exclusive
+---
+arguments:
+  - sandbox
+  - --sandbox-permission-ceiling
+  - ceiling.yaml
+  - --sandbox-permission-ceiling-env
+  - TEST_CEILING
+exit_code: 1
+stderr: >
+  --sandbox-permission-ceiling and --sandbox-permission-ceiling-env are
+  mutually exclusive

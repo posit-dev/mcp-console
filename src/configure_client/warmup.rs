@@ -11,6 +11,25 @@ pub(super) fn start(
     options: &ConfigureClientOptions,
     directory: &Path,
 ) -> Result<(), String> {
+    // Forward other releases' options unchanged. Serve option values that
+    // start with `--` must be attached, as in `--config-file=--some-name`.
+    if options
+        .serve_args
+        .iter()
+        .map(String::as_str)
+        .take_while(|argument| *argument != "--")
+        .any(|argument| {
+            matches!(
+                argument.split('=').next(),
+                Some("--sandbox-permission-ceiling" | "--sandbox-permission-ceiling-env")
+            )
+        })
+    {
+        println!(
+            "Background warmup skipped. The registered server uses a sandbox permission ceiling."
+        );
+        return Ok(());
+    }
     if options.dry_run {
         println!("Would start background warmup.");
         return Ok(());

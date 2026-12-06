@@ -11,6 +11,7 @@ use rmcp::model::RequestMetaObject;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::settings::permission_ceiling::NetworkRoute;
 use crate::settings::{Profile as BaseProfile, ProfileSelection, SandboxSettings};
 
 pub(super) const CAPABILITY: &str = "codex/sandbox-state";
@@ -22,6 +23,7 @@ pub(super) struct CaptureResult(pub Result<(), String>);
 
 #[derive(Clone)]
 pub(crate) struct Configuration {
+    pub builtin_worker: bool,
     pub no_sandbox: bool,
     pub profile: Option<ProfileSelection>,
     pub network_explicit: bool,
@@ -33,6 +35,14 @@ pub(crate) struct Configuration {
 }
 
 impl Configuration {
+    pub(super) fn check_network_routes(&self) -> Result<(), &'static str> {
+        NetworkRoute::for_settings(&self.policy)?;
+        if self.builtin_worker {
+            NetworkRoute::for_settings(&self.resolver)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn configure(
         mut self,
         inherited: Option<Policy>,
@@ -93,15 +103,20 @@ impl Configuration {
             }
             Some(Policy::Permissions { .. }) | None => {}
         }
-        // Choose caches after inherited full access: sandbox-produced caches
-        // must never become inputs to a newly unsandboxed session.
-        crate::resolver::cache::configure(
-            self.cache.clone(),
-            self.no_sandbox,
-            python,
-            &mut self.resolver,
-            &mut self.policy,
-        )?;
+        crate::settings::permission_ceiling::require_enforcement(&self.policy, self.no_sandbox)?;
+        // Preserve discovery for an unusable worker. Startup reports the route
+        // conflict before preparation, without creating dependency directories.
+        if self.check_network_routes().is_ok() {
+            // Choose caches after inherited full access: sandbox-produced caches
+            // must never become inputs to a newly unsandboxed session.
+            crate::resolver::cache::configure(
+                self.cache.clone(),
+                self.no_sandbox,
+                python,
+                &mut self.resolver,
+                &mut self.policy,
+            )?;
+        }
         if !self.no_sandbox {
             self.policy = crate::settings::materialize_sandbox(
                 self.policy,

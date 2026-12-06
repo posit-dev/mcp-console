@@ -66,6 +66,17 @@ fn main() -> ExitCode {
         unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", architecture) };
     }
     let cli = cli::Cli::parse();
+    let source = match cli.permission_ceiling_source() {
+        Ok(source) => source,
+        Err(error) => return exit_with_error(error),
+    };
+    let ceiling = match source
+        .map(settings::permission_ceiling::Captured::read)
+        .transpose()
+    {
+        Ok(ceiling) => ceiling,
+        Err(error) => return exit_with_error(error),
+    };
     let mut overrides = cli.overrides;
     match cli.command {
         cli::Command::Warmup {
@@ -126,6 +137,7 @@ fn main() -> ExitCode {
             }
         }
         cli::Command::Serve {
+            permission_ceiling: _,
             worker,
             relay,
             control_socket,
@@ -141,6 +153,7 @@ fn main() -> ExitCode {
                 no_sandbox,
                 writable_root,
                 &overrides,
+                ceiling.as_ref(),
             ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => exit_with_error(error),
@@ -164,6 +177,7 @@ fn main() -> ExitCode {
             Err(error) => exit_with_error(error),
         },
         cli::Command::Sandbox {
+            permission_ceiling: _,
             exit_with_parent,
             command,
             config_env,
@@ -181,6 +195,7 @@ fn main() -> ExitCode {
                 settings_env.as_deref(),
                 writable_root,
                 &overrides,
+                ceiling.as_ref(),
             ) {
                 Ok(exit_code) => exit_code,
                 Err(error) => exit_with_error(error),
@@ -244,6 +259,7 @@ fn run_server(
     no_sandbox: bool,
     writable_roots: Vec<std::path::PathBuf>,
     overrides: &cli::ConfigOverrides,
+    ceiling: Option<&settings::permission_ceiling::Captured>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(not(unix))]
     if control_socket.is_some() {
@@ -261,11 +277,16 @@ fn run_server(
         python,
         r,
         languages,
-        policy,
-        resolver,
+        mut policy,
+        mut resolver,
         sandbox_requested,
         resolver_sandbox_requested,
     } = settings::discover(&directory, overrides)?;
+    if let Some(ceiling) = ceiling {
+        ceiling.apply(&mut policy);
+        ceiling.apply(&mut resolver);
+    }
+    settings::permission_ceiling::require_enforcement(&policy, no_sandbox)?;
     if no_sandbox && (sandbox_requested || resolver_sandbox_requested) {
         return Err("explicit sandbox or resolver.sandbox permissions require sandboxing; remove them when using --no-sandbox".into());
     }
@@ -279,6 +300,7 @@ fn run_server(
         return Err("r settings require the built-in worker and relay".into());
     }
     let sandbox = server::SandboxConfiguration {
+        builtin_worker: worker.is_none(),
         no_sandbox,
         profile,
         network_explicit,

@@ -67,6 +67,48 @@ def test_no_warmup_and_dry_run_do_not_start_a_job(binary: Path) -> Transcript:
     return records
 
 
+def test_permission_ceiling_skips_background_warmup(binary: Path) -> Transcript:
+    records = []
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        for source, arguments in (
+            ("file", ["--sandbox-permission-ceiling", "client-only.yaml"]),
+            ("environment", ["--sandbox-permission-ceiling-env=CLIENT_ONLY_CEILING"]),
+        ):
+            workspace = root / source
+            workspace.mkdir()
+            result = configure(
+                binary, workspace, "claude", "--no-uvx", "--", *arguments
+            )
+            assert result.returncode == 0 and not result.stderr, result
+            assert not (workspace / "console-home/logs").exists(), result
+            assert "Background warmup skipped." in result.stdout, result
+            saved = workspace / "claude-home/.claude.json"
+            entry = json.loads(saved.read_text())["mcpServers"]["console"]
+            assert entry["args"] == ["serve", *arguments], entry
+            records.append(
+                {"source": source, "arguments": arguments, "warmup": "skipped"}
+            )
+        # Older and newer registered releases can have their own serve options.
+        for arguments, skipped in (
+            (["--config-file=--sandbox-permission-ceiling"], False),
+            (["--future-option=--sandbox-permission-ceiling-env"], False),
+            (["--future-option", "--sandbox-permission-ceiling=client.yaml"], True),
+            (["--", "--sandbox-permission-ceiling", "client.yaml"], False),
+        ):
+            result = configure(binary, root, "claude", "--dry-run", "--", *arguments)
+            assert result.returncode == 0 and not result.stderr, result
+            report = result.stdout.splitlines()[-1]
+            expected = (
+                "Background warmup skipped."
+                if skipped
+                else "Would start background warmup."
+            )
+            assert report.startswith(expected), result
+            records.append({"arguments": arguments, "report": report})
+    return records
+
+
 def test_failed_registration_does_not_start_a_job(binary: Path) -> Transcript:
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
