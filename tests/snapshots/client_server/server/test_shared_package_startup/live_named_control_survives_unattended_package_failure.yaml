@@ -68,6 +68,26 @@ result:
 ---
 send:
   session: alpha
+  python: answer += 1; print(answer)
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: alpha
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  session: alpha
   control: restart
 result:
   content:

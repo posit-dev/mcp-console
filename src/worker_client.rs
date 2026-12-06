@@ -420,8 +420,11 @@ impl Client {
     }
 
     fn consume_startup_failure(&self, lifecycle: &mut LifecycleControl) -> bool {
+        // Named sessions claim an unattended error only when resolving the
+        // shared declaration. Their independent workers have no stake in it.
         let failed = self.0.startup_failed.swap(false, Ordering::AcqRel)
-            || self.collect_eager_package_failure();
+            || (self.0.session_kind == SessionKind::Default
+                && self.collect_eager_package_failure());
         if failed {
             lifecycle.startup_stdin.take();
         }

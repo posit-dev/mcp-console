@@ -502,6 +502,10 @@ def test_live_named_control_survives_unattended_package_failure(
                     assert inspection["structuredContent"]["requirements"]["r"] == [], (
                         inspection
                     )
+                    client.expect(
+                        "42\n", session="alpha", python="answer += 1; print(answer)"
+                    )
+                    client.expect("\n[idle]", session="alpha")
                     restarted = client.send(session="alpha", control="restart")
                     assert not restarted["isError"], restarted
                     poll = client.send(session="default")
