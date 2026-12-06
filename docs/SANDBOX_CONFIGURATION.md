@@ -186,6 +186,8 @@ For example, if `reference-data` is absent, a workload with ordinary write acces
 The next launch checks the path again.
 Create it beforehand to protect it from the first launch.
 An inspection error, such as a permissions error, stops the launch.
+If dependency preparation then reports `local resolver retirement is unconfirmed`, correct the path or its permissions and start a new Console server.
+An in-session restart requires [confirmed process cleanup](#supported-hosts-and-lifetime-limits).
 On Windows, Console reads file attributes to compare path identities.
 You can grant writes to an existing output file even when its parent directory cannot be listed.
 
