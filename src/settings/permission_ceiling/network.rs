@@ -205,13 +205,13 @@ fn destinations(settings: &SandboxSettings, domains: &Value) -> Result<Destinati
     Ok(Destinations::Managed(effective))
 }
 
-fn managed_pattern(value: &str, allow_global: bool) -> Result<String, &'static str> {
-    if allow_global && value.trim() == "*" {
+fn managed_pattern(value: &str, allow: bool) -> Result<String, &'static str> {
+    if allow && value.trim() == "*" {
         return Ok("*".into());
     }
     // Making a local literal an explicit ordinary allow would grant private
     // access that an ordinary wildcard does not grant.
-    dns_pattern(value).filter(|name| name != "localhost")
+    dns_pattern(value).filter(|name| !allow || name != "localhost")
         .ok_or("sandbox permission ceiling: combining proxy domain rules requires DNS names or leading DNS wildcards")
 }
 

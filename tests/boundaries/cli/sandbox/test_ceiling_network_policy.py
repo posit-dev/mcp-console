@@ -74,7 +74,10 @@ def test_managed_proxy_receives_the_intersection(binary: Path) -> Transcript:
                 "allow_local_binding": False,
             }
             ceiling = {
-                "domains": {"allow_only": ceiling_allow, "deny": ["docs.posit.co"]}
+                "domains": {
+                    "allow_only": ceiling_allow,
+                    "deny": ["docs.posit.co", "localhost"],
+                }
             }
             result = launch(binary, root, ordinary, ceiling, env)
             assert result.returncode == 0 and result.stdout == "started\n", result
@@ -86,6 +89,7 @@ def test_managed_proxy_receives_the_intersection(binary: Path) -> Transcript:
                 **dict.fromkeys(expected, "allow"),
                 "blocked.posit.co": "deny",
                 "docs.posit.co": "deny",
+                "localhost": "deny",
             }, proxy
             assert proxy["mode"] == "limited" and not proxy["enableSocks5"], proxy
             assert not proxy["allowUpstreamProxy"] and not proxy["allowLocalBinding"], (

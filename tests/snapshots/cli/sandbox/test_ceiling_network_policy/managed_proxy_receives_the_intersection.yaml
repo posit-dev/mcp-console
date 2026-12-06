@@ -16,6 +16,7 @@ effective proxy:
     blocked.posit.co: deny
     api.posit.co: allow
     docs.posit.co: deny
+    localhost: deny
   unixSockets: {}
   dangerouslyAllowAllUnixSockets: false
   allowLocalBinding: false
@@ -34,6 +35,7 @@ effective proxy:
     blocked.posit.co: deny
     "**.posit.co": allow
     docs.posit.co: deny
+    localhost: deny
   unixSockets: {}
   dangerouslyAllowAllUnixSockets: false
   allowLocalBinding: false
@@ -53,6 +55,7 @@ effective proxy:
     blocked.posit.co: deny
     "*.posit.co": allow
     docs.posit.co: deny
+    localhost: deny
   unixSockets: {}
   dangerouslyAllowAllUnixSockets: false
   allowLocalBinding: false
