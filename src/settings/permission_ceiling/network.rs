@@ -53,31 +53,24 @@ impl NetworkRoute {
     }
 }
 
-fn valid_proxy_pattern(value: &str, allow: bool) -> bool {
-    let value = value.trim();
-    if value == "*" {
-        return allow;
+// Ordinary configuration has already rejected ports and URLs. Closing the
+// proxy skips DomainPatternSet::new in the pinned runner, so retain its syntax
+// checks here. No wildcard matching or DNS-label restrictions are needed.
+fn valid_proxy_pattern(pattern: &str, allow: bool) -> bool {
+    let pattern = pattern.trim();
+    if pattern.contains([':', '%', '[', ']']) {
+        // Native brackets are reserved for IPv6 literals.
+        return pattern.contains(':') && crate::settings::is_ip_literal(pattern);
     }
-    if (!value.starts_with('[') || value.contains(':')) && crate::settings::is_ip_literal(value) {
-        return true;
-    }
-    let value = value.trim_end_matches('.');
-    let name = value
+    let name = pattern
         .strip_prefix("**.")
-        .or_else(|| value.strip_prefix("*."))
-        .unwrap_or(value);
-    name.len() <= 253
-        && name
-            .rsplit('.')
-            .next()
-            .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_alphabetic()))
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.len() <= 63
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        })
+        .or_else(|| pattern.strip_prefix("*."))
+        .unwrap_or(pattern)
+        .trim_end_matches('.');
+    !name.is_empty()
+        && !name.contains("**")
+        && !pattern.contains(['{', '}', '\\', '/'])
+        && !pattern.chars().any(char::is_whitespace)
+        // **.* includes the apex "*"; *.* includes only its subdomains.
+        && (allow || name != "*" || pattern.starts_with("*."))
 }

@@ -40,7 +40,8 @@ network:
 ```
 
 An empty destination list selects the ordinary restricted network without a proxy.
-An upstream proxy, host Unix-socket access, or ordinary proxy rules that Console cannot validate before removing the proxy can prevent that launch.
+Console validates ordinary proxy rules before removing the proxy, including wildcard patterns such as `127.*`.
+An invalid ordinary rule, an upstream proxy, or proxy access to host Unix sockets prevents the launch.
 Omitting a restriction leaves the corresponding ordinary permissions in effect.
 An empty mapping adds no restrictions.
 Console rejects repeated mapping keys anywhere in a ceiling document.
