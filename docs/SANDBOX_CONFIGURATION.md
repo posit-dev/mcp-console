@@ -62,7 +62,7 @@ Console rejects repeated or mixed source options before reading any ceiling docu
 Console reads the selected document once at startup and applies that copy across worker restarts.
 Start a new Console process to pick up changes.
 Both inputs accept the same mapping and resolve relative filesystem paths against the launcher's working directory when it starts Console.
-On Windows, use a fully qualified path or a path relative to that directory.
+On Windows, use a fully qualified path or a path relative to that directory for both the ceiling file and its filesystem rules.
 Console rejects drive-relative paths such as `C:notes` and root-relative paths such as `\notes`.
 In either example, `private` names the `private` directory under that working directory, even if the ceiling file lives in `/etc/mcp-console`.
 `~` uses the launch user's home.

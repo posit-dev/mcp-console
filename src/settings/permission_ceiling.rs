@@ -81,12 +81,7 @@ fn resolve_literal_path(path: &str) -> Result<String, &'static str> {
     let expanded = crate::console_paths::expand_home(Path::new(path))
         .map_err(|_| "cannot expand home directory")?;
     #[cfg(windows)]
-    if !expanded.is_absolute()
-        && (expanded.has_root()
-            || matches!(expanded.components().next(), Some(Component::Prefix(_))))
-    {
-        return Err("drive-relative and root-relative paths are not supported");
-    }
+    require_unambiguous_path(&expanded)?;
     // The runner normalizes absolute paths before resolving symlinks.
     // A parent component after a symlink can name a different subtree.
     if expanded
@@ -100,6 +95,16 @@ fn resolve_literal_path(path: &str) -> Result<String, &'static str> {
         .into_os_string()
         .into_string()
         .map_err(|_| "path must be UTF-8")
+}
+
+#[cfg(windows)]
+fn require_unambiguous_path(path: &Path) -> Result<(), &'static str> {
+    if !path.is_absolute()
+        && (path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_))))
+    {
+        return Err("drive-relative and root-relative paths are not supported");
+    }
+    Ok(())
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -140,6 +145,9 @@ impl Captured {
             Source::File(path) => {
                 let label = format!("sandbox permission ceiling file '{}'", path.display());
                 let path = crate::console_paths::expand_home(path)
+                    .map_err(|error| format!("cannot resolve {label}: {error}"))?;
+                #[cfg(windows)]
+                require_unambiguous_path(&path)
                     .map_err(|error| format!("cannot resolve {label}: {error}"))?;
                 let read_error = |error: std::io::Error| {
                     if error.kind() == std::io::ErrorKind::NotFound {

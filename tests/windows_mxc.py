@@ -27,6 +27,47 @@ class WindowsMxc(unittest.TestCase):
     def test_preparation_redacts_unresolvable_ceiling_paths(self):
         unresolvable_ceiling_paths(BINARY)
 
+    def test_ceiling_file_selector_requires_an_unambiguous_path(self):
+        with workspace() as root:
+            # Reaching document validation identifies the file without starting a worker.
+            document = root / "ceiling [test].json"
+            document.write_text('{"filesystem":{"deny":[".."]}}', encoding="utf-8")
+            rooted = str(document)[len(root.drive) :]
+            for selector, ambiguous in (
+                (root.drive + document.name, True),
+                (rooted, True),
+                (rooted.replace("\\", "/"), True),
+                (document.name, False),
+                (str(document), False),
+            ):
+                with self.subTest(selector=selector):
+                    result = subprocess.run(
+                        [
+                            BINARY,
+                            "serve",
+                            "--no-config",
+                            "--sandbox-permission-ceiling",
+                            selector,
+                        ],
+                        input="",
+                        cwd=root,
+                        env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(
+                        (result.returncode, result.stdout), (1, ""), result
+                    )
+                    self.assertEqual(
+                        result.stderr,
+                        f"cannot resolve sandbox permission ceiling file '{selector}': "
+                        "drive-relative and root-relative paths are not supported\n"
+                        if ambiguous
+                        else "sandbox permission ceiling filesystem.deny[0]: "
+                        "'..' path components are not supported\n",
+                    )
+
     def test_ceiling_rejects_drive_relative_and_root_relative_paths(self):
         with workspace() as root:
             for field in ("deny", "deny_write"):
