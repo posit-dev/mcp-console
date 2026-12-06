@@ -142,7 +142,8 @@ impl ConsoleServer {
                         &profile.summary(),
                         &sandbox.policy,
                         sandbox.no_sandbox,
-                        sandbox.builtin_worker.then_some(&sandbox.resolver),
+                        (sandbox.builtin_worker || tool.enabled("requirements.r"))
+                            .then_some(&sandbox.resolver),
                     )
                 })
                 .into(),
@@ -291,12 +292,7 @@ impl Profile {
         description.push_str("\n\n");
         description.push_str(sections::OUTPUT);
         description.push_str("\n\n");
-        description.push_str(&description_for_launch(
-            policy,
-            no_sandbox,
-            self.uses_client_profile,
-            resolver,
-        ));
+        description.push_str(&description_for_launch(self, policy, no_sandbox, resolver));
         description
     }
 
@@ -459,9 +455,9 @@ fn control_description_for(full: bool) -> String {
 }
 
 fn description_for_launch(
+    profile: &Profile,
     policy: &SandboxSettings,
     no_sandbox: bool,
-    uses_client_profile: bool,
     resolver: Option<&SandboxSettings>,
 ) -> String {
     let ceiling = policy.get("permission_ceiling");
@@ -471,9 +467,14 @@ fn description_for_launch(
         Ok(route) => route,
         Err(reason) => return format!("Evaluated code cannot start ({reason})."),
     };
-    if let Some(reason) = resolver.and_then(|policy| NetworkRoute::for_settings(policy).err()) {
-        return format!("Runtime preparation cannot start ({reason}).");
-    }
+    let resolver_notice = match resolver.and_then(|policy| NetworkRoute::for_settings(policy).err())
+    {
+        Some(reason) if profile.builtin => {
+            return format!("Runtime preparation cannot start ({reason}).");
+        }
+        Some(reason) => format!(" R package preparation is unavailable ({reason})."),
+        None => String::new(),
+    };
     let domains = ceiling.and_then(|ceiling| ceiling.pointer("/network/domains"));
     let no_destinations = domains
         .and_then(|domains| domains["allow_only"].as_array())
@@ -486,7 +487,7 @@ fn description_for_launch(
     } else {
         ""
     };
-    if uses_client_profile {
+    if profile.uses_client_profile {
         let destination_notice = if no_destinations {
             " Evaluated code cannot reach host or external network destinations."
         } else if configured_proxy_filter {
@@ -510,7 +511,7 @@ fn description_for_launch(
             )
         };
         return format!(
-            "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. {full_access}{destination_notice}{binding_notice} Reconnect to change client permissions. {preparation}"
+            "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. {full_access}{destination_notice}{binding_notice} Reconnect to change client permissions. {preparation}{resolver_notice}"
         );
     }
     if no_sandbox {
@@ -578,7 +579,7 @@ fn description_for_launch(
         ""
     };
     format!(
-        "Evaluated code can read host files subject to configured restrictions and {network_access}.{binding_notice} {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}"
+        "Evaluated code can read host files subject to configured restrictions and {network_access}.{binding_notice} {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies.{ceiling_notice}{resolver_notice}"
     )
 }
 

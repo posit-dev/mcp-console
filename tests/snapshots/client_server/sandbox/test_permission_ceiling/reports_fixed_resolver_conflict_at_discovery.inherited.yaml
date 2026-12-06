@@ -222,6 +222,38 @@ result:
             additionalProperties: false
 ---
 send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: >-
+        sandbox permission ceiling: domain rules cannot be enforced with an
+        upstream proxy
+  isError: true
+---
+send:
+  session: analysis
+  python: "1"
+result:
+  content:
+    - type: text
+      text: >-
+        sandbox permission ceiling: domain rules cannot be enforced with an
+        upstream proxy
+  isError: true
+---
+send:
+  session: analysis
+  control: restart
+result:
+  content:
+    - type: text
+      text: >-
+        sandbox permission ceiling: domain rules cannot be enforced with an
+        upstream proxy
+  isError: true
+---
+send:
   python: print('worker ran')
 result:
   content:

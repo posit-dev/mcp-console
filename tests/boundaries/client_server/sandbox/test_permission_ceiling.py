@@ -389,6 +389,16 @@ def test_reports_fixed_resolver_conflict_at_discovery(
                 assert f"Runtime preparation cannot start ({reason})." in description, (
                     description
                 )
+                if profile == "inherit_codex":
+                    polled = client.send(timeout_ms=0)
+                    assert (
+                        polled["isError"] and polled["content"][0]["text"] == reason
+                    ), polled
+                    for operation in ({"python": "1"}, {"control": "restart"}):
+                        named = client.send(session="analysis", **operation)
+                        assert (
+                            named["isError"] and named["content"][0]["text"] == reason
+                        ), named
                 result = client.send(python="print('worker ran')")
                 assert result["isError"], result
                 assert not marker.exists(), "resolver conflict allowed R inspection"
@@ -401,13 +411,22 @@ def test_reports_fixed_resolver_conflict_at_discovery(
                 assert stderr == reason + "\n", stderr
                 transcript.append({"stderr": stderr})
                 transcripts[profile] = transcript
+            if profile == "inherit_codex":
+                (recording,) = (workspace / ".agents/console/sessions").iterdir()
+                failures = [
+                    event["message"]
+                    for event in recording_events(recording)
+                    if event["event"] == "startup_failed"
+                ]
+                assert failures == [reason, reason], failures
     description, custom = discover(
         binary, ceiling, network="restricted", resolver_network=resolver_network
     )
     assert (
-        "cannot start" not in description
+        f"R package preparation is unavailable ({reason})." in description
+        and "cannot start" not in description
         and "cannot directly access the network" in description
-    )
+    ), description
     return TranscriptWithCompanions(
         transcripts["workspace"],
         {

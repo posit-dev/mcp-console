@@ -101,13 +101,9 @@ impl ConsoleServer {
             ),
         });
         let prelaunch = sandbox.builtin_worker;
-        // An unusable route still permits discovery. Report the conflict when
-        // a client first requests the runtime.
-        let fixed_route = if uses_client_profile {
-            Ok(())
-        } else {
-            sandbox.check_network_routes()
-        };
+        // The resolver and explicit worker permissions are already fixed.
+        // An inherited worker network is checked again after client capture.
+        let fixed_route = sandbox.check_network_routes();
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
         let startup = startup::Startup::new(
