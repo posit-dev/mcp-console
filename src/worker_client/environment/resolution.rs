@@ -46,7 +46,10 @@ fn classify_resolver_result<T>(
         if handle.is_some_and(|handle| !handle.cleanup_confirmed()) {
             EnvironmentResolutionFailure::Operation(message)
         } else {
-            match handle.and_then(|handle| handle.control_outcome()) {
+            match handle
+                .and_then(|handle| handle.terminal_report())
+                .and_then(|report| report.control)
+            {
                 Some(crate::resolver::ResolverControlOutcome::Interrupted) => {
                     EnvironmentResolutionFailure::Interrupted(message)
                 }
@@ -526,7 +529,7 @@ impl<'a> Resolution<'a> {
             PythonPreparation::StartupDefaults(defaults) => (defaults, None),
             PythonPreparation::Live(selected) => (Vec::new(), Some(selected)),
         };
-        self.call(|started| {
+        let resolved = self.call(|started| {
             crate::resolver::execution::resolve_python_manifest(
                 requirements,
                 defaults,
@@ -535,7 +538,23 @@ impl<'a> Resolution<'a> {
                 selected_python,
                 started,
             )
-        })
+        });
+        // Before Python is selected, a startup interrupt withholds the cell.
+        // The child process used to choose its interpreter may vary by host.
+        if let Err(EnvironmentResolutionFailure::Interrupted(_)) = &resolved {
+            match self.owner {
+                Owner::Shared(_, _) => {
+                    return Err(EnvironmentResolutionFailure::Interrupted(
+                        "worker startup interrupted".into(),
+                    ));
+                }
+                Owner::Session(generation) => self
+                    .client
+                    .ensure_startup(generation)
+                    .map_err(EnvironmentResolutionFailure::Operation)?,
+            }
+        }
+        resolved
     }
 
     pub(super) fn resolve_duckdb_extensions(
