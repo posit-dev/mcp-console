@@ -89,7 +89,8 @@ If a rule would prevent required access to the runner's private storage, setup f
 A destination must pass both the ordinary policy and the ceiling.
 Each uses the existing hostname-pattern rules, and a matching deny in either policy blocks the destination.
 An IPv6 literal matches equivalent compressed and expanded spellings.
-A scoped literal retains its interface identifier.
+A scoped pattern also matches the interface identifier, including its case.
+The HTTP proxy cannot connect to an IPv6 destination with an interface identifier.
 An omitted or `null` `domains.allow_only` adds no destination restriction.
 An empty `domains.allow_only` list permits no destinations.
 On Linux and macOS, an enabled network uses the managed proxy when the ceiling requires destination filtering.
