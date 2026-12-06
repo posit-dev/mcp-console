@@ -478,6 +478,7 @@ fn description_for_launch(
     let no_destinations = domains
         .and_then(|domains| domains["allow_only"].as_array())
         .is_some_and(Vec::is_empty);
+    let configured_proxy_filter = domains.is_some() && policy.contains_key("proxy");
     let binding_notice = if ceiling
         .is_some_and(|ceiling| ceiling["network"]["deny_local_binding"] == true)
     {
@@ -488,6 +489,8 @@ fn description_for_launch(
     if uses_client_profile {
         let destination_notice = if no_destinations {
             " Evaluated code cannot reach any network destinations."
+        } else if configured_proxy_filter {
+            " Network destinations must be allowed by both the configured proxy and the sandbox permission ceiling."
         } else if domains.is_some() {
             " Network destinations must satisfy the domain rules in the sandbox permission ceiling."
         } else {
@@ -513,6 +516,8 @@ fn description_for_launch(
     }
     let network_access = if no_destinations {
         "cannot reach any network destinations"
+    } else if configured_proxy_filter {
+        "can reach only destinations allowed by both the configured proxy and the sandbox permission ceiling"
     } else if matches!(route, NetworkRoute::FilterThroughProxy) {
         "must use a proxy that filters network destinations"
     } else if policy.contains_key("proxy") {

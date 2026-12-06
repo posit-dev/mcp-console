@@ -165,13 +165,13 @@ def test_describes_permission_ceiling_at_discovery(
 def test_describes_platform_network_ceiling_at_discovery(
     binary: Path,
 ) -> TranscriptWithCompanions:
-    description, selective = discover(
-        binary,
-        {
-            "filesystem": {"deny": ["private-project"]},
-            "network": {"domains": {"allow_only": ["private.example.invalid"]}},
-        },
-    )
+    ceiling = {
+        "filesystem": {"deny": ["private-project"]},
+        "network": {"domains": {"allow_only": ["private.example.invalid"]}},
+    }
+    proxy = "{proxy: {domains: {allow: [ordinary.example.invalid]}}}"
+    description, selective = discover(binary, ceiling)
+    proxy_description, configured_proxy = discover(binary, ceiling, network=proxy)
     binding_description, binding = discover(
         binary, {"network": {"deny_local_binding": True}}
     )
@@ -181,7 +181,12 @@ def test_describes_platform_network_ceiling_at_discovery(
         profile="inherit_codex",
         network=None,
     )
+    companions = {
+        "binding.yaml": McpTranscript(binding),
+        "inherited-binding.yaml": McpTranscript(inherited_binding),
+    }
     if sys.platform == "win32":
+        assert configured_proxy == selective
         for found, error in [
             (
                 description,
@@ -194,6 +199,17 @@ def test_describes_platform_network_ceiling_at_discovery(
                 f"Evaluated code cannot start (sandbox permission ceiling: {error})."
             ), found
     else:
+        inherited_proxy_description, inherited_proxy = discover(
+            binary, ceiling, profile="inherit_codex", network=proxy
+        )
+        for found in (proxy_description, inherited_proxy_description):
+            assert (
+                "allowed by both the configured proxy and the sandbox permission ceiling"
+                in found
+            ), found
+            assert "ordinary.example.invalid" not in found
+        companions["configured-proxy.yaml"] = McpTranscript(configured_proxy)
+        companions["inherited-proxy.yaml"] = McpTranscript(inherited_proxy)
         assert "The sandbox base comes from Codex metadata" in inherited_description
         assert "must use a proxy that filters network destinations" in description, (
             description
@@ -207,13 +223,7 @@ def test_describes_platform_network_ceiling_at_discovery(
             )
         for found in (description, binding_description):
             assert "permission ceiling" in found and "workspace" in found, found
-    return TranscriptWithCompanions(
-        selective,
-        {
-            "binding.yaml": McpTranscript(binding),
-            "inherited-binding.yaml": McpTranscript(inherited_binding),
-        },
-    )
+    return TranscriptWithCompanions(selective, companions)
 
 
 def test_rejects_worker_route_before_preparation(

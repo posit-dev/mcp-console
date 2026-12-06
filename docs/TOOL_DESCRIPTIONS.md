@@ -75,6 +75,7 @@ When the ceiling denies filesystem paths, describe listed write locations as req
 The ceiling can exclude a listed location in full.
 Report a conflict between the ceiling and fixed network settings during discovery.
 Describe destination and socket-binding restrictions that apply regardless of which profile the client selects.
+When the worker already uses a managed proxy, describe the destination rules imposed by both that proxy and the ceiling.
 An explicit worker network stays fixed even when the client selects the sandbox profile on its first send.
 The built-in worker prepares its runtime under fixed resolver permissions, even when the client supplies evaluation permissions on the first send.
 Discovery reports a resolver conflict before that send.
