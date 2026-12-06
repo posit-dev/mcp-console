@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ from support.normalization import (
 )
 from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
-from support.r import r_test_environment
+from support.r import isolated_r_home, r_test_environment
 from support.resolvers import (
     checkpoint_uv_environment,
     ir_run_records,
@@ -567,10 +568,22 @@ def test_promised_r_startup_requires_tooling(
         root = Path(temporary)
         selected = venv(root)
         env, _ = r_test_environment()
+        # R_LIBS cannot hide reticulate installed in R's own library. Its uv
+        # bootstrap would otherwise make package preparation available without uv or ir.
+        home = isolated_r_home(root, env)
+        library = home / "library"
+        installed = library.resolve()
+        library.unlink()
+        library.mkdir()
+        for package in installed.iterdir():
+            if package.name != "reticulate":
+                (library / package.name).symlink_to(package)
         empty = root / "empty-library"
         empty.mkdir()
+        for name in ("uname", "sed", "rm", "sh"):
+            (home / "bin" / name).symlink_to(shutil.which(name, path=os.defpath))
         env.update(
-            PATH=os.defpath,
+            PATH=str(home / "bin"),
             R_LIBS=str(empty),
             R_LIBS_USER=str(empty),
             R_LIBS_SITE=str(empty),
