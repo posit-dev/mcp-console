@@ -28,6 +28,17 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             ("invalid YAML file", file_source, "filesystem: [private-value"),
             ("missing variable", env_source, None),
             ("invalid YAML variable", env_source, "filesystem: [private-value"),
+            ("duplicate YAML key", file_source, 'filesystem: {}\n"filesystem": {}'),
+            (
+                "duplicate aliased key",
+                file_source,
+                "filesystem: !policy {&key deny: [], *key : []}",
+            ),
+            (
+                "duplicate nested JSON key",
+                env_source,
+                '{"filesystem":{"private-value":[],"private-value":[]}}',
+            ),
             ("unknown field", file_source, '{"filesystem":{"allow":["."]}}'),
             ("path glob", file_source, '{"filesystem":{"deny":["./private/*"]}}'),
             ("empty path", file_source, '{"filesystem":{"deny":[""]}}'),
@@ -82,6 +93,8 @@ def test_invalid_permission_ceiling_fails_before_launch(binary: Path) -> Transcr
             assert "ceiling" in result.stderr.lower(), (name, result)
             if name == "directory":
                 assert "must be a regular file" in result.stderr, result
+            if name.startswith("duplicate"):
+                assert "duplicate mapping key" in result.stderr, result
             if name == "parent traversal":
                 assert ".." in result.stderr, result
             if name in ("nonempty allowlist", "domain denies", "binding restriction"):
@@ -380,7 +393,7 @@ def test_empty_permission_ceiling_preserves_access_and_consumes_the_environment(
             env=os.environ
             | {
                 "MCP_CONSOLE_HOME": str(root / "home"),
-                "TEST_CEILING": "filesystem: {deny_write: []}",
+                "TEST_CEILING": "filesystem: !policy {deny: &empty [], deny_write: *empty}",
             },
             capture_output=True,
             text=True,

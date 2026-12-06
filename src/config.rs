@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 pub(crate) mod init;
 mod inline;
 mod yaml;
-pub(crate) use yaml::load as parse_document;
+pub(crate) use yaml::load_ceiling;
 
 pub struct Loaded {
     pub value: Option<Value>,

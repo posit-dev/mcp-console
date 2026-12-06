@@ -27,6 +27,22 @@ stderr: >
   sandbox permission ceiling environment variable 'TEST_CEILING': expected
   one YAML or JSON mapping
 ---
+case: duplicate YAML key
+exit_code: 1
+stderr: |
+  sandbox permission ceiling file 'ceiling.yaml': duplicate mapping key
+---
+case: duplicate aliased key
+exit_code: 1
+stderr: |
+  sandbox permission ceiling file 'ceiling.yaml': duplicate mapping key
+---
+case: duplicate nested JSON key
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING':
+  duplicate mapping key
+---
 case: unknown field
 exit_code: 1
 stderr: >

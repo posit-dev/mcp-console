@@ -43,8 +43,7 @@ An empty destination list selects the ordinary restricted network without a prox
 An upstream proxy, host Unix-socket access, or ordinary proxy rules that Console cannot validate before removing the proxy can prevent that launch.
 Omitting a restriction leaves the corresponding ordinary permissions in effect.
 An empty mapping adds no restrictions.
-Write each mapping key once.
-The document reader keeps the last value of a repeated key.
+Console rejects repeated mapping keys anywhere in a ceiling document.
 A launcher can supply the same document through a dedicated environment variable with `--sandbox-permission-ceiling-env <NAME>`.
 Pass one selector, either before or after the subcommand.
 Console rejects repeated or mixed selectors before reading either source.

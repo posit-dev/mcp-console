@@ -182,8 +182,8 @@ impl Captured {
             }
         };
         // Parser errors may quote a private path or hostname from the document.
-        let value = crate::config::parse_document(&document)
-            .map_err(|_| format!("{label}: expected one YAML or JSON mapping"))?;
+        let value = crate::config::load_ceiling(&document)
+            .map_err(|reason| format!("{label}: {reason}"))?;
         let mut ceiling: PermissionCeiling = serde_json::from_value(value).map_err(|_| {
             format!("{label}: invalid fields or types; expected filesystem.deny or filesystem.deny_write; only network.domains.allow_only: [] is supported for network restrictions")
         })?;

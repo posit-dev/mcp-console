@@ -857,6 +857,7 @@ dependencies = [
  "rust-embed",
  "same-file",
  "saphyr",
+ "saphyr-parser",
  "semver",
  "serde",
  "serde_json",
