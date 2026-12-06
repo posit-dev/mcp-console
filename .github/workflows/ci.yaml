@@ -613,7 +613,7 @@ jobs:
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
         with:
           cache: always
-          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}
+          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           working-directory: r
           upgrade: "FALSE"
           packages: |
@@ -633,7 +633,7 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache: always
-          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}
+          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           install-quarto: false
           upgrade: "FALSE"
           dependencies: "NA"
