@@ -11,7 +11,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.progress import without_elapsed, without_elapsed_result
-from support.assertions import last_tool_text, wait_for_evaluation_output
+from support.assertions import (
+    last_tool_text,
+    wait_for_evaluation_output,
+    wait_for_worker_ready,
+)
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.processes import (
@@ -57,6 +61,9 @@ def test_interrupt_with_requirements_in_mixed_managed_session(
         execution.serve("-c", "r.packages=[DBI]", "-c", "python.managed.packages=[]"),
     ) as client:
         client.initialize_and_list_tools()
+        wait_for_worker_ready(
+            client, "mixed managed session before requirements inspection"
+        )
         inspected = client.send(requirements={"action": "get"})["structuredContent"]
         assert inspected["requirements"]["r"] == ["DBI"], inspected
         client.expect("[1] 0\n", r="print(0)")
