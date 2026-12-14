@@ -86,7 +86,7 @@ They also provide a starting point for reproducible analyses and reports.
 Replace the complete tool description and instructions, choose which language interfaces and parameters the model can use, and preconfigure the runtime.
 Set sandbox permissions to control access to files and networks.
 
-For example, build a [data chat with only SQL and a selected database connection](BUILD.md#build-a-data-assistant), or a reporting assistant with a prepared R or Python environment.
+For example, build a [Shiny app with ellmer](SHINY.md), a [data chat with only SQL and a selected database connection](BUILD.md#build-a-data-assistant), or a reporting assistant with a prepared R or Python environment.
 
 [Build on Console](BUILD.md) introduces tool customization, prepared sessions, and the R and Python clients.
 

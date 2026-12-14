@@ -1,0 +1,122 @@
+# Build a Shiny app with ellmer
+
+This [Shiny app](../examples/shiny-ellmer/app.R) gives each visitor an R session to explore the 336,776 flights scheduled to leave New York City in 2013.
+[ellmer](https://ellmer.tidyverse.org/) talks to the model, Console runs its R code, and [shinychat](https://posit-dev.github.io/shinychat/r/) displays the results.
+
+Try **Traffic** to plot monthly flight counts.
+Then ask the assistant to reuse the counts it saved.
+
+> Using `monthly`, which month had the most flights per day?
+
+You should get July, with 29,425 scheduled departures, about 949 per day.
+Expand **R code** below a result to see how it was calculated.
+**New chat** starts over with an empty workspace.
+
+<figure>
+<img class="img-fluid border rounded" src="images/shiny-flights.png" alt="The chat shows a bar chart of scheduled departures by month and a control to reveal the R code." width="520">
+<figcaption>Console drew this plot in R. The model response is scripted.</figcaption>
+</figure>
+
+## Run locally
+
+Save [app.R](../examples/shiny-ellmer/app.R) in an empty directory called `shiny-ellmer`.
+The app uses R for both Shiny and the analysis.
+The standalone Console archive includes the executable and sandbox companion, so you can run the example without installing Python.
+
+**Use a dedicated account with access only to files you are willing to share.** The [read-only sandbox](SANDBOX.md) allows host file reads.
+The app blocks some credential paths and its recordings, restricts networking and gives evaluated code private temporary space for writes.
+Separate sessions keep R objects independent, but do not isolate files readable by the same account.
+Review the paths in `private` before running the app.
+
+1. Download the [Console 0.4.0 standalone archive](https://github.com/posit-dev/mcp-console/releases/tag/v0.4.0) for your Mac or Linux machine.
+   Extract it outside the app directory and keep `bin/` and `libexec/` together.
+2. Install the R packages in the library you will publish from.
+   Use shinychat 0.5.0 or later.
+   The `mcp.console` package brings in ellmer, and `nycflights13` supplies the flights, airlines, airports, planes and weather tables.
+
+   ```r
+   install.packages("pak")
+   pak::pak(c(
+     "github::posit-dev/mcp-console/r@v0.4.0",
+     "bslib",
+     "coro",
+     "later",
+     "nycflights13",
+     "promises",
+     "rsconnect",
+     "shiny",
+     "shinychat",
+     "withr"
+   ))
+   ```
+
+3. Set `ANTHROPIC_API_KEY` in the environment that starts Shiny.
+   Keep credentials outside the app directory.
+   Anthropic receives messages, tool calls and results, including plots.
+4. From the directory containing `shiny-ellmer/`, point to the extracted executable and start the app.
+
+   ```r
+   Sys.setenv(MCP_CONSOLE_BIN = "/path/to/bin/mcp-console")
+   shiny::runApp("shiny-ellmer")
+   ```
+
+## How the pieces fit together
+
+Create the chat inside Shiny's `server` function so each browser session gets a separate conversation.
+On the first question the app calls [`console_tools()`](https://posit-dev.github.io/mcp-console/r/reference/console_tools/) and registers the tools with that chat.
+Keep that connection for later questions.
+
+The [configuration](R.md#choose-the-workspace-and-settings) exposes only R, skips native R startup files and uses preinstalled packages.
+The worker gets Shiny's library paths through `R_LIBS`.
+If you change datasets, reference the new package in the app so `rsconnect` can discover it, and update the system prompt to describe the data.
+
+The app streams ellmer content and runs tool calls sequentially so each cell can use the preceding cell's results.
+On disconnect, it cancels the stream and releases the chat and its tools once the turn settles.
+Console [records](RECORDING.md) code and output without redaction under the Shiny process's temporary directory.
+Those files can outlive an individual chat.
+
+## Deploy on Posit Connect
+
+These steps assume a Linux server with local execution and a [publishing account configured in R](https://docs.posit.co/connect/user/publishing-r/).
+
+### Prepare the server
+
+Ask your administrator to extract the matching Linux archive on each execution host, for example under `/opt/mcp-console`.
+The content account needs to execute `bin/mcp-console` and the helpers in `libexec/`.
+Check that the host allows [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
+Connect needs access to the R package sources, including the GitHub repository for `mcp.console`.
+
+### Publish from R
+
+The R client depends on the reticulate R package.
+Disable Python detection for this deployment so a local Python environment does not become part of the bundle.
+Send only `app.R` and let [rsconnect](https://rstudio.github.io/rsconnect/reference/deployApp.html) collect its R dependencies.
+
+```r
+withr::with_options(
+  list(rsconnect.python.enabled = FALSE),
+  rsconnect::deployApp(
+    appDir = "shiny-ellmer",
+    appFiles = "app.R",
+    appName = "nyc-flights",
+    launch.browser = FALSE
+  )
+)
+```
+
+### Configure and check the app
+
+Open the content's [Runtime settings](https://docs.posit.co/connect/user/content-settings/) before inviting viewers.
+
+- Set `MCP_CONSOLE_BIN` to the server path, such as `/opt/mcp-console/bin/mcp-console`.
+- Attach an [Anthropic integration](https://docs.posit.co/connect/user/oauth-integrations/) or set `ANTHROPIC_API_KEY` as a content environment variable.
+  If the integration uses Connect's AI Gateway, leave its injected key and base URL in place.
+- Start with **Max connections per process** set to 1.
+  Model responses stream asynchronously, but a Console tool call can block other visitors in the same Shiny process.
+  Size **Max processes** for the memory and CPU available.
+
+Restrict access to the intended viewers.
+Open the app and try **Traffic** and the follow-up above.
+That checks the provider, the sandbox, the restored data package and the persistent R session.
+If the greeting loads but the first question fails, check the Connect logs.
+Console starts on the first question.

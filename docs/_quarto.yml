@@ -82,6 +82,8 @@ website:
         contents:
         - href: R.md
           text: From R (ellmer)
+        - href: SHINY.md
+          text: Shiny for R
         - href: PYTHON.md
           text: From Python
         - href: SEND_OPERATIONS.md
