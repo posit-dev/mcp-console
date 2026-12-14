@@ -19,7 +19,7 @@ from boundaries.client_server.requirements.test_r_automatic import (
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
-from support.execution import DIRECT, Execution, executions
+from support.execution import DIRECT, RUNTIME, Execution, executions
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
@@ -431,6 +431,7 @@ def test_fixed_rejects_py_require_preparation(
         configure(
             root,
             {"managed": {"version": "3.13", "packages": [], "resolution": "fixed"}},
+            languages=["r"],
             cache="host",
             r={"packages": [], "resolution": "fixed"},
         )
@@ -438,6 +439,9 @@ def test_fixed_rejects_py_require_preparation(
             client.initialize_and_list_tools()
             startup = inspect(client)
             baseline = uv_tool_run_requirements(uv_record)
+            assert baseline, (
+                "an explicit managed Python selection must still prepare Python"
+            )
             client.expect(
                 # fmt: r
                 r=code("""
@@ -477,6 +481,22 @@ def test_fixed_rejects_py_require_preparation(
             assert inspect(client) == startup
             assert uv_tool_run_requirements(uv_record) == baseline
             return client.finish()
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_r_only_uses_preinstalled_r_without_preparing_python(
+    binary: Path, execution: Execution
+) -> Transcript:
+    env, _ = r_test_environment()
+    env.pop("RETICULATE_PYTHON", None)
+    args = execution.serve("-c", "languages=[r]", "-c", "r.resolution=disabled")
+    with McpClient(binary, args, env) as client:
+        client.initialize_and_list_tools()
+        client.expect("[1] 42\n", r="sum(40, 2)")
+        startup = inspect(client)
+        assert not startup["prepared"] and startup["requirements"]["python"] == []
+        return client.finish()
 
 
 @requires(POSIX, R, command("uv"), command("ir"))

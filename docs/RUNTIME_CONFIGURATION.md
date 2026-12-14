@@ -41,6 +41,18 @@ Use an existing environment when you want to manage its packages yourself, or ma
 
 The [Python field reference](CONFIGURATION.md#python-environment-selection) lists selection forms and defaults.
 
+By default, Console uses the existing Python interpreter named by `RETICULATE_PYTHON` at launch or prepares managed Python.
+With `languages: [r]` and no Python selection, Console skips Python preparation, even when `uv` is on `PATH`.
+Python startup code (`startup.language: python`) still requests Python.
+R package preparation can still use `uv` to run `ir`.
+
+To use managed Python through reticulate while exposing only R to the model, set `python` to an empty mapping.
+
+```yaml
+languages: [r]
+python: {}
+```
+
 ### Use an existing environment
 
 ```yaml
