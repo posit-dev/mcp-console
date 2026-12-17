@@ -109,8 +109,22 @@ The data cover %s scheduled departures from JFK, LaGuardia and Newark in 2013. A
   )
 )
 
-# Show the original R source and plots without changing what ellmer sends
-# back to the model.
+# A cell can interleave printed output and plots. Keep table spacing intact.
+output_html <- function(value) {
+  if (is.list(value)) {
+    tagList(lapply(value, output_html))
+  } else if (inherits(value, "ellmer::ContentText")) {
+    tags$pre(value@text)
+  } else if (inherits(value, "ellmer::ContentImageInline")) {
+    tags$img(
+      class = "img-fluid",
+      alt = "R plot",
+      src = paste0("data:", value@type, ";base64,", value@data)
+    )
+  }
+}
+
+# Customize the display without changing what ellmer sends back to the model.
 show_results <- coro::async_generator(function(stream) {
   for (item in await_each(stream)) {
     if (inherits(item, "ellmer::ContentToolResult")) {
@@ -118,9 +132,7 @@ show_results <- coro::async_generator(function(stream) {
       item@extra$display <- tool_result_display(
         open = TRUE,
         title = "R output",
-        html = if (inherits(item@value, "ellmer::ContentText")) {
-          tags$pre(item@value@text)
-        },
+        html = output_html(item@value),
         show_request = FALSE,
         footer = if (!is.null(code)) {
           tags$details(tags$summary("R code"), tags$pre(code))
