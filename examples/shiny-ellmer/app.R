@@ -79,7 +79,14 @@ ui <- bslib::page_fillable(
       strong("NYC flights"),
       span("2013", class = "text-muted")
     ),
-    actionButton("new_chat", "New chat", icon = icon("plus"), class = "btn-sm")
+    # Reload in the browser so a pending response can't delay a new chat.
+    tags$button(
+      type = "button",
+      class = "btn btn-default btn-sm",
+      onclick = "window.location.reload()",
+      icon("plus"),
+      "New chat"
+    )
   ),
   chat_ui(
     "chat",
@@ -158,7 +165,6 @@ server <- function(input, output, session) {
     turn
   })
 
-  observeEvent(input$new_chat, session$reload())
   session$onSessionEnded(function() {
     controller$cancel()
     if (!is.null(turn)) {

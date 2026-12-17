@@ -73,7 +73,9 @@ The worker gets Shiny's library paths through `R_LIBS`.
 If you change datasets, reference the new package in the app so `rsconnect` can discover it, and update the system prompt to describe the data.
 
 The app streams ellmer content and runs tool calls sequentially so each cell can use the preceding cell's results.
-On disconnect, it cancels the stream and releases the chat and its tools once the turn settles.
+On disconnect, the app asks ellmer to cancel the stream.
+Ellmer checks for cancellation when the next chunk arrives.
+The app releases the chat and its tools once the turn settles.
 Console [records](RECORDING.md) code and output without redaction under the Shiny process's temporary directory.
 Those files can outlive an individual chat.
 
