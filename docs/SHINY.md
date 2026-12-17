@@ -42,6 +42,7 @@ Review the paths in `private` before running the app.
      "github::posit-dev/mcp-console/r@v0.4.0",
      "bslib",
      "coro",
+     "htmltools",
      "later",
      "nycflights13",
      "promises",

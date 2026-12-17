@@ -134,7 +134,7 @@ show_results <- coro::async_generator(function(stream) {
         title = if (is.null(args$session)) {
           "R output"
         } else {
-          paste("R output ·", args$session)
+          paste("R output ·", htmltools::htmlEscape(args$session))
         },
         html = output_html(item@value),
         show_request = FALSE,
