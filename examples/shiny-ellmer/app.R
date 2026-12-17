@@ -159,9 +159,13 @@ server <- function(input, output, session) {
 
   observeEvent(input$chat_user_input, {
     if (!length(chat$get_tools())) {
-      # Launch on the first question. Only the chat needs the provider key.
+      # Console needs neither the chat's key nor Shiny's Python selection.
       tools <- withr::with_envvar(
-        c(MCP_CONSOLE_HOME = recordings, ANTHROPIC_API_KEY = NA),
+        c(
+          MCP_CONSOLE_HOME = recordings,
+          ANTHROPIC_API_KEY = NA,
+          RETICULATE_PYTHON = NA
+        ),
         console_tools(config, project = tempdir(), path = binary)
       )
       chat$register_tools(tools)
