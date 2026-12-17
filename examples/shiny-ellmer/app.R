@@ -37,11 +37,7 @@ config <- ConsoleConfig(
   r = list(vanilla = TRUE, resolution = "disabled"),
   cache = list(directory = tempdir()),
   inherit_environment = FALSE,
-  resolver = list(
-    # A host uv on the resolver's PATH would trigger Python preparation.
-    environment = c(PATH = R.home("bin")),
-    sandbox = list(network = FALSE)
-  ),
+  resolver = list(sandbox = list(network = FALSE)),
   environment = c(
     PATH = Sys.getenv("PATH"),
     HOME = path.expand("~"),

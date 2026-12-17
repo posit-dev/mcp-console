@@ -28,8 +28,10 @@ The app blocks some credential paths and its recordings, restricts networking an
 Separate sessions keep R objects independent, but do not isolate files readable by the same account.
 Review the paths in `private` before running the app.
 
-1. Download the [Console 0.4.0 standalone archive](https://github.com/posit-dev/mcp-console/releases/tag/v0.4.0) for your Mac or Linux machine.
-   Extract it outside the app directory and keep `bin/` and `libexec/` together.
+1. Install Console outside the app directory.
+   On a Mac or Linux machine without `uv`, extract the [Console 0.4.0 standalone archive](https://github.com/posit-dev/mcp-console/releases/tag/v0.4.0) and keep `bin/`, `libexec/` and `share/` together.
+   If `uv` is on `PATH`, use the [development build](BUILD_FROM_SOURCE.md) instead.
+   It [skips Python preparation for R-only sessions](RUNTIME_CONFIGURATION.md#python-environment-selection), which 0.4.0 would attempt over the restricted network.
 2. Install the R packages in the library you will publish from.
    Use shinychat 0.5.0 or later.
    The `mcp.console` package brings in ellmer, and `nycflights13` supplies the flights, airlines, airports, planes and weather tables.
@@ -53,7 +55,7 @@ Review the paths in `private` before running the app.
 3. Set `ANTHROPIC_API_KEY` in the environment that starts Shiny.
    Keep credentials outside the app directory.
    Anthropic receives messages, tool calls and results, including plots.
-4. From the directory containing `shiny-ellmer/`, point to the extracted executable and start the app.
+4. From the directory containing `shiny-ellmer/`, point to the installed executable and start the app.
 
    ```r
    Sys.setenv(MCP_CONSOLE_BIN = "/path/to/bin/mcp-console")
@@ -81,7 +83,8 @@ These steps assume a Linux server with local execution and a [publishing account
 
 ### Prepare the server
 
-Ask your administrator to extract the matching Linux archive on each execution host, for example under `/opt/mcp-console`.
+Ask your administrator to install Console on each Linux execution host, for example under `/opt/mcp-console`.
+Use the same [installation instructions](#run-locally) as above, checking for `uv` on the content account's `PATH`.
 The content account needs to execute `bin/mcp-console` and the helpers in `libexec/`.
 Check that the host allows [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
 Connect needs access to the R package sources, including the GitHub repository for `mcp.console`.
