@@ -27,14 +27,20 @@ from support.assertions import (
     assert_exact_interleaving,
     assert_result_content,
     last_result_text,
+    tool_text,
     wait_for_evaluation_output,
 )
 from support.installation import installed_console
 from support.client import McpClient
-from support.checkpoints import FifoCheckpoint
+from support.checkpoints import FifoCheckpoint, release_fixture_checkpoint
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
-from support.records import Transcript, TranscriptWithCompanions
+from support.records import (
+    ToolResult,
+    Transcript,
+    TranscriptEntry,
+    TranscriptWithCompanions,
+)
 from support.snapshots import execution_snapshots
 from support.python import virtualenv_python, windows_short_path
 from support.resolvers import expose_uv
@@ -1586,6 +1592,24 @@ def test_limits_live_python_additions_to_new_idle_distributions(
             return preparation_records(client.finish(), root)
 
 
+def interrupt_preparation(
+    client: McpClient, root: Path, pending: TranscriptEntry
+) -> ToolResult:
+    # Keep the resolver in its SIGINT handler until the interrupt has replied.
+    release = root / "interrupt-release"
+    os.mkfifo(release)
+    interrupt = client.send(control="interrupt", timeout_ms=0)
+    release_fixture_checkpoint(release, client=client)
+    release.unlink()
+    assert tool_text(interrupt) == (
+        "\n[phase: dependency preparation]\n[running; poll with an empty send]"
+    ), interrupt
+    client.receive(pending)
+    idle = client.send(session="default")
+    assert tool_text(idle) == "\n[idle]", idle
+    return pending["result"]
+
+
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
 def test_live_python_failure_and_interrupt_preserve_accepted_state(
@@ -1636,16 +1660,8 @@ def test_live_python_failure_and_interrupt_preserve_accepted_state(
                     ]
                     == initial
                 )
-                interrupt = client.start_send(control="interrupt")
-                client.receive_many([pending, interrupt])
-                assert pending["result"]["isError"], pending
-                wait_for_evaluation_output(
-                    client,
-                    "\n[idle]",
-                    "live Python preparation interruption",
-                    completion_timeout_seconds=client.response_timeout,
-                    received=interrupt,
-                )
+                interrupted = interrupt_preparation(client, root, pending)
+                assert interrupted["isError"], interrupted
                 assert os.read(alive, 1) == b""
                 assert (
                     client.send(requirements={"action": "get"})["structuredContent"][
@@ -1861,16 +1877,7 @@ def test_failed_managed_preparation_preserves_worker_and_input(
                         pending = client.start_send(**arguments)
                         started.wait("candidate resolver entered")
                         assert os.read(alive, 1) == b"1"
-                        interrupt = client.start_send(control="interrupt")
-                        client.receive_many([pending, interrupt])
-                        response = pending["result"]
-                        wait_for_evaluation_output(
-                            client,
-                            "\n[idle]",
-                            "failed restart preparation interruption",
-                            completion_timeout_seconds=client.response_timeout,
-                            received=interrupt,
-                        )
+                        response = interrupt_preparation(client, root, pending)
                         assert os.read(alive, 1) == b"", (
                             "resolver survived interruption"
                         )
