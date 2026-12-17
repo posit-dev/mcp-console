@@ -122,14 +122,18 @@ output_html <- function(value) {
 show_results <- coro::async_generator(function(stream) {
   for (item in await_each(stream)) {
     if (inherits(item, "ellmer::ContentToolResult")) {
-      code <- item@request@arguments$r
+      args <- item@request@arguments
       item@extra$display <- tool_result_display(
         open = TRUE,
-        title = "R output",
+        title = if (is.null(args$session)) {
+          "R output"
+        } else {
+          paste("R output ·", args$session)
+        },
         html = output_html(item@value),
         show_request = FALSE,
-        footer = if (!is.null(code)) {
-          tags$details(tags$summary("R code"), tags$pre(code))
+        footer = if (!is.null(args$r)) {
+          tags$details(tags$summary("R code"), tags$pre(args$r))
         }
       )
     }
