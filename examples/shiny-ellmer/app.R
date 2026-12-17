@@ -52,17 +52,11 @@ config <- ConsoleConfig(
   ),
   tool = list(
     description = paste(
-      "Run one R cell at a time in a persistent session. Plots appear inline.",
-      "If a cell is still running, call send() without arguments to poll.",
+      "Run one R cell at a time per session. Plots appear inline.",
+      "Reuse the same session for follow-ups. Omit code to poll.",
       "Only installed packages are available. There is no network access."
     ),
-    parameters = list(
-      session = disabled,
-      requirements = disabled,
-      stdin = disabled,
-      note = disabled,
-      timeout_ms = disabled
-    )
+    parameters = list(requirements = disabled, timeout_ms = disabled)
   )
 )
 

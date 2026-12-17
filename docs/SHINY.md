@@ -1,6 +1,6 @@
 # Build a Shiny app with ellmer
 
-This [Shiny app](../examples/shiny-ellmer/app.R) gives each visitor an R session to explore the 336,776 flights scheduled to leave New York City in 2013.
+This [Shiny app](../examples/shiny-ellmer/app.R) lets visitors use R to explore the 336,776 flights scheduled to leave New York City in 2013.
 [ellmer](https://ellmer.tidyverse.org/) talks to the model, Console runs its R code, and [shinychat](https://posit-dev.github.io/shinychat/r/) displays the results.
 
 Try **Traffic** to plot monthly flight counts.
@@ -66,7 +66,8 @@ Review the paths in `private` before running the app.
 
 Create the chat inside Shiny's `server` function so each browser session gets a separate conversation.
 On the first question the app calls [`console_tools()`](https://posit-dev.github.io/mcp-console/r/reference/console_tools/) and registers the tools with that chat.
-Keep that connection for later questions.
+Each chat starts its own Console server and reuses the connection for later questions.
+The model can use `session` to open a separate R workspace within that chat, `stdin` to answer an R prompt, and `note` to annotate the [recording](RECORDING.md).
 
 The [configuration](R.md#choose-the-workspace-and-settings) exposes only R, skips native R startup files and uses preinstalled packages.
 The worker gets Shiny's library paths through `R_LIBS`.
@@ -76,7 +77,7 @@ The app streams ellmer content and runs tool calls sequentially so each cell can
 On disconnect, the app asks ellmer to cancel the stream.
 Ellmer checks for cancellation when the next chunk arrives.
 The app releases the chat and its tools once the turn settles.
-Console [records](RECORDING.md) code and output without redaction under the Shiny process's temporary directory.
+Console records notes, code, input and output without redaction under the Shiny process's temporary directory.
 Those files can outlive an individual chat.
 
 ## Deploy on Posit Connect
