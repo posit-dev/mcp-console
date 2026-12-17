@@ -5,8 +5,15 @@ replace_output() {
     /bin/rm "$1"
     /bin/ln -s "$root/unrelated" "$1"
 }
+interrupted() {
+    if [ -p "$root/interrupt-release" ]; then
+        /bin/cat "$root/interrupt-release" >/dev/null
+    fi
+    echo "$message" >&2
+    exit 1
+}
 checkpoint() {
-    trap 'echo "$message" >&2; exit 1' INT
+    trap interrupted INT
     exec 3>"$root/alive"
     printf 1 >&3
     /bin/cat "$root/wait" >/dev/null &
