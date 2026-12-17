@@ -49,9 +49,7 @@ const R_RUNTIME_REQUIREMENTS: &[&str] = &[
 impl Environment {
     pub(super) fn manages_python(&self) -> bool {
         match &self.r_resolver {
-            RResolver::Pending(setup) => {
-                PythonEnvironment::uses_managed(setup.configured_python.as_deref())
-            }
+            RResolver::Pending(setup) => setup.python_resolver.is_some(),
             _ => self
                 .python
                 .as_ref()

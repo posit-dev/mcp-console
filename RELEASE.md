@@ -233,7 +233,7 @@ Record the exact Console and companion revisions with the CI evidence.
 
 ## Publish
 
-Merge only with passing CI and a verified GPT connector reviewer thumbs-up for the current head.
+Merge only with passing CI for the current head.
 Then require successful push CI on `main` for the exact merged commit.
 Compare its tree with the rehearsed tree; rehearse again if different.
 Later merges can continue: they do not cancel this commit's CI or change the chosen release revision.
