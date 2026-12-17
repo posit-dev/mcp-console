@@ -21,7 +21,7 @@ This controls the tool schema and accepted source fields.
 SQL can use a hidden R or Python provider.
 Notes, requirements, polling, input, and controls remain available unless hidden through `tool.parameters`.
 
-With `languages: [r]`, the built-in worker requires R and [skips automatic Python preparation](RUNTIME_CONFIGURATION.md#python-environment-selection).
+With `languages: [r]`, the built-in worker requires R and [skips automatic Python preparation](RUNTIME_CONFIGURATION.md#python-environment-selection) unless you select a Python environment or supply Python startup code.
 Other language lists keep the usual runtime selection.
 
 A hidden source field is rejected even when its value is `null`.
