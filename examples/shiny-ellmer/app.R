@@ -118,6 +118,12 @@ output_html <- function(value) {
   }
 }
 
+request_detail <- function(label, text) {
+  if (length(text) && nzchar(text)) {
+    tags$details(tags$summary(label), tags$pre(text))
+  }
+}
+
 # Customize the display without changing what ellmer sends back to the model.
 show_results <- coro::async_generator(function(stream) {
   for (item in await_each(stream)) {
@@ -132,9 +138,12 @@ show_results <- coro::async_generator(function(stream) {
         },
         html = output_html(item@value),
         show_request = FALSE,
-        footer = if (!is.null(args$r)) {
-          tags$details(tags$summary("R code"), tags$pre(args$r))
-        }
+        footer = tagList(
+          request_detail("Note", args$note),
+          request_detail("Control", args$control),
+          request_detail("R code", args$r),
+          request_detail("R input", encodeString(args$stdin, quote = '"'))
+        )
       )
     }
     yield(item)
