@@ -496,9 +496,13 @@ async def test_report_includes_an_answer_before_the_first_cell(open_session):
 async def test_report_renders_beside_the_data(open_session, tmp_path):
     session = await open_session()
     await session.send(note="**Question:** How many flights left each airport?")
-    await session.send(sql="SELECT 'JFK' AS origin")
+    await session.send(sql="SELECT DISTINCT origin FROM flights ORDER BY origin")
     # Reusing the startup variable must not replace the selected connection.
-    await session.send(r="nyc <- .console$sql_last_result()")
+    await session.send(r="nyc <- .console$sql_last_result(2)")
+    lookup = await session.send(
+        python="print('second airport', r.nyc.loc[1, 'origin'])"
+    )
+    assert "second airport JFK" in text(lookup)
     await session.send(
         sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
         "SELECT * FROM counts"
@@ -516,6 +520,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     assert report.index("**Question:**") < report.index("GROUP BY origin")
     assert report.index("r.departures") < report.index("EWR had the most")
     output = await knit_report(report, tmp_path)
+    assert "second airport JFK" in output, output
     assert "invalid count" in output, output
     assert "120835" in output and "busiest 120835" in output, output
     assert "total 336776" in output, output

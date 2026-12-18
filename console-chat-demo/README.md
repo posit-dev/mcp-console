@@ -85,6 +85,10 @@ When you render the report, each SQL cell runs once in DuckDB.
 The report keeps the final statement's result in memory and displays up to ten rows.
 R cells can retrieve that result with `.console$sql_last_result()` and Python cells can reuse the named R data frame.
 If the SQL cell fails or returns no result, the helper raises an error.
+If you fetch a result in batches with `.console$sql_last_result(n)`, later batches can have different R row names and pandas indexes in Console and the report.
+Console fetches rows from the driver as needed, while the report slices the full result in memory.
+Use an explicit key column to identify rows or `.iloc` to select by position within an ordered batch.
+
 Named sessions and restarts produce separate documents (`analysis.qmd`, `analysis-2.qmd`, etc.); render each separately to preserve their independent state.
 Table-view queries appear as notes, not executable chunks.
 After each answer, the app waits up to five seconds for Console to record it before offering the download.

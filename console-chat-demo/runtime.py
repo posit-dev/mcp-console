@@ -82,7 +82,9 @@ knitr::knit_engines$set(sql = function(options) {{
   if (is.null(data)) stop("No retained R SQL result")
   rows <- if (is.null(n)) data else head(data, n)
   .console$result <- tail(data, nrow(data) - nrow(rows))
-  rows
+  # Bind fetched rows as Console does. Otherwise head() turns automatic
+  # row names into explicit labels, changing the pandas index in Python.
+  rbind(rows)
 }}
 ```
 """
