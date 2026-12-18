@@ -92,6 +92,9 @@ PROCFS_NETWORK = Requirement(
 POSIX = Requirement(
     "POSIX", os.name == "posix", "requires POSIX processes and descriptors"
 )
+WAITID = Requirement(
+    "waitid", hasattr(os, "waitid"), "requires observing child exit without reaping"
+)
 PROCESS_EVENTS = Requirement(
     "process events",
     sys.platform == "darwin" or process_events_available(),

@@ -14,7 +14,6 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
@@ -155,7 +154,9 @@ def stop_phase(process: subprocess.Popen, *, owns_group: bool) -> None:
             if owns_group:
                 os.killpg(process.pid, number)
             else:
-                os.kill(process.pid, number)
+                # Popen checks whether the child has been reaped. Its numeric
+                # PID alone may already identify another process.
+                process.send_signal(number)
         except ProcessLookupError:
             return False
         except PermissionError:
@@ -370,24 +371,21 @@ class Run:
             )
 
     def parallel(self, suites: list[tuple[str, list[str]]]) -> int:
-        # Only waits run in threads. Keep cleanup and record publication on
-        # the owner thread, retiring children before joining on cancellation.
-        with ThreadPoolExecutor(max_workers=len(suites)) as pool, ExitStack() as active:
+        with ExitStack() as active:
+            children = []
             pending = {}
             for name, command in suites:
                 scope = active.enter_context(ExitStack())
                 process = scope.enter_context(self.phase(name, command))
-                # submit starts threads lazily. They must inherit the blocked
-                # mask or a signal on a waiter can interrupt the owner's cleanup.
-                with cancellation_blocked():
-                    pending[pool.submit(process.wait)] = scope
-            # Suites may own detached fixtures. Publish each result promptly,
-            # allowing siblings to finish cleanup even after a failure.
-            for done in as_completed(pending):
-                pending[done].close()
-            # Keep the serial check's exit code regardless of completion order.
-            statuses = [waiter.result() for waiter in pending]
-        return next((status for status in statuses if status), 0)
+                children.append(process)
+                pending[process.pid] = scope
+            # These suites are the checker's only children. Observe exits in
+            # completion order, leaving each PID claimed until its phase closes.
+            while pending:
+                exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
+                pending.pop(exited.si_pid).close()
+        # Keep the serial check's exit code regardless of completion order.
+        return next((child.returncode for child in children if child.returncode), 0)
 
 
 def main(
@@ -435,8 +433,8 @@ def main(
             ("client-tests", ["uv", "run", "--script", "tests/mcp_client.py"]),
             ("release-tests", [sys.executable, "tests/release.py"]),
         ]
-    # Native Windows waits own the process-wide signal wakeup descriptor.
-    tooling_steps = tooling if WINDOWS else [tooling]
+    # Windows and Python before 3.13 on macOS lack non-reaping waitid.
+    tooling_steps = [tooling] if hasattr(os, "waitid") else tooling
     core = [
         ("runtime-sources", [sys.executable, "scripts/validate_runtime_sources.py"]),
         *(tooling_steps if full else []),

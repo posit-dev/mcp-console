@@ -67,8 +67,9 @@ On Windows it uses the staged companion, a debug build, and native acceptance.
 Smoke tests compare documented preparation defaults with public configuration and check companion source links against `sandbox-runner.json`.
 The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
 The full gate adds applicable tooling, shared functional, and installation tests.
-On Unix the independent tooling suites run together in their own fixtures, with separate logs and timings.
-If any fail, all suites finish cleanup and the check skips later phases.
+On Linux and on macOS with Python 3.13 or later, the independent tooling suites run together in their own fixtures, with separate logs and timings.
+Windows and older macOS Python versions run them in sequence.
+If any fail, running suites finish cleanup and the check skips later phases.
 The exit code comes from the first failing suite in the listed phase order, even if another failed sooner.
 Installation runs last because it can replace build and staging directories.
 

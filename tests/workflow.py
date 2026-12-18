@@ -19,7 +19,7 @@ from support.client import TextReader
 from support.events import Events
 from support.normalization import code
 from support.python import python_script_header
-from support.requirements import PROCESS_EVENTS
+from support.requirements import PROCESS_EVENTS, WAITID
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -305,6 +305,8 @@ class WorkflowTests(unittest.TestCase):
         shutil.copy2(ROOT / "scripts/check-core", self.root / "scripts/check-core")
         for script in (
             "scripts/validate_runtime_sources.py",
+            "tests/build_version.py",
+            "tests/release.py",
             "tests/staging.py",
             "tests/transcript_runner.py",
             "tests/workflow.py",
@@ -315,7 +317,6 @@ class WorkflowTests(unittest.TestCase):
             "scripts/cargo",
         ):
             self.write_script(script, 'print("checked")')
-        os.mkfifo(self.root / "tooling-ready")
 
     def test_core_profiles_keep_tooling_self_tests_in_full(self) -> None:
         self.prepare_core()
@@ -336,22 +337,6 @@ class WorkflowTests(unittest.TestCase):
             "development-tests",
             "client-tests",
         ]
-        # Neither end of this pipe can finish if the suites run serially.
-        for script, action in (
-            ("tests/build_version.py", 'assert pipe.read_bytes() == b"1"'),
-            ("tests/release.py", 'pipe.write_bytes(b"1")'),
-        ):
-            self.write_script(
-                script,
-                f"""
-                import signal
-                from pathlib import Path
-
-                signal.alarm(5)
-                pipe = Path("tooling-ready")
-                {action}
-                """,
-            )
         # Exercise a shebang alias whose spelling differs from this interpreter.
         (self.root / "scripts/python3").symlink_to(sys.executable)
         self.environment["PATH"] = (
@@ -383,9 +368,10 @@ class WorkflowTests(unittest.TestCase):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
 
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
     def test_tooling_failures_preserve_ownership_and_plan_order(self) -> None:
         self.prepare_core()
-        # Make the first suite in the plan finish after the second.
+        # The first suite cannot finish until the second has reported its exit.
         self.write_script("tests/release.py", "raise SystemExit(9)")
         self.write_script(
             "tests/build_version.py",
@@ -424,8 +410,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(exits["release-tests"], 9)
         self.assertNotIn("architecture", exits)
 
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
     def test_cancellation_retires_running_tooling_suites(self) -> None:
         self.prepare_core()
+        os.mkfifo(self.root / "tooling-ready")
         self.write_script(
             "tests/release.py",
             # fmt: python
@@ -766,6 +754,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(PROCESS_EVENTS.available, PROCESS_EVENTS.reason)
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
     def test_cancellation_preserves_status_with_only_zombie_group_members(self) -> None:
         ready = FifoCheckpoint.create(self.directory / "zombie-ready")
         release = FifoCheckpoint.create(self.directory / "reap-zombie")
