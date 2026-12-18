@@ -411,7 +411,9 @@ base::local(
           dbi_bind_rows(lapply(parts, `[[`, i))
         })
         names(columns) <- names(first)
-        return(vctrs::vec_restore(columns, first))
+        # Empty structs have rows but no fields to infer their size from.
+        n <- sum(vctrs::list_sizes(parts))
+        return(vctrs::vec_restore(vctrs::new_data_frame(columns, n), first))
       }
       if (is.matrix(first)) {
         return(vctrs::vec_restore(do.call(rbind, parts), first))
