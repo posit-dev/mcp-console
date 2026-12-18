@@ -1,5 +1,6 @@
 """Retain one native SQL result and consume it through the public helpers."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -238,7 +239,9 @@ def test_python_consumes_preview_and_bounded_chunks(
 def test_r_duckdb_returns_driver_data_frames(
     binary: Path, execution: Execution
 ) -> Transcript:
-    with McpClient(binary, execution.serve()) as client:
+    # A local installation of arrow must not mask unsupported nanoarrow conversions.
+    environment = dict(os.environ, R_NANOARROW_WITHOUT_ARROW="true")
+    with McpClient(binary, execution.serve(), environment) as client:
         client.initialize_and_list_tools()
         client.expect(
             # fmt: r

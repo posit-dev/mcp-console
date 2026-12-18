@@ -440,12 +440,12 @@ result:
     - type: text
       text: |
         # A tibble: 4 × 4
-          xs                        nested                                      payload  big                      
-          <large_list<item: int32>> <large_list<item: large_list<item: int32>>> <binary> <large_list<item: int64>>
-        1 NULL                      [NULL]                                      abc      NULL                     
-        2 [1, 2]                    [[1, 2]]                                    abc      [9007199254740993]       
-        3 []                        [[]]                                        abc      [9007199254740993]       
-        4 [3, NULL]                 [[3, NULL]]                                 abc      [9007199254740993]       
+          xs                  nested                          payload  big                
+          <list<item: int32>> <list<item: list<item: int32>>> <binary> <list<item: int64>>
+        1 NULL                [NULL]                          abc      NULL               
+        2 [1, 2]              [[1, 2]]                        abc      [9007199254740993] 
+        3 []                  [[]]                            abc      [9007199254740993] 
+        4 [3, NULL]           [[3, NULL]]                     abc      [9007199254740993] 
   isError: false
 ---
 send:

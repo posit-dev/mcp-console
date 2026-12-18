@@ -395,25 +395,41 @@ base::local(
       list(schema = schema, batch = batch)
     }
 
-    dbi_preview_schema <- function(x) {
+    dbi_preview_array <- function(x) {
       if (is.data.frame(x)) {
-        return(nanoarrow::na_struct(lapply(x, dbi_preview_schema)))
+        return(nanoarrow::nanoarrow_array_modify(
+          nanoarrow::nanoarrow_array_init(nanoarrow::na_struct()),
+          list(length = nrow(x), children = lapply(x, dbi_preview_array))
+        ))
       }
-      if (is.vector(x, "list")) {
-        # Nanoarrow infers binary and all-NULL columns from plain lists.
-        # Other DBI lists need an explicit child type at each nesting level.
-        item <- vctrs::vec_ptype_common(!!!x)
-        if (!is.null(item) && !is.raw(item)) {
-          # Empty list prototypes lose the types of their own children.
-          if (is.list(item)) {
-            item <- vctrs::list_unchop(x)
-          }
-          # Nanoarrow's regular list converter uses do.call(c, x), which
-          # drops classes such as integer64 when the first row is NULL.
-          return(nanoarrow::na_large_list(dbi_preview_schema(item)))
-        }
+      # An empty or all-NULL list column has no child type to infer.
+      if (is.null(x)) {
+        return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
       }
-      nanoarrow::infer_nanoarrow_schema(x)
+      # DBI blobs are lists of raw vectors. Keep nanoarrow's binary mapping.
+      if (!is.vector(x, "list") || any(vapply(x, is.raw, logical(1)))) {
+        return(nanoarrow::as_nanoarrow_array(x))
+      }
+
+      # Build one list level at a time without the optional arrow package.
+      # list_unchop preserves child classes such as integer64 after a NULL.
+      # NULL and [] have the same size but different validity bits.
+      child <- dbi_preview_array(vctrs::list_unchop(x))
+      valid <- !vapply(x, is.null, logical(1))
+      offsets <- c(0L, cumsum(vctrs::list_sizes(x)))
+      schema <- nanoarrow::na_list(nanoarrow::infer_nanoarrow_schema(child))
+      nanoarrow::nanoarrow_array_modify(
+        nanoarrow::nanoarrow_array_init(schema),
+        list(
+          length = length(x),
+          null_count = sum(!valid),
+          buffers = list(
+            nanoarrow::as_nanoarrow_array(valid)$buffers[[2L]],
+            offsets
+          ),
+          children = list(item = child)
+        )
+      )
     }
 
     fetch_dbi <- function() {
@@ -441,8 +457,8 @@ base::local(
         last_result <<- candidate
         retained <- TRUE
       }
-      schema <- dbi_preview_schema(data)
-      batch <- nanoarrow::as_nanoarrow_array(data, schema = schema)
+      batch <- dbi_preview_array(data)
+      schema <- nanoarrow::infer_nanoarrow_schema(batch)
       if (batch$length == 0L) {
         batch <- NULL
       }
