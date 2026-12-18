@@ -29,7 +29,8 @@ def connect(data: str) -> str:
     return f"""nyc <- DBI::dbConnect(duckdb::duckdb())
 for (table in {tables}) {{
   DBI::dbExecute(nyc, sprintf(
-    "CREATE VIEW %s AS FROM read_parquet('%s/%s.parquet')", table, {data!r}, table
+    "CREATE VIEW %s AS FROM read_parquet(%s)", table,
+    DBI::dbQuoteString(nyc, file.path({data!r}, paste0(table, ".parquet")))
   ))
 }}
 rm(table)
@@ -179,10 +180,18 @@ class Catalog:
                 task.cancel()
                 raise
             cursor.interrupt()
-            # Cancelling the await does not stop the SQL thread. Retire that
-            # operation before closing its cursor or ending the session.
+            # Stop or disconnect can cancel the wait again after a timeout.
+            # The SQL thread keeps the cursor until it acknowledges interruption.
+            cancelled_again = None
+            while not task.done():
+                try:
+                    await asyncio.wait({task})
+                except asyncio.CancelledError as stop:
+                    cancelled_again = stop
             with contextlib.suppress(duckdb.InterruptException):
-                await asyncio.shield(task)
+                task.result()
+            if cancelled_again is not None:
+                raise cancelled_again
             raise
         finally:
             cursor.close()
@@ -446,13 +455,17 @@ class Session:
             _, front, body = document.read_text(encoding="utf-8").split("---\n", 2)
             recorded |= marker in body
             body = re.sub(r"\n\n<!-- console-chat:[0-9a-f]{32} -->", "", body)
-            # Even a SQL-only conversation needs knitr for the R setup chunk.
+            # Keep execution options and dependency metadata, but replace
+            # Console's rendering instructions with the exported file name.
             front = "\n".join(
-                line for line in front.splitlines() if not line.startswith("engine:")
+                line
+                for line in front.splitlines()
+                if not line.startswith(("engine:", "#"))
             )
             name = "analysis.qmd" if index == 1 else f"analysis-{index}.qmd"
             reports[name] = (
-                f"---\n{front}\nengine: knitr\n---\n\n{REPORT_SETUP}\n{body.strip()}\n"
+                f"---\n# Review the code and prepare its packages before running `quarto render {name}`.\n"
+                f"{front}\nengine: knitr\n---\n\n{REPORT_SETUP}\n{body.strip()}\n"
             )
         return reports if recorded else None
 

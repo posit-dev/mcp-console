@@ -418,7 +418,7 @@ async def test_cancelling_table_query_interrupts_before_closing(
     started = asyncio.Event()
     released = threading.Event()
     finished = threading.Event()
-    interrupted = threading.Event()
+    interrupted = asyncio.Event()
     loop = asyncio.get_running_loop()
     connection = catalog.connection
 
@@ -436,7 +436,6 @@ async def test_cancelling_table_query_interrupts_before_closing(
 
         def interrupt(self):
             interrupted.set()
-            released.set()
 
         def close(self):
             assert finished.is_set(), "Closed while the query was still running"
@@ -451,9 +450,13 @@ async def test_cancelling_table_query_interrupts_before_closing(
         try:
             await asyncio.wait_for(started.wait(), timeout=5)
             query.cancel()
+            await asyncio.wait_for(interrupted.wait(), timeout=5)
+            # Stop can cancel the cleanup wait after a timeout interrupts SQL.
+            query.cancel()
+            loop.call_soon(released.set)
             with pytest.raises(asyncio.CancelledError):
                 await query
-            assert interrupted.is_set()
+            assert finished.is_set()
         finally:
             released.set()
             await asyncio.to_thread(finished.wait)
@@ -517,6 +520,8 @@ async def test_export_keeps_independent_sessions_separate(open_session):
     await session.send(session="second", r="stopifnot(!exists('first_worker_only'))")
     reports = await session.reports("The sessions are independent.")
     assert len(reports) == 2
+    for name, report in reports.items():
+        assert f"render {name}" in report
     assert "first_worker_only <- 42" in reports["analysis.qmd"]
     assert "stopifnot" not in reports["analysis.qmd"]
     assert "stopifnot" in reports["analysis-2.qmd"]

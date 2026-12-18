@@ -663,13 +663,19 @@ def create_app(
                 class_="data-caption",
             )
 
+        @reactive.calc
+        def downloadable():
+            return reports.get() if status.get() in ("Ready", "Error") else {}
+
         @render.ui
         def export():
-            if status.get() != "Ready" or not reports.get():
+            if not downloadable():
                 return None
             return ui.download_button(
                 "download_analysis",
-                "Download report",
+                "Download last completed report"
+                if status.get() == "Error"
+                else "Download report",
                 class_="btn-sm btn-quiet",
                 title="Download a zip containing a Quarto (.qmd) report and its Parquet data",
             )
@@ -678,10 +684,10 @@ def create_app(
             filename="console-chat-analysis.zip", media_type="application/zip"
         )
         def download_analysis():
-            req(status.get() == "Ready" and reports.get())
+            snapshot = req(downloadable())
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-                for name, report in reports.get().items():
+                for name, report in snapshot.items():
                     archive.writestr(f"console-chat-analysis/{name}", report)
                 for table in TABLES:
                     archive.write(
