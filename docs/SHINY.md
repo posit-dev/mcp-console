@@ -52,6 +52,7 @@ Review the paths in `private` before running the app.
 
 2. From the directory containing `shiny-ellmer/`, create a virtual environment alongside the app.
    Use CPython 3.11 or newer with a [shared Python library](RUNTIME_CONFIGURATION.md#use-an-existing-environment).
+   If you plan to publish, choose a Python version available on Posit Connect.
    These commands use Python 3.13 on macOS or Linux.
 
    ```sh
@@ -101,6 +102,7 @@ These steps assume a Linux server with local execution and a [publishing account
 Check that the host allows [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
 Connect needs a compatible version of R and access to the R package sources, including the GitHub repository for `mcp.console`.
 For the wheel, Connect also needs CPython 3.11 or newer with a [shared Python library](RUNTIME_CONFIGURATION.md#use-an-existing-environment) and access to `mcp-console` on PyPI.
+By default, Connect [matches the major and minor versions](https://docs.posit.co/connect/admin/python/#python-version-matching) of the interpreter in `.venv` (3.13 in this example).
 
 ### Publish from R
 
