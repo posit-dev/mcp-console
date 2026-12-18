@@ -6,7 +6,7 @@ options(shiny.sanitize.errors = TRUE)
 
 binary <- Sys.getenv("MCP_CONSOLE_BIN")
 python <- Sys.getenv("RETICULATE_PYTHON")
-use_wheel <- !nzchar(binary) && nzchar(python)
+use_wheel <- !nzchar(binary) && !python %in% c("", "managed")
 if (use_wheel) {
   # Keep the virtual environment's bin directory even if python is a symlink.
   binary <- file.path(dirname(python), "mcp-console")
