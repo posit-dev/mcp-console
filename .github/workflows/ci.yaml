@@ -106,6 +106,8 @@ jobs:
           # A regenerated/evicted archive must not leave an exact build hit
           # paired with different source mtimes on every subsequent run.
           "archive-sha256=$((Get-FileHash "$env:RUNNER_TEMP/sandbox-source.tar" -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+      # Restoring the expanded uv cache can take longer than a cold build.
+      # Keep compiled dependencies and let uv populate the job's scratch cache.
       - name: Restore Windows build and dependency caches
         uses: actions/cache/restore@v6
         id: cache
@@ -114,24 +116,25 @@ jobs:
             target/CACHEDIR.TAG
             target/debug
             target/release
-            ${{ runner.temp }}/console-windows-cache
-          key: windows-v2-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
+          key: windows-v3-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
           restore-keys: |
-            windows-v2-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
+            windows-v3-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
         # Retain dependency builds, but compile Console from this checkout.
         run: scripts/with-checkout.cmd cargo clean --package mcp-console --target-dir target
+      # Cache archives and Git objects. Let Cargo unpack them locally to
+      # avoid restoring thousands of individual files on Windows.
       - name: Restore Windows Cargo downloads
         id: cargo-downloads
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v1-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.sandbox-runner-source/codex-rs/Cargo.lock') }}
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-v2-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.sandbox-runner-source/codex-rs/Cargo.lock') }}
           restore-keys: |
-            cargo-downloads-v1-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-
+            cargo-downloads-v2-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Windows runtime packages
         run: |
           # Keep the transcript interpreter available alongside development and rejection fixtures.
@@ -225,8 +228,8 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
           key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
       - name: Probe MXC and run Windows sandbox contracts
         run: scripts/with-checkout.cmd python tests/windows_mxc.py -v
@@ -261,7 +264,6 @@ jobs:
             target/CACHEDIR.TAG
             target/debug
             target/release
-            ${{ runner.temp }}/console-windows-cache
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   check:

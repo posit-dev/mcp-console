@@ -238,10 +238,15 @@ edition = "2021"
         outputs = step("Restore native Windows sandbox outputs")
         build = step("Restore native Windows sandbox build intermediates")
         downloads = step("Restore Windows Cargo downloads")
-        for path in ("~/.cargo/registry", "~/.cargo/git"):
+        for path in ("~/.cargo/registry/cache", "~/.cargo/git/db"):
             self.assertIn(path, downloads)
             self.assertIn(path, step("Save Windows Cargo downloads"))
             self.assertNotIn(path, step("Restore Windows build and dependency caches"))
+        for name in (
+            "Restore Windows build and dependency caches",
+            "Save Windows caches",
+        ):
+            self.assertNotIn("console-windows-cache", step(name))
         for path in ("wheel-data/data", "target/sandbox-runner-build.json"):
             self.assertIn(path, outputs)
             self.assertIn(path, step("Save native Windows sandbox outputs"))
