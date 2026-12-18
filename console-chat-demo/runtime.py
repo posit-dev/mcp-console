@@ -55,12 +55,13 @@ REPORT_SETUP = f"""```{{r}}
 # knitr's default SQL engine classifies a whole cell by its first statement.
 # Run it once in DuckDB and retain the final result even after a CREATE.
 .console <- new.env()
+.console$connection <- nyc
 knitr::knit_engines$set(sql = function(options) {{
   .console$result <- NULL
   code <- options$code
   if (isFALSE(options$eval)) return(knitr::engine_output(options, code, ""))
   data <- tryCatch(
-    DBI::dbGetQuery(nyc, paste(code, collapse = "\\n")),
+    DBI::dbGetQuery(.console$connection, paste(code, collapse = "\\n")),
     error = identity
   )
   if (inherits(data, "error")) {{

@@ -503,6 +503,8 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     session = await open_session()
     await session.send(note="**Question:** How many flights left each airport?")
     await session.send(sql="SELECT 'JFK' AS origin")
+    # Reusing the startup variable must not replace the selected connection.
+    await session.send(r="nyc <- .console$sql_last_result()")
     await session.send(
         sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
         "SELECT * FROM counts"
