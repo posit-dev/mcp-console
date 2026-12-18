@@ -368,7 +368,7 @@ def test_managed_python_requires_home_for_default_extensions(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", "-c", "python.managed.packages=[duckdb]"),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
@@ -448,7 +448,7 @@ def test_default_extension_failure_preserves_close_failure(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", "-c", "python.managed.packages=[duckdb]"),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
