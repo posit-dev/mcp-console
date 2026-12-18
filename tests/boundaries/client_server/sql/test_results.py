@@ -437,7 +437,8 @@ def test_r_duckdb_returns_driver_data_frames(
                 configured <- DBI::dbConnect(
                   duckdb::duckdb(),
                   bigint = "integer64",
-                  array = "matrix"
+                  array = "matrix",
+                  map = "list_of"
                 )
                 .console$sql_connection(configured)
                 """),
@@ -465,6 +466,12 @@ def test_r_duckdb_returns_driver_data_frames(
         )
         preview = last_tool_text(client)
         assert "[[0, 10]]" in preview and "[[1, 11]]" in preview, preview
+        client.send(
+            sql="""SELECT [['a'::BLOB, 'b'::BLOB]::BLOB[2]] AS blobs,
+                [MAP(['x'], [[1, 2]])] AS maps"""
+        )
+        preview = last_tool_text(client)
+        assert "[[a, b]]" in preview and "'value': [1, 2]" in preview, preview
         client.send(sql="SELECT [1::VARIANT, FALSE::VARIANT] AS xs")
         assert "mixed element types" in last_tool_text(client)
         client.send(sql="SELECT [1, 2]::BIGINT[2] AS pair WHERE FALSE")
