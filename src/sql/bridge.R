@@ -30,12 +30,10 @@ base::local(
       config$extension_directory <- Sys.getenv(
         "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
       )
-      parent <- if (identical(Sys.getenv("MCP_CONSOLE_MANAGED_TEMPDIR"), "1")) {
-        Sys.getenv("TMPDIR")
-      } else {
-        tempdir()
+      storage <- .Call("mcp_console_managed_duckdb_directory")
+      if (is.null(storage)) {
+        storage <- file.path(tempdir(), "mcp-console-duckdb")
       }
-      storage <- file.path(parent, "mcp-console-duckdb")
       config$secret_directory <- file.path(storage, "stored-secrets")
       config$temp_directory <- file.path(storage, "spill")
       connection <- DBI::dbConnect(
@@ -463,6 +461,9 @@ base::local(
       data
     }
 
+    # The scratch catalog also formats previews without invalidating the source
+    # query. Keep it when removing the temporary Arrow retrieval adapter above.
+    # Only fetched batches enter this catalog; query_arrow never replays user SQL.
     query_arrow <- function(batches, schema, query) {
       render_connection <- ensure_rendering_connection()
       table <- list(schema = schema, batches = batches)

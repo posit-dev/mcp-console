@@ -155,7 +155,10 @@ def test_uses_selected_r_resource_directories(
         modules.mkdir()
         (modules / "sitecustomize.py").write_text(DEFER_R_STARTUP)
         environment["RETICULATE_PYTHONPATH"] = str(modules)
-        with McpClient(binary, execution.serve(), environment) as client:
+        # R CMD config cannot build packages with spaced resource paths. Use
+        # the installed packages to exercise the selected interpreter itself.
+        arguments = execution.serve("-c", "r.resolution=disabled")
+        with McpClient(binary, arguments, environment) as client:
             client.initialize_and_list_tools()
             defer_r_bootstrap(client)
             wait_for_evaluation_output(
@@ -250,7 +253,9 @@ def test_uses_selected_r_launcher_default_architecture(
             text=True,
         )
         assert reference == "/identity-test", reference
-        with McpClient(binary, execution.serve(), environment) as client:
+        # Use the installed packages with this fixture's synthetic architecture.
+        arguments = execution.serve("-c", "r.resolution=disabled")
+        with McpClient(binary, arguments, environment) as client:
             client.initialize_and_list_tools()
             wait_for_evaluation_output(
                 client,

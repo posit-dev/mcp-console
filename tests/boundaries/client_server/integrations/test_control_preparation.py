@@ -9,7 +9,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from boundaries.client_server.integrations.test_control import ControlClient
+from boundaries.client_server.integrations.test_control import (
+    ControlClient,
+    wait_for_pending_text,
+)
 from boundaries.client_server.python.test_without_r import (
     environment as sans_r_environment,
 )
@@ -75,10 +78,14 @@ def test_preparation_waits_for_mcp_delivery_acknowledgment(
             )
             client.initialize_and_list_tools()
             try:
+                # The held write returns only on release, so the recording
+                # cannot yet hold this reply's delivery.
+                client.recording_receipts = False
                 client.expect(
                     "delivered before acknowledgment\n",
                     python="print('delivered before acknowledgment')",
                 )
+                client.recording_receipts = True
                 reached.wait(
                     "completed MCP response awaits acknowledgment", client=client
                 )
@@ -136,17 +143,22 @@ def test_preparation_rejects_incomplete_interpreter_startup(
         with (
             closing(FifoCheckpoint.create(root / "entered")) as entered,
             closing(FifoCheckpoint.create(root / "release")) as release,
+            closing(FifoCheckpoint.create(root / "resume")) as resume,
         ):
             # fmt: r
             source = code(f"""
                 local({{
-                  cat("native startup output\\n")
+                  wait <- function(path) {{
+                    gate <- fifo(path, "rb", blocking = TRUE)
+                    stopifnot(identical(readBin(gate, "raw", n = 1L), charToRaw("1")))
+                    close(gate)
+                  }}
                   gate <- fifo({json.dumps(str(entered.path))}, "wb", blocking = TRUE)
                   writeBin(charToRaw("1"), gate)
                   close(gate)
-                  gate <- fifo({json.dumps(str(release.path))}, "rb", blocking = TRUE)
-                  stopifnot(identical(readBin(gate, "raw", n = 1L), charToRaw("1")))
-                  close(gate)
+                  wait({json.dumps(str(release.path))})
+                  cat("native startup output\\n")
+                  wait({json.dumps(str(resume.path))})
                 }})
                 """)
             profile.write_text(source)
@@ -161,6 +173,9 @@ def test_preparation_rejects_incomplete_interpreter_startup(
                 try:
                     entered.wait(timeout=client.response_timeout, client=client)
                     with ControlClient(endpoint) as control:
+                        # R has printed nothing yet. Inspection reports `busy`
+                        # while the server routes worker output, so startup
+                        # output waits until these observations are complete.
                         # Create observes configuration readiness without waiting
                         # for the interpreter, excluding the earlier startup gate.
                         configured = control.request(op="create", session="default")[
@@ -181,6 +196,10 @@ def test_preparation_rejects_incomplete_interpreter_startup(
                         assert busy["status"] == "busy", busy
                         assert {key: busy[key] for key in baseline} == baseline, busy
                         release.release()
+                        # Only output the server has received becomes the
+                        # cell's idle prelude.
+                        wait_for_pending_text(endpoint, "native startup output\n")
+                        resume.release()
                         client.expect(
                             "native startup output\n[output produced while idle]\nready\n",
                             r='cat("ready\\n")',
@@ -208,6 +227,7 @@ def test_preparation_rejects_incomplete_interpreter_startup(
                     )
                 finally:
                     release.release()
+                    resume.release()
 
 
 @requires(POSIX, R)

@@ -170,6 +170,22 @@ def worker_session(environment=None, *, overrides=(), **options):
     )
 
 
+def python_sandbox_session(temporary_root: Path):
+    # Exercise the installed Python worker even on hosts with discoverable R.
+    environment = dict(
+        os.environ,
+        PATH=str(Path(os.environ["SystemRoot"]) / "System32"),
+        RETICULATE_PYTHON=sys.executable,
+    )
+    environment.pop("R_HOME", None)
+    return worker_session(
+        environment,
+        sandbox=True,
+        temporary_root=temporary_root,
+        overrides=['sandbox.network="enabled"'],
+    )
+
+
 @unittest.skipUnless(os.name == "nt", "native Windows sandbox")
 class WindowsSandbox(unittest.TestCase):
     @requires_mxc(BINARY)
@@ -659,11 +675,7 @@ class WindowsSandbox(unittest.TestCase):
         if short_name.value.casefold() == str(profile).casefold():
             self.skipTest("user profile has no 8.3 alias")
         temporary = Path(short_name.value) / "AppData/Local/Temp"
-        session = worker_session(
-            sandbox=True,
-            temporary_root=temporary,
-            overrides=["r=null", 'sandbox.network="enabled"'],
-        )
+        session = python_sandbox_session(temporary)
         try:
             session.initialize()
             result = session.send(python="print(6 * 7)")
@@ -687,13 +699,8 @@ class WindowsSandbox(unittest.TestCase):
 
     @requires_mxc(BINARY)
     def test_python_state_and_restart_with_private_temporary_storage(self):
-        with workspace():
-            session = worker_session(
-                sandbox=True,
-                overrides=[
-                    'sandbox.network="enabled"',
-                ],
-            )
+        with workspace() as root:
+            session = python_sandbox_session(root)
             try:
                 session.initialize()
                 result = session.send(
@@ -798,7 +805,10 @@ class WindowsSandbox(unittest.TestCase):
 
             temporary = Path(os.environ["TMPDIR"])
             mode = os.environ["EXPECTED_MODE"]
-            assert (temporary == Path(os.environ["EXPECTED_TEMP"])) is (mode != "managed")
+            managed = mode in ("managed", "managed_parent")
+            assert (temporary == Path(os.environ["EXPECTED_TEMP"])) is (not managed)
+            if managed:
+                assert temporary == Path(os.environ["TEMP"]) == Path(os.environ["TMP"])
             try:
                 _ = (temporary / "probe").write_text("temporary")
             except OSError as error:
@@ -811,16 +821,21 @@ class WindowsSandbox(unittest.TestCase):
                 assert mode != "read_only"
             print(json.dumps({"temporary": str(temporary)}))
             """)
-        for mode in ("managed", "read_write", "read_only"):
+        for mode in ("managed", "managed_parent", "read_write", "read_only"):
             with self.subTest(mode=mode), workspace() as root:
                 temporary = root / "host-temp"
                 temporary.mkdir()
+                selection = mode
+                if mode == "managed_parent":
+                    parent = root / "private temp"
+                    parent.mkdir()
+                    selection = {"managed": {"parent": str(parent)}}
                 config = root / ".agents/console/config.yaml"
                 config.parent.mkdir(parents=True)
                 config.write_text(
                     json.dumps(
                         {
-                            "sandbox": {"tempdir": mode},
+                            "sandbox": {"tempdir": selection},
                             "environment": {"TmpDir": str(temporary)},
                         }
                     )
@@ -841,8 +856,11 @@ class WindowsSandbox(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 selected = Path(json.loads(result.stdout)["temporary"])
                 self.assertTrue(temporary.is_dir())
-                if mode == "managed":
+                if mode in ("managed", "managed_parent"):
                     self.assertFalse(selected.exists())
+                if mode == "managed_parent":
+                    self.assertIn(parent, selected.parents)
+                    self.assertEqual(list(parent.iterdir()), [])
 
     @requires_mxc(BINARY)
     def test_read_write_supplies_tempdir_when_child_has_no_selection(self):

@@ -84,8 +84,10 @@ class WebsiteTests(unittest.TestCase):
         shutil.copytree(
             ROOT / "docs",
             docs,
-            ignore=shutil.ignore_patterns(
-                ".quarto", "_site", "reference", "objects.json", "index.md", "llms*.txt"
+            ignore=lambda directory, _: (
+                {"reference", "objects.json", "index.md", "llms.txt", "llms-full.txt"}
+                if Path(directory) == ROOT / "docs/python"
+                else {".quarto", "_site"}
             ),
         )
         shutil.copytree(
@@ -104,7 +106,18 @@ class WebsiteTests(unittest.TestCase):
             shutil.copytree(ROOT / relative, docs.parent / relative)
         for name in ("pyproject.toml", "great-docs.yml", "LICENSE"):
             shutil.copy2(ROOT / name, docs.parent / name)
-        for directory in (docs, docs / "benchmarks"):
+        # Exercise nested source links without keeping a published evidence page
+        # solely as a rendering fixture.
+        nested = docs / "nested-links"
+        nested.mkdir()
+        configuration = docs / "_quarto.yml"
+        configuration.write_text(
+            configuration.read_text().replace(
+                "    - python/index.qmd\n",
+                "    - nested-links/*.md\n    - python/index.qmd\n",
+            )
+        )
+        for directory in (docs, nested):
             prefix = "" if directory == docs else "../"
             r_readme = prefix + "../r/README.md"
             (directory / "package-links.md").write_text(
@@ -197,10 +210,7 @@ class WebsiteTests(unittest.TestCase):
     def test_guides_have_titles_navigation_and_search(self) -> None:
         search = json.loads((self.site / "search.json").read_text())
         indexed = {urlsplit(entry["href"]).path for entry in search}
-        sources = [
-            *(ROOT / "docs").glob("*.md"),
-            *(ROOT / "docs/benchmarks").glob("*.md"),
-        ]
+        sources = (ROOT / "docs").glob("*.md")
         for source in sources:
             route = source.relative_to(ROOT / "docs").with_suffix("").as_posix().lower()
             if route in ("r", "python"):
@@ -224,11 +234,68 @@ class WebsiteTests(unittest.TestCase):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
 
+    def test_footers_link_to_posit_and_the_agent_index(self) -> None:
+        for name in (
+            "index.html",
+            "getting-started/index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                path = self.site / name
+                page = BeautifulSoup(path.read_text(), "html.parser")
+                links = {
+                    a.get_text(" ", strip=True): a["href"]
+                    for a in page.select("footer a[href]")
+                }
+                self.assertEqual(
+                    links["Supported by Posit"], "https://opensource.posit.co/"
+                )
+                self.assertEqual(
+                    linked_file(path, links["For agents"]), self.site / "llms.txt"
+                )
+
+    def test_navbar_links_to_repository(self) -> None:
+        repo = "https://github.com/posit-dev/mcp-console"
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                navbar = soup.select_one("nav.navbar")
+                self.assertIn(
+                    repo, [a["href"].rstrip("/") for a in navbar.select("a[href]")]
+                )
+
+    def test_agent_index_links_to_guides_and_package_indexes(self) -> None:
+        index = self.site / "llms.txt"
+        self.assertTrue(index.is_file(), "missing site-wide llms.txt")
+        text = index.read_text()
+        links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
+        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
+        for path in ("readme/", "python/llms.txt", "r/llms.txt"):
+            self.assertIn(base + path, links)
+        self.assert_published_links(links)
+        self.assertIn("docs/README.md", text)
+
+    def test_site_includes_posit_support_badge(self) -> None:
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                badges = soup.select('script[src*="/posit-dev/supported-by-posit"]')
+                self.assertEqual(len(badges), 1)
+
     def test_guides_detect_system_color_scheme(self) -> None:
         for name in (
             "index.html",
             "cli-help/index.html",
-            "benchmarks/transcript-concurrency/index.html",
+            "nested-links/package-links/index.html",
         ):
             with self.subTest(page=name):
                 soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
@@ -356,7 +423,6 @@ class WebsiteTests(unittest.TestCase):
             "clients/index.html",
             "build_from_source/index.html",
             "linux_compatibility/index.html",
-            "windows/index.html",
             "builtin_runtime/index.html",
             "requirements/index.html",
             "sandbox/index.html",
@@ -389,7 +455,7 @@ class WebsiteTests(unittest.TestCase):
                         section.select_one(".sidebar-item-text").get_text(strip=True)
                         for section in sections
                     ],
-                    ["Learn Console", "Set up", "Other tasks"],
+                    ["Learn Console", "Set up"],
                 )
                 learning = sections[0]
                 self.assertEqual(
@@ -397,7 +463,11 @@ class WebsiteTests(unittest.TestCase):
                         linked_file(self.site / name, link["href"])
                         for link in sections[1].select("a[href]")
                     ],
-                    [self.site / "clients/index.html"],
+                    [
+                        self.site / "clients/index.html",
+                        self.site / "build_from_source/index.html",
+                        self.site / "linux_compatibility/index.html",
+                    ],
                 )
                 heading = learning.select_one(".sidebar-item-text")
                 self.assertEqual(heading.get_text(strip=True), "Learn Console")
@@ -425,15 +495,21 @@ class WebsiteTests(unittest.TestCase):
                     if link.get_text(strip=True)
                 ]
                 self.assertEqual(
-                    labels, ["Get started", "Guides", "Build", "Reference"]
+                    labels,
+                    [
+                        "Get started",
+                        "Guides",
+                        "Build",
+                        "Reference",
+                    ],
                 )
 
     def test_build_has_its_own_navigation_and_links_to_reference(self) -> None:
         navigation = []
         for route in (
             "build",
-            "build_on_console",
             "r-guide",
+            "shiny",
             "python-guide",
             "send_operations",
         ):
@@ -449,8 +525,8 @@ class WebsiteTests(unittest.TestCase):
                 self.assertEqual(links, navigation[0])
                 for target in (
                     "build",
-                    "build_on_console",
                     "r-guide",
+                    "shiny",
                     "python-guide",
                     "send_operations",
                     "tool_configuration",
@@ -461,6 +537,7 @@ class WebsiteTests(unittest.TestCase):
                     self.assertIn(f"{target}/index.html", links)
                 self.assertNotIn("getting-started/index.html", links)
                 self.assertNotIn("requirements/index.html", links)
+                self.assertNotIn("integrator_control/index.html", links)
 
         home = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
         self.assertEqual(
@@ -508,7 +585,6 @@ class WebsiteTests(unittest.TestCase):
             ("builtin_runtime", "Guides", "true"),
             ("clients", "Guides", "true"),
             ("build", "Build", "page"),
-            ("build_on_console", "Build", "true"),
             ("r-guide", "Build", "true"),
             ("python-guide", "Build", "true"),
             ("send_operations", "Build", "true"),
@@ -571,7 +647,7 @@ class WebsiteTests(unittest.TestCase):
                 for target in (
                     "getting-started",
                     "installation",
-                    "build_on_console",
+                    "build",
                     "sandbox_command",
                 ):
                     self.assertNotIn(f"{target}/index.html", links)
@@ -581,6 +657,11 @@ class WebsiteTests(unittest.TestCase):
             (
                 "architecture/index.html",
                 "windows_development/index.html",
+                "requirements/index.html",
+            ),
+            (
+                "integrator_control/index.html",
+                "architecture/index.html",
                 "requirements/index.html",
             ),
         )
@@ -647,7 +728,7 @@ class WebsiteTests(unittest.TestCase):
             "requirements/index.html",
             "sandbox/index.html",
             "builtin_runtime/index.html",
-            "build_on_console/index.html",
+            "build/index.html#build-a-data-assistant",
             "send_operations/index.html",
             "recording/index.html",
         ):
@@ -665,7 +746,7 @@ class WebsiteTests(unittest.TestCase):
                     "requirements",
                     "sandbox",
                     "recording",
-                    "build_on_console",
+                    "build",
                     "send_operations",
                     "sandbox_command",
                 },
@@ -712,6 +793,9 @@ class WebsiteTests(unittest.TestCase):
 
     def test_home_title_has_one_introduction_and_description_metadata(self) -> None:
         soup = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
+        self.assertIsNone(
+            soup.select_one("details:has(summary:-soup-contains('Project'))")
+        )
         title = soup.select_one("#title-block-header")
         self.assertIsNotNone(title.select_one(".subtitle"))
         self.assertIsNone(title.select_one(".description"))
@@ -935,7 +1019,7 @@ class WebsiteTests(unittest.TestCase):
         navbar = soup.select_one(".navbar")
         sidebar = soup.find(id="quarto-sidebar")
         for element, included, excluded in (
-            (navbar, "getting-started/index.html", "windows/index.html"),
+            (navbar, "getting-started/index.html", "integrator_control/index.html"),
             (sidebar, "clients/index.html", "configuration/index.html"),
         ):
             links = {
@@ -1034,20 +1118,12 @@ class WebsiteTests(unittest.TestCase):
                 "restarting-with-requirements",
                 "custom-workers",
             ),
-            "WINDOWS": (
-                "install-and-run",
-                "native-sandbox",
-                "build-from-source",
-                "lifecycle-and-platform-differences",
-                "validation",
-                "testing-parity-and-remaining-gaps",
-                "troubleshooting",
-            ),
             "SANDBOX": (
                 "application-policy-and-launch",
                 "policy-extensions-and-compatibility",
+                "configuration-is-part-of-the-trust-decision",
             ),
-            "LINUX_COMPATIBILITY": ("reproducing-the-comparisons",),
+            "LINUX_COMPATIBILITY": ("validation",),
             "SEND_OPERATIONS": ("python-client-cancellation",),
             "API": (
                 "server-readiness",
@@ -1206,11 +1282,16 @@ class WebsiteTests(unittest.TestCase):
         )
         self.assertEqual(
             [
-                link.get_text(strip=True)
+                link.get_text(" ", strip=True)
                 for link in navbar.select(".nav-link")
                 if link.get_text(strip=True)
             ],
-            ["Get started", "Guides", "Reference", "Console documentation"],
+            [
+                "Get started",
+                "Guides",
+                "Reference",
+                "Console documentation",
+            ],
         )
         for name in (
             "r/index.html",
@@ -1257,7 +1338,7 @@ class WebsiteTests(unittest.TestCase):
             "reference/index.html",
             "r-guide/index.html",
             "package-links/index.html",
-            "benchmarks/package-links/index.html",
+            "nested-links/package-links/index.html",
         ):
             with self.subTest(page=name):
                 page = self.site / name
@@ -1591,7 +1672,7 @@ class WebsiteTests(unittest.TestCase):
     def test_package_links_are_relative_at_each_depth(self) -> None:
         for name, prefix in (
             ("package-links/index.html", "../"),
-            ("benchmarks/package-links/index.html", "../../"),
+            ("nested-links/package-links/index.html", "../../"),
         ):
             with self.subTest(page=name):
                 page = self.pages[self.site / name]
@@ -1607,7 +1688,7 @@ class WebsiteTests(unittest.TestCase):
     def test_repository_links_are_classified_at_each_depth(self) -> None:
         for name, prefix in (
             ("package-links/index.html", "../"),
-            ("benchmarks/package-links/index.html", "../../"),
+            ("nested-links/package-links/index.html", "../../"),
         ):
             with self.subTest(page=name):
                 page = self.pages[self.site / name]

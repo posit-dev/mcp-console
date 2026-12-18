@@ -4,6 +4,20 @@ use super::preview::Source;
 use super::*;
 use std::collections::VecDeque;
 
+/// What output received between operation attachment and worker cell entry is.
+///
+/// Sideband console output and `CellStarted` share one ordered stream, so the
+/// worker's entry is the boundary regardless of arrival time. Native stdout and
+/// stderr are relayed separately and have no order relative to cell entry.
+#[derive(Clone, Copy)]
+pub(in crate::worker_client) enum CellEntryGap {
+    /// The worker was ready when the cell attached; it was idle until entry.
+    Idle,
+    /// The cell attached before the worker finished starting: either this
+    /// call starts the worker, or its bootstrap was still running.
+    Startup,
+}
+
 #[derive(Default)]
 pub(super) struct OutputTapeState {
     history: super::events::History,
@@ -127,7 +141,7 @@ impl OutputTape {
         state.seal(true);
         if let Some(output) = state.cell_output.take() {
             let record = output.record();
-            state.recording_notice(output.finish());
+            output.finish();
             record.publish();
         }
         state.cell_active = false;
@@ -167,7 +181,7 @@ impl OutputTape {
         state.seal(true);
         if let Some(output) = state.cell_output.take() {
             let record = output.record();
-            state.recording_notice(output.finish());
+            output.finish();
             record.publish();
         }
         state.cell_active = false;
@@ -289,11 +303,7 @@ impl OutputTape {
         let message = message.into();
         state.history.text("notice", &message);
         // Informational resolver messages share the ordinary text allowance.
-        let prefix = if state.current.needs_line_break() && !state.current.response.is_empty() {
-            "\n"
-        } else {
-            ""
-        };
+        let prefix = if state.current.line_open() { "\n" } else { "" };
         state
             .current
             .response
@@ -319,19 +329,25 @@ impl OutputTape {
         state.drain(cut)
     }
 
-    pub(in crate::worker_client) fn preview(&self) -> Vec<Content> {
-        self.snapshot().preview()
+    pub(in crate::worker_client) fn preview(
+        &self,
+        writer: crate::transcript::WriterState,
+    ) -> Vec<Content> {
+        self.snapshot().preview(writer)
     }
 
     pub(in crate::worker_client) fn snapshot(&self) -> Response {
         let state = self.lock();
-        let mut response = state
-            .recovered
-            .as_ref()
-            .map(Response::snapshot)
-            .unwrap_or_default();
-        state.snapshot_intervals_into(&mut response);
-        response
+        let mut intervals = Response::default();
+        state.snapshot_intervals_into(&mut intervals);
+        match &state.recovered {
+            Some(recovered) => {
+                let mut response = recovered.snapshot();
+                response.extend_stream(intervals);
+                response
+            }
+            None => intervals,
+        }
     }
 
     pub(in crate::worker_client) fn snapshot_cell(&self) -> Response {
@@ -345,7 +361,7 @@ impl OutputTape {
     pub(in crate::worker_client) fn restore_prelude(&self, mut prelude: Response) {
         let mut state = self.change();
         if let Some(recovered) = state.recovered.take() {
-            prelude.extend(recovered);
+            prelude.extend_stream(recovered);
         }
         state.recovered = Some(prelude);
     }
@@ -357,7 +373,12 @@ impl OutputTape {
     pub(in crate::worker_client) fn take_admission_prelude(&self) -> (Response, u64) {
         let mut state = self.change();
         let cut = state.seal(true);
-        (state.drain(cut), cut.worker_revision)
+        let prelude = state.drain(cut);
+        // The admitted call starts a new response. Earlier output either went
+        // to an earlier response or precedes the complete
+        // `[output produced while idle]` line, so it leaves no line open.
+        state.current.start_line();
+        (prelude, cut.worker_revision)
     }
 
     pub(in crate::worker_client) fn take_prelude_before(
@@ -383,20 +404,39 @@ impl OutputTape {
         response
     }
 
+    /// Begins raw cell capture at the worker's ordered cell entry.
+    ///
+    /// With `CellEntryGap::Idle`, returns the output received since the
+    /// operation attached. The worker wrote it before entering the cell, so it
+    /// belongs to the idle prelude however late it arrived.
     pub(in crate::worker_client) fn begin_cell_output(
         &self,
+        gap: CellEntryGap,
         transcript: &crate::transcript::Transcript,
         call_id: Option<u64>,
         omit_from_projections: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Response, String> {
         let mut state = self.change();
         if state.cell_active {
             return Err("worker sent a duplicate cell start".into());
         }
-        // Idle response ownership was captured when the operation attached.
-        // Cell entry only changes raw capture ownership; startup/preparation
-        // output arriving in that gap stays in the call's ordinary response.
-        state.seal(true);
+        let cut = state.seal(true);
+        let idle = match gap {
+            CellEntryGap::Idle => {
+                // As at admission, recovered MCP replies precede newer idle
+                // output. Each part keeps its own owner; only this MCP cell
+                // takes this path, and its response would include them anyway.
+                let idle = state.drain(cut);
+                if !idle.is_empty() {
+                    // Cell output follows the complete idle marker line.
+                    state.current.start_line();
+                }
+                idle
+            }
+            // Startup output for a cell admitted before the worker was ready
+            // stays in the call's ordinary response.
+            CellEntryGap::Startup => Response::default(),
+        };
         state.finish_idle_interval();
         state.cell_active = true;
         state.history.entered();
@@ -405,7 +445,7 @@ impl OutputTape {
             Err(error) => state.recording_notice(Some(format!("cell output file was not created: {error}; text omitted from inline responses will be permanently discarded"))),
         }
         state.owner = transcript.owner();
-        Ok(())
+        Ok(idle)
     }
 
     pub(in crate::worker_client) fn finish_cell_output(
@@ -513,16 +553,14 @@ impl DirectOutput {
 impl OutputTapeState {
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {
         let cut = self.seal(true);
-        let notice = self.cell_output.take().and_then(|output| output.finish());
+        if let Some(output) = self.cell_output.take() {
+            output.finish();
+        }
         self.cell_active = false;
         self.owner = self.session_recording.as_ref().and_then(|transcript| {
             transcript.end_cell(completion_confirmed);
             transcript.owner()
         });
-        if notice.is_some() {
-            self.recording_notice(notice);
-            return self.seal(false);
-        }
         cut
     }
 
@@ -530,7 +568,7 @@ impl OutputTapeState {
         self.idle_recording_attempted = false;
         if let Some(output) = self.session_output.take() {
             let record = output.record();
-            self.recording_notice(output.finish());
+            output.finish();
             record.publish();
         }
     }
@@ -560,7 +598,7 @@ impl OutputTapeState {
             }
         }
         self.current_output()
-            .and_then(|output| output.append(bytes).1)
+            .and_then(|output| output.append(bytes))
     }
 
     fn current_output(&mut self) -> Option<&mut crate::transcript::CellOutput> {
@@ -635,8 +673,6 @@ impl OutputTapeState {
             self.flush_decoders();
         }
         self.flush_terminal();
-        let notice = self.current_output().and_then(|output| output.flush());
-        self.recording_notice(notice);
         let raw_bytes = self.raw_bytes;
         let source = match self.current_output() {
             Some(output) => Source {
@@ -657,7 +693,8 @@ impl OutputTapeState {
             .response
             .preview
             .source(Source { owner, ..source });
-        let response = std::mem::take(&mut self.current).finish();
+        let next = self.current.continuation();
+        let response = std::mem::replace(&mut self.current, next).finish();
         let cut = self.next_cut;
         self.next_cut += 1;
         // Visible text, notices, and images retain their observed interval.
@@ -670,9 +707,15 @@ impl OutputTapeState {
     }
 
     fn drain(&mut self, cut: OutputCut) -> Response {
-        let mut output = self.recovered.take().unwrap_or_default();
-        self.drain_intervals_into(cut, &mut output);
-        output
+        let mut intervals = Response::default();
+        self.drain_intervals_into(cut, &mut intervals);
+        match self.recovered.take() {
+            Some(mut recovered) => {
+                recovered.extend_stream(intervals);
+                recovered
+            }
+            None => intervals,
+        }
     }
 
     fn drain_intervals_into(&mut self, cut: OutputCut, output: &mut Response) {

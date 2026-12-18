@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import POSIX, R, requires
+from support.requirements import POSIX, R, SQL, requires
 from support.assertions import last_result_text
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
@@ -137,15 +137,24 @@ def test_retains_r_absence_across_generations(
             return client.finish()
 
 
+@requires(SQL)
 @executions(SANDBOXED)
 def test_removes_managed_sql_storage_on_restart_and_shutdown(
     binary: Path, execution: Execution
 ) -> list:
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        with McpClient(
-            binary, execution.serve(), no_r_environment(root), root
-        ) as client:
+        (root / "sitecustomize.py").write_text(
+            # fmt: python
+            code("""
+                import os
+
+                launch_tmpdir = os.environ["TMPDIR"]
+                os.environ["TMPDIR"] = os.getcwd()
+                """)
+        )
+        environment = dict(no_r_environment(root), RETICULATE_PYTHONPATH=str(root))
+        with McpClient(binary, execution.serve(), environment, root) as client:
             client.initialize_and_list_tools()
             for restart in (False, True):
                 if restart:
@@ -154,19 +163,33 @@ def test_removes_managed_sql_storage_on_restart_and_shutdown(
                 # fmt: python
                 python = code("""
                     import json
+                    import os
+                    import sys
                     from pathlib import Path
 
+                    hook = sys.modules.get("sitecustomize")
+                    assert hook is not None, "sitecustomize did not run during Python startup"
+                    assert os.environ["TMPDIR"] == os.getcwd(), os.environ["TMPDIR"]
+                    launch_tmpdir = hook.launch_tmpdir
                     connection = _console.sql_connection()
                     storage = Path(
                         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
                     ).parent
-                    storage.mkdir(parents=True, exist_ok=True)
-                    (storage / "cleanup-marker").write_text("owned storage")
+                    assert storage.parent == Path(launch_tmpdir), (storage, launch_tmpdir)
+                    connection.execute("SET threads = 1")
+                    connection.execute("SET memory_limit = '16MB'")
+                    connection.execute(
+                        "CREATE TEMP TABLE spill_probe AS "
+                        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    )
+                    assert connection.execute(
+                        "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+                    ).fetchone() == (True,)
                     secrets = Path(
                         connection.execute("SELECT current_setting('secret_directory')").fetchone()[0]
                     )
                     assert secrets.parent == storage
-                    secrets.mkdir(parents=True, exist_ok=True)
+                    secrets.mkdir(exist_ok=True)
                     (secrets / "credential").write_text("fixture secret")
                     print(json.dumps(str(storage)))
                     """)
@@ -181,6 +204,73 @@ def test_removes_managed_sql_storage_on_restart_and_shutdown(
                 )
             transcript = client.finish()
         assert not storage.exists(), "SQL storage survived shutdown"
+        return transcript
+
+
+@requires(R, SQL)
+@executions(SANDBOXED)
+def test_r_managed_sql_storage_survives_tmpdir_change(
+    binary: Path, execution: Execution
+) -> list:
+    # Native R needs a temporary path without whitespace.
+    with TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        parent = root / "scratch"
+        parent.mkdir()
+        profile = root / ".Rprofile"
+        profile.write_text(
+            # fmt: r
+            code("""
+                launch_tmpdir <- Sys.getenv("TMPDIR")
+                Sys.setenv(TMPDIR = getwd())
+                """)
+        )
+        environment, _ = r_test_environment()
+        environment["R_PROFILE_USER"] = str(profile)
+        # Linux also uses the launch TMPDIR for its mount-target lock.
+        arguments = execution.serve(
+            "-c", "sandbox.tempdir.managed.parent=" + json.dumps(str(parent))
+        )
+        with McpClient(
+            binary, arguments, environment, root, use_r_startup_files=True
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "R DuckDB uses runner storage\n",
+                # fmt: r
+                r=code(r"""
+                    stopifnot(Sys.getenv("TMPDIR") == getwd())
+                    connection <- .console$sql_connection()
+                    settings <- DBI::dbGetQuery(
+                      connection,
+                      "SELECT current_setting('temp_directory') AS spill,
+                              current_setting('secret_directory') AS secrets"
+                    )
+                    storage <- file.path(launch_tmpdir, "mcp-console-duckdb")
+                    stopifnot(
+                      identical(settings$spill, file.path(storage, "spill")),
+                      identical(settings$secrets, file.path(storage, "stored-secrets"))
+                    )
+                    invisible(DBI::dbExecute(connection, "SET threads = 1"))
+                    invisible(DBI::dbExecute(connection, "SET memory_limit = '16MB'"))
+                    invisible(DBI::dbExecute(
+                      connection,
+                      "CREATE TEMP TABLE spill_probe AS
+                       SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    ))
+                    stopifnot(DBI::dbGetQuery(
+                      connection,
+                      "SELECT EXISTS (SELECT 1 FROM duckdb_temporary_files())"
+                    )[[1L]])
+                    dir.create(settings$secrets, showWarnings = FALSE)
+                    stopifnot(file.create(file.path(settings$secrets, "fixture-secret")))
+                    cat("R DuckDB uses runner storage\n")
+                    """),
+            )
+            marker = "*/data/mcp-console-duckdb/stored-secrets/fixture-secret"
+            assert len(list(parent.glob(marker))) == 1
+            transcript = client.finish()
+        assert not (remaining := list(parent.iterdir())), remaining
         return transcript
 
 

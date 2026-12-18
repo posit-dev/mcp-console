@@ -23,8 +23,9 @@ use rmcp::{
         common::Extension, router::tool::ToolRouter, tool::ToolCallContext, wrapper::Parameters,
     },
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorCode,
-        Implementation, ServerCapabilities, ServerConfig,
+        CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock,
+        ErrorCode, Implementation, ListToolsResult, MetaObject, PaginatedRequestParams,
+        ServerCapabilities, ServerConfig,
     },
     service::RequestContext,
     tool, tool_handler, tool_router,
@@ -132,14 +133,17 @@ impl ConsoleServer {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
                         sandbox.policy,
-                        python.clone(),
-                        r.clone(),
+                        crate::worker_client::BuiltinSettings {
+                            python: python.clone(),
+                            r: r.clone(),
+                            startup: startup.clone(),
+                            languages: visibility,
+                        },
                         sandbox.resolver,
                         diagnostics,
                         started,
                     )?
                 };
-                let configuration = configuration.with_startup(startup.clone());
                 let transcript = crate::transcript::Transcript::configured(
                     recording_directory
                         .as_ref()
@@ -175,7 +179,10 @@ impl ConsoleServer {
 
 #[tool_router]
 impl ConsoleServer {
-    #[tool]
+    // The static BaseMetadata title keeps aggregated client displays (such as
+    // shinychat multi-call groups) stable; per-call result titles still vary.
+    // Presentation names the language when the interface exposes exactly one.
+    #[tool(title = "Run code")]
     async fn send(
         &self,
         Extension(poll_all): Extension<PollAll>,
@@ -303,7 +310,8 @@ impl ConsoleServer {
                     &request.transcript,
                     &self.deliveries,
                     &delivery,
-                ));
+                )
+                .await);
             }
         };
         let runtime = startup.runtime();
@@ -322,7 +330,8 @@ impl ConsoleServer {
                         &runtime.transcript,
                         &self.deliveries,
                         &delivery,
-                    ));
+                    )
+                    .await);
                 }
                 Err(_) => {
                     let response = runtime.worker.starting_response();
@@ -332,7 +341,8 @@ impl ConsoleServer {
                         &runtime.transcript,
                         &self.deliveries,
                         &delivery,
-                    ));
+                    )
+                    .await);
                 }
             }
             if let Some(response) = runtime.worker.take_prelaunch_failure()? {
@@ -342,7 +352,8 @@ impl ConsoleServer {
                     &runtime.transcript,
                     &self.deliveries,
                     &delivery,
-                ));
+                )
+                .await);
             }
             let snapshot = runtime.worker.inspect_requirements();
             let json = serde_json::to_string_pretty(&snapshot).expect("requirements JSON");
@@ -371,7 +382,8 @@ impl ConsoleServer {
             &runtime.transcript,
             &self.deliveries,
             &delivery,
-        ))
+        )
+        .await)
     }
 }
 
@@ -434,17 +446,36 @@ impl ConsoleServer {
             &self.startup.runtime().transcript,
             &self.deliveries,
             delivery,
-        ))
+        )
+        .await)
     }
 }
 
-fn response_to_tool_result(
+async fn response_to_tool_result(
     response: crate::worker_client::Response,
     call: &crate::transcript::Call,
     transcript: &crate::transcript::Transcript,
     deliveries: &crate::server_transport::ResponseDeliveries,
     delivery: &crate::server_transport::ResponseDeliveryCall,
 ) -> CallToolResult {
+    aggregate_to_tool_result(response, Vec::new(), call, transcript, deliveries, delivery).await
+}
+
+/// `sessions` are an aggregate reply's sessions. They stay here, unregistered,
+/// through the wait for the recording writer: a call cancelled during that
+/// wait drops them, which returns each session's copy to its session.
+async fn aggregate_to_tool_result(
+    mut response: crate::worker_client::Response,
+    mut sessions: Vec<crate::worker_client::ResponseDelivery>,
+    call: &crate::transcript::Call,
+    transcript: &crate::transcript::Transcript,
+    deliveries: &crate::server_transport::ResponseDeliveries,
+    delivery: &crate::server_transport::ResponseDeliveryCall,
+) -> CallToolResult {
+    response.settle_recording(transcript, &mut sessions).await;
+    for session in sessions {
+        deliveries.register(delivery, session);
+    }
     let (blocks, is_error, response_delivery, parts) = response.into_parts();
     if let Some(response_delivery) = response_delivery {
         deliveries.register(delivery, response_delivery);
@@ -475,7 +506,7 @@ fn response_to_tool_result(
     }
 }
 
-fn responses_to_tool_result(
+async fn responses_to_tool_result(
     mut responses: Vec<(String, &'static str, crate::worker_client::Response)>,
     call: &crate::transcript::Call,
     transcript: &crate::transcript::Transcript,
@@ -484,17 +515,40 @@ fn responses_to_tool_result(
 ) -> CallToolResult {
     if responses.len() == 1 {
         let (_, _, response) = responses.pop().expect("one visible session");
-        return response_to_tool_result(response, call, transcript, deliveries, delivery);
+        return response_to_tool_result(response, call, transcript, deliveries, delivery).await;
     }
     // Poll output belongs in content. Status-only structured content can hide
     // text, language errors, and images in hosts that prefer structured results.
     let mut combined = crate::worker_client::Response::default();
+    let mut sessions = Vec::new();
     for (name, status, response) in responses {
-        if let Some(acknowledgment) = combined.append_session(&name, status, response) {
-            deliveries.register(delivery, acknowledgment);
-        }
+        sessions.extend(combined.append_session(&name, status, response));
     }
-    response_to_tool_result(combined, call, transcript, deliveries, delivery)
+    aggregate_to_tool_result(combined, sessions, call, transcript, deliveries, delivery).await
+}
+
+/// Console's identity in legacy handshakes and modern result metadata.
+fn implementation() -> Implementation {
+    Implementation::new("mcp-console", env!("MCP_CONSOLE_VERSION"))
+        .with_title("MCP Console")
+        .with_description("An interactive workbench for agents working in R, Python, and SQL.")
+        .with_website_url("https://github.com/posit-dev/mcp-console")
+}
+
+/// Modern results identify their sender independently of connection state.
+/// Keep legacy result shapes unchanged; rmcp owns version negotiation.
+fn response_metadata(context: &RequestContext<RoleServer>) -> Option<MetaObject> {
+    context
+        .protocol_version()
+        .filter(|version| !version.has_initialize())
+        .map(|_| {
+            let mut meta = MetaObject::new();
+            meta.insert(
+                "io.modelcontextprotocol/serverInfo".into(),
+                serde_json::to_value(implementation()).expect("server implementation"),
+            );
+            meta
+        })
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -511,11 +565,22 @@ impl ServerHandler for ConsoleServer {
             ]));
         }
         ServerConfig::new(capabilities)
-            .with_server_info(Implementation::new(
-                "mcp-console",
-                env!("MCP_CONSOLE_VERSION"),
-            ))
+            .with_server_info(implementation())
             .with_instructions(self.instructions.clone())
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let mut result = ListToolsResult::with_all_items(self.tool_router.list_all());
+        result.meta = response_metadata(&context);
+        if result.meta.is_some() {
+            // Discovery depends only on launch configuration, never a client session.
+            result = result.with_ttl_ms(0).with_cache_scope(CacheScope::Public);
+        }
+        Ok(result)
     }
 
     async fn call_tool(
@@ -523,6 +588,7 @@ impl ServerHandler for ConsoleServer {
         request: CallToolRequestParams,
         mut context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        let response_metadata = response_metadata(&context);
         context.extensions.insert(Instant::now());
         if request.name.as_ref() != "send" {
             return self
@@ -540,7 +606,7 @@ impl ServerHandler for ConsoleServer {
             .extensions
             .remove::<crate::server_transport::RecordingCall>()
             .expect("send carries its recording call");
-        let call = recording.clone().recorded().await;
+        let call = recording.call();
         let session = request
             .arguments
             .as_ref()
@@ -582,18 +648,9 @@ impl ServerHandler for ConsoleServer {
         let (delivery, operation) = match admitted {
             Ok(admitted) => admitted,
             Err(error) => {
-                let recorder = transcript.clone();
-                let recorded_error = error.clone();
-                let completion = recording.clone();
-                if let Err(error) = tokio::task::spawn_blocking(move || {
-                    let _completion = completion;
-                    recorder.finish(call, &Err(recorded_error));
-                })
-                .await
-                {
-                    transcript.disable(format!("transcript task failed: {error}"));
-                }
-                return recording.response(Err(error));
+                let result = Err(error);
+                transcript.finish(call, &result);
+                return recording.response(result);
             }
         };
         let sandbox::CaptureResult(inherited) = context
@@ -660,6 +717,7 @@ impl ServerHandler for ConsoleServer {
                 &self.deliveries,
                 &delivery,
             )
+            .await
             .into()),
             result => result,
         };
@@ -675,20 +733,14 @@ impl ServerHandler for ConsoleServer {
                 serde_json::json!({ "r": available }),
             );
         }
-        let result = Arc::new(result);
-        let recorder = transcript.clone();
-        let recording_result = Arc::clone(&result);
-        let completion = recording.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || {
-            let _completion = completion;
-            recorder.finish(call, recording_result.as_ref());
-        })
-        .await
+        // Add identity before recording and response-delivery wrapping so the
+        // canonical tool result retains the same metadata as the wire result.
+        if let Some(metadata) = response_metadata
+            && let Ok(CallToolResponse::Complete(result)) = &mut result
         {
-            transcript.disable(format!("transcript task failed: {error}"));
+            result.meta.get_or_insert_default().extend(metadata);
         }
-        let result =
-            Arc::into_inner(result).expect("transcript task should release the tool result");
+        transcript.finish(call, &result);
         operation.complete();
         recording.response(result)
     }

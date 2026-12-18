@@ -35,8 +35,11 @@ struct EvaluationState {
     completion_cut: Option<OutputCut>,
     /// Prior operation and lifecycle output transferred into this cell's response.
     control_prelude: Option<Response>,
-    /// Idle output captured immediately before this cell was admitted.
+    /// Idle output captured before this cell was admitted, extended at worker
+    /// cell entry with idle output that arrived after admission.
     idle_prelude: Option<Response>,
+    /// Owner of output received between operation attachment and cell entry.
+    entry_gap: super::output::CellEntryGap,
     /// A response returned by the server but not claimed by its MCP transport.
     reclaimed: Option<Response>,
     /// Delivery of the most recently assembled response, until one owner settles it.
@@ -165,6 +168,7 @@ impl Evaluation {
                 completion_cut: None,
                 control_prelude: Some(control_prelude),
                 idle_prelude: Some(idle_prelude),
+                entry_gap: super::output::CellEntryGap::Startup,
                 reclaimed: None,
                 delivery: None,
                 delivery_changed: Arc::clone(&delivery_changed),
@@ -260,31 +264,36 @@ impl Evaluation {
         (phase, state.cell_entered)
     }
 
-    pub(super) fn preview(&self) -> Option<Vec<super::Content>> {
+    pub(super) fn preview(
+        &self,
+        writer: crate::transcript::WriterState,
+    ) -> Option<Vec<super::Content>> {
         let mut state = self.state.lock().ok()?;
         // Delivery cancellation can restore output without another worker event.
         // Accept that receipt before copying; preview still neither drains nor
         // acknowledges the response awaiting the MCP client.
         state.settle_delivery().ok()?;
+        // A reclaimed response was assembled earlier and took the preludes
+        // present then, so any prelude now retained is newer output.
         let mut response = state
-            .control_prelude
+            .reclaimed
             .as_ref()
             .map(Response::snapshot)
             .unwrap_or_default();
+        if let Some(control) = &state.control_prelude {
+            response.extend_logical_region(control.snapshot());
+        }
         if !state.retain_idle_prelude
             && let Some(idle) = &state.idle_prelude
         {
             response.extend_logical_region(idle.snapshot());
-        }
-        if let Some(reclaimed) = &state.reclaimed {
-            response.extend_logical_region(reclaimed.snapshot());
         }
         response.extend_logical_region(if self.is_integrator() {
             self.output.snapshot_cell()
         } else {
             self.output.snapshot()
         });
-        Some(response.preview())
+        Some(response.preview(writer))
     }
 
     fn claim_wait(self: &Arc<Self>) -> Result<WaitClaim, String> {
@@ -330,16 +339,14 @@ impl Evaluation {
         }))
     }
 
-    /// None omits a busy observation; false leaves other owners observable.
-    pub(super) fn replacement_observation(&self) -> Option<bool> {
-        let state = self.state.try_lock().ok()?;
-        Some(!state.retired && matches!(state.phase, EvaluationPhase::ReplacementStarting))
+    /// False leaves other owners observable.
+    pub(super) fn replacement_observation(&self) -> bool {
+        let state = self.state.lock().expect("evaluation state");
+        !state.retired && matches!(state.phase, EvaluationPhase::ReplacementStarting)
     }
 
     pub(super) fn session_status(&self) -> &'static str {
-        let Ok(state) = self.state.try_lock() else {
-            return "running";
-        };
+        let state = self.state.lock().expect("evaluation state");
         match state.phase {
             EvaluationPhase::Evaluating if state.input_request.is_some() => "waiting_for_stdin",
             EvaluationPhase::Evaluating => "running",
@@ -445,6 +452,7 @@ impl Evaluation {
     pub(super) fn capture_prelude_before(
         &self,
         capture_idle_prelude: bool,
+        entry_gap: super::output::CellEntryGap,
         boundary: impl FnOnce(),
     ) -> Result<(), String> {
         let mut state = self
@@ -454,8 +462,9 @@ impl Evaluation {
         let additional = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
+        state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
-            prelude.extend(additional);
+            prelude.extend_stream(additional);
         } else {
             state.idle_prelude = Some(additional);
         }
@@ -471,11 +480,17 @@ impl Evaluation {
         if state.cell_entered {
             return Err("worker sent a duplicate cell start".into());
         }
-        self.output.begin_cell_output(
+        let idle = self.output.begin_cell_output(
+            state.entry_gap,
             &self.transcript,
             self.call_id,
             self.omit_from_projections,
         )?;
+        // An earlier response may already have consumed the admission prelude.
+        match state.idle_prelude.as_mut() {
+            Some(prelude) => prelude.extend_stream(idle),
+            None => state.idle_prelude = Some(idle),
+        }
         state.cell_entered = true;
         Ok(())
     }

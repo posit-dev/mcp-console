@@ -41,8 +41,17 @@ Use an existing environment when you want to manage its packages yourself, or ma
 
 The [Python field reference](CONFIGURATION.md#python-environment-selection) lists selection forms and defaults.
 
-A Python mapping contains either managed fields directly or exactly one of `existing`, `managed`, or `first_available`.
-Combining direct managed fields with a selection key in the same mapping is an error.
+By default, Console uses the existing Python interpreter named by `RETICULATE_PYTHON` at launch or prepares managed Python.
+With `languages: [r]` and no Python selection, Console skips Python preparation, even when `uv` is on `PATH`.
+Python startup code (`startup.language: python`) still requests Python.
+R package preparation can still use `uv` to run `ir`.
+
+To use managed Python through reticulate while exposing only R to the model, set `python` to an empty mapping.
+
+```yaml
+languages: [r]
+python: {}
+```
 
 ### Use an existing environment
 
@@ -81,9 +90,7 @@ Managed selection uses uv-managed CPython, rather than selecting a fallback inte
 It excludes versions older than CPython 3.10 before ranking available versions or applying constraints.
 Without R, managed preparation requires `uv` on the execution host.
 
-Before merging each configuration layer, Console expands direct managed fields to `python.managed`.
-Flat and nested settings in separate layers therefore combine under the ordinary [merge rules](CONFIGURATION.md#merge-rules).
-`config resolve` output and validation diagnostics use the nested paths.
+Flat and nested managed settings combine under the [configuration merge rules](CONFIGURATION.md#merge-rules); resolved output uses nested paths.
 Changing one selection form does not remove incompatible fields inherited from an earlier layer; clear the earlier branch before replacing it when necessary.
 
 ### Try environments in order {#first-available-python}
@@ -103,10 +110,8 @@ python:
 | `active_venv`    | Use the incoming `VIRTUAL_ENV`. An unset or empty value advances to the next candidate; a supplied but unusable environment fails. The launcher must preserve this variable. |
 | `managed: {...}` | Use managed Python with the settings above. This candidate must be last.                                                                                                     |
 
-The list must be flat and nonempty, with at most one `active_venv` and at most one managed candidate.
 Only absence advances to the next candidate; a broken selection does not.
 Exhausting the list is an error.
-Managed candidate fields have paths such as `python.first_available[].managed.packages`, where `[]` denotes a list item.
 
 ## Choose an R installation {#r-executable-selection}
 
@@ -140,10 +145,6 @@ Console retains the selected installation across runtime restarts.
 If its captured executable or resources change incompatibly, start a new server connection.
 Executables and the code they load are trusted inputs; selecting them does not make them immutable sandbox assets.
 
-<span id="startup-package-declarations"></span> <span id="default-startup-packages"></span> <span id="dependency-resolution-policies"></span> <span id="resolution-policies"></span>
-
-Startup declarations, default packages, and resolution policies are documented in [Package settings](PACKAGE_CONFIGURATION.md).
-
 ## Control R startup files {#native-r-startup}
 
 R uses normal native startup by default: environment files, profiles, workspace restoration, `.First()`, and default-package attachment are R's responsibility.
@@ -166,6 +167,11 @@ Console attaches its bridges and managed graphics after native startup, so start
 A profile diagnostic that R survives does not make the session unusable.
 If R fails initialization or is interrupted, fix the startup file externally and explicitly restart; ordinary calls do not retry initialization.
 Edits to `.Rprofile` take effect on runtime restart because R reads the file again, even though YAML configuration remains captured for the server connection.
+
+On Windows ARM64, reticulate 1.47.0 reports R's architecture as `Unknown` during native R startup and rejects even an explicitly selected ARM64 Python interpreter.
+Move calls that initialize Python from `.Rprofile` or `.First()` into your first R cell.
+If a default package initializes Python when loaded, remove it from R's default packages and load it in that cell.
+A [Console R startup block](#session-startup-source) that selects a SQL connection can also run these calls.
 
 ## Select a SQL connection at startup {#session-startup-source}
 
