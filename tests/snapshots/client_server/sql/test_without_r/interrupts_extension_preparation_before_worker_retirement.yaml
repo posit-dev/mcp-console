@@ -43,10 +43,6 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
               "duckdb"
             ],
             "duckdb": [
@@ -67,10 +63,6 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
       duckdb:
         - icu
@@ -105,10 +97,6 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
               "duckdb"
             ],
             "duckdb": [
@@ -129,10 +117,6 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
       duckdb:
         - icu

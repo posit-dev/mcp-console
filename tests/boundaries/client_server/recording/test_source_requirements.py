@@ -7,7 +7,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import RUNTIME, Execution, executions
 from support.requirements import R, SQL, requires
 from support.records import Transcript
 from support.suites import run_this_suite
@@ -18,7 +18,7 @@ from support.normalization import normalize_recording
 
 
 @requires(SQL)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_records_accepted_live_duckdb_additions(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -51,7 +51,7 @@ def test_records_accepted_live_duckdb_additions(
 
 
 @requires(R)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_replacement_records_retained_r_requirements(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -107,7 +107,7 @@ def test_replacement_records_retained_r_requirements(
 
 
 @requires(R)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_restart_requirements_leave_retired_source_unchanged(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -143,7 +143,7 @@ def test_restart_requirements_leave_retired_source_unchanged(
 
 
 @requires(R)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_rejected_additions_leave_session_metadata_unchanged(
     binary: Path, execution: Execution
 ) -> Transcript:

@@ -8,12 +8,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.assertions import last_tool_text
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import RUNTIME, Execution, executions
 from support.records import Transcript
 from support.suites import run_this_suite
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_accepts_long_multibyte_source_lines(
     binary: Path, execution: Execution
 ) -> Transcript:

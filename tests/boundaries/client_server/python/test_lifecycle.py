@@ -17,7 +17,7 @@ from support.progress import without_elapsed, without_elapsed_result
 from support.assertions import last_result_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient, stop_client
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.native import SHARED_LIBRARY_FLAG
 from support.python import runtime_source_line
@@ -590,7 +590,7 @@ def test_retries_python_runtime_initialization_after_interrupt(
                 stop_client(client)
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_dispatches_cells_without_reticulate_evaluation(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -634,7 +634,7 @@ def test_dispatches_cells_without_reticulate_evaluation(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_dispatch_does_not_mutate_python_globals(
     binary: Path, execution: Execution
 ) -> Transcript:

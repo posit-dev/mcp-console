@@ -235,6 +235,7 @@ Record the exact Console and companion revisions with the CI evidence.
 
 Merge only with passing CI for the current head.
 Then require successful push CI on `main` for the exact merged commit.
+Only the push result satisfies this check, even when a nightly or manual full run passed on the same commit.
 Compare its tree with the rehearsed tree; rehearse again if different.
 Later merges can continue: they do not cancel this commit's CI or change the chosen release revision.
 
