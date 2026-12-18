@@ -395,6 +395,27 @@ base::local(
       list(schema = schema, batch = batch)
     }
 
+    dbi_preview_schema <- function(x) {
+      if (is.data.frame(x)) {
+        return(nanoarrow::na_struct(lapply(x, dbi_preview_schema)))
+      }
+      if (is.vector(x, "list")) {
+        # Nanoarrow infers binary and all-NULL columns from plain lists.
+        # Other DBI lists need an explicit child type at each nesting level.
+        item <- vctrs::vec_ptype_common(!!!x)
+        if (!is.null(item) && !is.raw(item)) {
+          # Empty list prototypes lose the types of their own children.
+          if (is.list(item)) {
+            item <- vctrs::list_unchop(x)
+          }
+          # Nanoarrow's regular list converter uses do.call(c, x), which
+          # drops classes such as integer64 when the first row is NULL.
+          return(nanoarrow::na_large_list(dbi_preview_schema(item)))
+        }
+      }
+      nanoarrow::infer_nanoarrow_schema(x)
+    }
+
     fetch_dbi <- function() {
       epoch <- result_epoch
       # DBI has no dialect-neutral way to classify a cell before dispatch.
@@ -420,7 +441,7 @@ base::local(
         last_result <<- candidate
         retained <- TRUE
       }
-      schema <- nanoarrow::infer_nanoarrow_schema(data)
+      schema <- dbi_preview_schema(data)
       batch <- nanoarrow::as_nanoarrow_array(data, schema = schema)
       if (batch$length == 0L) {
         batch <- NULL

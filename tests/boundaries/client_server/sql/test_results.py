@@ -436,6 +436,22 @@ def test_r_duckdb_returns_driver_data_frames(
                 """),
         )
         client.send(
+            sql="""SELECT xs, [xs] AS nested, 'abc'::BLOB AS payload,
+                CASE WHEN xs IS NOT NULL THEN [9007199254740993::BIGINT] END AS big
+            FROM (VALUES (NULL), ([1, 2]), ([]), ([3, NULL])) AS t(xs)"""
+        )
+        preview = last_tool_text(client)
+        assert "[1, 2]" in preview and "[[3, NULL]]" in preview, preview
+        assert "[9007199254740993]" in preview, preview
+        client.expect(
+            # fmt: r
+            r=code("""
+                data <- .console$sql_last_result()
+                stopifnot(identical(data$xs, list(NULL, 1:2, integer(), c(3L, NA_integer_))))
+                stopifnot(identical(data$nested, lapply(data$xs, list)))
+                """),
+        )
+        client.send(
             sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
             FROM range(30) AS t(i)"""
         )

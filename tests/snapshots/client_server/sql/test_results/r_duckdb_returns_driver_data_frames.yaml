@@ -432,6 +432,35 @@ result:
 ---
 send:
   sql: |-
+    SELECT xs, [xs] AS nested, 'abc'::BLOB AS payload,
+                    CASE WHEN xs IS NOT NULL THEN [9007199254740993::BIGINT] END AS big
+                FROM (VALUES (NULL), ([1, 2]), ([]), ([3, NULL])) AS t(xs)
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 4 × 4
+          xs                        nested                                      payload  big                      
+          <large_list<item: int32>> <large_list<item: large_list<item: int32>>> <binary> <large_list<item: int64>>
+        1 NULL                      [NULL]                                      abc      NULL                     
+        2 [1, 2]                    [[1, 2]]                                    abc      [9007199254740993]       
+        3 []                        [[]]                                        abc      [9007199254740993]       
+        4 [3, NULL]                 [[3, NULL]]                                 abc      [9007199254740993]       
+  isError: false
+---
+send:
+  r: |
+    data <- .console$sql_last_result()
+    stopifnot(identical(data$xs, list(NULL, 1:2, integer(), c(3L, NA_integer_))))
+    stopifnot(identical(data$nested, lapply(data$xs, list)))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: |-
     SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
                 FROM range(30) AS t(i)
 result:
