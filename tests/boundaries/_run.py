@@ -830,7 +830,8 @@ def main() -> None:
         if (suite_name, case_name) != (initialization_suite, initialization_case):
             continue
         selected.insert(0, selected.pop(index))
-        initialize_first = True
+        # Only updates write the handshake that later cases read.
+        initialize_first = options.update
         break
 
     reporter = ProgressReporter(

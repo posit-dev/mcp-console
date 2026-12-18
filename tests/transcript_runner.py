@@ -2036,8 +2036,7 @@ runner: orphan
 
     def test_reports_diagnostics_for_more_than_fifteen_failures(self) -> None:
         names = self.write_failure_collection_suite(set(range(20)))
-        # Initialization fails first; the other 19 cases are already admitted
-        # together when the failure limit is crossed.
+        # All 20 cases are admitted together before the failure limit is crossed.
         result = self.run_runner("--full", "--jobs", "20")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("20 of 20 transcript cases failed", result.stderr)
