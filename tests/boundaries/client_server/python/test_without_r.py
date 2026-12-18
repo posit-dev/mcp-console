@@ -107,13 +107,8 @@ def unavailable_fixture_index():
 
     class Index(BaseHTTPRequestHandler):
         def do_GET(self):
-            if "/mcp-console-test-" in self.path:
-                requests.append(self.path)
-                self.send_error(503, "fixture packages must resolve locally")
-            else:
-                self.send_response(302)
-                self.send_header("Location", "https://pypi.org" + self.path)
-                self.end_headers()
+            requests.append(self.path)
+            self.send_error(503, "fixture packages must resolve locally")
 
         def log_message(self, *_):
             pass
@@ -129,7 +124,9 @@ def unavailable_fixture_index():
             assert not thread.is_alive(), "fixture index did not stop"
 
 
-def preparation_environment(root: Path, *, with_r: bool = False) -> dict[str, str]:
+def preparation_environment(
+    root: Path, *, with_r: bool = False, reuse_cache: bool = False
+) -> dict[str, str]:
     fixture = Path(__file__).resolve().parents[3] / "fixtures/sans_r_uv.sh"
     for name in ("uv", "invalid-python"):
         program = root / name
@@ -159,7 +156,10 @@ def preparation_environment(root: Path, *, with_r: bool = False) -> dict[str, st
         }
     )
     (root / "invalid-inspection.json").write_text(json.dumps(description))
-    env = dict(environment(root), UV_CACHE_DIR=str(root))
+    # The wrapper needs a writable directory for its checkpoints and log.
+    # Keep a private cache when we check the resolved path or edit activate_this.py.
+    env = environment(root)
+    env["UV_TOOL_DIR" if reuse_cache else "UV_CACHE_DIR"] = str(root)
     if with_r:
         r_environment, _ = r_test_environment()
         env.update(
@@ -1179,6 +1179,9 @@ def test_retains_automatic_additions_after_import_errors(
     ):
         root = Path(directory)
         expose_uv(root)
+        # Keep a prior declaration without resolving the default package set
+        # through a fresh loopback index for each execution.
+        write_test_wheel(root, "mcp_console_test_initial_pkg", "value = 42")
         wheel_index = write_test_wheel(root, "mcp_console_test_empty_pkg", None)
         write_test_wheel(
             root,
@@ -1203,6 +1206,8 @@ def test_retains_automatic_additions_after_import_errors(
             execution.serve(
                 "-c",
                 "python.managed.resolution=implicit",
+                "-c",
+                "python.managed.packages=[mcp_console_test_initial_pkg]",
                 *(
                     ("-c", "resolver.sandbox.network=enabled")
                     if execution == SANDBOXED
@@ -1426,7 +1431,7 @@ def test_automatic_imports_stay_on_main_worker_thread_and_process(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         (root / "mode").write_text("success")
         with McpClient(
             installed_console(binary),
@@ -1525,7 +1530,7 @@ def test_limits_live_python_additions_to_new_idle_distributions(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         (root / "mode").write_text("success")
         with McpClient(
             installed_console(binary), execution.serve("-c", "cache=host"), env
@@ -1696,7 +1701,7 @@ def live_python_rejects_incompatible_library_before_activation(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root, with_r=with_r)
+        env = preparation_environment(root, with_r=with_r, reuse_cache=True)
         with McpClient(
             installed_console(binary), execution.serve("-c", "cache=host"), env
         ) as client:
@@ -1835,7 +1840,7 @@ def test_failed_managed_preparation_preserves_worker_and_input(
         root = Path(fixture_directory)
         workspace = Path(directory) / "workspace"
         workspace.mkdir()
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         started = FifoCheckpoint.create(root / "started")
         os.mkfifo(root / "alive")
         alive = os.open(root / "alive", os.O_RDONLY | os.O_NONBLOCK)
@@ -2009,7 +2014,7 @@ def test_preparation_pins_result_files(
         preparation_directory() as directory,
     ):
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         unrelated = root / "unrelated"
         unrelated.write_text("unrelated host contents")
         with McpClient(
@@ -2042,7 +2047,7 @@ def test_retries_failed_prestart_python_preparation(
         root = Path(fixture_directory)
         workspace = Path(directory) / "workspace"
         workspace.mkdir()
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         with McpClient(
             binary, execution.serve("-c", "cache=host"), env, workspace
         ) as client:
@@ -2099,7 +2104,7 @@ def test_shutdown_cancels_sans_r_python_preparation(
             root = Path(fixture_directory)
             workspace = Path(directory) / "workspace"
             workspace.mkdir()
-            env = preparation_environment(root)
+            env = preparation_environment(root, reuse_cache=True)
             (root / "mode").write_text(mode)
             started = FifoCheckpoint.create(root / "started")
             os.mkfifo(root / "alive")
