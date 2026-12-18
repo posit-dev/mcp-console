@@ -156,7 +156,13 @@ class Catalog:
         path.unlink(missing_ok=True)
         with duckdb.connect(path) as build:
             for table in TABLES:
-                source = str(DATA / f"{table}.parquet").replace("'", "''")
+                file = DATA / f"{table}.parquet"
+                if not file.is_file():
+                    raise FileNotFoundError(
+                        f"Missing {file}. Run Rscript data/nycflights13.R in "
+                        "console-chat-demo/ before starting or deploying the app."
+                    )
+                source = str(file).replace("'", "''")
                 build.execute(f"CREATE VIEW {table} AS FROM read_parquet('{source}')")
         self.connection = duckdb.connect(path, read_only=True)
         self.connection.execute("SET threads = 2")

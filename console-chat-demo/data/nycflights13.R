@@ -1,4 +1,4 @@
-# Regenerate data/nycflights13/*.parquet from the nycflights13 R package.
+# Generate data/nycflights13/*.parquet from the nycflights13 R package.
 # Run from console-chat-demo/: Rscript data/nycflights13.R
 stopifnot(file.exists("data/nycflights13.R"))
 con <- DBI::dbConnect(duckdb::duckdb())

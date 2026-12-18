@@ -34,9 +34,12 @@ The Python requirements install the Console 0.4.0 wheel, including its executabl
 
 The default session uses preinstalled R packages, including `DBI` and `duckdb` at startup.
 From this directory, install the R packages in a library visible to the account running the app.
+Generate the five Parquet files once per checkout with [data/nycflights13.R](data/nycflights13.R).
+Only this step needs the `nycflights13` R package.
 
 ```sh
-Rscript -e 'install.packages(readLines("deploy/r-packages.txt"), repos = "https://cloud.r-project.org")'
+Rscript -e 'install.packages(c(readLines("deploy/r-packages.txt"), "nycflights13"), repos = "https://cloud.r-project.org")'
+Rscript data/nycflights13.R
 mkdir -p .runtime/tmp
 export TMPDIR="$PWD/.runtime/tmp"
 export UV_CACHE_DIR="$PWD/.runtime/uv-cache"
@@ -54,7 +57,7 @@ The model is `claude-opus-5-5` through chatlas's `ChatAnthropic()` with low reas
 Use `--r /path/to/R` when R is not on `PATH`.
 To test a development build, pass `--binary ../target/release/mcp-console` to the launcher.
 
-The bundled [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describe scheduled flights from Newark, JFK and LaGuardia in 2013, including cancellations:
+The [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describe scheduled flights from Newark, JFK and LaGuardia in 2013, including cancellations:
 
 | Table    |    Rows |
 | -------- | ------: |
@@ -64,8 +67,7 @@ The bundled [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0)
 | airports |   1,458 |
 | airlines |      16 |
 
-The agent's runtime has access to five read-only Parquet files, one per table, in `data/nycflights13/`; [data/nycflights13.R](data/nycflights13.R) regenerates them.
-Clients share these files.
+Clients share the five read-only Parquet files in `data/nycflights13/`.
 Console's startup code creates a DuckDB connection, `nyc` in R, with a view for each table.
 SQL and dbplyr scan the files as needed; Console starts in `data/`, where `nycflights13/` is available for direct reads.
 Opening another session does not load another full copy of the dataset into RAM.
@@ -164,7 +166,8 @@ Bind to loopback unless the deployment network supplies that boundary.
 Install the app and pinned Python requirements on a Linux host supported by Console's native sandbox.
 Install R and `uv` as in [Run locally](#run-locally).
 Keep runtime executables and packages unwritable by evaluated code.
-Copy the app's source files to `/srv/console-chat-demo`, excluding `.runtime` and `.venv`, create its virtual environment, and give the dedicated service account ownership of `.runtime`.
+Generate the data as in [Run locally](#run-locally) and copy `data/nycflights13/` along with the app's source files to `/srv/console-chat-demo`.
+Exclude `.runtime` and `.venv`, create the virtual environment on the host, and give the dedicated service account ownership of `.runtime`.
 Install the [R packages](deploy/r-packages.txt) as in [Run locally](#run-locally) and make sure the service account can load them with `R --vanilla`.
 Set `R_LIBS` in the service environment if you use a separate library.
 Check runtime preparation with `run.py --warmup` as that account.
@@ -183,10 +186,12 @@ For an R-only deployment, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-pos
 
 ### Publish the app
 
-From `console-chat-demo/`, stage just the app and data in a fresh directory.
+On the publishing machine, install the R packages `DBI`, `duckdb` and `nycflights13`.
+From `console-chat-demo/`, generate the data and stage the app and Parquet files in a fresh directory.
 Replace `SERVER` with your [configured server name](https://docs.posit.co/rsconnect-python/commands/add/) and `4.6.1` with an R version available on that server.
 
 ```sh
+Rscript data/nycflights13.R
 bundle="$(mktemp -d)/console-chat"
 mkdir -p "$bundle/data"
 cp app.py runtime.py requirements.txt .python-version "$bundle/"
@@ -222,6 +227,8 @@ Console starts on the first question.
 Review the [sandbox boundary](#sandbox-boundary) before inviting viewers.
 
 ## Validate
+
+Complete the setup in [Run locally](#run-locally) through the warmup step first.
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements-dev.txt
