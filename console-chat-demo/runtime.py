@@ -51,17 +51,30 @@ STARTUP = (
 REPORT_SETUP = f"""```{{r}}
 #| label: setup
 #| include: false
-{connect("nycflights13")}knitr::opts_chunk$set(connection = "nyc")
-
-# Keep the query result for subsequent R cells without running the SQL twice.
-# knitr normally fetches only the rows it prints.
+{connect("nycflights13")}
+# knitr's default SQL engine classifies a whole cell by its first statement.
+# Run it once in DuckDB and retain the final result even after a CREATE.
 .console <- new.env()
-knitr::opts_knit$set(sql.max.print = -1, sql.print = function(data) {{
+knitr::knit_engines$set(sql = function(options) {{
+  .console$result <- NULL
+  code <- options$code
+  if (isFALSE(options$eval)) return(knitr::engine_output(options, code, ""))
+  data <- tryCatch(
+    DBI::dbGetQuery(nyc, paste(code, collapse = "\\n")),
+    error = identity
+  )
+  if (inherits(data, "error")) {{
+    if (!options$error) stop(data)
+    return(knitr::engine_output(options, code, conditionMessage(data)))
+  }}
+  if (!ncol(data)) return(knitr::engine_output(options, code, ""))
   .console$result <- data
-  paste(knitr::kable(head(data, 10)), collapse = "\\n")
+  options$results <- "asis"
+  knitr::engine_output(options, code, knitr::kable(head(data, 10)))
 }})
 .console$sql_last_result <- function(n = NULL) {{
   data <- .console$result
+  if (is.null(data)) stop("No retained R SQL result")
   rows <- if (is.null(n)) data else head(data, n)
   .console$result <- tail(data, nrow(data) - nrow(rows))
   rows

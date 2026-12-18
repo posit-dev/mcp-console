@@ -475,7 +475,11 @@ async def test_report_includes_an_answer_before_the_first_cell(open_session):
 async def test_report_renders_beside_the_data(open_session, tmp_path):
     session = await open_session()
     await session.send(note="**Question:** How many flights left each airport?")
-    await session.send(sql="SELECT origin, count(*) AS n FROM flights GROUP BY origin")
+    await session.send(sql="SELECT 'JFK' AS origin")
+    await session.send(
+        sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
+        "SELECT * FROM counts"
+    )
     await session.send(
         r="departures <- .console$sql_last_result()\ncat('busiest', max(departures$n), '\\n')"
     )
@@ -484,8 +488,25 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     report = reports["analysis.qmd"]
     assert report.index("**Question:**") < report.index("GROUP BY origin")
     assert report.index("r.departures") < report.index("EWR had the most")
-    # The exported document recreates the startup connection from Parquet files
-    # beside it, so its R and SQL chunks run outside Console.
+    output = await knit_report(report, tmp_path)
+    assert "120835" in output and "busiest 120835" in output, output
+    assert "total 336776" in output, output
+    assert "Error" not in output, output
+
+
+@pytest.mark.asyncio
+async def test_report_discards_results_after_failed_sql(open_session, tmp_path):
+    session = await open_session()
+    await session.send(sql="SELECT 'JFK' AS origin")
+    await session.send(sql="SELECT * FROM missing_table")
+    await session.send(r=".console$sql_last_result()")
+    reports = await session.reports("The second query failed.")
+    output = await knit_report(reports["analysis.qmd"], tmp_path)
+    assert "No retained R SQL result" in output, output
+
+
+async def knit_report(report: str, tmp_path: Path) -> str:
+    # Run the downloaded cells outside Console, beside the bundled data.
     (tmp_path / "report").mkdir()
     (tmp_path / "report" / "nycflights13").symlink_to(HERE / "data" / "nycflights13")
     (tmp_path / "report" / "analysis.qmd").write_text(report)
@@ -500,10 +521,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     )
     stdout, _ = await knit.communicate()
     assert knit.returncode == 0, stdout.decode()
-    output = (tmp_path / "report" / "analysis.md").read_text()
-    assert "120835" in output and "busiest 120835" in output, output
-    assert "total 336776" in output, output
-    assert "Error" not in output, output
+    return (tmp_path / "report" / "analysis.md").read_text()
 
 
 @pytest.mark.asyncio
