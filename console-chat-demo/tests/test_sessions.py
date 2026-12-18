@@ -110,7 +110,8 @@ import pandas as pd
 from pathlib import Path
 print('planes', len(pd.read_parquet('nycflights13/planes.parquet')))
 try:
-    Path('nycflights13/flights.parquet').write_bytes(b'')
+    with Path('nycflights13/flights.parquet').open('r+b'):
+        raise AssertionError('flight data was writable')
 except OSError as error:
     assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
     print('data-read-only')
