@@ -671,6 +671,7 @@ def create_app(
                     archive.write(
                         DATA / f"{table}.parquet",
                         f"console-chat-analysis/nycflights13/{table}.parquet",
+                        compress_type=zipfile.ZIP_STORED,
                     )
             yield buffer.getvalue()
 
