@@ -29,9 +29,8 @@ The app uses public Console tools; it does not need the [Shiny fixture's](../tes
 
 ## Run locally
 
-Use macOS or Linux, Python 3.13, R, and the Console binary built from this checkout with its matching native companion.
-The installed Console must support `sessions.max` and the current tool configuration.
-Older installed binaries can report an unknown configuration field.
+Use macOS or Linux with R and [uv](https://docs.astral.sh/uv/).
+The Python requirements install the Console 0.4.0 wheel, including its executable and sandbox companion.
 
 The default session uses preinstalled R packages, including `DBI` and `duckdb` at startup.
 From this directory, install the R packages in a library visible to the account running the app.
@@ -43,8 +42,8 @@ export TMPDIR="$PWD/.runtime/tmp"
 export UV_CACHE_DIR="$PWD/.runtime/uv-cache"
 uv venv --python 3.13 .venv
 uv pip install --python .venv/bin/python -r requirements.txt
-.venv/bin/python -B run.py --binary ../target/release/mcp-console --warmup
-.venv/bin/python -B run.py --binary ../target/release/mcp-console --renviron ~/.Renviron
+.venv/bin/python -B run.py --warmup
+.venv/bin/python -B run.py --renviron ~/.Renviron
 ```
 
 Open <http://127.0.0.1:8000>.
@@ -53,6 +52,7 @@ Alternatively, set `ANTHROPIC_API_KEY` in the server environment and omit `--ren
 The model is `claude-opus-5-5` through chatlas's `ChatAnthropic()` with low reasoning effort.
 `ANTHROPIC_BASE_URL` routes requests through a gateway, such as the one [Posit Connect](#deploy-on-posit-connect) supplies.
 Use `--r /path/to/R` when R is not on `PATH`.
+To test a development build, pass `--binary ../target/release/mcp-console` to the launcher.
 
 The bundled [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describe scheduled flights from Newark, JFK and LaGuardia in 2013, including cancellations:
 
@@ -102,11 +102,13 @@ Download the report before ending the session.
 Run one server process.
 Shiny's nonblocking chat stream lets other clients progress while one client waits for a model or executes code.
 Each Shiny session creates its own chatlas conversation on the first question.
-The app opens an MCP stdio connection and registers Console's `send` tool with chatlas using `Tool.from_mcp()`.
+The app opens one `AsyncMCPConsole` connection and gives chatlas the tools returned by [`mcp_console.chatlas.tools()`](https://posit-dev.github.io/mcp-console/python/reference/chatlas.tools/).
+The adapter preserves the live schema and passes Console's identity from MCP `_meta` to the UI in `ContentToolResult.extra`.
 The handshake and tool discovery have a 30-second deadline.
 Disconnect, Stop and New session close both the connection and the conversation, even during startup.
-Chatlas tool callbacks track analysis state, and ShinyChat renders the returned image objects directly.
-Display metadata controls the output cards without changing the results sent to the model.
+Chatlas tool callbacks track analysis state.
+ShinyChat renders each result as a card and opens cards with plots automatically.
+The app adds display options to a copy so the model gets the original text and images.
 There is no app-managed pool, slot reuse or conversation limit; configure connection limits in the hosting service.
 The model and tool loop has a three-minute deadline per turn, or ten minutes with dynamic packages, and a maximum of sixteen tool calls.
 
@@ -157,7 +159,7 @@ Bind to loopback unless the deployment network supplies that boundary.
 ## Deploy
 
 Install the app and pinned Python requirements on a Linux host supported by Console's native sandbox.
-Install R, `uv`, and a complete Console build from this revision, including its verified companion, under `/opt/mcp-console`.
+Install R and `uv` as in [Run locally](#run-locally).
 Keep runtime executables and packages unwritable by evaluated code.
 Copy the app's source files to `/srv/console-chat-demo`, excluding `.runtime` and `.venv`, create its virtual environment, and give the dedicated service account ownership of `.runtime`.
 Install the [R packages](deploy/r-packages.txt) as in [Run locally](#run-locally) and make sure the service account can load them with `R --vanilla`.
@@ -172,54 +174,55 @@ If native sandbox setup fails, fix the host configuration; the app does not retr
 
 ## Deploy on Posit Connect
 
-On a Connect server with native execution, the app runs as Shiny content.
-Console's bubblewrap sandbox needs Connect to permit unprivileged user namespaces; the app does not run without enforcement.
-Build the Linux wheel for this revision with a manual run of the Release workflow, which does not publish.
-Stage a copy of the app's source files without `.runtime`, `.venv`, `tests`, and `deploy`.
-From the staged directory, download the wheel for your Connect server's architecture.
-This example uses x86-64.
+This example uses [Shiny for Python](https://docs.posit.co/connect/user/shiny-python/) with local execution on Ubuntu 22.04.
+Check that the server offers Python 3.13 and R and allows [Console's Linux sandbox](../docs/LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
+For an R-only deployment, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-posit-connect).
+
+### Publish the app
+
+From `console-chat-demo/`, stage just the app and data in a fresh directory.
+Replace `SERVER` with your [configured server name](https://docs.posit.co/rsconnect-python/commands/add/) and `4.6.1` with an R version available on that server.
 
 ```sh
-gh run download RUN_ID --name pypi-x86_64-unknown-linux-gnu --dir wheels
+bundle="$(mktemp -d)/console-chat"
+mkdir -p "$bundle/data"
+cp app.py runtime.py requirements.txt .python-version "$bundle/"
+cp -R www "$bundle/"
+cp -R data/nycflights13 "$bundle/data/"
+uvx --python 3.13 --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app "$bundle"
+python3 deploy/r_manifest.py "$bundle/manifest.json" 4.6.1
+uvx --from rsconnect-python rsconnect deploy manifest -n SERVER "$bundle/manifest.json"
 ```
 
-Add the wheel's relative path, such as `wheels/mcp_console-VERSION-py3-none-manylinux_2_28_x86_64.whl`, to the staged copy of `requirements.txt`.
-Use `rsconnect` to create and deploy the manifest.
+Connect installs Console from `requirements.txt`.
+[deploy/r_manifest.py](deploy/r_manifest.py) adds the [R packages](deploy/r-packages.txt) and their dependencies to the same [manifest](https://docs.posit.co/connect/user/manifest/).
+It uses an Ubuntu 22.04 snapshot of Posit Package Manager.
+For another distribution, change `SNAPSHOT` to a compatible repository before generating the manifest.
+Connect exposes the restored R library through `R_LIBS`.
 
-```sh
-uvx --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app .
-python3 PATH/TO/console-chat-demo/deploy/r_manifest.py manifest.json 4.6.1
-uvx --from rsconnect-python rsconnect deploy manifest -n SERVER manifest.json
-```
+### Configure and check the app
 
-Connect installs the Python requirements into the app's environment, including the `mcp-console` and `uv` executables.
-[deploy/r_manifest.py](deploy/r_manifest.py) adds the packages in [deploy/r-packages.txt](deploy/r-packages.txt) and their dependencies, as Ubuntu 22.04 binaries from a fixed Package Manager snapshot.
-Connect restores them for the requested R version and exposes them through `R_LIBS`, which prepared sessions use.
-[.python-version](.python-version) makes the manifest accept any Python 3.13 release the server provides.
-Use an R version that the server provides.
+Keep access restricted while you configure the [content settings](https://docs.posit.co/connect/user/content-settings/).
 
-Then configure the content:
+- Attach an [Anthropic integration](https://docs.posit.co/connect/user/integrations/) that supplies `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_API_KEY` as a content environment variable.
+- Set `CONSOLE_CHAT_R` to the matching R executable, for example `/opt/R/4.6.1/bin/R`.
+- Set `CONSOLE_CHAT_RUNTIME=/tmp/console-chat` for process-local storage.
+- Set `CONSOLE_CHAT_PRIVATE_PATHS` to a JSON list of existing directories to exclude from analysis, including the job directory that holds the Connect session token.
+  For the default mount paths, use `["/opt/rstudio-connect/mnt/job", "/opt/rstudio-connect/mnt/app-data"]`.
+- Set `CONSOLE_CHAT_DYNAMIC_PACKAGES=0` to hide **Allow package installs** and use the restored packages.
+  Size **Max connections per process** and **Max processes** for the host's CPU, memory and disk capacity.
 
-- Attach an Anthropic integration that uses environment variables.
-  When Connect's LLM gateway serves it, Connect injects `ANTHROPIC_BASE_URL` and an ephemeral `ANTHROPIC_API_KEY`; the provider key never enters the content.
-- Set `CONSOLE_CHAT_R` to the R executable for the manifest's R version, such as `/opt/R/4.6.1/bin/R`.
-  Connect does not put R on Python content's `PATH`.
-- Set `CONSOLE_CHAT_RUNTIME` to a directory under `/tmp`, which Connect keeps local and private to each process, instead of the shared, networked app directory.
-- Set **Max connections per process** and **Max processes** according to the host's CPU, memory and disk capacity.
-- Set `CONSOLE_CHAT_DYNAMIC_PACKAGES=0` to hide the **Allow package installs** checkbox.
-  On a fresh Connect host, a dynamic session's first package preparation took about three and a half minutes.
-- Set `CONSOLE_CHAT_PRIVATE_PATHS` to a JSON list of Connect paths that evaluated code must not read: `["/opt/rstudio-connect/mnt/job", "/opt/rstudio-connect/mnt/app-data"]`.
-  The job directory holds the content's Connect session token.
-
-Connect authenticates viewers, so leave access restricted to the intended users.
-Each viewer's sessions still share the server's model budget and host resources.
+Try **Which airlines have the longest delays?** and ask for a plot of those results.
+Check that the plot appears and **Download report** includes the data.
+If the greeting loads but the first question fails, check the Connect logs.
+Console starts on the first question.
+Review the [sandbox boundary](#sandbox-boundary) before inviting viewers.
 
 ## Validate
 
 ```sh
 uv pip install --python .venv/bin/python -r requirements-dev.txt
-CONSOLE_CHAT_BINARY="$PWD/../target/release/mcp-console" \
-  .venv/bin/python -B -m pytest --basetemp=.runtime/pytest
+.venv/bin/python -B -m pytest --basetemp=.runtime/pytest
 ```
 
 The process tests use a dummy API key and exercise persistent R/Python state, concurrent execution, protected recordings and credentials, read-only working directories, managed temporary writes, and cleanup after disconnect or cancellation against real Console processes.

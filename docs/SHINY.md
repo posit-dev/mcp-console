@@ -84,6 +84,7 @@ Those files can outlive an individual chat.
 ## Deploy on Posit Connect
 
 These steps assume a Linux server with local execution and a [publishing account configured in R](https://docs.posit.co/connect/user/publishing-r/).
+For the Shiny for Python example with chatlas, see [Deploy a Shiny app on Posit Connect](PYTHON.md#deploy-a-shiny-app-on-posit-connect).
 
 ### Prepare the server
 
