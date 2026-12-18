@@ -1,8 +1,8 @@
-shiny==1.9.0
-shinychat==0.7.2
+shiny==1.10.1
+shinychat==0.8.0
 watchfiles==1.3.0
-chatlas[anthropic,mcp]==0.23.0
-mcp==2.3.0
+chatlas[anthropic]==0.23.0
+mcp-console[chatlas]==0.4.0
 pandas[output-formatting]==3.1.0
 matplotlib==3.11.2
 duckdb==2.0.0

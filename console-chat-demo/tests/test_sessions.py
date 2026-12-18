@@ -16,20 +16,12 @@ import httpx2
 import pytest
 import pytest_asyncio
 from chatlas import ChatAnthropic
-from chatlas.types import ContentImageInline
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import runtime
 from runtime import Catalog, Session
 
 HERE = Path(__file__).resolve().parents[1]
-
-
-def text(result) -> str:
-    """Read the public chatlas content value without requiring a model turn."""
-    assert result.error is None, result.error
-    values = result.value if isinstance(result.value, list) else [result.value]
-    return "\n".join(str(value) for value in values)
 
 
 @pytest.fixture
@@ -47,13 +39,12 @@ async def open_session(tmp_path, monkeypatch, catalog):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.invalid/anthropic")
     private = tmp_path / "private.txt"
     private.write_text("private-server-data")
-    binary = os.environ.get("CONSOLE_CHAT_BINARY") or shutil.which("mcp-console")
-    assert binary, "Install mcp-console or set CONSOLE_CHAT_BINARY"
+    binary = os.environ.get("CONSOLE_CHAT_BINARY")
     clients = []
 
     async def open_session(dynamic=False, r=None):
         session = Session(
-            binary=Path(binary),
+            binary=Path(binary) if binary else None,
             root=tmp_path / "runtime",
             catalog=catalog,
             dynamic=dynamic,
@@ -73,21 +64,22 @@ async def open_session(tmp_path, monkeypatch, catalog):
 @pytest.mark.asyncio
 async def test_sql_and_named_sessions(open_session):
     session = await open_session()
-    result = text(
+    result = str(
         await session.send(
             sql="SELECT origin, count(*) AS departures FROM flights GROUP BY origin ORDER BY origin"
         )
     )
     assert "EWR" in result and "120835" in result and "LGA" in result
     # Every session's startup selects the same views.
-    assert "26115" in text(
+    assert "26115" in str(
         await session.send(session="second", sql="SELECT count(*) AS n FROM weather")
     )
-    assert (await session.send(requirements={"action": "get"})).error is None
+    result = await session.send(requirements={"action": "get"})
+    assert "requirements" in result.structured_content
     other = session.directory.parent / "private" / "future-client" / "private.csv"
     other.parent.mkdir()
     other.write_text("secret\nother-client-secret\n")
-    denied = text(await session.send(sql=f"SELECT * FROM read_csv_auto('{other}')"))
+    denied = str(await session.send(sql=f"SELECT * FROM read_csv_auto('{other}')"))
     assert "other-client-secret" not in denied
     # DuckDB's file glob reports inaccessible paths as having no matches.
     assert "No files found that match the pattern" in denied
@@ -97,12 +89,12 @@ async def test_sql_and_named_sessions(open_session):
 async def test_sessions_share_read_only_flights_data(open_session):
     session = await open_session()
     # R and SQL share the startup connection, so R can query the views lazily.
-    assert "carriers 16" in text(
+    assert "carriers 16" in str(
         await session.send(
             r="cat('carriers', DBI::dbGetQuery(nyc, 'SELECT count(*) AS n FROM airlines')$n, '\\n')"
         )
     )
-    output = text(
+    output = str(
         await session.send(
             python="""
 import errno
@@ -125,7 +117,7 @@ except OSError as error:
 @pytest.mark.asyncio
 async def test_analysis_has_only_managed_temporary_writes(open_session):
     session = await open_session()
-    output = text(
+    output = str(
         await session.send(
             python="""
 import errno
@@ -247,7 +239,7 @@ async def test_follow_ups_use_task_categories_and_reusable_data(open_session):
     await session.send(note="Keep the airport summary for the next question.")
     await session.send()
     assert len(session.suggestions) == 3
-    assert "3 airports" in text(
+    assert "3 airports" in str(
         await session.send(
             r="airport_counts <- .console$sql_last_result(); cat(nrow(airport_counts), 'airports')"
         )
@@ -256,7 +248,7 @@ async def test_follow_ups_use_task_categories_and_reusable_data(open_session):
     # Replacing choices before the answer finishes must not advance the rotation.
     await suggest.func(**languages, **questions)
     # Python can now use a named R frame without opening another SQL connection.
-    assert "336776 flights" in text(
+    assert "336776 flights" in str(
         await session.send(
             python="counts = r.airport_counts; print(int(counts['flights'].sum()), 'flights')"
         )
@@ -354,6 +346,11 @@ async def test_chatlas_tool_loop_keeps_images_and_clears_stale_suggestions(
             "note",
             "timeout_ms",
         } <= send["input_schema"]["properties"].keys()
+        # Console identity is available to the app and stays out of model input.
+        server_info = "io.modelcontextprotocol/serverInfo"
+        result = session.chat.get_turns()[-2].contents[0]
+        assert result.extra[server_info]["name"] == "mcp-console"
+        assert server_info not in json.dumps(requests[-1]["messages"])
         # The model receives actual image content, not an HTML tag or placeholder.
         content = requests[-1]["messages"][-1]["content"]
         assert content[0]["type"] == "tool_result"
@@ -503,7 +500,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     lookup = await session.send(
         python="print('second airport', r.nyc.loc[1, 'origin'])"
     )
-    assert "second airport JFK" in text(lookup)
+    assert "second airport JFK" in str(lookup)
     await session.send(
         sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
         "SELECT * FROM counts"
@@ -599,7 +596,7 @@ async def test_duckdb_connections_do_not_ask_for_a_home(
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     session = await open_session()
-    output = text(
+    output = str(
         await session.send(
             r="con <- DBI::dbConnect(duckdb::duckdb())\n"
             "cat('rows', DBI::dbGetQuery(nyc, 'SELECT count(*) AS n FROM planes')$n,\n"
@@ -620,10 +617,10 @@ async def test_prepared_environments_are_the_default(
     library.mkdir()
     monkeypatch.setenv("R_LIBS", str(library))
     session = await open_session()
-    assert f"prefix {sys.prefix}" in text(
+    assert f"prefix {sys.prefix}" in str(
         await session.send(python="import sys, shiny\nprint('prefix', sys.prefix)")
     )
-    assert "library TRUE" in text(
+    assert "library TRUE" in str(
         await session.send(
             r=f"cat('library', normalizePath('{library}') %in% .libPaths(), '\\n')"
         )
@@ -635,11 +632,11 @@ async def test_prepared_environments_are_the_default(
 @pytest.mark.asyncio
 async def test_dynamic_resolution_prepares_managed_environments(open_session):
     session = await open_session(dynamic=True)
-    assert (await session.send(requirements={"python": ["humanize"]})).error is None
-    assert "12,345" in text(
+    await session.send(requirements={"python": ["humanize"]})
+    assert "12,345" in str(
         await session.send(python="import humanize\nprint(humanize.intcomma(12345))")
     )
-    assert "app-only absent" in text(
+    assert "app-only absent" in str(
         await session.send(
             python="import importlib.util\n"
             "print('app-only', 'absent' if importlib.util.find_spec('shiny') is None else 'present')"
@@ -650,16 +647,16 @@ async def test_dynamic_resolution_prepares_managed_environments(open_session):
 @pytest.mark.asyncio
 async def test_persistent_r_and_python(open_session):
     session = await open_session()
-    assert "python-created" in text(
+    assert "python-created" in str(
         await session.send(python="values = [3, 6, 9]\nprint('python-created')")
     )
-    assert "python-total 18" in text(
+    assert "python-total 18" in str(
         await session.send(python="print('python-total', sum(values))")
     )
-    assert "r-created" in text(
+    assert "r-created" in str(
         await session.send(r="r_values <- c(2, 4, 6); cat('r-created\\n')")
     )
-    assert "r-total 12" in text(
+    assert "r-total 12" in str(
         await session.send(r="cat('r-total', sum(r_values), '\\n')")
     )
     for source in (
@@ -667,13 +664,9 @@ async def test_persistent_r_and_python(open_session):
         {"python": "import matplotlib.pyplot as plt\nplt.plot(values)\nplt.show()"},
     ):
         result = await session.send(**source)
-        assert result.error is None, result.error
-        values = result.value if isinstance(result.value, list) else [result.value]
-        images = [item for item in values if isinstance(item, ContentImageInline)]
-        if not images:
-            pytest.fail(f"Console did not return image content: {text(result)}")
-        assert images[0].image_content_type == "image/png"
-        assert base64.b64decode(images[0].data).startswith(b"\x89PNG\r\n\x1a\n")
+        assert result.images, result.text
+        assert result.images[0].mime_type == "image/png"
+        assert base64.b64decode(result.images[0].data).startswith(b"\x89PNG\r\n\x1a\n")
 
 
 @pytest.mark.asyncio
@@ -684,8 +677,8 @@ async def test_concurrent_clients_and_cleanup(open_session):
     second = await open_session()
     await second.send(python="tenant_value = 'second-client'")
     third = await open_session()
-    assert "third-client" in text(await third.send(python="print('third-client')"))
-    output = text(
+    assert "third-client" in str(await third.send(python="print('third-client')"))
+    output = str(
         await first.send(python="import tempfile; print(tempfile.gettempdir())")
     )
     first_temp = Path(output.strip())
@@ -701,23 +694,23 @@ print('first-finished', tenant_value)
 """,
         timeout_ms=0,
     )
-    assert "running" in text(pending)
+    assert "running" in str(pending)
     async with asyncio.timeout(30):
         while not (first_temp / "ready").exists():
             await asyncio.sleep(0.01)
     try:
         # Completion while the first client is gated proves concurrent progress.
         async with asyncio.timeout(30):
-            output = text(await second.send(python="print(tenant_value)"))
+            output = str(await second.send(python="print(tenant_value)"))
         assert "second-client" in output
         assert not (first_temp / "release").exists()
     finally:
         (first_temp / "release").write_text("release")
-    assert "first-finished first-client" in text(await first.send())
+    assert "first-finished first-client" in str(await first.send())
     # Server recordings stay unreadable even when a later client creates them.
     later_file = second.root / "private" / second.directory.name / "private.txt"
     later_file.write_text("later-client-data")
-    output = text(
+    output = str(
         await first.send(
             python=f"""
 from pathlib import Path
@@ -737,7 +730,7 @@ else:
     assert replacement.directory != previous_directory
     assert not previous_directory.exists()
     assert not first_temp.exists()
-    output = text(
+    output = str(
         await replacement.send(
             python="""
 from pathlib import Path
@@ -749,7 +742,7 @@ print('replacement-is-fresh')
         )
     )
     assert "replacement-is-fresh" in output
-    assert "second-client" in text(await second.send(python="print(tenant_value)"))
+    assert "second-client" in str(await second.send(python="print(tenant_value)"))
 
 
 @pytest.mark.asyncio
@@ -757,7 +750,7 @@ async def test_credentials_and_host_files_are_protected(open_session, tmp_path):
     session = await open_session()
     private = tmp_path / "private.txt"
     outside = tmp_path / "outside.txt"
-    output = text(
+    output = str(
         await session.send(
             python=f"""
 import errno
@@ -783,7 +776,7 @@ print('secrets-and-host-protected')
     )
     assert "secrets-and-host-protected" in output
     assert not outside.exists()
-    assert "r-key-absent" in text(
+    assert "r-key-absent" in str(
         await session.send(
             r="stopifnot(Sys.getenv('ANTHROPIC_API_KEY') == ''); cat('r-key-absent\\n')"
         )
@@ -797,7 +790,7 @@ print('secrets-and-host-protected')
     # A real listener distinguishes a policy denial from an unavailable service.
     async with await asyncio.start_server(accept_connection, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        output = text(
+        output = str(
             await session.send(
                 python=f"""
 import socket
@@ -818,7 +811,7 @@ else:
 @pytest.mark.asyncio
 async def test_cancelled_startup_retires_stalled_server(tmp_path, monkeypatch, catalog):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-by-this-test")
-    # A real Console answers initialize. This server reads it and waits for
+    # A real Console answers discovery. This server reads it and waits for
     # the client to close stdin without sending any response.
     ready = tmp_path / "initializing"
     server = tmp_path / "stalled-console"
@@ -866,8 +859,6 @@ async def test_explicit_r_executable_outside_path(open_session, monkeypatch):
     # Posit Connect installs R under /opt/R/<version> without adding it to PATH.
     r = shutil.which("R")
     assert r
-    binary = os.environ.get("CONSOLE_CHAT_BINARY") or shutil.which("mcp-console")
-    assert binary
     monkeypatch.setenv(
         "PATH",
         os.pathsep.join(
@@ -877,7 +868,7 @@ async def test_explicit_r_executable_outside_path(open_session, monkeypatch):
         ),
     )
     session = await open_session(r=Path(r))
-    assert "r-selected" in text(await session.send(r="cat('r-selected\\n')"))
+    assert "r-selected" in str(await session.send(r="cat('r-selected\\n')"))
 
 
 def test_missing_private_path_is_rejected(tmp_path, catalog):

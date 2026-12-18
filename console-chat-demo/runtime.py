@@ -15,8 +15,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import duckdb
-from chatlas import ChatAnthropic, ContentToolRequest, ContentToolResult, Tool
-from mcp import Client, StdioServerParameters
+import mcp_console
+from chatlas import ChatAnthropic, ContentToolRequest, ContentToolResult
 from watchfiles import awatch
 
 MODEL = "claude-opus-5-5"
@@ -238,14 +238,14 @@ class Session:
 
     def __init__(
         self,
-        binary: Path,
+        binary: Path | None,
         root: Path,
         catalog: Catalog,
         dynamic: bool = False,
         private_paths: tuple[Path, ...] = (),
         r: Path | None = None,
     ) -> None:
-        self.binary = binary.absolute()
+        self.binary = binary.absolute() if binary else None
         self.root = root.resolve()
         self.catalog = catalog
         self.dynamic = dynamic
@@ -267,10 +267,10 @@ class Session:
         @self.chat.on_tool_result
         def clear_suggestions(result: ContentToolResult) -> None:
             if (
-                result.request.name == "send"
+                result.name == "send"
                 and result.error is None
-                and isinstance(result.request.arguments, dict)
-                and any(result.request.arguments.get(x) for x in ("r", "python", "sql"))
+                and isinstance(result.arguments, dict)
+                and any(result.arguments.get(x) for x in ("r", "python", "sql"))
             ):
                 self.suggestions = []
 
@@ -448,24 +448,19 @@ class Session:
                 config["environment"]["R_LIBS"] = os.environ["R_LIBS"]
         config_path = state / "console.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        server = StdioServerParameters(
-            command=str(self.binary),
-            args=["serve", "--config-file", str(config_path)],
-            cwd=str(DATA.parent),
-            env=environment,
+        self.console = mcp_console.AsyncMCPConsole(
+            command=self.binary,
+            args=["serve", "--config-file", config_path],
+            server_parameters={"cwd": DATA.parent, "env": environment},
         )
         ready = asyncio.Event()
 
         # MCP must enter and leave its transport in the same task. Own that
         # task from launch so Stop can also interrupt a stalled handshake.
         async def connect() -> None:
-            async with Client(server, mode="legacy") as client:
-                tools = (await client.list_tools()).tools
-                send = next(tool for tool in tools if tool.name == "send")
-                self.tool = Tool.from_mcp(client.session, send)
-                # register_tool() would infer a new schema from the **args
-                # wrapper, losing Console's description and named parameters.
-                self.chat.set_tools([*self.chat.get_tools(), self.tool])
+            async with self.console as console:
+                tools = mcp_console.chatlas.tools(console)
+                self.chat.set_tools([*self.chat.get_tools(), *tools])
                 ready.set()
                 await asyncio.Future()  # Keep the connection open until close().
 
@@ -480,9 +475,9 @@ class Session:
             await self.close()
             raise
 
-    async def send(self, **kwargs: Any) -> ContentToolResult:
+    async def send(self, **kwargs: Any) -> mcp_console.ConsoleResult:
         # Direct app calls do not go through chatlas's model tool loop.
-        result = await self.tool.func(**kwargs)
+        result = await self.console.send(**kwargs)
         if any(kwargs.get(language) for language in ("r", "python", "sql")):
             self.suggestions = []
         return result

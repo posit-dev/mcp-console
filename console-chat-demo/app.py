@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import sys
 import tempfile
 import zipfile
@@ -110,8 +109,29 @@ async def cell(arguments: dict) -> str:
     return "".join(f"\n\n{part}\n\n" for part in parts)
 
 
+def console_output(result: ContentToolResult) -> ContentToolResult:
+    """Let ShinyChat render the ordered result without changing chat history."""
+    args = result.arguments if isinstance(result.arguments, dict) else {}
+    language = next(
+        (label for key, label in LANGUAGES.items() if isinstance(args.get(key), str)),
+        "Console",
+    )
+    value = result.value
+    display = ToolResultDisplay(
+        title=f"{language} output",
+        show_request=False,
+        open=isinstance(value, (ContentImageInline, list)),
+    )
+    # ShinyChat treats text alongside images as Markdown. Keep printed
+    # tables and captions literal, just as in a text-only result.
+    if isinstance(value, list):
+        value = [fenced("text", x) if isinstance(x, str) else x for x in value]
+    extra = {**(result.extra or {}), "display": display}
+    return result.model_copy(update={"value": value, "extra": extra})
+
+
 def create_app(
-    binary: Path,
+    binary: Path | None,
     root: Path,
     private_paths: tuple[Path, ...] = (),
     r: Path | None = None,
@@ -416,15 +436,12 @@ def create_app(
                 start = len(backend.chat.get_turns())
                 async with contextlib.aclosing(backend.stream(prompt)) as stream:
                     async for chunk in stream:
-                        if (
-                            isinstance(chunk, (ContentToolRequest, ContentToolResult))
-                            and (
-                                chunk.name
-                                if isinstance(chunk, ContentToolRequest)
-                                else chunk.request.name
-                            )
-                            == "suggest_next"
+                        if not isinstance(
+                            chunk, (ContentToolRequest, ContentToolResult)
                         ):
+                            yield chunk
+                            continue
+                        if chunk.name == "suggest_next":
                             # Keep assistant messages on either side of the
                             # hidden tool in separate Markdown paragraphs.
                             if isinstance(chunk, ContentToolResult):
@@ -443,10 +460,7 @@ def create_app(
                                     display = await cell(args)
                                 if display:
                                     yield display
-                        elif (
-                            isinstance(chunk, ContentToolResult)
-                            and chunk.request.name == "show_data"
-                        ):
+                        elif chunk.name == "show_data":
                             if chunk.error is None:
                                 with reactive.isolate():
                                     shown = chunk.extra
@@ -478,44 +492,8 @@ def create_app(
                                 )
                             }
                             yield chunk
-                        elif isinstance(chunk, ContentToolResult):
-                            # Keep captions beside their plots, including when
-                            # one cell emits several figures. Chatlas retains
-                            # the original result for the model.
-                            if isinstance(chunk.value, ContentImageInline):
-                                yield chunk.value
-                                continue
-                            if isinstance(chunk.value, list):
-                                for part in chunk.value:
-                                    if isinstance(part, ContentImageInline):
-                                        yield part
-                                    else:
-                                        yield (
-                                            "\n\n" + fenced("text", str(part)) + "\n\n"
-                                        )
-                                continue
-                            language = next(
-                                (
-                                    x
-                                    for x in LANGUAGES
-                                    if isinstance(chunk.request.arguments, dict)
-                                    and isinstance(chunk.request.arguments.get(x), str)
-                                ),
-                                None,
-                            )
-                            # Display metadata leaves the model's rich result intact.
-                            chunk.extra = {
-                                "display": ToolResultDisplay(
-                                    title=f"{LANGUAGES[language]} output"
-                                    if language
-                                    else "Console output",
-                                    markdown=fenced("text", str(chunk.value)),
-                                    show_request=False,
-                                )
-                            }
-                            yield chunk
                         else:
-                            yield chunk
+                            yield console_output(chunk)
                 # Keep distinct assistant messages in separate Markdown paragraphs.
                 answer = "\n\n".join(
                     turn.text.strip()
@@ -537,32 +515,24 @@ def create_app(
                     next_prompt = f"Use {language} as the main language. {question}"
                     if kind == "visualize":
                         next_prompt += f"\n\nInclude a plot drawn in {language}."
-                    # Suggestions are enhanced by ShinyChat's Markdown renderer.
-                    # A raw HTML stream block would display an inert span.
-                    yield (
-                        "\n\n"
-                        + str(
-                            ui.tags.button(
-                                ui.span(
-                                    ui.span(label, class_="next-category"),
-                                    ui.span(
-                                        language,
-                                        class_="next-language",
-                                        title="Preferred language",
-                                    ),
-                                    class_="next-heading",
-                                ),
-                                ui.span(question, class_="next-question-text"),
-                                type="button",
-                                class_="suggestion submit next-question",
-                                **{
-                                    "data-suggestion": next_prompt,
-                                    "data-runtime": language,
-                                    "data-kind": kind,
-                                },
-                            )
-                        )
-                        + "\n\n"
+                    yield ui.tags.button(
+                        ui.span(
+                            ui.span(label, class_="next-category"),
+                            ui.span(
+                                language,
+                                class_="next-language",
+                                title="Preferred language",
+                            ),
+                            class_="next-heading",
+                        ),
+                        ui.span(question, class_="next-question-text"),
+                        type="button",
+                        class_="suggestion submit next-question",
+                        **{
+                            "data-suggestion": next_prompt,
+                            "data-runtime": language,
+                            "data-kind": kind,
+                        },
                     )
                 status.set("Ready")
             except asyncio.CancelledError:
@@ -751,15 +721,10 @@ def create_app(
     return app
 
 
-binary = os.environ.get("CONSOLE_CHAT_BINARY") or shutil.which("mcp-console")
-if binary is None:
-    raise RuntimeError(
-        "Install mcp-console or set CONSOLE_CHAT_BINARY to its executable."
-    )
-
+binary = os.environ.get("CONSOLE_CHAT_BINARY")
 app = create_app(
     root=Path(os.environ.get("CONSOLE_CHAT_RUNTIME", HERE / ".runtime" / "server")),
-    binary=Path(binary),
+    binary=Path(binary) if binary else None,
     private_paths=[
         Path(x) for x in json.loads(os.environ.get("CONSOLE_CHAT_PRIVATE_PATHS", "[]"))
     ],

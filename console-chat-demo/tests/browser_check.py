@@ -105,6 +105,10 @@ async def main() -> None:
             for line in rest:
                 await editor.press("Shift+Enter")
                 await page.keyboard.insert_text(line)
+            # ShinyChat enables submission after accepting the previous reply
+            # and the editor's new contents, independently of the app's status.
+            send = page.get_by_role("button", name="Send message", exact=True)
+            await expect(send).to_be_enabled()
             await start_turn(page, lambda: editor.press("Enter"))
 
         async def completed(page, *, timeout_ms=180_000):
@@ -150,6 +154,9 @@ async def main() -> None:
             await expect(
                 first.locator('.chat-card img[src^="data:image/"]')
             ).to_have_count(1)
+            await expect(
+                first.locator('.chat-card img[src^="data:image/"]')
+            ).to_be_visible()
             assert await first.locator(
                 '.chat-card img[src^="data:image/"]'
             ).evaluate_all(
