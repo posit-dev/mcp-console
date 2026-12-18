@@ -410,8 +410,9 @@ async def test_follow_up_plots_alternate_with_one_choice_per_language(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [duckdb.InterruptException, duckdb.ParserException])
 async def test_cancelling_table_query_interrupts_before_closing(
-    open_session, catalog, monkeypatch
+    open_session, catalog, monkeypatch, failure
 ):
     session = await open_session()
     show = next(t for t in session.chat.get_tools() if t.name == "show_data")
@@ -432,7 +433,8 @@ async def test_cancelling_table_query_interrupts_before_closing(
             loop.call_soon_threadsafe(started.set)
             released.wait()
             finished.set()
-            raise duckdb.InterruptException("query cancelled")
+            # DuckDB may report its own failure before observing the interrupt.
+            raise failure("query stopped")
 
         def interrupt(self):
             interrupted.set()

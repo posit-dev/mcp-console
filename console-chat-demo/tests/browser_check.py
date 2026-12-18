@@ -71,9 +71,9 @@ async def main() -> None:
                 "Working", timeout=30000
             )
 
-        async def completed(page):
+        async def completed(page, *, timeout_ms=180_000):
             await expect(page.locator("#connection_status")).to_have_text(
-                "Ready", timeout=180000
+                "Ready", timeout=timeout_ms
             )
             assert "could not complete" not in await page.locator("body").inner_text()
 
@@ -218,7 +218,8 @@ async def main() -> None:
                     "Use the requirements parameter to add the Python package humanize, "
                     "then run Python to print humanize.intcomma(12345).",
                 )
-                await completed(first)
+                # Cold package preparation has the app's ten-minute turn budget.
+                await completed(first, timeout_ms=600_000)
                 await expect(first.locator("#session_info")).to_contain_text(
                     "dynamic packages"
                 )

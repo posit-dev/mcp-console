@@ -188,8 +188,9 @@ class Catalog:
                     await asyncio.wait({task})
                 except asyncio.CancelledError as stop:
                     cancelled_again = stop
-            with contextlib.suppress(duckdb.InterruptException):
-                task.result()
+            # A concurrent SQL error must not replace Stop with a recoverable
+            # tool error that sends the model back into its tool loop.
+            task.exception()
             if cancelled_again is not None:
                 raise cancelled_again
             raise
@@ -233,6 +234,7 @@ class Session:
             if (
                 result.request.name == "send"
                 and result.error is None
+                and isinstance(result.request.arguments, dict)
                 and any(result.request.arguments.get(x) for x in ("r", "python", "sql"))
             ):
                 self.suggestions = []
@@ -252,6 +254,8 @@ class Session:
             title
                 A short title for the table, such as "Delayed JFK departures".
             """
+            if not isinstance(title, str) or not isinstance(query, str):
+                raise TypeError("Provide a SQL query and a title as strings.")
             data, total = await catalog.show(query)
             self.suggestions = []
             shown = f"the first {len(data):,} of " if total > len(data) else ""

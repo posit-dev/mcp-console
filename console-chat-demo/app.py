@@ -66,9 +66,11 @@ async def cell(arguments: dict) -> str:
     The Format code switch chooses a version with CSS, so it also applies to
     earlier messages without re-rendering them.
     """
-    parts = [arguments["note"]] if arguments.get("note") else []
+    note = arguments.get("note")
+    parts = [note] if isinstance(note, str) and note else []
     for language, label in LANGUAGES.items():
-        if code := arguments.get(language):
+        code = arguments.get(language)
+        if isinstance(code, str) and code:
             pretty = await formatted(language, code)
             versions = (
                 [("code-written", code), ("code-formatted", pretty)]
@@ -383,6 +385,7 @@ def create_app(
                     )
                 status.set("Working")
                 await backend.send(note=f"**Question:** {prompt}")
+                start = len(backend.chat.get_turns())
                 async with contextlib.aclosing(backend.stream(prompt)) as stream:
                     async for chunk in stream:
                         if (
@@ -398,10 +401,14 @@ def create_app(
                         if isinstance(chunk, ContentToolRequest):
                             # Show the submitted code itself; the result card
                             # below holds the output.
-                            if chunk.name == "show_data":
-                                yield await cell({"sql": chunk.arguments["query"]})
-                            else:
-                                yield await cell(chunk.arguments)
+                            # Chatlas can return argument errors to the model.
+                            # Only format source that was actually supplied.
+                            args = chunk.arguments
+                            if isinstance(args, dict):
+                                if chunk.name == "show_data":
+                                    args = {"sql": args.get("query")}
+                                if display := await cell(args):
+                                    yield display
                         elif (
                             isinstance(chunk, ContentToolResult)
                             and chunk.request.name == "show_data"
@@ -454,7 +461,8 @@ def create_app(
                                 (
                                     x
                                     for x in LANGUAGES
-                                    if chunk.request.arguments.get(x)
+                                    if isinstance(chunk.request.arguments, dict)
+                                    and isinstance(chunk.request.arguments.get(x), str)
                                 ),
                                 None,
                             )
@@ -473,10 +481,14 @@ def create_app(
                                 yield plot
                         else:
                             yield chunk
-                # Include prose from before and after tools in this answer.
-                answer = backend.chat.get_turns(tool_result_role="assistant")[-1]
+                # Keep distinct assistant messages in separate Markdown paragraphs.
+                answer = "\n\n".join(
+                    turn.text.strip()
+                    for turn in backend.chat.get_turns()[start:]
+                    if turn.role == "assistant" and turn.text.strip()
+                )
                 try:
-                    reports.set(await backend.reports(answer.text.strip()))
+                    reports.set(await backend.reports(answer))
                 except (TimeoutError, OSError):
                     LOG.exception("Could not collect the recorded report")
                     reports.set({})
