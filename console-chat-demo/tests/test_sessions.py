@@ -570,16 +570,18 @@ async def test_sql_only_report_uses_r_setup(open_session):
 @pytest.mark.asyncio
 async def test_export_keeps_independent_sessions_separate(open_session):
     session = await open_session()
-    await session.send(r="first_worker_only <- 42")
-    await session.send(session="second", r="stopifnot(!exists('first_worker_only'))")
+    first = "first_worker_only <- 42"
+    second = "stopifnot(!exists('first_worker_only'))"
+    await session.send(r=first)
+    await session.send(session="second", r=second)
     reports = await session.reports("The sessions are independent.")
     assert len(reports) == 2
     for name, report in reports.items():
         assert f"render {name}" in report
-    assert "first_worker_only <- 42" in reports["analysis.qmd"]
-    assert "stopifnot" not in reports["analysis.qmd"]
-    assert "stopifnot" in reports["analysis-2.qmd"]
-    assert "first_worker_only <- 42" not in reports["analysis-2.qmd"]
+    assert first in reports["analysis.qmd"]
+    assert second not in reports["analysis.qmd"]
+    assert second in reports["analysis-2.qmd"]
+    assert first not in reports["analysis-2.qmd"]
 
 
 @pytest.mark.asyncio
