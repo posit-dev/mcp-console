@@ -503,12 +503,16 @@ class Session:
 
     def _snapshot(self, state: Path, marker: str) -> dict[str, str] | None:
         """Keep named and restarted sessions separate when rendering."""
-        documents = sorted(state.glob("sessions/*/sessions/session-*.qmd"))
+        pattern = "sessions/*/sessions/session-*.qmd"
+        checkpoint = marker.encode()
+        if not any(checkpoint in path.read_bytes() for path in state.glob(pattern)):
+            return None
+        # The writer can publish a named session between listing the files and
+        # reading the answer. Only use a listing taken after that checkpoint.
+        documents = sorted(state.glob(pattern))
         reports = {}
-        recorded = False
         for index, document in enumerate(documents, start=1):
             _, front, body = document.read_text(encoding="utf-8").split("---\n", 2)
-            recorded |= marker in body
             body = re.sub(r"\n\n<!-- console-chat:[0-9a-f]{32} -->", "", body)
             # Keep execution options and dependency metadata, but replace
             # Console's rendering instructions with the exported file name.
@@ -522,7 +526,7 @@ class Session:
                 f"---\n# Review the code and prepare its packages before running `quarto render {name}`.\n"
                 f"{front}\nengine: knitr\n---\n\n{REPORT_SETUP}\n{body.strip()}\n"
             )
-        return reports if recorded else None
+        return reports
 
     def turn_timeout(self) -> asyncio.Timeout:
         """Bound one operation without cancelling ShinyChat between chunks."""
