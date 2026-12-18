@@ -663,7 +663,8 @@ jobs:
         run: scripts/check-core ${{ runner.os == 'Linux' && '--full' || env.CHECK_PROFILE }}
 
       - name: Smoke-test Python package
-        if: env.CHECK_PROFILE == '--full'
+        # Populate Console's managed caches before the concurrent warmup
+        # cases. The ir commands below prepare separate host caches.
         env:
           GITHUB_PAT: ${{ github.token }}
           UV_TOOL_DIR: ${{ runner.temp }}/mcp-console-tool
@@ -676,11 +677,13 @@ jobs:
             smoke-wheel \
             dist/*.whl \
             target/release/mcp-console
-          python3 scripts/release.py \
-            smoke-wheel \
-            dist/*.whl \
-            target/release/mcp-console \
-            --without-r
+          if [[ "$CHECK_PROFILE" == --full ]]; then
+            python3 scripts/release.py \
+              smoke-wheel \
+              dist/*.whl \
+              target/release/mcp-console \
+              --without-r
+          fi
 
       - name: Install R package dependencies
         if: env.CHECK_PROFILE == '--full'
