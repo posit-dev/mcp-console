@@ -5,6 +5,7 @@ import base64
 import contextlib
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -690,6 +691,26 @@ async def test_persistent_r_and_python(open_session):
         assert result.images, result.text
         assert result.images[0].mime_type == "image/png"
         assert base64.b64decode(result.images[0].data).startswith(b"\x89PNG\r\n\x1a\n")
+
+
+@pytest.mark.asyncio
+async def test_close_can_retry_directory_cleanup(open_session, monkeypatch):
+    session = await open_session()
+    private = session.root / "private" / session.directory.name
+    remove = shutil.rmtree
+
+    def busy(path, *args, **kwargs):
+        if path == session.directory:
+            raise PermissionError("Directory busy")
+        return remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", busy)
+        with pytest.raises(PermissionError, match="Directory busy"):
+            await session.close()
+    assert not private.exists()
+    await asyncio.gather(session.close(), session.close())
+    assert not session.directory.exists()
 
 
 @pytest.mark.asyncio

@@ -361,6 +361,7 @@ class Session:
 
         self.chat.register_tool(suggest_next)
         self._closing: asyncio.Task[None] | None = None
+        self._pending_cleanup: list[Path] = []
         self._connection: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -597,6 +598,8 @@ class Session:
     async def close(self) -> None:
         if self._closing is None:
             self._closing = asyncio.create_task(self._retire())
+        elif self._closing.done() and self._pending_cleanup:
+            self._closing = asyncio.create_task(self._remove_directories())
         await asyncio.shield(self._closing)
 
     async def _retire(self) -> None:
@@ -605,7 +608,14 @@ class Session:
                 await self._connection
         await self.chat.close_async()
         if self.directory is not None:
-            await asyncio.to_thread(shutil.rmtree, self.directory)
-            await asyncio.to_thread(
-                shutil.rmtree, self.root / "private" / self.directory.name
-            )
+            # Only directory removal can be retried after retirement.
+            private = self.root / "private" / self.directory.name
+            self._pending_cleanup = [private, self.directory]
+            await self._remove_directories()
+
+    async def _remove_directories(self) -> None:
+        while self._pending_cleanup:
+            # Startup can fail before the private directory is created.
+            with contextlib.suppress(FileNotFoundError):
+                await asyncio.to_thread(shutil.rmtree, self._pending_cleanup[0])
+            self._pending_cleanup.pop(0)
