@@ -136,23 +136,33 @@ jobs:
           "archive-sha256=$((Get-FileHash "$env:RUNNER_TEMP/sandbox-source.tar" -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
       # Restoring the expanded uv cache can take longer than a cold build.
       # Keep compiled dependencies and let uv populate the job's scratch cache.
-      - name: Restore Windows build and dependency caches
+      - name: Restore Windows debug dependencies
         uses: actions/cache/restore@v6
-        id: cache
+        id: debug-cache
         with:
           path: |
             target/CACHEDIR.TAG
             target/debug
-            target/release
-          key: windows-v3-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
+          key: windows-debug-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
           restore-keys: |
-            windows-v3-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
+            windows-debug-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
         # On a miss let Cargo create target/CACHEDIR.TAG before staging.
         run: scripts/with-checkout.cmd cargo clean --package mcp-console --target-dir target
+      # Only full runs build a wheel. A focused push can populate the shared
+      # debug cache first, so release dependencies need their own key.
+      - name: Restore Windows release dependencies
+        if: env.CHECK_PROFILE == '--full'
+        uses: actions/cache/restore@v6
+        id: release-cache
+        with:
+          path: target/release
+          key: windows-release-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
+          restore-keys: |
+            windows-release-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
       - name: Discard restored Console release artifacts
-        if: steps.cache.outputs.cache-matched-key != ''
+        if: steps.release-cache.outputs.cache-matched-key != ''
         run: scripts/with-checkout.cmd cargo clean --package mcp-console --release --target-dir target
       # Cache archives and Git objects. Let Cargo unpack them locally to
       # avoid restoring thousands of individual files on Windows.
@@ -313,17 +323,20 @@ jobs:
           $package = Get-Item mcp.console_*.tar.gz
           scripts/with-checkout.cmd R CMD check --no-manual $package.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Save Windows caches
-        if: >-
-          github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit !=
-          'true'
+      - name: Save Windows debug dependencies
+        if: github.ref == 'refs/heads/main' && steps.debug-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
             target/CACHEDIR.TAG
             target/debug
-            target/release
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: ${{ steps.debug-cache.outputs.cache-primary-key }}
+      - name: Save Windows release dependencies
+        if: env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' && steps.release-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/release
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
 
   check:
     needs: nightly

@@ -96,25 +96,25 @@ edition = "2021"
             step = section.split(f"      - name: {name}\n", 1)[1].split(
                 "\n      - ", 1
             )[0]
-            paths = step.split("          path: |\n", 1)[1].split(
-                "\n          key:", 1
-            )[0]
+            paths = step.split("          path:", 1)[1].split("\n          key:", 1)[0]
             return {
                 Path(path.strip())
                 for path in paths.splitlines()
                 if path.strip().startswith("target/")
             }
 
-        restore = (
-            "Restore Windows build and dependency caches"
+        caches = (
+            ("Windows debug dependencies", "Windows release dependencies")
             if os.name == "nt"
-            else "Restore Rust build data"
+            else ("Rust build data",)
         )
-        save = "Save Windows caches" if os.name == "nt" else "Save Rust build data"
+        paths = set()
+        for name in caches:
+            paths |= cache_paths(f"Restore {name}") & cache_paths(f"Save {name}")
         cached_target = self.root / "cached-target"
         (self.root / "target").rename(cached_target)
         # Restore only what CI saves, including Cargo's target-directory marker.
-        for path in cache_paths(save) & cache_paths(restore):
+        for path in paths:
             source = cached_target / path.relative_to("target")
             destination = self.root / path
             if source.is_dir():
@@ -236,16 +236,17 @@ edition = "2021"
 
         outputs = step("Restore native Windows sandbox outputs")
         build = step("Restore native Windows sandbox build intermediates")
-        downloads = step("Restore Windows Cargo downloads")
-        for path in ("~/.cargo/registry/cache", "~/.cargo/git/db"):
-            self.assertIn(path, downloads)
-            self.assertIn(path, step("Save Windows Cargo downloads"))
-            self.assertNotIn(path, step("Restore Windows build and dependency caches"))
-        for name in (
-            "Restore Windows build and dependency caches",
-            "Save Windows caches",
-        ):
-            self.assertNotIn("console-windows-cache", step(name))
+        for action in ("Restore", "Save"):
+            downloads = step(f"{action} Windows Cargo downloads")
+            debug = step(f"{action} Windows debug dependencies")
+            release = step(f"{action} Windows release dependencies")
+            for path in ("~/.cargo/registry/cache", "~/.cargo/git/db"):
+                self.assertIn(path, downloads)
+                self.assertNotIn(path, debug + release)
+            self.assertNotIn("console-windows-cache", debug + release)
+            self.assertNotIn("target/release", debug)
+            self.assertIn("env.CHECK_PROFILE == '--full'", release)
+            self.assertIn("target/release", release)
         for path in ("wheel-data/data", "target/sandbox-runner-build.json"):
             self.assertIn(path, outputs)
             self.assertIn(path, step("Save native Windows sandbox outputs"))
