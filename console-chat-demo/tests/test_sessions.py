@@ -535,6 +535,9 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
         r="departures <- .console$sql_last_result()\ncat('busiest', max(departures$n), '\\n')"
     )
     await session.send(python="print('total', int(r.departures['n'].sum()))")
+    # Preview the full DuckDB struct and keep its fields available in R.
+    await session.send(sql="SELECT arg_max(f, dep_delay) AS worst FROM flights f")
+    await session.send(r="cat('delay', .console$sql_last_result()$worst$dep_delay)")
     reports = await session.reports("EWR had the most departures.")
     report = reports["analysis.qmd"]
     assert report.index("**Question:**") < report.index("GROUP BY origin")
@@ -544,6 +547,8 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     assert "invalid count" in output, output
     assert "120835" in output and "busiest 120835" in output, output
     assert "total 336776" in output, output
+    assert "worst.tailnum" in output and "N384HA" in output, output
+    assert "delay 1301" in output, output
     assert "converted from warning" not in output, output
     assert "Error" not in output, output
 

@@ -72,8 +72,12 @@ knitr::knit_engines$set(sql = function(options) {{
   }}
   if (is.null(data)) return(knitr::engine_output(options, code, ""))
   .console$result <- data
+  preview <- head(data, 10)
+  # DuckDB returns STRUCT columns as nested data frames. kable drops
+  # all but the first field unless we flatten them for display.
+  if (any(vapply(preview, is.data.frame, logical(1)))) preview <- format(preview)
   options$results <- "asis"
-  knitr::engine_output(options, code, knitr::kable(head(data, 10)))
+  knitr::engine_output(options, code, knitr::kable(preview))
 }})
 .console$sql_last_result <- function(n = NULL) {{
   stopifnot(
