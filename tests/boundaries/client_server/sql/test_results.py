@@ -461,11 +461,22 @@ def test_r_duckdb_returns_driver_data_frames(
         )
         client.send(
             sql="""SELECT [[i, i + 10]::BIGINT[2]] AS xs,
-                [{'pair': [i, i + 10]::BIGINT[2]}] AS records
+                [{'pair': [i, i + 10]::BIGINT[2]}] AS records,
+                [['red', 'blue']::ENUM('red', 'blue')[2]] AS colors
             FROM range(2) AS t(i)"""
         )
         preview = last_tool_text(client)
         assert "[[0, 10]]" in preview and "[[1, 11]]" in preview, preview
+        assert "[[red, blue]]" in preview, preview
+        client.expect(
+            # fmt: r
+            r=code("""
+                colors <- .console$sql_last_result()$colors
+                pair <- factor(c("red", "blue"), levels = c("red", "blue"))
+                dim(pair) <- c(1L, 2L)
+                stopifnot(identical(colors, list(pair, pair)))
+                """),
+        )
         client.send(
             sql="""SELECT [['a'::BLOB, 'b'::BLOB]::BLOB[2]] AS blobs,
                 [MAP(['x'], [[1, 2]])] AS maps"""

@@ -467,17 +467,30 @@ result:
 send:
   sql: |-
     SELECT [[i, i + 10]::BIGINT[2]] AS xs,
-                    [{'pair': [i, i + 10]::BIGINT[2]}] AS records
+                    [{'pair': [i, i + 10]::BIGINT[2]}] AS records,
+                    [['red', 'blue']::ENUM('red', 'blue')[2]] AS colors
                 FROM range(2) AS t(i)
 result:
   content:
     - type: text
       text: |
-        # A tibble: 2 × 2
-          xs                                        records                                                
-          <list<item: fixed_size_list(2)<: int64>>> <list<item: struct<pair: fixed_size_list(2)<: int64>>>>
-        1 [[0, 10]]                                 [{'pair': [0, 10]}]                                    
-        2 [[1, 11]]                                 [{'pair': [1, 11]}]                                    
+        # A tibble: 2 × 3
+          xs                              records                                       colors                                             
+          <list<item: list<item: int64>>> <list<item: struct<pair: list<item: int64>>>> <list<item: list<item: dictionary(int32)<string>>>>
+        1 [[0, 10]]                       [{'pair': [0, 10]}]                           [[red, blue]]                                      
+        2 [[1, 11]]                       [{'pair': [1, 11]}]                           [[red, blue]]                                      
+  isError: false
+---
+send:
+  r: |
+    colors <- .console$sql_last_result()$colors
+    pair <- factor(c("red", "blue"), levels = c("red", "blue"))
+    dim(pair) <- c(1L, 2L)
+    stopifnot(identical(colors, list(pair, pair)))
+result:
+  content:
+    - type: text
+      text: "[done]"
   isError: false
 ---
 send:
@@ -489,9 +502,9 @@ result:
     - type: text
       text: |
         # A tibble: 1 × 2
-          blobs                                      maps                                                                   
-          <list<item: fixed_size_list(2)<: binary>>> <list<item: list<item: struct<key: string, value: list<item: int32>>>>>
-        1 [[a, b]]                                   [[{'key': x, 'value': [1, 2]}]]                                        
+          blobs                            maps                                                                   
+          <list<item: list<item: binary>>> <list<item: list<item: struct<key: string, value: list<item: int32>>>>>
+        1 [[a, b]]                         [[{'key': x, 'value': [1, 2]}]]                                        
   isError: false
 ---
 send:
@@ -510,7 +523,7 @@ result:
     - type: text
       text: |
         # A tibble: 0 × 1
-        # ℹ 1 variable: pair <fixed_size_list(2)<: int64>>
+        # ℹ 1 variable: pair <list<item: int64>>
         [0 rows]
   isError: false
 ---
@@ -524,28 +537,28 @@ result:
     - type: text
       text: |
         # A tibble: 20 × 4
-                id              big pair                          items              
-           <int32>          <int64> <fixed_size_list(2)<: int64>> <list<item: int32>>
-         1       0 9007199254740993 [0, 10]                       [0]                
-         2       1 9007199254740993 [1, 11]                       [1]                
-         3       2 9007199254740993 [2, 12]                       [2]                
-         4       3 9007199254740993 [3, 13]                       [3]                
-         5       4 9007199254740993 [4, 14]                       [4]                
-         6       5 9007199254740993 [5, 15]                       [5]                
-         7       6 9007199254740993 [6, 16]                       [6]                
-         8       7 9007199254740993 [7, 17]                       [7]                
-         9       8 9007199254740993 [8, 18]                       [8]                
-        10       9 9007199254740993 [9, 19]                       [9]                
-        11      10 9007199254740993 [10, 20]                      [10]               
-        12      11 9007199254740993 [11, 21]                      [11]               
-        13      12 9007199254740993 [12, 22]                      [12]               
-        14      13 9007199254740993 [13, 23]                      [13]               
-        15      14 9007199254740993 [14, 24]                      [14]               
-        16      15 9007199254740993 [15, 25]                      [15]               
-        17      16 9007199254740993 [16, 26]                      [16]               
-        18      17 9007199254740993 [17, 27]                      [17]               
-        19      18 9007199254740993 [18, 28]                      [18]               
-        20      19 9007199254740993 [19, 29]                      [19]               
+                id              big pair                items              
+           <int32>          <int64> <list<item: int64>> <list<item: int32>>
+         1       0 9007199254740993 [0, 10]             [0]                
+         2       1 9007199254740993 [1, 11]             [1]                
+         3       2 9007199254740993 [2, 12]             [2]                
+         4       3 9007199254740993 [3, 13]             [3]                
+         5       4 9007199254740993 [4, 14]             [4]                
+         6       5 9007199254740993 [5, 15]             [5]                
+         7       6 9007199254740993 [6, 16]             [6]                
+         8       7 9007199254740993 [7, 17]             [7]                
+         9       8 9007199254740993 [8, 18]             [8]                
+        10       9 9007199254740993 [9, 19]             [9]                
+        11      10 9007199254740993 [10, 20]            [10]               
+        12      11 9007199254740993 [11, 21]            [11]               
+        13      12 9007199254740993 [12, 22]            [12]               
+        14      13 9007199254740993 [13, 23]            [13]               
+        15      14 9007199254740993 [14, 24]            [14]               
+        16      15 9007199254740993 [15, 25]            [15]               
+        17      16 9007199254740993 [16, 26]            [16]               
+        18      17 9007199254740993 [17, 27]            [17]               
+        19      18 9007199254740993 [18, 28]            [18]               
+        20      19 9007199254740993 [19, 29]            [19]               
         [additional rows omitted]
   isError: false
 ---

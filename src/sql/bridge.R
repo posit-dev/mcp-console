@@ -432,44 +432,39 @@ base::local(
       if (is.null(x)) {
         return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
       }
-      if (is.matrix(x)) {
-        # SQL arrays are row-major. Convert their values recursively because
-        # the matrix itself can contain lists (for example, BLOB arrays).
+      if (is.matrix(x) && (is.object(x) || is.list(x))) {
+        # Use one list per row for classed and list-backed matrices. DuckDB
+        # misreads dictionaries inside Arrow fixed-size lists. Nanoarrow
+        # handles ordinary primitive matrices directly.
         values <- t(x)
         dim(values) <- NULL
-        child <- dbi_preview_array(values)
-        schema <- nanoarrow::na_fixed_size_list(
-          nanoarrow::infer_nanoarrow_schema(child),
-          ncol(x)
-        )
-        return(nanoarrow::nanoarrow_array_modify(
-          nanoarrow::nanoarrow_array_init(schema),
-          list(length = nrow(x), children = list(child))
-        ))
-      }
-      if (!vctrs::obj_is_list(x)) {
-        return(nanoarrow::as_nanoarrow_array(x))
-      }
-
-      # Arrow lists have one child type. Check before combining values
-      # so a VARIANT column cannot silently turn FALSE into 0.
-      valid <- !vapply(x, is.null, logical(1))
-      parts <- x[valid]
-      if (!length(parts) && inherits(x, "vctrs_list_of")) {
-        parts <- list(vctrs::list_of_ptype(x))
-      }
-      types <- unique(lapply(parts, vctrs::vec_slice, integer()))
-      if (length(types) > 1L) {
-        stop("Cannot preview a DBI list with mixed element types")
-      }
-      # Keep nanoarrow's binary mapping for DBI blobs.
-      if (length(types) && is.raw(types[[1L]])) {
+        valid <- rep(TRUE, nrow(x))
+        sizes <- rep.int(ncol(x), nrow(x))
+      } else if (vctrs::obj_is_list(x)) {
+        # Arrow lists have one child type. Check before combining values
+        # so a VARIANT column cannot silently turn FALSE into 0.
+        valid <- !vapply(x, is.null, logical(1))
+        parts <- x[valid]
+        if (!length(parts) && inherits(x, "vctrs_list_of")) {
+          parts <- list(vctrs::list_of_ptype(x))
+        }
+        types <- unique(lapply(parts, vctrs::vec_slice, integer()))
+        if (length(types) > 1L) {
+          stop("Cannot preview a DBI list with mixed element types")
+        }
+        # Keep nanoarrow's binary mapping for DBI blobs.
+        if (length(types) && is.raw(types[[1L]])) {
+          return(nanoarrow::as_nanoarrow_array(x))
+        }
+        values <- dbi_bind_rows(parts)
+        sizes <- vctrs::list_sizes(x)
+      } else {
         return(nanoarrow::as_nanoarrow_array(x))
       }
 
       # Build one list level at a time without the optional arrow package.
       # NULL and [] have the same size but different validity bits.
-      child <- dbi_preview_array(dbi_bind_rows(parts))
+      child <- dbi_preview_array(values)
       schema <- nanoarrow::na_list(nanoarrow::infer_nanoarrow_schema(child))
       nanoarrow::nanoarrow_array_modify(
         nanoarrow::nanoarrow_array_init(schema),
@@ -478,7 +473,7 @@ base::local(
           null_count = sum(!valid),
           buffers = list(
             nanoarrow::as_nanoarrow_array(valid)$buffers[[2L]],
-            c(0L, cumsum(vctrs::list_sizes(x)))
+            c(0L, cumsum(sizes))
           ),
           children = list(item = child)
         )
