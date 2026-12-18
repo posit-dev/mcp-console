@@ -265,12 +265,19 @@ edition = "2021"
                 ".sandbox-runner-source/codex-rs/rust-toolchain.toml",
             ):
                 self.assertIn(identity, cache)
-        for input in (
-            "sandbox-runner.json",
-            "scripts/stage-sandbox-runner",
+        for path in (
+            "scripts/checkout_workflow.py",
+            "scripts/checkout_windows.py",
             "build.rs",
         ):
-            self.assertIn(input, outputs)
+            self.assertNotIn(f"'{path}'", outputs)
+        for path in (
+            "sandbox-runner.json",
+            ".cargo/config.toml",
+            "scripts/stage-sandbox-runner",
+            "scripts/stage-sandbox-runner.cmd",
+        ):
+            self.assertIn(f"'{path}'", outputs)
         staging = step("Stage native Windows sandbox")
         for cache in ("sandbox-cache", "sandbox-build-cache"):
             self.assertIn(f"steps.{cache}.outputs.cache-hit != 'true'", staging)

@@ -221,8 +221,9 @@ jobs:
           path: |
             wheel-data/data
             target/sandbox-runner-build.json
-          # Exact artifacts only: pin, pinned toolchain, target, OS and recipe.
-          key: sandbox-runner-v3-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml', 'sandbox-runner.json', 'scripts/stage-sandbox-runner', 'scripts/stage-sandbox-runner.cmd', 'scripts/checkout_workflow.py', 'scripts/checkout_windows.py', 'build.rs') }}
+          # The nested sandbox build inherits Console's Cargo config.
+          # Checkout helpers manage locks. Console's build.rs validates every hit.
+          key: sandbox-runner-v3-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml', 'sandbox-runner.json', '.cargo/config.toml', 'scripts/stage-sandbox-runner', 'scripts/stage-sandbox-runner.cmd') }}
       - name: Restore native Windows sandbox build intermediates
         if: env.CHECK_PROFILE == '--full' || steps.sandbox-cache.outputs.cache-hit != 'true'
         id: sandbox-build-cache
