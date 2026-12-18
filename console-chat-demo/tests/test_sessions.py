@@ -477,13 +477,13 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     await session.send(note="**Question:** How many flights left each airport?")
     await session.send(sql="SELECT origin, count(*) AS n FROM flights GROUP BY origin")
     await session.send(
-        r="busiest <- DBI::dbGetQuery(nyc, 'SELECT max(n) AS n FROM (SELECT count(*) AS n FROM flights GROUP BY origin)')$n\ncat('busiest', busiest, '\\n')"
+        r="departures <- .console$sql_last_result()\ncat('busiest', max(departures$n), '\\n')"
     )
-    await session.send(python="print('python cell')")
+    await session.send(python="print('total', int(r.departures['n'].sum()))")
     reports = await session.reports("EWR had the most departures.")
     report = reports["analysis.qmd"]
     assert report.index("**Question:**") < report.index("GROUP BY origin")
-    assert report.index("python cell") < report.index("EWR had the most")
+    assert report.index("r.departures") < report.index("EWR had the most")
     # The exported document recreates the startup connection from Parquet files
     # beside it, so its R and SQL chunks run outside Console.
     (tmp_path / "report").mkdir()
@@ -502,7 +502,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     assert knit.returncode == 0, stdout.decode()
     output = (tmp_path / "report" / "analysis.md").read_text()
     assert "120835" in output and "busiest 120835" in output, output
-    assert output.count("python cell") == 2, output
+    assert "total 336776" in output, output
     assert "Error" not in output, output
 
 

@@ -80,12 +80,14 @@ Reusing a view title replaces that view, and earlier named views remain selectab
 Objects and managed temporary files persist until the browser disconnects, work is stopped, or a new session starts.
 The export uses Console's recorded QMD source and adds an R setup chunk to open the bundled Parquet files.
 It selects knitr even for SQL-only or Python-only conversations, because the setup uses R.
+When you render the report, knitr loads each SQL query result into memory and displays up to ten rows.
+The setup provides `.console$sql_last_result()` so R cells can retrieve the result and Python cells can reuse the named R data frame.
 Named sessions and restarts produce separate documents (`analysis.qmd`, `analysis-2.qmd`, etc.); render each separately to preserve their independent state.
 Table-view queries appear as notes, not executable chunks.
 After each answer, the app waits up to five seconds for Console to record it before offering the download.
 If the recording falls behind, you can keep chatting and the app checks again after the next answer.
 Review the code and prepare its packages before rendering; files created by the agent are not bundled.
-Console-specific helpers may need adapting for a standalone report.
+Other Console-specific helpers may need adapting for a standalone report.
 Download the report before ending the session.
 
 ## Concurrent sessions

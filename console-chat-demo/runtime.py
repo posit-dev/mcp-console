@@ -52,6 +52,20 @@ REPORT_SETUP = f"""```{{r}}
 #| label: setup
 #| include: false
 {connect("nycflights13")}knitr::opts_chunk$set(connection = "nyc")
+
+# Keep the query result for subsequent R cells without running the SQL twice.
+# knitr normally fetches only the rows it prints.
+.console <- new.env()
+knitr::opts_knit$set(sql.max.print = -1, sql.print = function(data) {{
+  .console$result <- data
+  paste(knitr::kable(head(data, 10)), collapse = "\\n")
+}})
+.console$sql_last_result <- function(n = NULL) {{
+  data <- .console$result
+  rows <- if (is.null(n)) data else head(data, n)
+  .console$result <- tail(data, nrow(data) - nrow(rows))
+  rows
+}}
 ```
 """
 PROMPT = """You are a data analyst working with the user in Console Chat.
@@ -454,13 +468,13 @@ class Session:
         # A note can appear in the transcript before its worker starts.
         # Wait for the answer in the same snapshot we offer for download.
         marker = f"<!-- console-chat:{uuid4().hex} -->"
-        await self.send(note=f"{answer}\n\n{marker}")
 
         # Recheck on timeout too, in case the write preceded watch registration.
         changes = awatch(
             state, watch_filter=None, rust_timeout=500, yield_on_timeout=True
         )
         async with asyncio.timeout(5), contextlib.aclosing(changes):
+            await self.send(note=f"{answer}\n\n{marker}")
             while True:
                 reports = await asyncio.to_thread(self._snapshot, state, marker)
                 if reports is not None:
@@ -496,6 +510,7 @@ class Session:
         # The first dynamic turn includes cold package preparation, which can
         # take several minutes on a fresh host.
         async with asyncio.timeout(600 if self.dynamic else 180):
+            await self.send(note=f"**Question:** {prompt}")
             stream = await self.chat.stream_async(
                 prompt,
                 content="all",

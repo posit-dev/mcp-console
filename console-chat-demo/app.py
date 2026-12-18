@@ -392,7 +392,6 @@ def create_app(
                         f"{MODEL} · {packages}",
                     )
                 status.set("Working")
-                await backend.send(note=f"**Question:** {prompt}")
                 start = len(backend.chat.get_turns())
                 async with contextlib.aclosing(backend.stream(prompt)) as stream:
                     async for chunk in stream:
@@ -405,6 +404,10 @@ def create_app(
                             )
                             == "suggest_next"
                         ):
+                            # Keep assistant messages on either side of the
+                            # hidden tool in separate Markdown paragraphs.
+                            if isinstance(chunk, ContentToolResult):
+                                yield "\n\n"
                             continue
                         if isinstance(chunk, ContentToolRequest):
                             # Show the submitted code itself; the result card
