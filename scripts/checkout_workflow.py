@@ -561,16 +561,18 @@ def main(
                 raise SystemExit(128 - status if status < 0 else status)
             run.capture_checkout()
             for step in plans[options.mode]:
-                status = 1
                 if isinstance(step, list):
-                    status = run.parallel(step)
+                    result = run.parallel(step)
                 else:
                     with run.phase(*step) as process:
-                        status = wait_process(process)
-                if status < 0:
-                    status = 128 - status
-                if status:
+                        result = wait_process(process)
+                if result:
+                    status = 128 - result if result < 0 else result
                     break
+            else:
+                # A successful child can still be followed by a failure in
+                # cleanup or diagnostics. Only a completed plan has passed.
+                status = 0
         except SystemExit as error:
             status = error.code
             raise

@@ -481,6 +481,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("complete phase output\n", Path(phase["log"]).read_text())
         self.assertIn("complete phase diagnostic\n", Path(phase["log"]).read_text())
 
+    def test_aborted_check_cannot_report_success_after_a_passing_phase(self) -> None:
+        process = self.start_check()
+        # Close the diagnostic pipe while the successful stage is still held.
+        assert process.stdout is not None
+        process.stdout.close()
+        process.communicate("1", timeout=10)
+        self.assertNotEqual(process.returncode, 0)
+        (record,) = self.records()
+        self.assertEqual([p["exit_status"] for p in record["phases"]], [0])
+        self.assertEqual(record["exit_status"], 1)
+
     def test_cancellation_during_diagnostic_replay_preserves_phase_record(self) -> None:
         self.write_script(
             "scripts/check-core",
