@@ -19,8 +19,8 @@ from chatlas import ChatAnthropic
 from chatlas.types import ContentImageInline
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime import Catalog, Session
 import runtime
+from runtime import Catalog, Session
 
 HERE = Path(__file__).resolve().parents[1]
 

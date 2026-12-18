@@ -159,12 +159,18 @@ If native sandbox setup fails, fix the host configuration; the app does not retr
 On a Connect server with native execution, the app runs as Shiny content.
 Console's bubblewrap sandbox needs Connect to permit unprivileged user namespaces; the app does not run without enforcement.
 Build the Linux wheel for this revision with a manual run of the Release workflow, which does not publish.
-Stage a copy of the app's source files without `.runtime`, `.venv`, `tests`, and `deploy`, and download the wheel into it.
-Add the wheel's relative path, such as `wheels/mcp_console-VERSION-py3-none-manylinux_2_34_x86_64.whl`, to the staged copy of `requirements.txt`.
-From the staged directory:
+Stage a copy of the app's source files without `.runtime`, `.venv`, `tests`, and `deploy`.
+From the staged directory, download the wheel for your Connect server's architecture.
+For x86-64, run:
 
 ```sh
 gh run download RUN_ID --name pypi-x86_64-unknown-linux-gnu --dir wheels
+```
+
+Add the wheel's relative path, such as `wheels/mcp_console-VERSION-py3-none-manylinux_2_28_x86_64.whl`, to the staged copy of `requirements.txt`.
+Then create and deploy the manifest:
+
+```sh
 uvx --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app .
 python3 PATH/TO/console-chat-demo/deploy/r_manifest.py manifest.json 4.6.1
 uvx --from rsconnect-python rsconnect deploy manifest -n SERVER manifest.json

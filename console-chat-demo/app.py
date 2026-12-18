@@ -18,7 +18,8 @@ from pathlib import Path
 import sqlglot
 from chatlas import ContentToolRequest, ContentToolResult
 from chatlas.types import ContentImageInline
-from runtime import DATA, MODEL, TABLES, Catalog, Session as AnalysisSession
+from runtime import DATA, MODEL, TABLES, Catalog
+from runtime import Session as AnalysisSession
 from shiny import App, Inputs, Outputs, Session, reactive, render, req, ui
 from shinychat.types import ToolResultDisplay
 from yaml12 import format_yaml

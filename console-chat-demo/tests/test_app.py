@@ -1,7 +1,7 @@
 """The deployable app serves its UI without starting a model session."""
 
-import importlib.util
 import html
+import importlib.util
 import re
 import sys
 from pathlib import Path
