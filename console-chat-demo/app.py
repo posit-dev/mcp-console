@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import duckdb
 import sqlglot
 from chatlas import ContentToolRequest, ContentToolResult
 from chatlas.types import ContentImageInline
@@ -29,15 +30,31 @@ LANGUAGES = {"r": "R", "python": "Python", "sql": "SQL"}
 LOG = logging.getLogger(__name__)
 
 
+def sql_tokens(code: str) -> list[bytes]:
+    """Keep DuckDB's spelling of literals, operators and comments."""
+    source = code.encode()
+    tokens = duckdb.tokenize(code)
+    result = []
+    for index, (start, kind) in enumerate(tokens):
+        end = tokens[index + 1][0] if index + 1 < len(tokens) else len(source)
+        token = source[start:end].rstrip()
+        if kind in (duckdb.token_type.keyword, duckdb.token_type.identifier):
+            token = token.lower()
+        result.append(token)
+    return result
+
+
 async def formatted(language: str, code: str) -> str:
     """Code in the formatter's style, or unchanged when it does not parse."""
     if language == "sql":
         try:
-            return ";\n\n".join(
+            pretty = ";\n\n".join(
                 sqlglot.transpile(code, read="duckdb", write="duckdb", pretty=True)
             )
         except (sqlglot.ParseError, sqlglot.TokenError):
             return code
+        # SQLGlot can rewrite DuckDB syntax, e.g. IN [0, NULL] to IN (0, NULL).
+        return pretty if sql_tokens(pretty) == sql_tokens(code) else code
     command = {
         "r": ["air", "format", "--no-configuration", "--stdin-file-path", "cell.R"],
         "python": ["ruff", "format", "--isolated", "--stdin-filename", "cell.py", "-"],
@@ -458,19 +475,21 @@ def create_app(
                             }
                             yield chunk
                         elif isinstance(chunk, ContentToolResult):
-                            parts = (
-                                chunk.value
-                                if isinstance(chunk.value, list)
-                                else [chunk.value]
-                            )
-                            plots = [
-                                x for x in parts if isinstance(x, ContentImageInline)
-                            ]
-                            text = "\n".join(
-                                str(x)
-                                for x in parts
-                                if not isinstance(x, ContentImageInline)
-                            )
+                            # Keep captions beside their plots, including when
+                            # one cell emits several figures. Chatlas retains
+                            # the original result for the model.
+                            if isinstance(chunk.value, ContentImageInline):
+                                yield chunk.value
+                                continue
+                            if isinstance(chunk.value, list):
+                                for part in chunk.value:
+                                    if isinstance(part, ContentImageInline):
+                                        yield part
+                                    else:
+                                        yield (
+                                            "\n\n" + fenced("text", str(part)) + "\n\n"
+                                        )
+                                continue
                             language = next(
                                 (
                                     x
@@ -486,13 +505,11 @@ def create_app(
                                     title=f"{LANGUAGES[language]} output"
                                     if language
                                     else "Console output",
-                                    markdown=fenced("text", text),
+                                    markdown=fenced("text", str(chunk.value)),
                                     show_request=False,
                                 )
                             }
                             yield chunk
-                            for plot in plots:
-                                yield plot
                         else:
                             yield chunk
                 # Keep distinct assistant messages in separate Markdown paragraphs.

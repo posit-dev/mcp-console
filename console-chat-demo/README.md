@@ -13,8 +13,9 @@ Visualize alternates R and Python; Investigate uses SQL; Model uses the other la
 The agent starts with a SQL cell, retains a focused query result as a named R data frame, and reuses it from Python through `r.`.
 The prompt keeps joins and SQL summaries in SQL cells, including for Python modeling questions.
 The buttons describe the analytical task; the agent handles data preparation.
-Plots appear inline in the chat.
+Plots appear inline in the chat, with captions and figures in the order the cell produced them.
 **Format code** changes only the displayed code, using Air, Ruff or SQLGlot; it does not change what runs.
+If SQL formatting would change the query's DuckDB tokens, the app shows the original SQL.
 **Table views** lets you browse the five source tables and named views the agent creates.
 Its **Full screen** control expands the table to fill the window; **About the demo** remains the opening tab.
 **Download report** exports Quarto source and the Parquet data in a zip.
