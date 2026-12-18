@@ -7,11 +7,14 @@ dir.create("data/nycflights13", showWarnings = FALSE)
 for (name in c("airlines", "airports", "flights", "planes", "weather")) {
   duckdb::duckdb_register(con, "source", getExportedValue("nycflights13", name))
   columns <- DBI::dbListFields(con, "source")
-  # time_hour is a POSIXct in New York time; DuckDB receives it as UTC.
-  # Store local time so it agrees with the year, month, day and hour columns.
+  # Keep local time for display and UTC for joins across the fall clock change.
   if ("time_hour" %in% columns) {
     columns[columns == "time_hour"] <-
       "timezone('America/New_York', time_hour::TIMESTAMPTZ) AS time_hour"
+    columns <- c(
+      columns,
+      "timezone('UTC', time_hour::TIMESTAMPTZ) AS time_hour_utc"
+    )
   }
   DBI::dbExecute(
     con,

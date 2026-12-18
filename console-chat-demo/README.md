@@ -71,6 +71,9 @@ SQL and dbplyr scan the files as needed; Console starts in `data/`, where `nycfl
 Opening another session does not load another full copy of the dataset into RAM.
 The OS file cache is shared, while queries, collected results and user-created objects still use memory per session.
 
+Join flights to weather on `origin` and `time_hour_utc`.
+The local `time_hour` column in the weather table shows 01:00 twice on November 3, when New York switched back to standard time.
+
 The Table views tab uses another read-only DuckDB connection over the same Parquet files.
 Its queries run in the app process with access limited to those five files and configuration locked.
 It cannot see objects created inside Console.

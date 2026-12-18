@@ -70,9 +70,12 @@ async def test_sql_and_named_sessions(open_session):
         )
     )
     assert "EWR" in result and "120835" in result and "LGA" in result
-    # Every session's startup selects the same views.
+    # The two 1 a.m. observations when clocks go back are distinct hours.
     assert "26115" in str(
-        await session.send(session="second", sql="SELECT count(*) AS n FROM weather")
+        await session.send(
+            session="second",
+            sql="SELECT count(DISTINCT (origin, time_hour_utc)) AS n FROM weather",
+        )
     )
     result = await session.send(requirements={"action": "get"})
     assert "requirements" in result.structured_content

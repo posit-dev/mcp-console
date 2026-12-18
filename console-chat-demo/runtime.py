@@ -99,7 +99,8 @@ carrier, tailnum, origin, dest, air_time and distance. airlines names carriers;
 airports describes airports by faa code; planes describes aircraft by tailnum;
 weather has hourly conditions by origin and time_hour. Departures and time_hour
 use New York time. arr_time and sched_arr_time use the destination's local time.
-Join flights to weather on origin and time_hour.
+Join flights to weather on origin and time_hour_utc. This UTC timestamp
+distinguishes the two 1 a.m. observations when clocks go back.
 The first code cell in a new conversation must use send(sql=...) to inspect or
 select the data for the question. Use the existing views by name, e.g. SELECT
 count(*) FROM flights. They scan the shared Parquet files on demand.
