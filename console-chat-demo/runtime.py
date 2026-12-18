@@ -4,15 +4,18 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
+from uuid import uuid4
 
 import duckdb
 from chatlas import ChatAnthropic, ContentToolRequest, ContentToolResult
+from watchfiles import awatch
 
 MODEL = "claude-opus-5-5"
 DATA = Path(__file__).resolve().parent / "data" / "nycflights13"
@@ -389,17 +392,36 @@ class Session:
             self.suggestions = []
         return result
 
-    def reports(self) -> dict[str, str]:
-        """One recorded QMD per worker, with setup for the bundled Parquet files.
-
-        Keep named and restarted sessions separate so rendering cannot mix their
-        variables. Documents become available after code runs.
-        """
+    async def reports(self, answer: str) -> dict[str, str]:
+        """Record the answer and snapshot each worker's document for download."""
         state = self.root / "private" / self.directory.name
+        # Console writes session documents before appending the corresponding
+        # note to transcript.md. A tool reply alone does not imply either write.
+        marker = f"<!-- console-chat:{uuid4().hex} -->"
+        await self.send(note=f"{answer}\n\n{marker}")
+
+        def recorded() -> bool:
+            return any(
+                marker.encode() in path.read_bytes()
+                for path in state.glob("sessions/*/transcript.md")
+            )
+
+        # Recheck on timeout too, in case the write preceded watch registration.
+        changes = awatch(
+            state, watch_filter=None, rust_timeout=500, yield_on_timeout=True
+        )
+        async with asyncio.timeout(5), contextlib.aclosing(changes):
+            while not await asyncio.to_thread(recorded):
+                await anext(changes)
+        return await asyncio.to_thread(self._snapshot, state)
+
+    def _snapshot(self, state: Path) -> dict[str, str]:
+        """Keep named and restarted sessions separate when rendering."""
         documents = sorted(state.glob("sessions/*/sessions/session-*.qmd"))
         reports = {}
         for index, document in enumerate(documents, start=1):
             _, front, body = document.read_text(encoding="utf-8").split("---\n", 2)
+            body = re.sub(r"\n\n<!-- console-chat:[0-9a-f]{32} -->", "", body)
             # Even a SQL-only conversation needs knitr for the R setup chunk.
             front = "\n".join(
                 line for line in front.splitlines() if not line.startswith("engine:")

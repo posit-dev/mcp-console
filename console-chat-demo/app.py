@@ -475,7 +475,12 @@ def create_app(
                             yield chunk
                 # Include prose from before and after tools in this answer.
                 answer = backend.chat.get_turns(tool_result_role="assistant")[-1]
-                await backend.send(note=answer.text.strip())
+                try:
+                    reports.set(await backend.reports(answer.text.strip()))
+                except (TimeoutError, OSError):
+                    LOG.exception("Could not collect the recorded report")
+                    reports.set({})
+                    yield "\n\nThe recording is incomplete. This report is unavailable."
                 for kind, language, question in backend.suggestions:
                     label = {
                         "visualize": "Visualize",
@@ -512,7 +517,6 @@ def create_app(
                         )
                         + "\n\n"
                     )
-                reports.set(backend.reports())
                 status.set("Ready")
             except asyncio.CancelledError:
                 raise

@@ -462,15 +462,13 @@ async def test_cancelling_table_query_interrupts_before_closing(
 async def test_report_renders_beside_the_data(open_session, tmp_path):
     session = await open_session()
     await session.send(note="**Question:** How many flights left each airport?")
-    # Notes wait for code to give them a worker session to record into.
-    assert session.reports() == {}
     await session.send(sql="SELECT origin, count(*) AS n FROM flights GROUP BY origin")
     await session.send(
         r="busiest <- DBI::dbGetQuery(nyc, 'SELECT max(n) AS n FROM (SELECT count(*) AS n FROM flights GROUP BY origin)')$n\ncat('busiest', busiest, '\\n')"
     )
     await session.send(python="print('python cell')")
-    await session.send(note="EWR had the most departures.")
-    report = session.reports()["analysis.qmd"]
+    reports = await session.reports("EWR had the most departures.")
+    report = reports["analysis.qmd"]
     assert report.index("**Question:**") < report.index("GROUP BY origin")
     assert report.index("python cell") < report.index("EWR had the most")
     # The exported document recreates the startup connection from Parquet files
@@ -500,7 +498,8 @@ async def test_sql_only_report_uses_r_setup(open_session):
     session = await open_session()
     await session.send(note="Count airlines")
     await session.send(sql="SELECT count(*) FROM airlines")
-    assert "engine: knitr\n" in session.reports()["analysis.qmd"].split("---\n")[1]
+    reports = await session.reports("There were 16 airlines.")
+    assert "engine: knitr\n" in reports["analysis.qmd"].split("---\n")[1]
 
 
 @pytest.mark.asyncio
@@ -508,7 +507,7 @@ async def test_export_keeps_independent_sessions_separate(open_session):
     session = await open_session()
     await session.send(r="first_worker_only <- 42")
     await session.send(session="second", r="stopifnot(!exists('first_worker_only'))")
-    reports = session.reports()
+    reports = await session.reports("The sessions are independent.")
     assert len(reports) == 2
     assert "first_worker_only <- 42" in reports["analysis.qmd"]
     assert "stopifnot" not in reports["analysis.qmd"]
