@@ -135,11 +135,17 @@ async def main() -> None:
                 "First execute this complete Python cell:\n"
                 "import pandas as pd\n"
                 "browser_marker = 'alpha'\n"
-                "print(len(pd.read_parquet('nycflights13/airlines.parquet')))\n\n"
+                "print(browser_marker, len(pd.read_parquet('nycflights13/airlines.parquet')))\n\n"
                 "Then use base R graphics to plot the number of flights per month, "
                 "and use SQL to count the flights from each origin airport. "
                 "You must execute Python, R and SQL. End your answer with ALPHA_DONE.",
             )
+            # Establish the marker before the other visitor checks for it.
+            await completed(first)
+            await expect(
+                first.get_by_role("log").get_by_text("ALPHA_DONE", exact=True)
+            ).to_be_visible()
+            await check_python_output(first, "alpha 16")
             await submit(
                 second,
                 "Execute this complete Python cell:\n"
@@ -149,10 +155,7 @@ async def main() -> None:
                 "print(browser_marker, len(pd.read_parquet('nycflights13/planes.parquet')))\n\n"
                 "Report the isolation check and count. End with BETA_DONE.",
             )
-            await asyncio.gather(completed(first), completed(second))
-            await expect(
-                first.get_by_role("log").get_by_text("ALPHA_DONE", exact=True)
-            ).to_be_visible()
+            await completed(second)
             await expect(
                 second.get_by_role("log").get_by_text("BETA_DONE", exact=True)
             ).to_be_visible()
