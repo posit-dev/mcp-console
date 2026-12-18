@@ -509,6 +509,9 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
         python="print('second airport', r.nyc.loc[1, 'origin'])"
     )
     assert "second airport JFK" in str(lookup)
+    await session.send(r="options(warn = 2)")
+    await session.send(sql="CREATE TEMP TABLE codes (origin VARCHAR)")
+    await session.send(sql="INSERT INTO codes VALUES ('EWR')")
     await session.send(
         sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
         "SELECT * FROM counts"
@@ -530,6 +533,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     assert "invalid count" in output, output
     assert "120835" in output and "busiest 120835" in output, output
     assert "total 336776" in output, output
+    assert "converted from warning" not in output, output
     assert "Error" not in output, output
 
 

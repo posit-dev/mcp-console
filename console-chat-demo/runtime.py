@@ -60,15 +60,17 @@ knitr::knit_engines$set(sql = function(options) {{
   .console$result <- NULL
   code <- options$code
   if (isFALSE(options$eval)) return(knitr::engine_output(options, code, ""))
-  data <- tryCatch(
-    DBI::dbGetQuery(.console$connection, paste(code, collapse = "\\n")),
-    error = identity
-  )
+  data <- tryCatch({{
+    result <- DBI::dbSendQuery(.console$connection, paste(code, collapse = "\\n"))
+    on.exit(DBI::dbClearResult(result))
+    # DuckDB also reports a Count column for commands that return no rows.
+    if (result@stmt_lst$return_type == "QUERY_RESULT") DBI::dbFetch(result)
+  }}, error = identity)
   if (inherits(data, "error")) {{
     if (!options$error) stop(data)
     return(knitr::engine_output(options, code, conditionMessage(data)))
   }}
-  if (!ncol(data)) return(knitr::engine_output(options, code, ""))
+  if (is.null(data)) return(knitr::engine_output(options, code, ""))
   .console$result <- data
   options$results <- "asis"
   knitr::engine_output(options, code, knitr::kable(head(data, 10)))
