@@ -8,8 +8,10 @@ binary <- Sys.getenv("MCP_CONSOLE_BIN")
 python <- Sys.getenv("RETICULATE_PYTHON")
 use_wheel <- !nzchar(binary) && !python %in% c("", "managed")
 if (use_wheel) {
-  # Keep the virtual environment's bin directory even if python is a symlink.
-  binary <- file.path(dirname(python), "mcp-console")
+  # Console starts in tempdir(). Resolve the directory, keeping Python's symlink.
+  bin <- normalizePath(dirname(python), mustWork = TRUE)
+  python <- file.path(bin, basename(python))
+  binary <- file.path(bin, "mcp-console")
 } else if (!nzchar(binary)) {
   binary <- Sys.which("mcp-console")
 }
