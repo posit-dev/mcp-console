@@ -321,8 +321,6 @@ class WorkflowTests(unittest.TestCase):
         ]
         for script in (
             "scripts/validate_runtime_sources.py",
-            "tests/build_version.py",
-            "tests/release.py",
             "tests/staging.py",
             "tests/transcript_runner.py",
             "tests/workflow.py",
@@ -333,6 +331,23 @@ class WorkflowTests(unittest.TestCase):
             "scripts/cargo",
         ):
             self.write_script(script, 'print("checked")')
+        # Neither end of this pipe can finish if the suites run serially.
+        os.mkfifo(self.root / "tooling-ready")
+        for script, action in (
+            ("tests/build_version.py", 'assert pipe.read_bytes() == b"1"'),
+            ("tests/release.py", 'pipe.write_bytes(b"1")'),
+        ):
+            self.write_script(
+                script,
+                f"""
+                import signal
+                from pathlib import Path
+
+                signal.alarm(5)
+                pipe = Path("tooling-ready")
+                {action}
+                """,
+            )
         # Exercise a shebang alias whose spelling differs from this interpreter.
         (self.root / "scripts/python3").symlink_to(sys.executable)
         self.environment["PATH"] = (

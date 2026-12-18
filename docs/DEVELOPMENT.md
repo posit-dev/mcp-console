@@ -66,7 +66,9 @@ On macOS/Linux, the ordinary gate includes staging, embedded-source and architec
 On Windows it uses the staged companion, a debug build, and native acceptance.
 Smoke tests compare documented preparation defaults with public configuration and check companion source links against `sandbox-runner.json`.
 The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
-The full gate adds applicable tooling, shared functional, and installation tests; installation runs last because it can replace build/staging directories.
+The full gate adds applicable tooling, shared functional, and installation tests.
+On Unix the independent tooling suites run together in their own fixtures, with separate logs and timings.
+Installation runs last because it can replace build and staging directories.
 
 Pull requests run the PR gate on macOS, Linux and Windows, with tooling tests on Linux.
 Each push to main runs the full matrix, including stress, installed packages and R package checks.

@@ -14,6 +14,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
@@ -248,6 +249,7 @@ class Run:
             tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=runs)
         )
         self.path = self.directory / "result.json"
+        self.phase_number = 0
         self.started = time.monotonic()
         self.record = {
             "checkout": str(root),
@@ -301,8 +303,10 @@ class Run:
                 # and keep the preceding complete record until replacement.
                 time.sleep(0.01 * 2**attempt)
 
-    def phase(self, name: str, command: list[str]) -> int:
-        log_path = self.directory / f"{len(self.record['phases']) + 1:02}-{name}.log"
+    @contextmanager
+    def phase(self, name: str, command: list[str]) -> Iterator[subprocess.Popen]:
+        self.phase_number += 1
+        log_path = self.directory / f"{self.phase_number:02}-{name}.log"
         environment = os.environ | {RUN_ENV: str(self.path)}
         timings = None
         if self.record["command"][0] == "test" and name == "transcripts":
@@ -324,7 +328,7 @@ class Run:
                 log_path.open("wb") as log,
                 command_process(command, log=log, environment=environment) as process,
             ):
-                status = wait_process(process)
+                yield process
         finally:
             if process is not None:
                 status = process.returncode
@@ -340,6 +344,7 @@ class Run:
                     **({"case_timings": str(timings)} if timings else {}),
                 }
             )
+            self.record["phases"].sort(key=lambda phase: phase["log"])
             self.save()
             failures = []
             rerun_seen = False
@@ -363,7 +368,21 @@ class Run:
             print(
                 f"[{name}] exit {status}; log: {log_path}", file=sys.stderr, flush=True
             )
-        return status
+
+    def parallel(self, suites: list[tuple[str, list[str]]]) -> int:
+        # Only waits run in threads. Keep cleanup and record publication on
+        # the owner thread, retiring children before joining on cancellation.
+        with ThreadPoolExecutor(max_workers=len(suites)) as pool, ExitStack() as active:
+            pending = {}
+            for name, command in suites:
+                scope = active.enter_context(ExitStack())
+                process = scope.enter_context(self.phase(name, command))
+                pending[pool.submit(process.wait)] = scope
+            for done in as_completed(pending):
+                pending[done].close()
+                if status := done.result():
+                    return status
+        return 0
 
 
 def main() -> None:
@@ -409,9 +428,11 @@ def main() -> None:
             ("client-tests", ["uv", "run", "--script", "tests/mcp_client.py"]),
             ("release-tests", [sys.executable, "tests/release.py"]),
         ]
+    # Native Windows waits own the process-wide signal wakeup descriptor.
+    tooling_steps = tooling if WINDOWS else [tooling]
     core = [
         ("runtime-sources", [sys.executable, "scripts/validate_runtime_sources.py"]),
-        *(tooling if full else []),
+        *(tooling_steps if full else []),
         (
             "architecture",
             [
@@ -570,9 +591,13 @@ def main() -> None:
                     status = wait_process(process)
                 raise SystemExit(128 - status if status < 0 else status)
             run.capture_checkout()
-            for name, command in plans[options.mode]:
+            for step in plans[options.mode]:
                 status = 1
-                status = run.phase(name, command)
+                if isinstance(step, list):
+                    status = run.parallel(step)
+                else:
+                    with run.phase(*step) as process:
+                        status = wait_process(process)
                 if status < 0:
                     status = 128 - status
                 if status:
