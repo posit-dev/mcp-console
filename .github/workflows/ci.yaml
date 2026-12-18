@@ -231,7 +231,7 @@ jobs:
           path: .sandbox-runner-source/codex-rs/target
           key: ${{ steps.sandbox-build-cache.outputs.cache-primary-key }}
       - name: Save Windows Cargo downloads
-        if: steps.cargo-downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -439,6 +439,9 @@ jobs:
           printf 'RENV_PATHS_CACHE=%s\n' "$RUNNER_TEMP/mcp-console-r-cache/renv" >> "$GITHUB_ENV"
 
       - name: Restore R environments
+        # On macOS the multi-gigabyte archive takes longer to restore than
+        # preparing the focused environments from binary packages.
+        if: runner.os == 'Linux'
         id: ir-cache
         uses: actions/cache/restore@v6
         with:
@@ -451,6 +454,7 @@ jobs:
             ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-
 
       - name: Validate restored R library links
+        if: steps.ir-cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-r-cache "$RUNNER_TEMP/mcp-console-r-cache"
 
       - name: Restore Cargo downloads
@@ -593,7 +597,7 @@ jobs:
           key: ${{ steps.release-cache.outputs.cache-primary-key }}
 
       - name: Save Cargo downloads
-        if: steps.cargo-downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -602,7 +606,7 @@ jobs:
           key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
 
       - name: Save Rust build data
-        if: steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -834,8 +838,8 @@ jobs:
         # A focused push omits the dated SQL environments. Only the full
         # matrix can populate the complete cache for this key.
         if: >-
-          env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' &&
-          steps.ir-cache.outputs.cache-hit != 'true'
+          runner.os == 'Linux' && env.CHECK_PROFILE == '--full' &&
+          github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/mcp-console-r-cache
