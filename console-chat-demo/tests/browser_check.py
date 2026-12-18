@@ -5,12 +5,28 @@ import asyncio
 import json
 import os
 import re
+import sys
 import zipfile
 from pathlib import Path
 
 from playwright.async_api import async_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def worker_pid(checkpoint: Path) -> int:
+    pid, fd = map(int, checkpoint.read_text().split())
+    if sys.platform != "linux":
+        return pid
+    # The sandbox PID is local to its namespace. Find the host process
+    # holding this exact file open while the worker waits for release.
+    for path in Path("/proc").glob(f"[0-9]*/fd/{fd}"):
+        try:
+            if path.samefile(checkpoint):
+                return int(path.parents[1].name)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    raise AssertionError("No worker holds the browser checkpoint")
 
 
 async def main() -> None:
@@ -65,7 +81,13 @@ async def main() -> None:
 
         async def submit(page, prompt):
             editor = page.locator('[contenteditable="true"]')
-            await editor.fill(prompt)
+            # Filling the contenteditable with a multiline string loses the
+            # line breaks in the Python cells sent to the model.
+            first_line, *rest = prompt.splitlines()
+            await editor.fill(first_line)
+            for line in rest:
+                await editor.press("Shift+Enter")
+                await page.keyboard.insert_text(line)
             await editor.press("Enter")
             await expect(page.locator("#connection_status")).to_have_text(
                 "Working", timeout=30000
@@ -238,8 +260,12 @@ async def main() -> None:
                 "submission until it stops:\n"
                 "from pathlib import Path\nimport os, time, tempfile\n"
                 "temporary = Path(tempfile.gettempdir())\n"
-                "(temporary / 'browser-waiting').write_text(str(os.getpid()))\n"
-                "while not (temporary / 'browser-release').exists():\n    time.sleep(0.05)\n",
+                "marker = temporary / 'browser-starting'\n"
+                "with marker.open('w') as checkpoint:\n"
+                "    print(os.getpid(), checkpoint.fileno(), file=checkpoint, flush=True)\n"
+                "    marker.rename(temporary / 'browser-waiting')\n"
+                "    while not (temporary / 'browser-release').exists():\n"
+                "        time.sleep(0.05)\n",
             )
             async with asyncio.timeout(90):
                 while True:
@@ -262,7 +288,7 @@ async def main() -> None:
                         )
                     await asyncio.sleep(0.01)
             checkpoint = checkpoints[0]
-            worker = int(checkpoint.read_text())
+            worker = worker_pid(checkpoint)
             await submit(
                 other,
                 "Use Python to calculate 123 * 456. End with a separate paragraph containing only CONCURRENT_DONE.",

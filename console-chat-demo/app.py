@@ -358,6 +358,11 @@ def create_app(
         failed = False
         ending = False
 
+        def finished(task: asyncio.Task) -> None:
+            nonlocal active
+            if active is task:
+                active = None
+
         async def reply(prompt: str):
             nonlocal backend, active, failed
             if ending or maintenance is not None:
@@ -370,6 +375,9 @@ def create_app(
                 yield "Wait for the current analysis to finish before sending another question."
                 return
             active = asyncio.current_task()
+            # Stop can cancel ShinyChat while it delivers a yielded chunk.
+            # The consumer task can finish before this generator is closed.
+            active.add_done_callback(finished)
             try:
                 if backend is None:
                     status.set("Starting")
@@ -540,8 +548,6 @@ def create_app(
                     await backend.close()
                     backend = None
                 yield f"The analysis could not complete ({type(error).__name__}). Start a new session to retry."
-            finally:
-                active = None
 
         @chat.on_user_submit
         async def submit(prompt: str) -> None:

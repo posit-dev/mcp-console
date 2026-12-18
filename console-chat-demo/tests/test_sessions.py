@@ -762,29 +762,26 @@ else:
 
 
 @pytest.mark.asyncio
-async def test_cancelled_startup_closes_chatlas_connection(
-    tmp_path, monkeypatch, catalog
-):
+async def test_cancelled_startup_retires_stalled_server(tmp_path, monkeypatch, catalog):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "unused-by-this-test")
-    binary = os.environ.get("CONSOLE_CHAT_BINARY") or shutil.which("mcp-console")
-    assert binary
-    ready = tmp_path / "wrapper-ready"
-    release = tmp_path / "release-startup"
-    wrapper = tmp_path / "gated-console"
-    wrapper.write_text(
+    # A real Console answers initialize. This server reads it and waits for
+    # the client to close stdin without sending any response.
+    ready = tmp_path / "initializing"
+    server = tmp_path / "stalled-console"
+    server.write_text(
         f"""#!{sys.executable}
 import os
 from pathlib import Path
 import sys
-import time
-Path({str(ready)!r}).write_text(str(os.getpid()))
-while not Path({str(release)!r}).exists():
-    time.sleep(0.01)
-os.execv({binary!r}, [{binary!r}, *sys.argv[1:]])
+sys.stdin.readline()
+pid = Path({str(tmp_path / "pid")!r})
+pid.write_text(str(os.getpid()))
+pid.rename({str(ready)!r})
+sys.stdin.read()
 """
     )
-    wrapper.chmod(0o700)
-    session = Session(wrapper, tmp_path / "runtime", catalog)
+    server.chmod(0o700)
+    session = Session(server, tmp_path / "runtime", catalog)
     opening = asyncio.create_task(session.start())
     pid = None
     try:
@@ -793,33 +790,21 @@ os.execv({binary!r}, [{binary!r}, *sys.argv[1:]])
                 await asyncio.sleep(0.01)
         pid = int(ready.read_text())
         opening.cancel()
-        # Startup cannot settle until the explicit release checkpoint. This
-        # bounded observation detects early completion without releasing it.
-        done, _ = await asyncio.wait({opening}, timeout=0.5)
-        assert not done, "Cancelled startup returned before MCP registration settled"
-        release.write_text("continue")
+        done, _ = await asyncio.wait({opening}, timeout=10)
+        assert done, "Stop is waiting for the stalled child to complete registration"
         with pytest.raises(asyncio.CancelledError):
-            await asyncio.wait_for(opening, timeout=30)
+            await opening
         with pytest.raises(ProcessLookupError):
             os.kill(pid, 0)
+        pid = None
         assert not session.directory.exists()
     finally:
-        release.write_text("continue")
-        with contextlib.suppress(asyncio.CancelledError, TimeoutError):
-            await asyncio.wait_for(asyncio.shield(opening), timeout=30)
-        await session.close()
-        # The red path exposes an unregistered background MCP process. Retire
-        # that exact owned PID too, rather than leaving it after the assertion.
         if pid is not None:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGTERM)
-            async with asyncio.timeout(10):
-                while True:
-                    try:
-                        os.kill(pid, 0)
-                    except ProcessLookupError:
-                        break
-                    await asyncio.sleep(0.01)
+        with contextlib.suppress(asyncio.CancelledError):
+            await opening
+        await session.close()
 
 
 @pytest.mark.asyncio

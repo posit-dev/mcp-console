@@ -21,7 +21,7 @@ Its **Full screen** control expands the table to fill the window; **About the de
 
 The interface builds on [querychat](https://posit-dev.github.io/querychat/py/)'s chat and data-view workflow.
 Console handles code execution, persistent state, cross-language access, plot capture and sandbox enforcement.
-Chatlas handles the model/tool loop and MCP connection.
+Chatlas handles the model and tool calls.
 Its conversation history supplies report prose; Console records the executed cells.
 The app adds code formatting, table views, follow-up choices and portable report setup.
 The app uses public Console tools; it does not need the [Shiny fixture's](../tests/fixtures/control_shiny/README.md) private control socket.
@@ -92,15 +92,17 @@ Download the report before ending the session.
 
 Run one server process.
 Shiny's nonblocking chat stream lets other clients progress while one client waits for a model or executes code.
-Each Shiny session creates its own chatlas conversation on the first question and registers Console with `register_mcp_tools_stdio_async()`.
-Disconnect, Stop and New session close that conversation with `close_async()`.
+Each Shiny session creates its own chatlas conversation on the first question.
+The app opens an MCP stdio connection and registers Console's `send` tool with chatlas using `Tool.from_mcp()`.
+The handshake and tool discovery have a 30-second deadline.
+Disconnect, Stop and New session close both the connection and the conversation, even during startup.
 Chatlas tool callbacks track analysis state, and ShinyChat renders the returned image objects directly.
 Display metadata controls the output cards without changing the results sent to the model.
 There is no app-managed pool, slot reuse or conversation limit; configure connection limits in the hosting service.
-Each turn has a three-minute deadline, or ten minutes with dynamic packages, and a maximum of sixteen tool calls.
+The model and tool loop has a three-minute deadline per turn, or ten minutes with dynamic packages, and a maximum of sixteen tool calls.
 
 Console manages the sandboxed processes and their temporary storage.
-The app removes each conversation's configuration, recordings and package cache after chatlas closes its connection.
+The app removes each conversation's configuration, recordings and package cache after the connection closes.
 
 ## Sandbox boundary
 

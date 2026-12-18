@@ -15,7 +15,8 @@ from typing import Any, Literal
 from uuid import uuid4
 
 import duckdb
-from chatlas import ChatAnthropic, ContentToolRequest, ContentToolResult
+from chatlas import ChatAnthropic, ContentToolRequest, ContentToolResult, Tool
+from mcp import Client, StdioServerParameters
 from watchfiles import awatch
 
 MODEL = "claude-opus-5-5"
@@ -317,7 +318,7 @@ class Session:
 
         self.chat.register_tool(suggest_next)
         self._closing: asyncio.Task[None] | None = None
-        self._registration: asyncio.Task[Any] | None = None
+        self._connection: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         assert self.directory is None
@@ -410,19 +411,35 @@ class Session:
                 config["environment"]["R_LIBS"] = os.environ["R_LIBS"]
         config_path = state / "console.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
-        self._registration = asyncio.create_task(
-            self.chat.register_mcp_tools_stdio_async(
-                command=str(self.binary),
-                args=["serve", "--config-file", str(config_path)],
-                transport_kwargs={"cwd": str(DATA.parent), "env": environment},
-            )
+        server = StdioServerParameters(
+            command=str(self.binary),
+            args=["serve", "--config-file", str(config_path)],
+            cwd=str(DATA.parent),
+            env=environment,
         )
+        ready = asyncio.Event()
+
+        # MCP must enter and leave its transport in the same task. Own that
+        # task from launch so Stop can also interrupt a stalled handshake.
+        async def connect() -> None:
+            async with Client(server, mode="legacy") as client:
+                tools = (await client.list_tools()).tools
+                send = next(tool for tool in tools if tool.name == "send")
+                self.tool = Tool.from_mcp(client.session, send)
+                self.chat.register_tool(self.tool)
+                ready.set()
+                await asyncio.Future()  # Keep the connection open until close().
+
+        self._connection = asyncio.create_task(connect())
+        self._connection.add_done_callback(lambda _: ready.set())
         try:
-            await asyncio.shield(self._registration)
+            async with asyncio.timeout(30):
+                await ready.wait()
+            if self._connection.done():
+                self._connection.result()  # Propagate startup errors.
         except BaseException:
             await self.close()
             raise
-        self.tool = next(tool for tool in self.chat.get_tools() if tool.name == "send")
 
     async def send(self, **kwargs: Any) -> ContentToolResult:
         # Direct app calls do not go through chatlas's model tool loop.
@@ -501,12 +518,9 @@ class Session:
         await asyncio.shield(self._closing)
 
     async def _retire(self) -> None:
-        # Chatlas tracks its MCP owner only after initialization completes.
-        # Cancellation during startup must settle registration before closing
-        # the chat or deleting its configuration and recordings.
-        if self._registration is not None:
-            with contextlib.suppress(Exception):
-                await self._registration
+        if self._connection is not None and self._connection.cancel():
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._connection
         await self.chat.close_async()
         if self.directory is not None:
             await asyncio.to_thread(shutil.rmtree, self.directory)
