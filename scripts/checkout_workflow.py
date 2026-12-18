@@ -381,11 +381,14 @@ class Run:
                 # mask or a signal on a waiter can interrupt the owner's cleanup.
                 with cancellation_blocked():
                     pending[pool.submit(process.wait)] = scope
+            # A suite may own detached fixtures. Let it finish its cleanup
+            # when a peer fails, retaining the first failure for the caller.
+            first_failure = 0
             for done in as_completed(pending):
                 pending[done].close()
-                if status := done.result():
-                    return status
-        return 0
+                if (status := done.result()) and not first_failure:
+                    first_failure = status
+        return first_failure
 
 
 def main(

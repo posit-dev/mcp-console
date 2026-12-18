@@ -15,6 +15,7 @@ from pathlib import Path
 
 from support.capture import read_lines
 from support.checkpoints import FifoCheckpoint
+from support.client import TextReader
 from support.events import Events
 from support.normalization import code
 from support.python import python_script_header
@@ -382,16 +383,56 @@ class WorkflowTests(unittest.TestCase):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
 
-    def test_cancellation_during_tooling_failure_retires_siblings(self) -> None:
+    def test_tooling_failure_allows_siblings_to_finish(self) -> None:
+        self.prepare_core()
+        self.write_script("tests/build_version.py", "raise SystemExit(7)")
+        self.write_script(
+            "tests/release.py",
+            # fmt: python
+            """
+            import sys
+
+            assert sys.stdin.buffer.read(1) == b"1"
+            raise SystemExit(9)
+            """,
+        )
+        with subprocess.Popen(
+            ["scripts/check-core", "--full"],
+            cwd=self.root,
+            env=self.environment,
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            assert process.stderr is not None
+            lines = iter(TextReader(process.stderr).readline, "")
+            self.assertTrue(
+                any(line.startswith("[build-version-tests] exit 7;") for line in lines)
+            )
+            # Ownership must extend through the remaining suite's cleanup.
+            probe = self.run_command(
+                "scripts/with-checkout", sys.executable, "-c", "pass"
+            )
+            self.assertIn("checkout is busy", probe.stderr)
+            _, stderr = process.communicate("1", timeout=10)
+            self.assertEqual(process.returncode, 7, stderr)
+        (record,) = self.records()
+        exits = {p["name"]: p["exit_status"] for p in record["phases"]}
+        self.assertEqual(exits["release-tests"], 9)
+        self.assertNotIn("architecture", exits)
+
+    def test_cancellation_retires_running_tooling_suites(self) -> None:
         self.prepare_core()
         self.write_script(
             "tests/release.py",
             # fmt: python
             """
+            import os
+            import signal
             from pathlib import Path
 
             assert Path("tooling-ready").read_bytes() == b"1"
-            raise SystemExit(7)
+            os.kill(os.getppid(), signal.SIGTERM)
             """,
         )
         self.write_script(
@@ -402,7 +443,7 @@ class WorkflowTests(unittest.TestCase):
             import signal
             from pathlib import Path
 
-            # Interrupt the owner only after it starts retiring this sibling.
+            # Signal the owner again while it is retiring this sibling.
             signal.signal(signal.SIGTERM, lambda *_: os.kill(os.getppid(), signal.SIGTERM))
             signal.alarm(8)
             Path("tooling-ready").write_bytes(b"1")
@@ -414,7 +455,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
         (record,) = self.records()
         exits = {p["name"]: p["exit_status"] for p in record["phases"]}
-        self.assertEqual(exits["release-tests"], 7)
         self.assertEqual(exits["build-version-tests"], -signal.SIGKILL)
 
     def test_validation_output_is_kept_in_advertised_phase_logs(self) -> None:

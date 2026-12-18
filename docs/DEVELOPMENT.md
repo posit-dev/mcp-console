@@ -68,6 +68,7 @@ Smoke tests compare documented preparation defaults with public configuration an
 The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
 The full gate adds applicable tooling, shared functional, and installation tests.
 On Unix the independent tooling suites run together in their own fixtures, with separate logs and timings.
+If one fails, the others finish cleanup before the check returns the first failure and skips later phases.
 Installation runs last because it can replace build and staging directories.
 
 Pull requests and pushes to main run the PR gate on macOS, Linux and Windows, with tooling tests on Linux.
