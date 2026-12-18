@@ -54,6 +54,7 @@ Install Linux toolchains and required R system libraries, and prepare cold packa
 | `scripts/test --update SELECTOR`    | Regenerate snapshots; inspect and rerun without `--update`.     |
 | `scripts/format`                    | Run all formatters; inspect every reported result and the diff. |
 | `scripts/check`                     | Ordinary final local gate; `--quick` is an alias.               |
+| `scripts/check --pr`                | Run core checks and pull request coverage.                      |
 | `scripts/check --full`              | Add applicable functional, tooling, and installation checks.    |
 | `scripts/test --stress`             | Run allocation and repeated concurrency workloads.              |
 
@@ -64,6 +65,7 @@ The formatter's default mode can report failures without failing the command, so
 On macOS/Linux, the ordinary gate includes staging, embedded-source and architecture checks, Rust formatting/Clippy/tests, a release build, and smoke transcripts.
 On Windows it uses the staged companion, a debug build, and native acceptance.
 Smoke tests compare documented preparation defaults with public configuration and check companion source links against `sandbox-runner.json`.
+The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
 The full gate adds applicable tooling, shared functional, and installation tests; installation runs last because it can replace build/staging directories.
 
 CI is the comprehensive platform gate.

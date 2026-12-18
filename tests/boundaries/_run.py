@@ -66,6 +66,11 @@ profiles.add_argument(
     help="alias for the default smoke profile; explicit selectors keep their scope",
 )
 profiles.add_argument(
+    "--pr",
+    action="store_true",
+    help="run the pull request profile; explicit selectors keep their scope",
+)
+profiles.add_argument(
     "--full",
     action="store_true",
     help="run all functional capability-applicable cases when no selectors are supplied",
@@ -762,9 +767,13 @@ def main() -> None:
     suites = {suite_identifier(path): path for path in suite_paths}
     # The global audit imports every suite and its capability probes.
     # Keep smoke and focused runs confined to their selected suites.
-    full_selection = options.full and not options.selectors and options.locate is None
-    orphans = orphan_snapshots(suites) if full_selection else []
-    full_update = options.update and full_selection and not options.list_tests
+    audit = (
+        (options.pr or options.full)
+        and not options.selectors
+        and options.locate is None
+    )
+    orphans = orphan_snapshots(suites) if audit else []
+    full_update = audit and options.full and options.update and not options.list_tests
     if orphans and not full_update:
         for orphan in orphans:
             print(f"orphan snapshot: {orphan.relative_to(root)}", file=sys.stderr)
@@ -780,6 +789,13 @@ def main() -> None:
 
         if options.stress:
             selectors = STRESS
+        elif options.pr:
+            from _profiles import PR, PR_TREES
+
+            selectors = [
+                *PR,
+                *(suite for suite in suites if suite.startswith(PR_TREES)),
+            ]
         elif not options.full:
             selectors = SMOKE
     selected = selected_cases(
@@ -788,7 +804,7 @@ def main() -> None:
         report=not options.build,
         check_requirements=not options.list_tests,
     )
-    if options.full and not options.selectors:
+    if audit:
         selected = [
             (suite, case, path)
             for suite, case, path in selected

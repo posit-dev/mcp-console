@@ -208,7 +208,7 @@ class WindowsWorkflow(unittest.TestCase):
                     sys.exit(23)
             """,
             )
-        for arguments in ((), ("--quick",), ("--full",)):
+        for arguments in ((), ("--quick",), ("--pr",), ("--full",)):
             result = self.run_command("check", *arguments)
             self.assertEqual(result.returncode, 0, result.stderr)
             records = [
@@ -229,7 +229,7 @@ class WindowsWorkflow(unittest.TestCase):
             for phase in record["phases"][:2]:
                 self.assertEqual(
                     Path(phase["log"]).read_text().strip(),
-                    "['--full']" if arguments == ("--full",) else "[]",
+                    repr(list(arguments)) if arguments != ("--quick",) else "[]",
                 )
         result = self.run_command(
             "check", environment=self.environment | {"FAIL_CORE": "1"}
@@ -394,6 +394,7 @@ class WindowsWorkflow(unittest.TestCase):
                 ["transcripts"],
             ),
             (("--full",), ["native-tests", "transcripts"]),
+            (("--pr",), ["native-tests", "transcripts"]),
             (("--stress",), ["transcripts"]),
         ):
             with self.subTest(arguments=arguments):
@@ -652,7 +653,7 @@ class WindowsWorkflow(unittest.TestCase):
     def test_check_rejects_invalid_flags_without_creating_build_state(self):
         result = self.run_command("check", "--bogus")
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("accepts --full or --quick", result.stderr)
+        self.assertIn("accepts --full, --pr or --quick", result.stderr)
         self.assertFalse((self.root / "target").exists())
 
 

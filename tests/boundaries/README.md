@@ -29,6 +29,7 @@ Use `scripts/test --full --list` for exact cases and `scripts/test --locate SELE
 ## Running cases
 
 ```sh
+scripts/test --pr --list
 scripts/test --full --list
 scripts/test --stress --list
 scripts/test --locate client_server/server/test_tools
@@ -38,6 +39,8 @@ scripts/test --update client_server/server/test_tools::initializes_and_lists_too
 
 Selectors name `BOUNDARY/SUITE` or `BOUNDARY/SUITE::CASE` and retain scope under every profile.
 Default runs use the smoke profile.
+`--pr` runs smoke, CLI, server/relay, relay/worker, input, output, protocol, lifecycle and sandbox cases, plus [selected suites and cases](_profiles.py) covering runtimes, preparation, recording and integrations.
+Both `--pr` and `--full` check for orphan snapshots when run without selectors.
 `--full` includes every functional capability-applicable case; `--stress` runs allocation and repeated concurrency workloads with their original ceilings.
 Short recovery cases do not substitute for allocation stress.
 [Development](../../docs/DEVELOPMENT.md#validation-ladder) covers gates, installed binaries, concurrency defaults, and build ownership.

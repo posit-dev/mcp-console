@@ -897,12 +897,31 @@ exit 97
                         {p.stem for p in self.root.glob("*.marker")}, expected
                     )
 
+    def test_pull_request_profile_includes_suites_and_skips_stress(self) -> None:
+        (self.boundaries / "cli").mkdir()
+        (self.boundaries / "cli/test_interface.py").write_text(PUBLIC_SUITE)
+        with (self.boundaries / "_profiles.py").open("a") as profile:
+            profile.write('PR_TREES = ("cli/",)\nPR = SMOKE\n')
+            profile.write('STRESS = ("cli/test_interface::unselected",)\n')
+        result = self.run_runner("--pr", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            result.stdout.splitlines(),
+            [
+                "cli/test_interface::initializes_and_lists_tools",
+                "cli/test_interface::selected",
+                "client_server/server/test_tools::initializes_and_lists_tools",
+                "client_server/server/test_tools::selected",
+            ],
+        )
+
     def test_stress_profile_and_explicit_selection(self) -> None:
         suite = "client_server/server/test_tools"
         with (self.boundaries / "_profiles.py").open("a") as profile:
             profile.write(f'STRESS = ("{suite}::unselected",)\n')
         for arguments, expected in (
             (("--full", "--list"), {"initializes_and_lists_tools", "selected"}),
+            (("--pr", "--list", f"{suite}::unselected"), {"unselected"}),
             (("--stress", "--list"), {"unselected"}),
             (("--full", "--list", f"{suite}::unselected"), {"unselected"}),
             (("--stress", "--list", f"{suite}::selected"), {"selected"}),
@@ -1889,6 +1908,10 @@ runner: orphan
             encoding="utf-8",
         )
 
+        focused = self.run_runner("--pr", "--update")
+        self.assertNotEqual(focused.returncode, 0)
+        self.assertIn("orphan snapshot:", focused.stderr)
+        self.assertTrue(orphan.exists())
         rejected = self.run_runner("--full", "--list")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(

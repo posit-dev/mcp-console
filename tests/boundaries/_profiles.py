@@ -1,9 +1,6 @@
-"""Small local gate over existing boundary cases and their declared executions.
+"""Local and pull request profiles use the cases' declared execution modes."""
 
-Keep exact case selectors: adding a case to a suite must not grow this profile.
-Full and explicitly selected runs do not use this list.
-"""
-
+# Keep exact case selectors so new cases do not grow the ordinary local gate.
 SMOKE = (
     # MCP and CLI admission, including the canonical tools/list snapshot.
     "client_server/server/test_tools::initializes_and_lists_tools",
@@ -26,6 +23,40 @@ SMOKE = (
     # Cross-platform native filesystem and network policy through the CLI.
     "cli/sandbox/test_writable_roots::writable_roots_augment_default_permissions",
     "cli/sandbox/test_execution::denies_network_access",
+)
+
+# Cover the complete CLI, both internal boundaries, process ownership and
+# sandbox policy on each PR. Include new cases in these directories by default.
+PR_TREES = (
+    "cli/",
+    "server_relay/",
+    "relay_worker/",
+    "client_server/input/",
+    "client_server/lifecycle/",
+    "client_server/output/",
+    "client_server/protocol/",
+    "client_server/sandbox/",
+)
+
+# Sample the more expensive runtime, preparation and integration matrices.
+PR = (
+    *SMOKE,
+    "client_server/server/test_tools",
+    "client_server/server/test_protocol",
+    "client_server/server/test_sessions",
+    "client_server/server/test_phase_status",
+    "client_server/requirements/test_resolution_policy",
+    "client_server/requirements/test_trust_boundary",
+    "client_server/requirements/test_custom_workers",
+    "client_server/requirements/test_r::prepares_and_uses_cran_packages",
+    "client_server/requirements/test_python::declares_imports_and_uses_python_packages",
+    "client_server/python/test_environment::prints_requirements_with_host_uv_cache",
+    "client_server/python/test_without_r::retains_automatic_additions_after_import_errors",
+    "client_server/r/test_runtime",
+    "client_server/sql/test_catalog::restart_adds_r_and_duckdb_requirements",
+    "client_server/integrations/test_control",
+    "client_server/integrations/test_python::callable_preserves_mixed_language_state",
+    "client_server/recording/test_markdown",
 )
 
 # Allocation ceilings and repeated overlap retain their original workloads.

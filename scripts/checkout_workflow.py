@@ -374,10 +374,12 @@ def main() -> None:
     if options.mode in {"check", "check-core"} and options.arguments not in (
         [],
         ["--quick"],
+        ["--pr"],
         ["--full"],
     ):
-        parser.error(f"{options.mode} accepts --full or --quick (the default)")
+        parser.error(f"{options.mode} accepts --full, --pr or --quick (the default)")
     full = options.arguments == ["--full"]
+    profile = options.arguments if full or options.arguments == ["--pr"] else []
     if options.mode in {"run", "phase"} and not options.arguments:
         parser.error("run requires a command")
     root = Path(__file__).resolve().parent.parent
@@ -415,7 +417,7 @@ def main() -> None:
             [
                 sys.executable,
                 "tests/architecture.py",
-                *([] if full or WINDOWS else ["SandboxProcessBoundaryTests"]),
+                *([] if profile or WINDOWS else ["SandboxProcessBoundaryTests"]),
             ],
         ),
         ("rust-format", ["cargo", "fmt", "--all", "--check"]),
@@ -442,11 +444,11 @@ def main() -> None:
             ),
             (
                 "core",
-                [sys.executable, "scripts/check-core", *(["--full"] if full else [])],
+                [sys.executable, "scripts/check-core", *profile],
             ),
             (
                 "native-tests" if WINDOWS else "transcripts",
-                [sys.executable, "scripts/test", *(["--full"] if full else [])],
+                [sys.executable, "scripts/test", *profile],
             ),
             *(
                 [
@@ -491,7 +493,7 @@ def main() -> None:
                     *[
                         argument
                         for argument in options.arguments
-                        if argument not in {"--full", "--quick"}
+                        if argument not in {"--full", "--pr", "--quick"}
                     ],
                 ]
                 if WINDOWS
@@ -512,7 +514,7 @@ def main() -> None:
         for argument in arguments:
             if argument in {"--jobs", "--timeout"}:
                 next(arguments)
-            elif argument not in {"--full", "--quick", "--stress", "--update"}:
+            elif argument not in {"--full", "--pr", "--quick", "--stress", "--update"}:
                 native_arguments.append(argument)
         boundary_selection = "--stress" in options.arguments or any(
             "/" in argument for argument in options.arguments
@@ -527,7 +529,8 @@ def main() -> None:
                 [sys.executable, "tests/windows.py", "-v", *native_arguments],
             )
         if boundary_selection or (
-            "--full" in options.arguments and not native_arguments
+            ("--full" in options.arguments or "--pr" in options.arguments)
+            and not native_arguments
         ):
             plans["test"].append(
                 (

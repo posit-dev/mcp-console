@@ -264,7 +264,7 @@ class WorkflowTests(unittest.TestCase):
             result.stderr,
         )
 
-    def test_check_profiles_record_scope_and_forward_full_to_both_children(
+    def test_check_profiles_record_scope_and_forward_to_both_children(
         self,
     ) -> None:
         for script in ("scripts/test", "scripts/check-core"):
@@ -280,6 +280,7 @@ class WorkflowTests(unittest.TestCase):
         for arguments, phases, test_arguments in (
             ((), ["stage", "core", "transcripts"], "[]"),
             (("--quick",), ["stage", "core", "transcripts"], "[]"),
+            (("--pr",), ["stage", "core", "transcripts"], "['--pr']"),
             (
                 ("--full",),
                 ["stage", "core", "transcripts", "installation"],
@@ -337,7 +338,7 @@ class WorkflowTests(unittest.TestCase):
         self.environment["PATH"] = (
             f"{self.root / 'scripts'}{os.pathsep}{os.environ['PATH']}"
         )
-        for arguments in ((), ("--quick",), ("--full",)):
+        for arguments in ((), ("--quick",), ("--pr",), ("--full",)):
             with self.subTest(arguments=arguments):
                 result = self.run_command("scripts/check-core", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -359,7 +360,7 @@ class WorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue(Path(interpreter).samefile(sys.executable))
                 architecture = f"[architecture] {interpreter} tests/architecture.py"
-                if arguments != ("--full",):
+                if arguments in ((), ("--quick",)):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
 
