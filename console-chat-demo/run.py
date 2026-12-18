@@ -74,20 +74,33 @@ def main() -> None:
             )
             try:
                 await session.start()
-                for code in (
-                    {"r": "cat('R ready\\n')"},
-                    {"python": "import pandas, matplotlib; print('Python ready')"},
-                    {"sql": "SELECT 42 AS answer"},
+                for language, code, expected in (
+                    ("r", "cat('R', 'ready\\n')", "R ready"),
+                    (
+                        "python",
+                        "import pandas, matplotlib; print('Python', 'ready')",
+                        "Python ready",
+                    ),
+                    ("sql", "SELECT 'SQL' || ' ready' AS status", "SQL ready"),
                 ):
-                    result = await session.send(**code)
-                    if result.error:
-                        raise RuntimeError(f"Runtime check failed: {result.error}")
-                    print(result.value)
-                    while "[running; poll with an empty send]" in str(result.value):
-                        result = await session.send()
+                    # Language exceptions arrive as ordinary Console output.
+                    output = []
+                    request = {language: code}
+                    while True:
+                        result = await session.send(**request)
                         if result.error:
                             raise RuntimeError(f"Runtime check failed: {result.error}")
-                        print(result.value)
+                        part = str(result.value)
+                        output.append(part)
+                        print(part)
+                        if (
+                            "[running; poll with an empty send]" not in part
+                            and "[worker starting]" not in part
+                        ):
+                            break
+                        request = {"session": "default"}
+                    if expected not in "".join(output):
+                        raise RuntimeError(f"{language} warmup failed")
             finally:
                 await session.close()
                 catalog.connection.close()

@@ -32,9 +32,11 @@ Use macOS or Linux, Python 3.13, R, and the Console binary built from this check
 The installed Console must support `sessions.max` and the current tool configuration.
 Older installed binaries can report an unknown configuration field.
 
-From this directory:
+The default session uses preinstalled R packages, including `DBI` and `duckdb` at startup.
+From this directory, install the R packages in a library visible to the account running the app.
 
 ```sh
+Rscript -e 'install.packages(readLines("deploy/r-packages.txt"), repos = "https://cloud.r-project.org")'
 mkdir -p .runtime/tmp
 export TMPDIR="$PWD/.runtime/tmp"
 export UV_CACHE_DIR="$PWD/.runtime/uv-cache"
@@ -146,6 +148,8 @@ Install the app and pinned Python requirements on a Linux host supported by Cons
 Install R, `uv`, and a complete Console build from this revision, including its verified companion, under `/opt/mcp-console`.
 Keep runtime executables and packages unwritable by evaluated code.
 Copy the app's source files to `/srv/console-chat-demo`, excluding `.runtime` and `.venv`, create its virtual environment, and give the dedicated service account ownership of `.runtime`.
+Install the [R packages](deploy/r-packages.txt) as in [Run locally](#run-locally) and make sure the service account can load them with `R --vanilla`.
+Set `R_LIBS` in the service environment if you use a separate library.
 Check runtime preparation with `run.py --warmup` as that account.
 
 [deploy/console-chat.service](deploy/console-chat.service) is a systemd template for one server process with service-level resource limits.
@@ -161,14 +165,14 @@ Console's bubblewrap sandbox needs Connect to permit unprivileged user namespace
 Build the Linux wheel for this revision with a manual run of the Release workflow, which does not publish.
 Stage a copy of the app's source files without `.runtime`, `.venv`, `tests`, and `deploy`.
 From the staged directory, download the wheel for your Connect server's architecture.
-For x86-64, run:
+This example uses x86-64.
 
 ```sh
 gh run download RUN_ID --name pypi-x86_64-unknown-linux-gnu --dir wheels
 ```
 
 Add the wheel's relative path, such as `wheels/mcp_console-VERSION-py3-none-manylinux_2_28_x86_64.whl`, to the staged copy of `requirements.txt`.
-Then create and deploy the manifest:
+Use `rsconnect` to create and deploy the manifest.
 
 ```sh
 uvx --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app .
