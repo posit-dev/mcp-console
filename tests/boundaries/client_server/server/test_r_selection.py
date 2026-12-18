@@ -57,8 +57,8 @@ def test_retains_discovered_r_home_across_generations(
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         environment, _ = r_test_environment()
-        selected = environment.pop("R_HOME")
         environment = bare_runtime_environment(environment, root / "r-library")
+        selected = environment.pop("R_HOME")
         commands = root / "bin"
         commands.mkdir()
         retain_system_bwrap(commands)

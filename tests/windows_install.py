@@ -180,29 +180,28 @@ if __name__ == "__main__":
         run("uv", "venv", "--python", sys.executable, venv)
         python = venv / "Scripts/python.exe"
         run("uv", "pip", "install", "--python", python, wheel)
-        inspect_installation(venv / "Scripts/mcp-console.exe")
+        binary = venv / "Scripts/mcp-console.exe"
+        native, _ = inspect_installation(binary)
+        # Run the release acceptance checks on the wheel. Native acceptance
+        # already exercises the full runtime, relay and resolver matrices.
+        accept(binary, native, preinstalled_r=False)
         environment = os.environ | {
-            "MCP_CONSOLE_TEST_BINARY": str(venv / "Scripts/mcp-console.exe"),
-            "MCP_CONSOLE_TEST_NATIVE_BINARY": str(venv / "libexec/mcp-console.exe"),
+            "MCP_CONSOLE_TEST_BINARY": str(binary),
+            "MCP_CONSOLE_TEST_NATIVE_BINARY": str(native),
         }
-        # Cargo fixture builds do not use the installed executable and already
-        # run in native acceptance. Retain every installed runtime/package class.
+        # Also check relocation and the subcommands behind the Python launcher.
         run(
             sys.executable,
             ROOT / "tests/windows.py",
             "-v",
-            "WindowsPackaging",
-            "WindowsConsole",
-            "WindowsRelay",
-            "WindowsResolver",
-            "WindowsResolverMaterialization",
-            "WindowsMxc",
-            "WindowsPreparation",
-            "WindowsSandbox",
+            "WindowsPackaging.test_relocated_distribution_preserves_sandbox_startup",
+            "WindowsRelay.test_forwards_worker_commands_and_keeps_controls_local",
+            "WindowsResolver.test_resolves_python_through_uv_subcommand",
+            "WindowsResolver.test_resolves_r_through_ir_subcommand",
             environment=environment,
         )
         run("uv", "pip", "install", "--reinstall", "--python", python, ROOT)
-        inspect_installation(venv / "Scripts/mcp-console.exe")
+        inspect_installation(binary)
         run(
             sys.executable,
             ROOT / "tests/windows.py",

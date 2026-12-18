@@ -92,6 +92,22 @@ by_name = {tool.definition["name"]: tool for tool in tools}
 Use `console.tools` to inspect all discovered definitions or `console.get_tool(name)` for one definition.
 Discovery happens when the connection opens and does not require a tool named `send`; `send()` calls that particular tool directly.
 
+## Deploy a Shiny app on Posit Connect
+
+[Console Chat](../console-chat-demo/README.md) uses Shiny for Python and chatlas to explore flights from New York City.
+Try **Which airlines have the longest delays?**, then ask for a plot using the same data.
+Each visitor gets a separate conversation and a Console process that keeps R, Python and SQL state across questions.
+
+1. Check that the Connect host supports [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup) and has both Python 3.13 and R.
+2. Follow the [app's publishing instructions](../console-chat-demo/README.md#deploy-on-posit-connect) to generate the Parquet files from the `nycflights13` R package and publish the app with `requirements.txt` and `renv.lock`.
+   The Python wheel includes Console and its sandbox companion.
+   Connect supplies `R_HOME` and `R_LIBS` for the R installation and its packages.
+3. Configure the session directory, private paths and model credentials before sharing the app.
+   Test a question and a follow-up on Connect.
+   The first question starts Console.
+
+For a deployment that only needs R, see [Build a Shiny app with ellmer](SHINY.md#deploy-on-posit-connect).
+
 ## Work with the session
 
 The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox capabilities](SANDBOX.md), and [recordings and reports](RECORDING.md).

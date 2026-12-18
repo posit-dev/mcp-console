@@ -897,12 +897,31 @@ exit 97
                         {p.stem for p in self.root.glob("*.marker")}, expected
                     )
 
+    def test_pull_request_profile_includes_suites_and_skips_stress(self) -> None:
+        (self.boundaries / "cli").mkdir()
+        (self.boundaries / "cli/test_interface.py").write_text(PUBLIC_SUITE)
+        with (self.boundaries / "_profiles.py").open("a") as profile:
+            profile.write('PR_TREES = ("cli/",)\nPR = SMOKE\n')
+            profile.write('STRESS = ("cli/test_interface::unselected",)\n')
+        result = self.run_runner("--pr", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(
+            result.stdout.splitlines(),
+            [
+                "cli/test_interface::initializes_and_lists_tools",
+                "cli/test_interface::selected",
+                "client_server/server/test_tools::initializes_and_lists_tools",
+                "client_server/server/test_tools::selected",
+            ],
+        )
+
     def test_stress_profile_and_explicit_selection(self) -> None:
         suite = "client_server/server/test_tools"
         with (self.boundaries / "_profiles.py").open("a") as profile:
             profile.write(f'STRESS = ("{suite}::unselected",)\n')
         for arguments, expected in (
             (("--full", "--list"), {"initializes_and_lists_tools", "selected"}),
+            (("--pr", "--list", f"{suite}::unselected"), {"unselected"}),
             (("--stress", "--list"), {"unselected"}),
             (("--full", "--list", f"{suite}::unselected"), {"unselected"}),
             (("--stress", "--list", f"{suite}::selected"), {"selected"}),
@@ -1889,6 +1908,10 @@ runner: orphan
             encoding="utf-8",
         )
 
+        focused = self.run_runner("--pr", "--update")
+        self.assertNotEqual(focused.returncode, 0)
+        self.assertIn("orphan snapshot:", focused.stderr)
+        self.assertTrue(orphan.exists())
         rejected = self.run_runner("--full", "--list")
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(
@@ -2036,8 +2059,7 @@ runner: orphan
 
     def test_reports_diagnostics_for_more_than_fifteen_failures(self) -> None:
         names = self.write_failure_collection_suite(set(range(20)))
-        # Initialization fails first; the other 19 cases are already admitted
-        # together when the failure limit is crossed.
+        # All 20 cases are admitted together before the failure limit is crossed.
         result = self.run_runner("--full", "--jobs", "20")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("20 of 20 transcript cases failed", result.stderr)
@@ -2800,7 +2822,7 @@ class TranscriptDiscoveryTests(TranscriptRunnerFixture):
         self.assertEqual(stale.read_text(), "retained platform output\n")
 
     def test_help_reports_default_concurrency_for_available_cpus(self) -> None:
-        for cpu_count, jobs in ((None, 2), (0, 2), (1, 2), (2, 4), (8, 16), (64, 128)):
+        for cpu_count, jobs in ((None, 2), (0, 2), (1, 2), (2, 4), (8, 16), (64, 16)):
             with self.subTest(cpu_count=cpu_count):
                 result = subprocess.run(
                     [
@@ -2831,7 +2853,7 @@ class TranscriptDiscoveryTests(TranscriptRunnerFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(
                     f"concurrent transcript cases (default: {jobs}; "
-                    "twice the logical CPU count, at least 2)",
+                    "twice the logical CPU count, between 2 and 16)",
                     " ".join(result.stdout.split()),
                 )
 

@@ -17,7 +17,7 @@ from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
 from support.r import r_test_environment
 from support.normalization import code
-from support.resolvers import expose_uv
+from support.resolvers import bare_runtime_environment, expose_uv
 
 
 def configure(root: Path, python: object, **settings: object) -> None:
@@ -167,16 +167,11 @@ def test_managed_selection_requires_preparation(
         library = root / "r-library"
         library.mkdir()
         env, _ = r_test_environment()
+        env = bare_runtime_environment(env, library)
         # Expose Python on PATH without either preparation tool.
-        env.update(
-            PATH=os.pathsep.join(
-                (str(programs), str(Path(sys.executable).parent), os.defpath)
-            ),
-            R_LIBS=str(library),
-            R_LIBS_SITE=str(library),
-            R_LIBS_USER=str(library),
+        env["PATH"] = os.pathsep.join(
+            (str(programs), str(Path(sys.executable).parent), os.defpath)
         )
-        env.pop("RETICULATE_UV", None)
         audit = []
         for choice in ({}, {"managed": {}}, {"first_available": [{"managed": {}}]}):
             configure(root, choice, cache="host")

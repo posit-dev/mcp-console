@@ -29,6 +29,7 @@ from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
 from support.r import r_test_environment
 from support.resolvers import (
+    bare_runtime_environment,
     checkpoint_uv_environment,
     ir_run_records,
     recording_ir_environment,
@@ -587,15 +588,8 @@ def test_promised_r_startup_requires_tooling(
         root = Path(temporary)
         selected = venv(root)
         env, _ = r_test_environment()
-        empty = root / "empty-library"
-        empty.mkdir()
-        env.update(
-            PATH=os.defpath,
-            R_LIBS=str(empty),
-            R_LIBS_USER=str(empty),
-            R_LIBS_SITE=str(empty),
-        )
-        env.pop("RETICULATE_UV", None)
+        env = bare_runtime_environment(env, root / "empty-library")
+        env["PATH"] = os.defpath
         for mode, packages in (("explicit", None), ("fixed", [])):
             r = {"resolution": mode}
             if packages is not None:
