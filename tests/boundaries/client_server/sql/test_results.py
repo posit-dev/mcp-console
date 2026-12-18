@@ -434,7 +434,11 @@ def test_r_duckdb_returns_driver_data_frames(
         client.expect(
             # fmt: r
             r=code("""
-                configured <- DBI::dbConnect(duckdb::duckdb(), bigint = "integer64")
+                configured <- DBI::dbConnect(
+                  duckdb::duckdb(),
+                  bigint = "integer64",
+                  array = "matrix"
+                )
                 .console$sql_connection(configured)
                 """),
         )
@@ -454,6 +458,13 @@ def test_r_duckdb_returns_driver_data_frames(
                 stopifnot(identical(data$nested, lapply(data$xs, list)))
                 """),
         )
+        client.send(
+            sql="SELECT [[DATE '2021-01-01', DATE '2021-02-02']::DATE[2]] AS xs"
+        )
+        dates = last_tool_text(client)
+        assert "[[2021-01-01, 2021-02-02]]" in dates, dates
+        client.send(sql="SELECT [1::VARIANT, FALSE::VARIANT] AS xs")
+        assert "mixed element types" in last_tool_text(client)
         client.send(
             sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
             FROM range(30) AS t(i)"""

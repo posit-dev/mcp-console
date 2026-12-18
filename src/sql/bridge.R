@@ -406,8 +406,24 @@ base::local(
       if (is.null(x)) {
         return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
       }
+      # Date and other class methods take precedence over nanoarrow's matrix
+      # method. Split by row so each fixed-size SQL array stays together.
+      if (is.matrix(x) && is.object(x)) {
+        x <- lapply(seq_len(nrow(x)), function(i) x[i, ])
+      }
+      if (!is.vector(x, "list")) {
+        return(nanoarrow::as_nanoarrow_array(x))
+      }
+
+      # Arrow lists have one child type. Compare empty slices before list_unchop
+      # can silently coerce values such as FALSE to 0 in a VARIANT column.
+      valid <- !vapply(x, is.null, logical(1))
+      types <- unique(lapply(x[valid], vctrs::vec_slice, integer()))
+      if (length(types) > 1L) {
+        stop("Cannot preview a DBI list with mixed element types")
+      }
       # DBI blobs are lists of raw vectors. Keep nanoarrow's binary mapping.
-      if (!is.vector(x, "list") || any(vapply(x, is.raw, logical(1)))) {
+      if (length(types) && is.raw(types[[1L]])) {
         return(nanoarrow::as_nanoarrow_array(x))
       }
 
@@ -415,7 +431,6 @@ base::local(
       # list_unchop preserves child classes such as integer64 after a NULL.
       # NULL and [] have the same size but different validity bits.
       child <- dbi_preview_array(vctrs::list_unchop(x))
-      valid <- !vapply(x, is.null, logical(1))
       offsets <- c(0L, cumsum(vctrs::list_sizes(x)))
       schema <- nanoarrow::na_list(nanoarrow::infer_nanoarrow_schema(child))
       nanoarrow::nanoarrow_array_modify(

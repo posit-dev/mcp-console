@@ -422,7 +422,11 @@ result:
 ---
 send:
   r: |
-    configured <- DBI::dbConnect(duckdb::duckdb(), bigint = "integer64")
+    configured <- DBI::dbConnect(
+      duckdb::duckdb(),
+      bigint = "integer64",
+      array = "matrix"
+    )
     .console$sql_connection(configured)
 result:
   content:
@@ -457,6 +461,27 @@ result:
   content:
     - type: text
       text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT [[DATE '2021-01-01', DATE '2021-02-02']::DATE[2]] AS xs
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+          xs                              
+          <list<item: list<item: date32>>>
+        1 [[2021-01-01, 2021-02-02]]      
+  isError: false
+---
+send:
+  sql: SELECT [1::VARIANT, FALSE::VARIANT] AS xs
+result:
+  content:
+    - type: text
+      text: |
+        Error: Cannot preview a DBI list with mixed element types
   isError: false
 ---
 send:
