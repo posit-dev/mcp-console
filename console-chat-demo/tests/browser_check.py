@@ -117,6 +117,12 @@ async def main() -> None:
             )
             assert "could not complete" not in await page.locator("body").inner_text()
 
+        async def check_python_output(page, expected):
+            button = page.get_by_role("button", name="Python output", exact=True).last
+            await button.click()
+            detail = await button.get_attribute("aria-controls")
+            await expect(page.locator(f"#{detail} pre")).to_have_text(expected)
+
         if args.live:
             # Separate browser contexts are separate users on the same server.
             second_context = await browser.new_context()
@@ -136,10 +142,12 @@ async def main() -> None:
             )
             await submit(
                 second,
-                "Use Python to verify that browser_marker is absent from globals(), "
-                "then set browser_marker = 'beta' and count the planes in "
-                "nycflights13/planes.parquet. Report the isolation check and count. "
-                "End with BETA_DONE.",
+                "Execute this complete Python cell:\n"
+                "import pandas as pd\n"
+                "print(globals().get('browser_marker', 'absent'))\n"
+                "browser_marker = 'beta'\n"
+                "print(browser_marker, len(pd.read_parquet('nycflights13/planes.parquet')))\n\n"
+                "Report the isolation check and count. End with BETA_DONE.",
             )
             await asyncio.gather(completed(first), completed(second))
             await expect(
@@ -148,6 +156,7 @@ async def main() -> None:
             await expect(
                 second.get_by_role("log").get_by_text("BETA_DONE", exact=True)
             ).to_be_visible()
+            await check_python_output(second, "absent beta 3322")
             await expect(first.locator("#session_info")).to_contain_text(
                 "prepared packages"
             )
@@ -204,13 +213,13 @@ async def main() -> None:
             ).to_be_visible()
             await submit(
                 first,
-                "Use Python to print browser_marker from the previous turn. "
-                "It must still be alpha. End with PERSISTENCE_DONE.",
+                "Run print(browser_marker) in Python. End with PERSISTENCE_DONE.",
             )
             await completed(first)
             await expect(
                 first.get_by_role("log").get_by_text("PERSISTENCE_DONE", exact=True)
             ).to_be_visible()
+            await check_python_output(first, "alpha")
             await submit(
                 first,
                 "Show the flights from LGA to ORD on New Year's Day as a table view titled New Year flights.",

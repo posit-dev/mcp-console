@@ -762,13 +762,15 @@ print('first-finished', tenant_value)
     # Server recordings stay unreadable even when a later client creates them.
     later_file = second.root / "private" / second.directory.name / "private.txt"
     later_file.write_text("later-client-data")
+    # Linux masks denied directories, so the worker can see a missing file.
+    assert later_file.read_text() == "later-client-data"
     output = str(
         await first.send(
             python=f"""
 from pathlib import Path
 try:
     Path({str(later_file)!r}).read_text()
-except PermissionError:
+except (PermissionError, FileNotFoundError):
     print('recordings-read-denied')
 else:
     raise AssertionError('server recordings were readable')

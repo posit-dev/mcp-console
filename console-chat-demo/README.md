@@ -25,7 +25,8 @@ Hover over the card and choose **Expand** to fill the window with the table.
 The interface builds on [querychat](https://posit-dev.github.io/querychat/py/)'s chat and data-view workflow.
 Console handles code execution, persistent state, cross-language access, plot capture and sandbox enforcement.
 Chatlas handles the model and tool calls.
-Its conversation history supplies report prose; Console records the executed cells.
+Its conversation history supplies report prose.
+Console records the submitted code.
 The app adds code formatting, table views, follow-up choices and portable report setup.
 The app uses public Console tools; it does not need the [Shiny fixture's](../tests/fixtures/control_shiny/README.md) private control socket.
 
@@ -103,7 +104,10 @@ Named sessions and restarts produce separate documents (`analysis.qmd`, `analysi
 Table-view queries appear as notes, not executable chunks.
 After each answer, the app waits up to five seconds for Console to record the answer and finish processing submitted cells across all sessions.
 If a cell is still running or the recording falls behind, the app withholds the download and checks again after the next answer.
-Review the code and prepare its packages before rendering; files created by the agent are not bundled.
+The report can include code that failed or that Console rejected before execution.
+[Review the code](../docs/RECORDING.md) before rendering because Quarto runs it outside the Console sandbox.
+Prepare the required packages and inputs.
+Files created by the agent are not bundled.
 Other Console-specific helpers may need adapting for a standalone report.
 Download the report before ending the session.
 
