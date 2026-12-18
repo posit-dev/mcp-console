@@ -467,8 +467,12 @@ def test_r_duckdb_returns_driver_data_frames(
         assert "[[0, 10]]" in preview and "[[1, 11]]" in preview, preview
         client.send(sql="SELECT [1::VARIANT, FALSE::VARIANT] AS xs")
         assert "mixed element types" in last_tool_text(client)
+        client.send(sql="SELECT [1, 2]::BIGINT[2] AS pair WHERE FALSE")
+        empty = last_tool_text(client)
+        assert "int64" in empty, empty
         client.send(
-            sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
+            sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+                [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
             FROM range(30) AS t(i)"""
         )
         client.expect(
@@ -477,13 +481,16 @@ def test_r_duckdb_returns_driver_data_frames(
             r=code("""
                 first <- .console$sql_last_result(5)
                 rest <- .console$sql_last_result()
-                expected <- DBI::dbGetQuery(configured,
-                  "SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big FROM range(30) AS t(i)")
+                expected <- DBI::dbGetQuery(configured, "
+                  SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+                    [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
+                  FROM range(30) AS t(i)")
                 stopifnot(inherits(first$big, "integer64"))
                 stopifnot(identical(as.character(first$big), rep("9007199254740993", 5)))
                 # Binding driver batches can change their implicit row names.
                 # Compare all column values and types with the native driver.
-                stopifnot(identical(as.list(rbind(first, rest)), as.list(expected)))
+                stopifnot(identical(as.list(first), as.list(expected[1:5, ])))
+                stopifnot(identical(as.list(rest), as.list(expected[6:30, ])))
                 .console$sql_connection(NULL)
                 DBI::dbDisconnect(configured, shutdown = TRUE)
                 writeLines("connection type options apply to retrieved data frames")

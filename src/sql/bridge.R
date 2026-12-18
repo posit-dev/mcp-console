@@ -360,7 +360,7 @@ base::local(
         # Bound SQL LIMIT by fetched rows, not the caller's numeric allowance.
         duckdb_result_data_frame(parts, pending$schema, fetched, offset)
       } else if (length(parts)) {
-        do.call(rbind, parts)
+        dbi_bind_rows(parts)
       } else {
         pending$empty
       }
@@ -395,14 +395,28 @@ base::local(
       list(schema = schema, batch = batch)
     }
 
-    # Class methods for Date, integer64 and similar vectors can drop matrix
-    # dimensions when rows are combined. Split these arrays before combining
-    # any enclosing lists, including lists of structs.
-    dbi_matrix_rows <- function(x) {
-      if (is.matrix(x) && is.object(x)) {
-        return(lapply(seq_len(nrow(x)), function(i) x[i, ]))
+    # Combine DBI batches and list elements by position, including nested
+    # structs. rbind.data.frame drops matrix classes such as integer64, while
+    # concatenating those matrices as vectors can discard entire columns.
+    dbi_bind_rows <- function(parts) {
+      if (!length(parts)) {
+        return(NULL)
       }
-      x
+      first <- parts[[1L]]
+      if (length(parts) == 1L) {
+        return(first)
+      }
+      if (is.data.frame(first)) {
+        columns <- lapply(seq_along(first), function(i) {
+          dbi_bind_rows(lapply(parts, `[[`, i))
+        })
+        names(columns) <- names(first)
+        return(vctrs::vec_restore(columns, first))
+      }
+      if (is.matrix(first)) {
+        return(vctrs::vec_restore(do.call(rbind, parts), first))
+      }
+      vctrs::list_unchop(parts)
     }
 
     dbi_preview_array <- function(x) {
@@ -416,36 +430,44 @@ base::local(
       if (is.null(x)) {
         return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
       }
-      if (!is.vector(x, "list")) {
-        return(nanoarrow::as_nanoarrow_array(x))
-      }
-
-      # Arrow lists have one child type. Compare empty slices before list_unchop
-      # can silently coerce values such as FALSE to 0 in a VARIANT column.
-      valid <- !vapply(x, is.null, logical(1))
-      types <- unique(lapply(x[valid], vctrs::vec_slice, integer()))
-      if (length(types) > 1L) {
-        stop("Cannot preview a DBI list with mixed element types")
-      }
-      # DBI blobs are lists of raw vectors. Keep nanoarrow's binary mapping.
-      if (length(types) && is.raw(types[[1L]])) {
+      if (is.matrix(x) && is.object(x)) {
+        # Class-specific converters see a vector. Keep the element type even
+        # for zero rows and lay out the values in SQL array order.
+        values <- t(x)
+        dim(values) <- NULL
+        valid <- rep(TRUE, nrow(x))
+        sizes <- rep.int(ncol(x), nrow(x))
+      } else if (is.vector(x, "list")) {
+        # Arrow lists have one child type. Check before combining values
+        # so a VARIANT column cannot silently turn FALSE into 0.
+        valid <- !vapply(x, is.null, logical(1))
+        parts <- x[valid]
+        types <- unique(lapply(parts, vctrs::vec_slice, integer()))
+        if (length(types) > 1L) {
+          stop("Cannot preview a DBI list with mixed element types")
+        }
+        # Keep nanoarrow's binary mapping for DBI blobs.
+        if (length(types) && is.raw(types[[1L]])) {
+          return(nanoarrow::as_nanoarrow_array(x))
+        }
+        values <- dbi_bind_rows(parts)
+        sizes <- vctrs::list_sizes(x)
+      } else {
         return(nanoarrow::as_nanoarrow_array(x))
       }
 
       # Build one list level at a time without the optional arrow package.
-      # list_unchop preserves child classes such as integer64 after a NULL.
       # NULL and [] have the same size but different validity bits.
-      child <- dbi_preview_array(vctrs::list_unchop(x))
-      offsets <- c(0L, cumsum(vctrs::list_sizes(x)))
+      child <- dbi_preview_array(values)
       schema <- nanoarrow::na_list(nanoarrow::infer_nanoarrow_schema(child))
       nanoarrow::nanoarrow_array_modify(
         nanoarrow::nanoarrow_array_init(schema),
         list(
-          length = length(x),
+          length = length(valid),
           null_count = sum(!valid),
           buffers = list(
             nanoarrow::as_nanoarrow_array(valid)$buffers[[2L]],
-            offsets
+            c(0L, cumsum(sizes))
           ),
           children = list(item = child)
         )
@@ -477,8 +499,7 @@ base::local(
         last_result <<- candidate
         retained <- TRUE
       }
-      preview <- rapply(data, dbi_matrix_rows, how = "replace")
-      batch <- dbi_preview_array(preview)
+      batch <- dbi_preview_array(data)
       schema <- nanoarrow::infer_nanoarrow_schema(batch)
       if (batch$length == 0L) {
         batch <- NULL
