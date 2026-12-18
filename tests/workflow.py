@@ -383,17 +383,18 @@ class WorkflowTests(unittest.TestCase):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
 
-    def test_tooling_failure_allows_siblings_to_finish(self) -> None:
+    def test_tooling_failures_preserve_ownership_and_plan_order(self) -> None:
         self.prepare_core()
-        self.write_script("tests/build_version.py", "raise SystemExit(7)")
+        # Make the first suite in the plan finish after the second.
+        self.write_script("tests/release.py", "raise SystemExit(9)")
         self.write_script(
-            "tests/release.py",
+            "tests/build_version.py",
             # fmt: python
             """
             import sys
 
             assert sys.stdin.buffer.read(1) == b"1"
-            raise SystemExit(9)
+            raise SystemExit(7)
             """,
         )
         with subprocess.Popen(
@@ -407,7 +408,7 @@ class WorkflowTests(unittest.TestCase):
             assert process.stderr is not None
             lines = iter(TextReader(process.stderr).readline, "")
             self.assertTrue(
-                any(line.startswith("[build-version-tests] exit 7;") for line in lines)
+                any(line.startswith("[release-tests] exit 9;") for line in lines)
             )
             # Ownership must extend through the remaining suite's cleanup.
             probe = self.run_command(
@@ -417,7 +418,9 @@ class WorkflowTests(unittest.TestCase):
             _, stderr = process.communicate("1", timeout=10)
             self.assertEqual(process.returncode, 7, stderr)
         (record,) = self.records()
+        self.assertEqual(record["exit_status"], 7)
         exits = {p["name"]: p["exit_status"] for p in record["phases"]}
+        self.assertEqual(exits["build-version-tests"], 7)
         self.assertEqual(exits["release-tests"], 9)
         self.assertNotIn("architecture", exits)
 

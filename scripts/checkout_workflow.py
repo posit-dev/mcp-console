@@ -381,14 +381,13 @@ class Run:
                 # mask or a signal on a waiter can interrupt the owner's cleanup.
                 with cancellation_blocked():
                     pending[pool.submit(process.wait)] = scope
-            # A suite may own detached fixtures. Let it finish its cleanup
-            # when a peer fails, retaining the first failure for the caller.
-            first_failure = 0
+            # Suites may own detached fixtures. Publish each result promptly,
+            # allowing siblings to finish cleanup even after a failure.
             for done in as_completed(pending):
                 pending[done].close()
-                if (status := done.result()) and not first_failure:
-                    first_failure = status
-        return first_failure
+            # Keep the serial check's exit code regardless of completion order.
+            statuses = [waiter.result() for waiter in pending]
+        return next((status for status in statuses if status), 0)
 
 
 def main(
