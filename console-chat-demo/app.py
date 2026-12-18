@@ -131,10 +131,8 @@ def console_output(result: ContentToolResult) -> ContentToolResult:
 
 
 def create_app(
-    binary: Path | None,
     root: Path,
     private_paths: tuple[Path, ...] = (),
-    r: Path | None = None,
     offer_dynamic: bool = True,
 ) -> App:
     """Create one web server; each browser gets its own Console and chat.
@@ -394,9 +392,7 @@ def create_app(
                     status.set("Starting")
                     with reactive.isolate():
                         dynamic = offer_dynamic and input.dynamic()
-                    backend = AnalysisSession(
-                        binary, root, catalog, dynamic, private_paths, r
-                    )
+                    backend = AnalysisSession(root, catalog, dynamic, private_paths)
                     await backend.start()
                     packages = "dynamic packages" if dynamic else "prepared packages"
                     identity.set(
@@ -688,13 +684,10 @@ def create_app(
     return app
 
 
-binary = os.environ.get("CONSOLE_CHAT_BINARY")
 app = create_app(
-    root=Path(os.environ.get("CONSOLE_CHAT_RUNTIME", HERE / ".runtime" / "server")),
-    binary=Path(binary) if binary else None,
-    private_paths=[
-        Path(x) for x in json.loads(os.environ.get("CONSOLE_CHAT_PRIVATE_PATHS", "[]"))
-    ],
-    r=Path(os.environ["CONSOLE_CHAT_R"]) if os.environ.get("CONSOLE_CHAT_R") else None,
-    offer_dynamic=os.environ.get("CONSOLE_CHAT_DYNAMIC_PACKAGES", "1") == "1",
+    root=Path(os.environ.get("DEMO_SESSION_DIR", HERE / ".runtime" / "server")),
+    private_paths=tuple(
+        Path(x) for x in json.loads(os.environ.get("DEMO_PRIVATE_PATHS", "[]"))
+    ),
+    offer_dynamic=os.environ.get("DEMO_DYNAMIC_PACKAGES", "1") == "1",
 )

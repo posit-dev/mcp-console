@@ -24,17 +24,15 @@ The checks cover:
 - The real chatlas tool loop clears stale suggestions after code runs and sends PNG image content to the model provider.
   This test scripts only the model's HTTP responses and uses a real Console runtime.
 
-From the repository root:
+After [setting up the app](README.md#run-locally), run the tests from the repository root using the Console wheel in the app's virtual environment.
 
 ```sh
 TMPDIR="$PWD/console-chat-demo/.runtime/tmp" \
-CONSOLE_CHAT_BINARY="$PWD/target/release/mcp-console" \
 PYTHONDONTWRITEBYTECODE=1 \
   console-chat-demo/.venv/bin/python -B -m pytest console-chat-demo/tests \
   --basetemp=console-chat-demo/.runtime/pytest -q
 ```
 
-Do not run these tests while rebuilding or staging Console: a changed companion can fail the binary's artifact identity check.
 The cold package test can take several minutes.
 
 ## Browser and export checks

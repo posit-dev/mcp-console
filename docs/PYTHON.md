@@ -99,9 +99,10 @@ Try **Which airlines have the longest delays?**, then ask for a plot using the s
 Each visitor gets a separate conversation and a Console process that keeps R, Python and SQL state across questions.
 
 1. Check that the Connect host supports [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup) and has both Python 3.13 and R.
-2. Follow the [app's publishing instructions](../console-chat-demo/README.md#deploy-on-posit-connect) to generate the Parquet files from the `nycflights13` R package, bundle them with the app and declare both sets of packages in one manifest.
+2. Follow the [app's publishing instructions](../console-chat-demo/README.md#deploy-on-posit-connect) to generate the Parquet files from the `nycflights13` R package and publish the app with `requirements.txt` and `renv.lock`.
    The Python wheel includes Console and its sandbox companion.
-3. Configure the R executable, temporary storage, private paths and model credentials before sharing the app.
+   Connect supplies `R_HOME` and `R_LIBS` for the R installation and its packages.
+3. Configure the session directory, private paths and model credentials before sharing the app.
    Test a question and a follow-up on Connect.
    The first question starts Console.
 

@@ -1,4 +1,4 @@
-"""Launch one Shiny process; keep its generated files inside this app directory."""
+"""Launch one Shiny process or check the prepared Console environment."""
 
 import argparse
 import asyncio
@@ -11,18 +11,19 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument(
-        "--binary", type=Path, default=os.environ.get("CONSOLE_CHAT_BINARY")
-    )
-    parser.add_argument(
         "--renviron", type=Path, help="Read only ANTHROPIC_API_KEY from this file"
     )
-    parser.add_argument("--private-path", type=Path, action="append", default=[])
     parser.add_argument(
-        "--r", type=Path, help="R executable; default: discover on PATH"
+        "--private-path",
+        type=Path,
+        action="append",
+        default=[
+            Path(x) for x in json.loads(os.environ.get("DEMO_PRIVATE_PATHS", "[]"))
+        ],
     )
     parser.add_argument(
         "--warmup", action="store_true", help="Check R, Python and SQL, then exit"
@@ -43,33 +44,26 @@ def main() -> None:
     if args.warmup:
         os.environ.setdefault("ANTHROPIC_API_KEY", "unused-for-warmup")
     # Shiny's own temporary files must be covered by every worker's deny rule.
-    temporary = ROOT / ".runtime" / "server" / "private" / "controller-tmp"
+    root = Path(
+        os.environ.get("DEMO_SESSION_DIR", ROOT / ".runtime" / "server")
+    ).resolve()
+    temporary = root / "private" / "controller-tmp"
     temporary.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.environ.update(
         {
             "TMPDIR": str(temporary),
             "PYTHONDONTWRITEBYTECODE": "1",
-            "CONSOLE_CHAT_RUNTIME": str(ROOT / ".runtime" / "server"),
-            "CONSOLE_CHAT_PRIVATE_PATHS": json.dumps(
+            "DEMO_PRIVATE_PATHS": json.dumps(
                 [str(p.resolve()) for p in args.private_path]
             ),
-            **({"CONSOLE_CHAT_R": str(args.r.absolute())} if args.r else {}),
         }
     )
-    if args.binary:
-        os.environ["CONSOLE_CHAT_BINARY"] = str(args.binary.absolute())
     if args.warmup:
         from runtime import Catalog, Session
 
         async def warmup() -> None:
             catalog = Catalog(temporary / "warmup.duckdb")
-            session = Session(
-                args.binary,
-                ROOT / ".runtime" / "server",
-                catalog,
-                private_paths=tuple(args.private_path),
-                r=args.r,
-            )
+            session = Session(root, catalog, private_paths=tuple(args.private_path))
             try:
                 await session.start()
                 for language, code, expected in (

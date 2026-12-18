@@ -248,18 +248,14 @@ class Session:
 
     def __init__(
         self,
-        binary: Path | None,
         root: Path,
         catalog: Catalog,
         dynamic: bool = False,
         private_paths: tuple[Path, ...] = (),
-        r: Path | None = None,
     ) -> None:
-        self.binary = binary.absolute() if binary else None
         self.root = root.resolve()
         self.catalog = catalog
         self.dynamic = dynamic
-        self.r = r.absolute() if r else None
         self.private_paths = tuple(p.resolve(strict=True) for p in private_paths)
         self.directory: Path | None = None
         self._next_plot = "R"
@@ -426,7 +422,9 @@ class Session:
                 },
             },
         }
-        r = {} if self.r is None else {"executable": str(self.r)}
+        # Connect selects the R installation even when R is absent from PATH.
+        if "R_HOME" in os.environ:
+            config["environment"]["R_HOME"] = os.environ["R_HOME"]
         if self.dynamic:
             config["python"] = {
                 "version": "3.13",
@@ -437,7 +435,7 @@ class Session:
                 "vanilla": True,
                 "packages": [],
                 "resolution": "explicit",
-            } | r
+            }
             # Dependency preparation is isolated per client, including its cache.
             config["resolver"] = {
                 "sandbox": {
@@ -453,13 +451,12 @@ class Session:
             # this server's own Python environment and the R library in R_LIBS,
             # which Posit Connect restores from the bundle's manifest.
             config["python"] = {"existing": sys.executable}
-            config["r"] = {"vanilla": True, "resolution": "disabled"} | r
+            config["r"] = {"vanilla": True, "resolution": "disabled"}
             if "R_LIBS" in os.environ:
                 config["environment"]["R_LIBS"] = os.environ["R_LIBS"]
         config_path = state / "console.json"
         config_path.write_text(json.dumps(config), encoding="utf-8")
         self.console = mcp_console.AsyncMCPConsole(
-            command=self.binary,
             args=["serve", "--config-file", config_path],
             server_parameters={"cwd": DATA.parent, "env": environment},
         )

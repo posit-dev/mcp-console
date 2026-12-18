@@ -37,7 +37,7 @@ async def main() -> None:
     parser.add_argument(
         "--skip-dynamic",
         action="store_true",
-        help="For deployments with CONSOLE_CHAT_DYNAMIC_PACKAGES=0",
+        help="For deployments with DEMO_DYNAMIC_PACKAGES=0",
     )
     parser.add_argument(
         "--lifecycle",

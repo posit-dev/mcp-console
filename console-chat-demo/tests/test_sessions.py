@@ -5,10 +5,11 @@ import base64
 import contextlib
 import json
 import os
-import shutil
 import signal
+import subprocess
 import sys
 import threading
+from functools import partial
 from pathlib import Path
 
 import duckdb
@@ -39,17 +40,14 @@ async def open_session(tmp_path, monkeypatch, catalog):
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.invalid/anthropic")
     private = tmp_path / "private.txt"
     private.write_text("private-server-data")
-    binary = os.environ.get("CONSOLE_CHAT_BINARY")
     clients = []
 
-    async def open_session(dynamic=False, r=None):
+    async def open_session(dynamic=False):
         session = Session(
-            binary=Path(binary) if binary else None,
             root=tmp_path / "runtime",
             catalog=catalog,
             dynamic=dynamic,
             private_paths=(private,),
-            r=r,
         )
         clients.append(session)
         await session.start()
@@ -843,7 +841,12 @@ sys.stdin.read()
 """
     )
     server.chmod(0o700)
-    session = Session(server, tmp_path / "runtime", catalog)
+    monkeypatch.setattr(
+        runtime.mcp_console,
+        "AsyncMCPConsole",
+        partial(runtime.mcp_console.AsyncMCPConsole, command=server),
+    )
+    session = Session(tmp_path / "runtime", catalog)
     opening = asyncio.create_task(session.start())
     pid = None
     try:
@@ -870,10 +873,10 @@ sys.stdin.read()
 
 
 @pytest.mark.asyncio
-async def test_explicit_r_executable_outside_path(open_session, monkeypatch):
-    # Posit Connect installs R under /opt/R/<version> without adding it to PATH.
-    r = shutil.which("R")
-    assert r
+async def test_connect_r_home_outside_path(open_session, monkeypatch):
+    # Connect can provide R_HOME without putting R on PATH.
+    home = await asyncio.to_thread(subprocess.check_output, ["R", "RHOME"], text=True)
+    monkeypatch.setenv("R_HOME", home.strip())
     monkeypatch.setenv(
         "PATH",
         os.pathsep.join(
@@ -882,14 +885,13 @@ async def test_explicit_r_executable_outside_path(open_session, monkeypatch):
             if not (Path(entry) / "R").exists()
         ),
     )
-    session = await open_session(r=Path(r))
+    session = await open_session()
     assert "r-selected" in str(await session.send(r="cat('r-selected\\n')"))
 
 
 def test_missing_private_path_is_rejected(tmp_path, catalog):
     with pytest.raises(FileNotFoundError):
         Session(
-            Path(sys.executable),
             tmp_path / "runtime",
             catalog,
             private_paths=(tmp_path / "misspelled-secret-directory",),

@@ -54,8 +54,7 @@ The launcher reads only `ANTHROPIC_API_KEY` from the specified file; it does not
 Alternatively, set `ANTHROPIC_API_KEY` in the server environment and omit `--renviron`.
 The model is `claude-opus-5-5` through chatlas's `ChatAnthropic()` with low reasoning effort.
 `ANTHROPIC_BASE_URL` routes requests through a gateway, such as the one [Posit Connect](#deploy-on-posit-connect) supplies.
-Use `--r /path/to/R` when R is not on `PATH`.
-To test a development build, pass `--binary ../target/release/mcp-console` to the launcher.
+Console uses the R installation selected by `R_HOME` or finds R on `PATH`.
 
 The [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describe scheduled flights from Newark, JFK and LaGuardia in 2013, including cancellations:
 
@@ -180,15 +179,16 @@ If native sandbox setup fails, fix the host configuration; the app does not retr
 
 ## Deploy on Posit Connect
 
-This example uses [Shiny for Python](https://docs.posit.co/connect/user/shiny-python/) with local execution on Ubuntu 22.04.
+This example uses [Shiny for Python](https://docs.posit.co/connect/user/shiny-python/) with local execution on Linux.
 Check that the server offers Python 3.13 and R and allows [Console's Linux sandbox](../docs/LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
 For an R-only deployment, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-posit-connect).
 
 ### Publish the app
 
-On the publishing machine, install the R packages `DBI`, `duckdb` and `nycflights13`.
-From `console-chat-demo/`, generate the data and stage the app and Parquet files in a fresh directory.
-Replace `SERVER` with your [configured server name](https://docs.posit.co/rsconnect-python/commands/add/) and `4.6.1` with an R version available on that server.
+Use an R version available on Connect.
+Install `renv` 1.1.0 or later and the R packages listed in [Run locally](#run-locally) on the publishing machine.
+From `console-chat-demo/`, stage the app and data in a fresh directory and snapshot the installed versions of the [R packages used by the app](deploy/r-packages.txt).
+Replace `SERVER` with your [configured server name](https://docs.posit.co/rsconnect-python/commands/add/).
 
 ```sh
 Rscript data/nycflights13.R
@@ -196,27 +196,26 @@ bundle="$(mktemp -d)/console-chat"
 mkdir -p "$bundle/data"
 cp app.py runtime.py requirements.txt .python-version "$bundle/"
 cp -R data/nycflights13 "$bundle/data/"
-uvx --python 3.13 --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app "$bundle"
-python3 deploy/r_manifest.py "$bundle/manifest.json" 4.6.1
-uvx --from rsconnect-python rsconnect deploy manifest -n SERVER "$bundle/manifest.json"
+Rscript - "$bundle/renv.lock" <<'EOF'
+packages <- readLines("deploy/r-packages.txt")
+for (pkg in packages) find.package(pkg)
+renv::snapshot(packages = packages, lockfile = commandArgs(TRUE)[1])
+EOF
+uvx --python 3.13 --from 'rsconnect-python>=1.30.0' rsconnect deploy shiny -n SERVER --entrypoint app:app "$bundle"
 ```
 
-Connect installs Console from `requirements.txt`.
-[deploy/r_manifest.py](deploy/r_manifest.py) adds the [R packages](deploy/r-packages.txt) and their dependencies to the same [manifest](https://docs.posit.co/connect/user/manifest/).
-It uses an Ubuntu 22.04 snapshot of Posit Package Manager.
-For another distribution, change `SNAPSHOT` to a compatible repository before generating the manifest.
-Connect exposes the restored R library through `R_LIBS`.
+[rsconnect-python](https://docs.posit.co/rsconnect-python/deploying/#r-dependencies-renvlock) reads `renv.lock` alongside `requirements.txt` and includes both environments in the deployment manifest.
+Connect installs Console from the Python wheel and supplies [`R_HOME` and `R_LIBS`](https://docs.posit.co/connect/user/rpy2/) for the selected R installation and restored packages.
 
 ### Configure and check the app
 
 Keep access restricted while you configure the [content settings](https://docs.posit.co/connect/user/content-settings/).
 
 - Attach an [Anthropic integration](https://docs.posit.co/connect/user/integrations/) that supplies `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_API_KEY` as a content environment variable.
-- Set `CONSOLE_CHAT_R` to the matching R executable, for example `/opt/R/4.6.1/bin/R`.
-- Set `CONSOLE_CHAT_RUNTIME=/tmp/console-chat` for process-local storage.
-- Set `CONSOLE_CHAT_PRIVATE_PATHS` to a JSON list of existing directories to exclude from analysis, including the job directory that holds the Connect session token.
+- Set `DEMO_SESSION_DIR=/tmp/console-chat` for temporary session files.
+- Set `DEMO_PRIVATE_PATHS` to a JSON list of existing directories to exclude from analysis, including the job directory that holds the Connect session token.
   For the default mount paths, use `["/opt/rstudio-connect/mnt/job", "/opt/rstudio-connect/mnt/app-data"]`.
-- Set `CONSOLE_CHAT_DYNAMIC_PACKAGES=0` to hide **Allow package installs** and use the restored packages.
+- Set `DEMO_DYNAMIC_PACKAGES=0` to hide **Allow package installs** and use the restored packages.
   Size **Max connections per process** and **Max processes** for the host's CPU, memory and disk capacity.
 
 Try **Which airlines have the longest delays?** and ask for a plot of those results.

@@ -3,7 +3,6 @@
 import html
 import importlib.util
 import re
-import sys
 from pathlib import Path
 
 from starlette.testclient import TestClient
@@ -13,8 +12,7 @@ def test_app_serves_chat_without_exposing_source_or_data(tmp_path, monkeypatch):
     directory = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(directory))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setenv("CONSOLE_CHAT_RUNTIME", str(tmp_path / "server"))
-    monkeypatch.setenv("CONSOLE_CHAT_BINARY", sys.executable)
+    monkeypatch.setenv("DEMO_SESSION_DIR", str(tmp_path / "server"))
     spec = importlib.util.spec_from_file_location(
         "console_demo_app_http", directory / "app.py"
     )
@@ -48,9 +46,8 @@ def test_app_serves_chat_without_exposing_source_or_data(tmp_path, monkeypatch):
 def test_deployment_can_hide_dynamic_packages(tmp_path, monkeypatch):
     directory = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(directory))
-    monkeypatch.setenv("CONSOLE_CHAT_RUNTIME", str(tmp_path / "server"))
-    monkeypatch.setenv("CONSOLE_CHAT_BINARY", sys.executable)
-    monkeypatch.setenv("CONSOLE_CHAT_DYNAMIC_PACKAGES", "0")
+    monkeypatch.setenv("DEMO_SESSION_DIR", str(tmp_path / "server"))
+    monkeypatch.setenv("DEMO_DYNAMIC_PACKAGES", "0")
     spec = importlib.util.spec_from_file_location(
         "console_demo_app_hidden", directory / "app.py"
     )
@@ -61,3 +58,4 @@ def test_deployment_can_hide_dynamic_packages(tmp_path, monkeypatch):
         response = client.get("/")
         assert response.status_code == 200
         assert 'id="dynamic"' not in response.text
+        assert (tmp_path / "server").is_dir()
