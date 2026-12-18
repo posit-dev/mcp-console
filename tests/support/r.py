@@ -150,6 +150,29 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
     return selected
 
 
+def isolate_system_reticulate(environment: dict[str, str], library: Path) -> None:
+    """Keep the installation library from bootstrapping uv in bare R cases."""
+    if os.name != "posix":
+        return
+    home = environment.get("R_HOME")
+    if not home and (r := shutil.which("R", path=environment["PATH"])):
+        home = subprocess.check_output([r, "RHOME"], env=environment, text=True).strip()
+    if not home or not (Path(home) / "library/reticulate").is_dir():
+        return
+
+    # R always adds .Library even with R_LIBS, R_LIBS_USER and R_LIBS_SITE
+    # redirected. Keep the selected R and only its standard packages.
+    library.mkdir(exist_ok=True)
+    environment["R_HOME"] = home
+    selected = isolated_r_home(library, environment)
+    packages = selected / "library"
+    packages.unlink()
+    packages.mkdir()
+    for desc in (Path(home) / "library").glob("*/DESCRIPTION"):
+        if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
+            (packages / desc.parent.name).symlink_to(desc.parent)
+
+
 def reference_r_error(environment: dict[str, str], source: str) -> str:
     result = subprocess.run(
         [
