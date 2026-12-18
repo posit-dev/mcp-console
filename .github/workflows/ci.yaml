@@ -21,12 +21,13 @@ concurrency:
 env:
   CHECK_PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--full' || '--pr' }}
   CARGO_TERM_COLOR: always
-  # Preserve compiler state for debug, test, and release builds across revisions.
-  CARGO_INCREMENTAL: "1"
+  # Reuse compiled dependencies. Incremental state for this checkout would
+  # enlarge the cache just to be discarded on the next restore.
+  CARGO_INCREMENTAL: "0"
   # Manual version used by GitHub Actions cache keys and restore prefixes.
   # Bump for build inputs outside the hashed files, such as workflow build
   # flags or native dependency setup. Cargo and Maturin do not read this value.
-  CI_BUILD_CACHE_VERSION: "4"
+  CI_BUILD_CACHE_VERSION: "5"
   IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: "604800"
   # The Python inventory determines defaults recorded in transcript snapshots.
   UV_VERSION: "0.13.1"
@@ -124,8 +125,11 @@ jobs:
             windows-v3-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
-        # Retain dependency builds, but compile Console from this checkout.
+        # On a miss let Cargo create target/CACHEDIR.TAG before staging.
         run: scripts/with-checkout.cmd cargo clean --package mcp-console --target-dir target
+      - name: Discard restored Console release artifacts
+        if: steps.cache.outputs.cache-matched-key != ''
+        run: scripts/with-checkout.cmd cargo clean --package mcp-console --release --target-dir target
       # Cache archives and Git objects. Let Cargo unpack them locally to
       # avoid restoring thousands of individual files on Windows.
       - name: Restore Windows Cargo downloads
@@ -481,8 +485,11 @@ jobs:
 
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
-        # Retain dependency builds, but compile Console from this checkout.
+        # On a miss let Cargo create target/CACHEDIR.TAG before staging.
         run: scripts/with-checkout cargo clean --package mcp-console --target-dir target
+      - name: Discard restored Console release artifacts
+        if: steps.rust-cache.outputs.cache-matched-key != ''
+        run: scripts/with-checkout cargo clean --package mcp-console --release --target-dir target
 
       - name: Restore private sandbox runner
         id: sandbox-cache

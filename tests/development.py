@@ -64,24 +64,28 @@ edition = "2021"
                 timeout=60,
             )
 
-        build = ("cargo", "build", "--offline", "--target-dir", "target")
-        executable = (
-            self.root
-            / "target/debug"
-            / ("mcp-console.exe" if os.name == "nt" else "mcp-console")
-        )
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency cached\n")
-        # Cargo 1.100 moved dependency artifacts from deps/ into per-package
-        # build directories, so find the rlib wherever this Cargo placed it.
-        (dependency,) = (self.root / "target/debug").rglob("libcache_fixture-*.rlib")
-        dependency_time = dependency.stat().st_mtime_ns
+        def build(expected: str) -> dict[Path, int]:
+            dependencies = {}
+            for profile, flags in (("debug", []), ("release", ["--release"])):
+                run("cargo", "build", "--offline", "--target-dir", "target", *flags)
+                output = self.root / "target" / profile
+                executable = output / (
+                    "mcp-console.exe" if os.name == "nt" else "mcp-console"
+                )
+                self.assertEqual(
+                    run(str(executable)), f"dependency {expected}\n", profile
+                )
+                # Cargo 1.100 moved dependency artifacts into per-package directories.
+                (dependency,) = output.rglob("libcache_fixture-*.rlib")
+                dependencies[dependency] = dependency.stat().st_mtime_ns
+            return dependencies
+
+        dependencies = build("cached")
         modified = (self.root / "src/main.rs").stat().st_mtime_ns
         self.write("src/main.rs", source.replace("cached", "source"))
         # A cache restored after checkout can contain newer compiler fingerprints.
         os.utime(self.root / "src/main.rs", ns=(modified, modified))
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency cached\n")
+        self.assertEqual(build("cached"), dependencies)
 
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text()
         job = "windows" if os.name == "nt" else "check"
@@ -117,10 +121,10 @@ edition = "2021"
             elif source.is_file():
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-        step = section.partition(
-            "      - name: Discard restored Console build artifacts\n"
-        )[2]
-        if step:
+        for kind in ("build", "release"):
+            step = section.split(
+                f"      - name: Discard restored Console {kind} artifacts\n", 1
+            )[1]
             program = (
                 step.split("\n      - ", 1)[0].split("        run: ", 1)[1].strip()
             )
@@ -129,9 +133,7 @@ edition = "2021"
             subprocess.run(
                 arguments, shell=os.name == "nt", cwd=self.root, check=True, timeout=60
             )
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency source\n")
-        self.assertEqual(dependency.stat().st_mtime_ns, dependency_time)
+        self.assertEqual(build("source"), dependencies)
 
     @unittest.skipUnless(os.name == "nt", "native Windows CI archive paths")
     def test_windows_ci_source_archive_round_trip(self) -> None:
