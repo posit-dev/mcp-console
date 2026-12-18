@@ -7,6 +7,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TypeVar
@@ -23,8 +24,14 @@ from support.linux_sandbox import (
 @dataclass(frozen=True)
 class Requirement:
     name: str
-    available: bool
+    check: bool | Callable[[], bool]
     reason: str
+
+    @cached_property
+    def available(self) -> bool:
+        # The runner and each case import these declarations. Only launch
+        # external probes for capabilities a selected case actually needs.
+        return self.check() if callable(self.check) else self.check
 
 
 # Keep implementation availability here until the corresponding runtime lands.
@@ -64,22 +71,22 @@ LINUX_SANDBOX = Requirement(
 )
 NESTED_PROCFS = Requirement(
     "nested procfs fixture",
-    inherited_procfs_available(),
+    inherited_procfs_available,
     "requires bwrap, libseccomp, and permission for nested user and PID namespaces",
 )
 NESTED_NAMESPACES = Requirement(
     "nested namespaces fixture",
-    nested_namespaces_available(),
+    nested_namespaces_available,
     "requires bwrap and permission for nested user and PID namespaces",
 )
 FRESH_PROCFS = Requirement(
     "fresh procfs fixture",
-    fresh_procfs_available(),
+    fresh_procfs_available,
     "requires an outer bwrap fixture and permission to mount namespace-local procfs",
 )
 PROCFS_NETWORK = Requirement(
     "procfs network fixture",
-    procfs_network_available(),
+    procfs_network_available,
     "requires a disposable root user/network namespace with usable loopback and setns",
 )
 POSIX = Requirement(

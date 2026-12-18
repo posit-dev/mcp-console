@@ -157,11 +157,6 @@ binary = Path(
     )
 ).resolve()
 boundaries = {"client_server", "server_relay", "relay_worker", "cli"}
-suite_paths = sorted(
-    path
-    for path in directory.rglob("*.py")
-    if not any(part.startswith("_") for part in path.relative_to(directory).parts)
-)
 SLOW_TEST_SECONDS = 60.0
 FREQUENT_STATUS_SECONDS = 120.0
 FREQUENT_STATUS_UNTIL_SECONDS = 600.0
@@ -762,11 +757,13 @@ def main() -> None:
             pickle.dump(checked, output)
         return
 
-    assert suite_paths, "no transcript suites found"
-
-    suites = {suite_identifier(path): path for path in suite_paths}
-    # The global audit imports every suite and its capability probes.
-    # Keep smoke and focused runs confined to their selected suites.
+    suites = {
+        suite_identifier(path): path
+        for path in sorted(directory.rglob("*.py"))
+        if not any(part.startswith("_") for part in path.relative_to(directory).parts)
+    }
+    assert suites, "no transcript suites found"
+    # Only unscoped PR and full runs import every suite for the orphan audit.
     audit = (
         (options.pr or options.full)
         and not options.selectors
