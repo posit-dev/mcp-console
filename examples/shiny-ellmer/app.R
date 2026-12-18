@@ -4,9 +4,19 @@ library(mcp.console)
 
 options(shiny.sanitize.errors = TRUE)
 
-binary <- Sys.getenv("MCP_CONSOLE_BIN", Sys.which("mcp-console"))
+binary <- Sys.getenv("MCP_CONSOLE_BIN")
+python <- Sys.getenv("RETICULATE_PYTHON")
+use_wheel <- !nzchar(binary) && nzchar(python)
+if (use_wheel) {
+  # Keep the virtual environment's bin directory even if python is a symlink.
+  binary <- file.path(dirname(python), "mcp-console")
+} else if (!nzchar(binary)) {
+  binary <- Sys.which("mcp-console")
+}
 if (!nzchar(binary) || file.access(binary, 1) != 0) {
-  stop("Set MCP_CONSOLE_BIN to the path of the mcp-console executable.")
+  stop(
+    "Install mcp-console in the selected Python environment or set MCP_CONSOLE_BIN."
+  )
 }
 
 # Keep all chats' recordings under the Shiny process's temporary directory.
@@ -34,6 +44,8 @@ private <- c(
 disabled <- list(enabled = FALSE)
 config <- ConsoleConfig(
   languages = "r",
+  # Reuse the wheel's environment so Console 0.4.0 won't prepare another one.
+  python = if (use_wheel) python,
   r = list(vanilla = TRUE, resolution = "disabled"),
   cache = list(directory = tempdir()),
   inherit_environment = FALSE,
@@ -166,7 +178,7 @@ server <- function(input, output, session) {
 
   observeEvent(input$chat_user_input, {
     if (!length(chat$get_tools())) {
-      # Console needs neither the chat's key nor Shiny's Python selection.
+      # The configuration above selects the environment explicitly.
       tools <- withr::with_envvar(
         c(
           MCP_CONSOLE_HOME = recordings,
