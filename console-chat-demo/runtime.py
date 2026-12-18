@@ -339,6 +339,9 @@ class Session:
                 raise ValueError(
                     f"Use Visualize in {self._next_plot}, Investigate in SQL, and Model in {model}."
                 )
+            for question in (plot_question, investigate_question, method_question):
+                if not isinstance(question, str) or not question.strip():
+                    raise ValueError("Provide three nonempty question strings.")
             self.suggestions = [
                 ("visualize", plot_language, plot_question),
                 ("investigate", investigate_language, investigate_question),

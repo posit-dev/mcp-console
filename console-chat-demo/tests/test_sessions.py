@@ -227,12 +227,16 @@ async def test_follow_ups_use_task_categories_and_reusable_data(open_session):
             method_language="R",
             **questions,
         )
-    await suggest.func(
-        plot_language="R",
-        investigate_language="SQL",
-        method_language="Python",
-        **questions,
-    )
+    languages = {
+        "plot_language": "R",
+        "investigate_language": "SQL",
+        "method_language": "Python",
+    }
+    for invalid in ({"options": ["A", "B"]}, None, " "):
+        with pytest.raises(ValueError, match="nonempty"):
+            await suggest.func(**languages, **(questions | {"plot_question": invalid}))
+    assert session.suggestions == []
+    await suggest.func(**languages, **questions)
     assert session.suggestions == [
         ("visualize", "R", questions["plot_question"]),
         ("investigate", "SQL", questions["investigate_question"]),
@@ -249,12 +253,7 @@ async def test_follow_ups_use_task_categories_and_reusable_data(open_session):
     )
     assert session.suggestions == []
     # Replacing choices before the answer finishes must not advance the rotation.
-    await suggest.func(
-        plot_language="R",
-        investigate_language="SQL",
-        method_language="Python",
-        **questions,
-    )
+    await suggest.func(**languages, **questions)
     # Python can now use a named R frame without opening another SQL connection.
     assert "336776 flights" in text(
         await session.send(
@@ -262,12 +261,7 @@ async def test_follow_ups_use_task_categories_and_reusable_data(open_session):
         )
     )
     assert session.suggestions == []
-    await suggest.func(
-        plot_language="R",
-        investigate_language="SQL",
-        method_language="Python",
-        **questions,
-    )
+    await suggest.func(**languages, **questions)
     assert session.suggestions == [
         ("visualize", "R", questions["plot_question"]),
         ("investigate", "SQL", questions["investigate_question"]),
