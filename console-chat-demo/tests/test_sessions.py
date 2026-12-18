@@ -436,6 +436,7 @@ async def test_cancelling_table_query_interrupts_before_closing(
     session = await open_session()
     show = next(t for t in session.chat.get_tools() if t.name == "show_data")
     started = asyncio.Event()
+    executing = threading.Event()
     released = threading.Event()
     finished = threading.Event()
     interrupted = asyncio.Event()
@@ -457,6 +458,9 @@ async def test_cancelling_table_query_interrupts_before_closing(
 
         def interrupt(self):
             interrupted.set()
+            # DuckDB clears interrupts issued before execution starts.
+            if executing.is_set():
+                released.set()
 
         def close(self):
             assert finished.is_set(), "Closed while the query was still running"
@@ -472,9 +476,13 @@ async def test_cancelling_table_query_interrupts_before_closing(
             await asyncio.wait_for(started.wait(), timeout=5)
             query.cancel()
             await asyncio.wait_for(interrupted.wait(), timeout=5)
-            # Stop can cancel the cleanup wait after a timeout interrupts SQL.
-            query.cancel()
-            loop.call_soon(released.set)
+            executing.set()
+            if failure is duckdb.ParserException:
+                # Stop can cancel the cleanup wait as a SQL error arrives.
+                query.cancel()
+                released.set()
+            done, _ = await asyncio.wait({query}, timeout=5)
+            assert done, "Stop missed the start of the query"
             with pytest.raises(asyncio.CancelledError):
                 await query
             assert finished.is_set()

@@ -214,14 +214,15 @@ class Catalog:
             if not started.is_set():
                 task.cancel()
                 raise
-            cursor.interrupt()
-            # Stop or disconnect can cancel the wait again after a timeout.
-            # The SQL thread keeps the cursor until it acknowledges interruption.
+            # DuckDB clears an interrupt at query start, even one sent just
+            # after the last cancellation check. Retry until the worker exits.
             cancelled_again = None
             while not task.done():
+                cursor.interrupt()
                 try:
-                    await asyncio.wait({task})
+                    await asyncio.wait({task}, timeout=0.1)
                 except asyncio.CancelledError as stop:
+                    # Stop or disconnect can also arrive during timeout cleanup.
                     cancelled_again = stop
             # A concurrent SQL error must not replace Stop with a recoverable
             # tool error that sends the model back into its tool loop.
