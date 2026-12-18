@@ -459,10 +459,12 @@ def test_r_duckdb_returns_driver_data_frames(
                 """),
         )
         client.send(
-            sql="SELECT [[DATE '2021-01-01', DATE '2021-02-02']::DATE[2]] AS xs"
+            sql="""SELECT [[i, i + 10]::BIGINT[2]] AS xs,
+                [{'pair': [i, i + 10]::BIGINT[2]}] AS records
+            FROM range(2) AS t(i)"""
         )
-        dates = last_tool_text(client)
-        assert "[[2021-01-01, 2021-02-02]]" in dates, dates
+        preview = last_tool_text(client)
+        assert "[[0, 10]]" in preview and "[[1, 11]]" in preview, preview
         client.send(sql="SELECT [1::VARIANT, FALSE::VARIANT] AS xs")
         assert "mixed element types" in last_tool_text(client)
         client.send(

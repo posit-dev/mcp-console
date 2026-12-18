@@ -395,6 +395,16 @@ base::local(
       list(schema = schema, batch = batch)
     }
 
+    # Class methods for Date, integer64 and similar vectors can drop matrix
+    # dimensions when rows are combined. Split these arrays before combining
+    # any enclosing lists, including lists of structs.
+    dbi_matrix_rows <- function(x) {
+      if (is.matrix(x) && is.object(x)) {
+        return(lapply(seq_len(nrow(x)), function(i) x[i, ]))
+      }
+      x
+    }
+
     dbi_preview_array <- function(x) {
       if (is.data.frame(x)) {
         return(nanoarrow::nanoarrow_array_modify(
@@ -405,11 +415,6 @@ base::local(
       # An empty or all-NULL list column has no child type to infer.
       if (is.null(x)) {
         return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
-      }
-      # Date and other class methods take precedence over nanoarrow's matrix
-      # method. Split by row so each fixed-size SQL array stays together.
-      if (is.matrix(x) && is.object(x)) {
-        x <- lapply(seq_len(nrow(x)), function(i) x[i, ])
       }
       if (!is.vector(x, "list")) {
         return(nanoarrow::as_nanoarrow_array(x))
@@ -472,7 +477,8 @@ base::local(
         last_result <<- candidate
         retained <- TRUE
       }
-      batch <- dbi_preview_array(data)
+      preview <- rapply(data, dbi_matrix_rows, how = "replace")
+      batch <- dbi_preview_array(preview)
       schema <- nanoarrow::infer_nanoarrow_schema(batch)
       if (batch$length == 0L) {
         batch <- NULL
