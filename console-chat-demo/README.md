@@ -4,6 +4,8 @@ A Shiny for Python demo of a data analysis agent with MCP Console.
 Each visitor gets a separate chatlas conversation and sandboxed Console, with persistent R, Python and SQL.
 One server process can serve several visitors at once.
 
+[Run locally](#run-locally) or [deploy on Posit Connect](#deploy-on-posit-connect).
+
 Ask a question in plain English.
 The agent writes and runs code to join and filter data, draw plots, fit models, and present selected rows or summaries.
 It can pass results between R, Python and SQL and build on earlier work; its code and output are visible in the chat.
@@ -49,7 +51,10 @@ uv pip install --python .venv/bin/python -r requirements.txt
 .venv/bin/python -B run.py --renviron ~/.Renviron
 ```
 
-Open <http://127.0.0.1:8000>.
+`--warmup` checks R, Python and SQL with the prepared packages.
+After starting the app, open <http://127.0.0.1:8000>.
+Keep the default local address because the app has no authentication or billing controls.
+
 The launcher reads only `ANTHROPIC_API_KEY` from the specified file; it does not execute the file or copy the key to disk.
 Alternatively, set `ANTHROPIC_API_KEY` in the server environment and omit `--renviron`.
 The model is `claude-opus-5-5` through chatlas's `ChatAnthropic()` with low reasoning effort.
@@ -104,7 +109,6 @@ Download the report before ending the session.
 
 ## Concurrent sessions
 
-Run one server process.
 Shiny's nonblocking chat stream lets other clients progress while one client waits for a model or executes code.
 Each Shiny session creates its own chatlas conversation on the first question.
 The app opens one `AsyncMCPConsole` connection and gives chatlas the tools returned by [`mcp_console.chatlas.tools()`](https://posit-dev.github.io/mcp-console/python/reference/chatlas.tools/).
@@ -114,7 +118,7 @@ Disconnect, Stop and New session close both the connection and the conversation,
 Chatlas tool callbacks track analysis state.
 ShinyChat renders each result as a card and opens cards with plots automatically.
 The app adds display options to a copy so the model gets the original text and images.
-There is no app-managed pool, slot reuse or conversation limit; configure connection limits in the hosting service.
+The app does not limit the number of concurrent conversations.
 The model and tool loop has a three-minute deadline per turn, or ten minutes with dynamic packages, and a maximum of sixteen tool calls.
 
 Console manages the sandboxed processes and their temporary storage.
@@ -140,43 +144,17 @@ Console then prepares a managed Python environment and R dependencies separately
 Preparation has its own sandbox and can download packages from configured sources; package installation and builds can run code, so use trusted packages and sources.
 Each client has its own preparation cache, which is removed when the client disconnects; cold starts can take minutes and substantial disk space.
 On the tested macOS host, a client cache reached roughly 1 GiB.
-`--warmup` checks R, Python and SQL with prepared packages on the deployment host.
 
-**Deploy on a dedicated service account and a clean filesystem containing only the intended runtime and app files.** Console's read-only base permits host-file reads.
-This app denies its private configuration and recordings, common credential paths, and every path supplied with `--private-path`.
+Console's read-only profile permits host-file reads.
+The app denies access to its private configuration and recordings and to common credential paths.
+It cannot discover arbitrary secrets on your machine.
+To exclude additional files or directories, use `--private-path` locally or `DEMO_PRIVATE_PATHS` on Connect.
+These paths must exist when the app starts.
+
 Separate Console processes keep each visitor's variables independent.
-The app does not add filesystem isolation between clients: temporary files and package caches readable by the service account may also be readable by another client.
-Use separate service accounts or containers when mutually untrusted users need that boundary.
-It does not discover arbitrary secrets elsewhere on a developer's machine.
-Do not mount home directories, production databases, cloud credentials, or unrelated application data into the service.
-Create and identify private paths before starting the server; filesystem policy is captured at launch.
-A missing explicit `--private-path` is a startup error.
-
-The native runner also constrains subprocesses and retires their process trees.
-Use host/container resource limits for CPU, memory, process count, and disk capacity.
+Visitors sharing an account may still be able to read one another's temporary files and package caches.
 The model receives prompts and the tool output it requests, including data and plots.
 Treat the model provider as a recipient of that data.
-
-The app has no authentication or billing controls.
-Place it behind an authenticated HTTPS reverse proxy with WebSocket support and an appropriate idle timeout.
-Bind to loopback unless the deployment network supplies that boundary.
-
-## Deploy
-
-Install the app and pinned Python requirements on a Linux host supported by Console's native sandbox.
-Install R and `uv` as in [Run locally](#run-locally).
-Keep runtime executables and packages unwritable by evaluated code.
-Generate the data as in [Run locally](#run-locally) and copy `data/nycflights13/` along with the app's source files to `/srv/console-chat-demo`.
-Exclude `.runtime` and `.venv`, create the virtual environment on the host, and give the dedicated service account ownership of `.runtime`.
-Install the [R packages](deploy/r-packages.txt) as in [Run locally](#run-locally) and make sure the service account can load them with `R --vanilla`.
-Set `R_LIBS` in the service environment if you use a separate library.
-Check runtime preparation with `run.py --warmup` as that account.
-
-[deploy/console-chat.service](deploy/console-chat.service) is a systemd template for one server process with service-level resource limits.
-It reads the API key from `/srv/console-chat-secrets/anthropic.env` and explicitly denies that directory to evaluated code and dependency preparation.
-Set that file to mode `0600`, restrict access to the service account, and configure the HTTPS/authentication proxy separately.
-The service template is intended for a host/VM; containers must permit the native Linux sandbox's required namespaces and syscalls.
-If native sandbox setup fails, fix the host configuration; the app does not retry without enforcement.
 
 ## Deploy on Posit Connect
 
@@ -211,13 +189,14 @@ Connect installs Console from the Python wheel and supplies [`R_HOME` and `R_LIB
 ### Configure and check the app
 
 Keep access restricted while you configure the [content settings](https://docs.posit.co/connect/user/content-settings/).
+Use a dedicated run-as account with access only to the files the app needs.
 
 - Attach an [Anthropic integration](https://docs.posit.co/connect/user/integrations/) that supplies `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_API_KEY` as a content environment variable.
 - Set `DEMO_SESSION_DIR=/tmp/console-chat` for temporary session files.
 - Set `DEMO_PRIVATE_PATHS` to a JSON list of existing directories to exclude from analysis, including the job directory that holds the Connect session token.
   For the default mount paths, use `["/opt/rstudio-connect/mnt/job", "/opt/rstudio-connect/mnt/app-data"]`.
 - Set `DEMO_DYNAMIC_PACKAGES=0` to hide **Allow package installs** and use the restored packages.
-  Size **Max connections per process** and **Max processes** for the host's CPU, memory and disk capacity.
+- Size **Max connections per process** and **Max processes** for the host's CPU, memory and disk capacity.
 
 Try **Which airlines have the longest delays?** and ask for a plot of those results.
 Check that the plot appears and **Download report** includes the data.

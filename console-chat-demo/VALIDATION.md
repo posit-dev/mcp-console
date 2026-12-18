@@ -83,5 +83,4 @@ Console's core was unchanged by the subsequent app rendering refactor; these nat
 The first native test run exceeded macOS's `SUN_LEN` with the longer temporary path.
 Rerunning with `TMPDIR="$PWD/.tmp"` passed without code changes.
 
-Linux/Connect deployment, service installation, authentication proxies, resource exhaustion and Windows were not revalidated in this audit.
-The deployment files are templates, not evidence of deployment on a new host.
+This audit did not revalidate Posit Connect deployment, resource exhaustion or Windows.
