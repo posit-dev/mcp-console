@@ -776,8 +776,7 @@ jobs:
               "$@" \
               -e 'sessionInfo(package = c("tidyverse", "reticulate", "DBI", "duckdb", "nanoarrow", "jsonlite", "pillar", "tibble", "utf8"))'
           }
-          # shellcheck disable=SC2016 # The dollar sign belongs to R, not the shell.
-          prewarm_r -e 'cat("MCP_CONSOLE_TEST_SSH_R_LIBS=", paste(.libPaths(), collapse = .Platform$path.sep), "\n", sep = "", file = Sys.getenv("GITHUB_ENV"), append = TRUE)'
+          prewarm_r
           prewarm_r --with praise
           prewarm_r --with praise --with zeallot
           # Build optional Ragnar dependencies before the bounded sandbox case.
