@@ -9,6 +9,7 @@ Your application manages the model and conversation; Console manages the session
 | Your application                 | Start here                                                                                                          |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | An ellmer chat in R              | [Use Console from R](R.md), including session configuration and a complete analysis example.                        |
+| A Shiny app in R                 | [Build a Shiny app with ellmer](SHINY.md) and deploy it to Posit Connect.                                           |
 | Python code or a model framework | [Use Console from Python](PYTHON.md), with synchronous and asynchronous clients and framework adapters.             |
 | Your own MCP client              | [Drive send directly](SEND_OPERATIONS.md): submit cells, collect output, answer input, interrupt work, and restart. |
 | An existing coding agent         | [Install and connect](CLIENTS.md), then use the same configuration files to customize its Console session.          |
