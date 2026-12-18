@@ -26,6 +26,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from support.ci import step_command
 from support.normalization import code
 from support.python import python_script_header
 
@@ -3537,11 +3538,9 @@ class PortableReleaseTests(ReleaseFixture):
     @unittest.skipUnless(os.name == "nt", "Native Windows CI archive restoration")
     def test_windows_source_cache_preserves_git_symlink_checkout(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Prepare native Windows sandbox source archive\n", 1
-        )[1].split("      - name:", 1)[0]
-        lines = step.split("        run: |\n", 1)[1].splitlines()
-        program = "\n".join(line[10:] for line in lines)
+        program = step_command(
+            workflow, "Prepare native Windows sandbox source archive"
+        )
         with tempfile.TemporaryDirectory(prefix="source cache ") as temporary:
             root = Path(temporary)
             source = root / ".sandbox-runner-source"

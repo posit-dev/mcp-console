@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from support.ci import step_command
 from support.normalization import code
 from support.python import python_script_header
 from support.requirements import command, gnu_tar
@@ -122,11 +123,8 @@ edition = "2021"
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
         for kind in ("build", "release"):
-            step = section.split(
-                f"      - name: Discard restored Console {kind} artifacts\n", 1
-            )[1]
-            program = (
-                step.split("\n      - ", 1)[0].split("        run: ", 1)[1].strip()
+            program = step_command(
+                section, f"Discard restored Console {kind} artifacts"
             )
             arguments = shlex.split(program)
             arguments[0] = str(Path(arguments[0]))
@@ -141,10 +139,9 @@ edition = "2021"
             if not requirement.available:
                 self.skipTest(requirement.reason)
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text()
-        step = workflow.split(
-            "      - name: Prepare native Windows sandbox source archive\n", 1
-        )[1].split("\n      - name:", 1)[0]
-        program = code(step.split("        run: |\n", 1)[1])
+        program = step_command(
+            workflow, "Prepare native Windows sandbox source archive"
+        )
         scripts = self.root / "scripts"
         scripts.mkdir()
         shutil.copy2(
