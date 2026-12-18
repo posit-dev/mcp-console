@@ -165,7 +165,20 @@ jobs:
           }
           uv tool dir --bin >> $env:GITHUB_PATH
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Windows R bridge dependencies
+        if: env.CHECK_PROFILE == '--pr'
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          cache-version: windows-bridge-v1-${{ steps.epoch.outputs.week }}
+          dependencies: "NA"
+          install-quarto: false
+          upgrade: "FALSE"
+          packages: |
+            any::processx
+            any::reticulate
+            any::RSQLite
       - name: Install Windows R bridge and package dependencies
+        if: env.CHECK_PROFILE == '--full'
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: r
@@ -671,12 +684,13 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache: always
-          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
+          cache-version: transcripts-v3-${{ env.CHECK_PROFILE }}-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           install-quarto: false
           upgrade: "FALSE"
           dependencies: "NA"
+          # Only the full profile exercises devtools::load_all().
+          extra-packages: ${{ env.CHECK_PROFILE == '--full' && 'any::devtools' || '' }}
           packages: |
-            any::devtools
             any::processx
             any::reticulate
 
