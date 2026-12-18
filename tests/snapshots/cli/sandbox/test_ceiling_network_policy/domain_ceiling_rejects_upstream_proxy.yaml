@@ -1,0 +1,5 @@
+---
+exit_code: 1
+stderr: >
+  sandbox permission ceiling: domain rules cannot be enforced with an
+  upstream proxy

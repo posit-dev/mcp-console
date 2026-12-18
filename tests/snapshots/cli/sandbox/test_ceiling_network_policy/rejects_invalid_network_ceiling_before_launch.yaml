@@ -1,0 +1,54 @@
+---
+case: unknown field
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
+  expected network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
+---
+case: filesystem members
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
+  expected network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
+---
+case: empty filesystem mapping
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding
+---
+case: domain URL
+exit_code: 1
+stderr: >
+  sandbox permission ceiling network.domains.allow_only[0]: expected a DNS
+  name, a leading *. or **. DNS pattern, or an IP literal
+---
+case: private domain pattern
+exit_code: 1
+stderr: >
+  sandbox permission ceiling network.domains.deny[1]: brackets are only
+  supported for IPv6 literals
+---
+case: binding type
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding
+---
+case: ordinary allow key
+exit_code: 1
+stderr: >
+  sandbox permission ceiling file 'ceiling.yaml': invalid fields or types;
+  expected network.domains.allow_only, network.domains.deny, or
+  network.deny_local_binding
+---
+case: ordinary binding key
+exit_code: 1
+stderr: >
+  sandbox permission ceiling environment variable 'TEST_CEILING': invalid
+  fields or types; expected network.domains.allow_only,
+  network.domains.deny, or network.deny_local_binding

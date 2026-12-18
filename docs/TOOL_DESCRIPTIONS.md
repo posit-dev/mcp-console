@@ -68,10 +68,21 @@ Avoid duplicating the generated prose in guides or turning it into a package lis
 Advertised languages are configured capabilities, not proof of installed runtimes or permission to install packages.
 Dependency declarations are not installed-package inventories.
 Preparation and worker sandbox settings govern separate boundaries.
+When the launcher supplies a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling), describe how it bounds evaluated code and dependency preparation.
+Keep the source and private values out of the tool description.
+An empty destination allowlist means that evaluated code cannot reach host or external network destinations.
 
 Describe selected native permissions and concrete temporary/workspace write grants, including narrower read/deny rules.
 A read entry grants reads as well as narrowing writes; metadata protection is a default rather than a mandatory ceiling.
 Language visibility is not a security boundary.
+
+Report conflicts with fixed worker and resolver network settings during discovery.
+Describe destination and socket-binding restrictions that apply regardless of which profile the client selects.
+An existing managed proxy and the launcher’s ceiling must both allow a destination.
+A restricted network without a proxy stays offline.
+When the first send supplies networking, describe the route requirement until the actual route is known.
+A custom worker skips startup preparation.
+If its tool exposes R package or DuckDB extension requirements, identify which operations a resolver conflict prevents.
 
 ## Comparing the advertised definition
 

@@ -11,6 +11,17 @@ pub(super) fn start(
     options: &ConfigureClientOptions,
     directory: &Path,
 ) -> Result<(), String> {
+    if super::serve_option_names(&options.serve_args).any(|name| {
+        matches!(
+            name,
+            "--sandbox-permission-ceiling" | "--sandbox-permission-ceiling-env"
+        )
+    }) {
+        println!(
+            "Background warmup skipped. The registered server uses a sandbox permission ceiling."
+        );
+        return Ok(());
+    }
     if options.dry_run {
         println!("Would start background warmup.");
         return Ok(());

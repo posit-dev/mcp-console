@@ -208,6 +208,9 @@ See [tool presentation](TOOL_CONFIGURATION.md), [database startup](RUNTIME_CONFI
 
 ## Files and precedence
 
+On `serve` and `sandbox`, a trusted launcher can set a [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) with `--sandbox-permission-ceiling <PATH>` or `--sandbox-permission-ceiling-env <NAME>`.
+After merging the configuration sources below, Console grants only the requested permissions that also satisfy the ceiling.
+
 When Console starts, it reads configuration from these sources, in order:
 
 | Source          | Location or option                                                  | Use                                  |

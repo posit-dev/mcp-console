@@ -15,13 +15,54 @@ from support.normalization import code
 from support.installation import installed_console, native_console
 from support.windows_firewall import application_rules
 from support.windows_faults import mcp_startup_failure
-from support.sandbox_configuration import NATIVE_PROXY
+from support.sandbox_configuration import NATIVE_PROXY, host_tcp_ports
 from support.windows_mxc import mxc_requirement, requires_mxc
 from windows_sandbox import BINARY, workspace
 
 
 @unittest.skipUnless(os.name == "nt", "native Windows MXC")
 class WindowsMxc(unittest.TestCase):
+    def test_ceiling_file_selector_requires_an_unambiguous_path(self):
+        with workspace() as root:
+            # Reaching document validation identifies the file without starting a worker.
+            document = root / "ceiling [test].json"
+            document.write_text("{", encoding="utf-8")
+            rooted = str(document)[len(root.drive) :]
+            for selector, ambiguous in (
+                ("C:" + document.name, True),
+                (rooted, True),
+                (rooted.replace("\\", "/"), True),
+                (document.name, False),
+                (str(document), False),
+            ):
+                with self.subTest(selector=selector):
+                    result = subprocess.run(
+                        [
+                            BINARY,
+                            "serve",
+                            "--no-config",
+                            "--sandbox-permission-ceiling",
+                            selector,
+                        ],
+                        input="",
+                        cwd=root,
+                        env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(
+                        (result.returncode, result.stdout), (1, ""), result
+                    )
+                    self.assertEqual(
+                        result.stderr,
+                        f"cannot resolve sandbox permission ceiling file '{selector}': "
+                        "drive-relative and root-relative paths are not supported\n"
+                        if ambiguous
+                        else f"sandbox permission ceiling file '{selector}': "
+                        "expected one YAML or JSON mapping\n",
+                    )
+
     @unittest.skipUnless(sysconfig.get_platform() == "win-amd64", "requires x64 Python")
     def test_x64_fault_fixture_skips_a_non_x64_companion(self):
         from support.windows_faults import run_with_unavailable_mxc
@@ -140,6 +181,77 @@ class WindowsMxc(unittest.TestCase):
             output = (result.stdout + result.stderr).decode(errors="replace")
             self.assertIn(b"WINDOWS.html#native-sandbox", result.stderr)
             self.assertNotIn("USER CODE RAN", output)
+
+    @requires_mxc(BINARY)
+    def test_empty_allowlist_closes_network(self):
+        self.assert_network_ceilings(
+            ("enabled", {}, "connected"),
+            ("restricted", {}, "blocked"),
+            ("enabled", {"domains": {"allow_only": []}}, "blocked"),
+            ("{proxy: {}}", {"domains": {"allow_only": []}}, "blocked"),
+            (
+                "{proxy: {allow_upstream_proxy: true}}",
+                {"domains": {"allow_only": []}},
+                "domain rules cannot be enforced with an upstream proxy",
+            ),
+            (
+                '{proxy: {domains: {deny: ["*"]}}}',
+                {"domains": {"allow_only": []}},
+                "cannot validate the configured proxy domain rules before closing the network",
+            ),
+        )
+
+    def assert_network_ceilings(self, *cases: tuple[str, dict, str]) -> None:
+        # fmt: python
+        program = code("""
+            import os
+            import socket
+            import sys
+
+            assert os.environ.get("CODEX_NETWORK_PROXY_ACTIVE") != "1"
+            try:
+                with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=3):
+                    print("connected")
+            except OSError:
+                print("blocked")
+            """)
+        with workspace() as root, host_tcp_ports() as ports:
+            environment = os.environ | {"MCP_CONSOLE_HOME": str(root / "home")}
+            environment.pop("CODEX_NETWORK_PROXY_ACTIVE", None)
+            for network, ceiling, outcome in cases:
+                with self.subTest(network=network, ceiling=ceiling):
+                    (root / "ceiling.json").write_text(
+                        json.dumps({"network": ceiling}), encoding="utf-8"
+                    )
+                    result = subprocess.run(
+                        [
+                            BINARY,
+                            "sandbox",
+                            "--no-config",
+                            "--sandbox-permission-ceiling",
+                            "ceiling.json",
+                            "-c",
+                            f"sandbox.network={network}",
+                            "--",
+                            sys.executable,
+                            "-I",
+                            "-c",
+                            program,
+                            str(ports[0]),
+                        ],
+                        cwd=root,
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    if outcome in ("connected", "blocked"):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.strip(), outcome)
+                    else:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn(outcome, result.stderr)
 
     @requires_mxc(BINARY)
     def test_proxy_launch(self):
@@ -313,6 +425,29 @@ class WindowsMxc(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result)
                 self.assertEqual(result.stdout, "", result)
                 self.assertIn(expected, result.stderr)
+
+    @requires_mxc(BINARY)
+    def test_selective_network_and_binding_ceilings(self):
+        self.assert_network_ceilings(
+            ("enabled", {"deny_local_binding": False}, "connected"),
+            ("restricted", {"deny_local_binding": False}, "blocked"),
+            (
+                "enabled",
+                {"domains": {"deny": ["example.org"]}},
+                "selective domain rules require an existing isolated managed proxy",
+            ),
+            (
+                "{proxy: {}}",
+                {"domains": {"deny": ["example.org"]}},
+                "selective filtering of a managed proxy is supported only on Linux",
+            ),
+            ("restricted", {"domains": {"deny": ["example.org"]}}, "blocked"),
+            (
+                "enabled",
+                {"deny_local_binding": True},
+                "deny_local_binding is supported only on macOS",
+            ),
+        )
 
 
 if __name__ == "__main__":

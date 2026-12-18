@@ -20,6 +20,10 @@ Remote placement belongs to the client or deployment tooling.
 
 The frontend verifies the pinned companion before launching it.
 On Unix it becomes the runner through `exec`; on Windows it waits for the runner.
+Console captures the [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling) at startup.
+After resolving each workload’s ordinary permissions, Console compiles the ceiling into the existing runner policy.
+The runner receives one ordinary policy and enforces it using the existing platform sandbox.
+
 The relay owns only the direct worker.
 It must not compete with the runner for native supervision, managed temporary storage, or descendant cleanup.
 Windows preparation uses the pinned MXC companion and per-operation Jobs for resolver retirement.

@@ -8,22 +8,100 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from boundaries.client_server.integrations.test_control import ControlClient
+from boundaries.client_server.sandbox.test_permission_ceiling import discovery_client
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.client import McpClient
+from support.control import ControlClient
 from support.execution import SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import normalize_recording
 from support.r import r_test_environment
-from support.records import TranscriptWithCompanions
+from support.records import McpTranscript, TranscriptWithCompanions
 from support.requirements import (
     MACOS_SANDBOX,
     NATIVE_FIXTURES,
+    POSIX,
     PTHREAD_RUNTIME_PARKING,
     R,
     requires,
 )
 from support.suites import run_this_suite
+
+
+@requires(POSIX)
+def test_observes_fixed_route_before_runtime_admission(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    ceiling = {"network": {"domains": {"deny": ["private.example.invalid"]}}}
+    upstream = "{proxy: {allow_upstream_proxy: true}}"
+    handshakes = {}
+    observations = {}
+    for profile, resolver_network, expected in [
+        ("workspace", upstream, "failed"),
+        ("inherit_codex", upstream, "failed"),
+        ("inherit_codex", "restricted", "starting"),
+    ]:
+        with tempfile.TemporaryDirectory(
+            dir="/tmp", prefix="console-control-"
+        ) as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            endpoint = root / "control.sock"
+            with discovery_client(
+                binary,
+                root,
+                ceiling,
+                "--control-socket",
+                str(endpoint),
+                "-c",
+                f"sandbox.profile={profile}",
+                "-c",
+                "languages=[python]",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+                "-c",
+                "cache=" + json.dumps({"directory": str(cache)}),
+                "-c",
+                f"resolver.sandbox.network={resolver_network}",
+            ) as client:
+                # Initialize the MCP connection without submitting a cell or
+                # selecting client permissions. Its EOF must still be clean.
+                client.request(
+                    "initialize",
+                    protocolVersion="2025-11-25",
+                    capabilities={},
+                    clientInfo={"name": "acceptance-test", "version": "1.0.0"},
+                )
+                client.notify("notifications/initialized")
+                with ControlClient(endpoint) as control:
+                    status = control.request(op="status")["result"]
+                    sessions = control.request(op="sessions")["result"]
+                    assert status == {
+                        "state": expected,
+                        "idle": False,
+                        "evaluation": None,
+                    }, status
+                    state = "stopped" if expected == "failed" else "starting"
+                    assert sessions == {
+                        "sessions": [
+                            {"name": "default", "state": state, "worker_id": 0}
+                        ]
+                    }, sessions
+                handshake = client.finish()
+                assert handshakes.setdefault(profile, handshake) == handshake
+                assert (
+                    observations.setdefault(expected, control.transcript)
+                    == control.transcript
+                )
+                assert not cache.exists(), "observer started preparation"
+    return TranscriptWithCompanions(
+        handshakes["workspace"],
+        {
+            "inherited.yaml": McpTranscript(handshakes["inherit_codex"]),
+            "failed-control.yaml": observations["failed"],
+            "pending-control.yaml": observations["starting"],
+        },
+    )
 
 
 def assert_prelaunch_failure(

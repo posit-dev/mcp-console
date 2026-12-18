@@ -63,8 +63,10 @@ def accept(binary: Path, native: Path, *, preinstalled_r: bool) -> None:
             )
     cases = [
         "WindowsMxc.test_proxy_launch",
+        "WindowsMxc.test_empty_allowlist_closes_network",
         "WindowsMxc.test_startup_failures_withhold_code_at_every_public_entry_point",
         "WindowsMxc.test_complete_policy_cannot_disable_mxc",
+        "WindowsMxc.test_selective_network_and_binding_ceilings",
         "WindowsSandbox.test_modified_companion_is_rejected_before_execution",
         "WindowsSandbox.test_first_python_send_from_short_profile_directory",
         "WindowsSandbox.test_python_state_and_restart_with_private_temporary_storage",
@@ -172,6 +174,7 @@ if __name__ == "__main__":
             ROOT / "tests/windows.py",
             "-v",
             "WindowsMxc.test_proxy_launch",
+            "WindowsMxc.test_empty_allowlist_closes_network",
             "WindowsSandbox.test_python_state_and_restart_with_private_temporary_storage",
             "WindowsSandbox.test_stdio_write_policy_and_exit_status",
             environment=tool_environment
