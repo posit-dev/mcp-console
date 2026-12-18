@@ -377,7 +377,10 @@ class Run:
             for name, command in suites:
                 scope = active.enter_context(ExitStack())
                 process = scope.enter_context(self.phase(name, command))
-                pending[pool.submit(process.wait)] = scope
+                # submit starts threads lazily. They must inherit the blocked
+                # mask or a signal on a waiter can interrupt the owner's cleanup.
+                with cancellation_blocked():
+                    pending[pool.submit(process.wait)] = scope
             for done in as_completed(pending):
                 pending[done].close()
                 if status := done.result():

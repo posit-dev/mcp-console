@@ -300,8 +300,24 @@ class WorkflowTests(unittest.TestCase):
                             Path(phase["log"]).read_text().strip(), test_arguments
                         )
 
-    def test_core_profiles_keep_tooling_self_tests_in_full(self) -> None:
+    def prepare_core(self) -> None:
         shutil.copy2(ROOT / "scripts/check-core", self.root / "scripts/check-core")
+        for script in (
+            "scripts/validate_runtime_sources.py",
+            "tests/staging.py",
+            "tests/transcript_runner.py",
+            "tests/workflow.py",
+            "tests/format.py",
+            "tests/development.py",
+            "tests/mcp_client.py",
+            "tests/architecture.py",
+            "scripts/cargo",
+        ):
+            self.write_script(script, 'print("checked")')
+        os.mkfifo(self.root / "tooling-ready")
+
+    def test_core_profiles_keep_tooling_self_tests_in_full(self) -> None:
+        self.prepare_core()
         common = [
             "runtime-sources",
             "architecture",
@@ -319,20 +335,7 @@ class WorkflowTests(unittest.TestCase):
             "development-tests",
             "client-tests",
         ]
-        for script in (
-            "scripts/validate_runtime_sources.py",
-            "tests/staging.py",
-            "tests/transcript_runner.py",
-            "tests/workflow.py",
-            "tests/format.py",
-            "tests/development.py",
-            "tests/mcp_client.py",
-            "tests/architecture.py",
-            "scripts/cargo",
-        ):
-            self.write_script(script, 'print("checked")')
         # Neither end of this pipe can finish if the suites run serially.
-        os.mkfifo(self.root / "tooling-ready")
         for script, action in (
             ("tests/build_version.py", 'assert pipe.read_bytes() == b"1"'),
             ("tests/release.py", 'pipe.write_bytes(b"1")'),
@@ -378,6 +381,41 @@ class WorkflowTests(unittest.TestCase):
                 if arguments in ((), ("--quick",)):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
+
+    def test_cancellation_during_tooling_failure_retires_siblings(self) -> None:
+        self.prepare_core()
+        self.write_script(
+            "tests/release.py",
+            # fmt: python
+            """
+            from pathlib import Path
+
+            assert Path("tooling-ready").read_bytes() == b"1"
+            raise SystemExit(7)
+            """,
+        )
+        self.write_script(
+            "tests/build_version.py",
+            # fmt: python
+            """
+            import os
+            import signal
+            from pathlib import Path
+
+            # Interrupt the owner only after it starts retiring this sibling.
+            signal.signal(signal.SIGTERM, lambda *_: os.kill(os.getppid(), signal.SIGTERM))
+            signal.alarm(8)
+            Path("tooling-ready").write_bytes(b"1")
+            while True:
+                signal.pause()
+            """,
+        )
+        result = self.run_command("scripts/check-core", "--full")
+        self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+        (record,) = self.records()
+        exits = {p["name"]: p["exit_status"] for p in record["phases"]}
+        self.assertEqual(exits["release-tests"], 7)
+        self.assertEqual(exits["build-version-tests"], -signal.SIGKILL)
 
     def test_validation_output_is_kept_in_advertised_phase_logs(self) -> None:
         self.write_script(
