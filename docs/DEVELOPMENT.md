@@ -71,8 +71,10 @@ On Unix the independent tooling suites run together in their own fixtures, with 
 Installation runs last because it can replace build and staging directories.
 
 Pull requests and pushes to main run the PR gate on macOS, Linux and Windows, with tooling tests on Linux.
-CI runs the full matrix nightly at 07:23 UTC, including stress, installed packages and R package checks.
-To check a branch before the next nightly run, start the CI workflow manually on that branch.
+At 07:23 UTC each night, CI runs the full matrix on main unless that commit has already passed a scheduled run since Monday UTC.
+This catches new commits, retries failed runs and checks for dependency changes at least weekly.
+The full matrix adds stress, installed packages and R package checks.
+Starting the CI workflow manually on a branch always runs the full matrix.
 Run `scripts/check --full` locally for tooling or installation changes and select relevant cases outside the PR profile explicitly.
 A focused pass or capability skip does not validate another platform.
 Report commands and missing coverage precisely.

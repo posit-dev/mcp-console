@@ -33,7 +33,31 @@ env:
   UV_VERSION: "0.13.1"
 
 jobs:
+  nightly:
+    name: Check nightly coverage
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      covered: ${{ steps.previous.outputs.covered }}
+    steps:
+      - name: Look for a successful nightly on this commit this week
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Match the Monday cache refresh. A rolling window would let
+          # successful skips postpone the next dependency check indefinitely.
+          monday=$(date -u -d "$(( $(date -u +%u) - 1 )) days ago" +%F)
+          covered=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
+            -f event=schedule -f status=success -f head_sha="$GITHUB_SHA" \
+            -f created=">=$monday" --jq '.total_count > 0')
+          echo "covered=$covered" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: nightly
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.nightly.outputs.covered == 'false') }}
     name: Windows local execution
     runs-on: windows-latest
     env:
@@ -301,6 +325,8 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
   check:
+    needs: nightly
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.nightly.outputs.covered == 'false') }}
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     env:
