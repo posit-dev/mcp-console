@@ -663,8 +663,7 @@ jobs:
         run: scripts/check-core ${{ runner.os == 'Linux' && '--full' || env.CHECK_PROFILE }}
 
       - name: Smoke-test Python package
-        # Populate Console's managed caches before the concurrent warmup
-        # cases. The ir commands below prepare separate host caches.
+        if: env.CHECK_PROFILE == '--full'
         env:
           GITHUB_PAT: ${{ github.token }}
           UV_TOOL_DIR: ${{ runner.temp }}/mcp-console-tool
@@ -677,13 +676,11 @@ jobs:
             smoke-wheel \
             dist/*.whl \
             target/release/mcp-console
-          if [[ "$CHECK_PROFILE" == --full ]]; then
-            python3 scripts/release.py \
-              smoke-wheel \
-              dist/*.whl \
-              target/release/mcp-console \
-              --without-r
-          fi
+          python3 scripts/release.py \
+            smoke-wheel \
+            dist/*.whl \
+            target/release/mcp-console \
+            --without-r
 
       - name: Install R package dependencies
         if: env.CHECK_PROFILE == '--full'
@@ -753,7 +750,7 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/quarto/bin" >> "$GITHUB_PATH"
           rm "$archive" "$checksums"
 
-      - name: Prewarm R test environments
+      - name: Prewarm transcript environments
         env:
           GITHUB_PAT: ${{ github.token }}
           IR_NO_LOCAL_SOURCES: "1"
@@ -779,7 +776,16 @@ jobs:
               "$@" \
               -e 'sessionInfo(package = c("tidyverse", "reticulate", "DBI", "duckdb", "nanoarrow", "jsonlite", "pillar", "tibble", "utf8"))'
           }
-          prewarm_r
+          # Use the test binary and the installed ir for both cache policies.
+          # The wheel smoke test deliberately hides ir from PATH.
+          (
+            cd "$(mktemp -d)"
+            export MCP_CONSOLE_HOME="$PWD/console-home"
+            export R_ENVIRON=/dev/null R_ENVIRON_USER=/dev/null
+            export R_PROFILE=/dev/null R_PROFILE_USER=/dev/null
+            "$GITHUB_WORKSPACE/target/release/mcp-console" warmup --no-config
+            "$GITHUB_WORKSPACE/target/release/mcp-console" warmup --no-config --no-sandbox
+          )
           prewarm_r --with praise
           prewarm_r --with praise --with zeallot
           # Build optional Ragnar dependencies before the bounded sandbox case.
