@@ -12,6 +12,7 @@ def test_app_serves_chat_without_exposing_source_or_data(tmp_path, monkeypatch):
     directory = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(directory))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("DEMO_DYNAMIC_PACKAGES", raising=False)
     monkeypatch.setenv("DEMO_SESSION_DIR", str(tmp_path / "server"))
     spec = importlib.util.spec_from_file_location(
         "console_demo_app_http", directory / "app.py"

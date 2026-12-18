@@ -493,10 +493,19 @@ async def test_cancelling_table_query_interrupts_before_closing(
 
 
 @pytest.mark.asyncio
-async def test_report_includes_an_answer_before_the_first_cell(open_session):
+async def test_report_includes_an_answer_before_the_first_cell(
+    open_session, tmp_path, monkeypatch
+):
+    # A project recording directory beside the data must not receive chat logs.
+    recordings = tmp_path / "data" / ".agents" / "console"
+    recordings.mkdir(parents=True)
+    data = tmp_path / "data" / "nycflights13"
+    data.symlink_to(runtime.DATA)
+    monkeypatch.setattr(runtime, "DATA", data)
     session = await open_session()
     reports = await session.reports("There are five tables.")
     assert "There are five tables." in reports["analysis.qmd"]
+    assert not any(recordings.iterdir())
 
 
 @pytest.mark.asyncio

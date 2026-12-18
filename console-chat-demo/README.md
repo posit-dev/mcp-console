@@ -68,7 +68,8 @@ The [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describ
 
 Clients share the five read-only Parquet files in `data/nycflights13/`.
 Console's startup code creates a DuckDB connection, `nyc` in R, with a view for each table.
-SQL and dbplyr scan the files as needed; Console starts in `data/`, where `nycflights13/` is available for direct reads.
+SQL and dbplyr scan the files as needed.
+Each session starts in its own directory with a `nycflights13/` link for direct reads.
 Opening another session does not load another full copy of the dataset into RAM.
 The OS file cache is shared, while queries, collected results and user-created objects still use memory per session.
 

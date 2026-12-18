@@ -367,6 +367,9 @@ class Session:
         assert self.directory is None
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory = Path(tempfile.mkdtemp(prefix="console-", dir=self.root))
+        # A project .agents/console in the working directory would take
+        # precedence over the private MCP_CONSOLE_HOME for recordings.
+        (self.directory / "nycflights13").symlink_to(DATA)
         temporary = self.directory / "tmp"
         temporary.mkdir(mode=0o700)
         cache = self.directory / "cache"
@@ -458,7 +461,7 @@ class Session:
         config_path.write_text(json.dumps(config), encoding="utf-8")
         self.console = mcp_console.AsyncMCPConsole(
             args=["serve", "--config-file", config_path],
-            server_parameters={"cwd": DATA.parent, "env": environment},
+            server_parameters={"cwd": self.directory, "env": environment},
         )
         ready = asyncio.Event()
 

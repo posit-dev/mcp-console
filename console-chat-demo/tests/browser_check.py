@@ -268,6 +268,9 @@ async def main() -> None:
                 await expect(first.get_by_role("log")).to_contain_text("12,345")
             await second_context.close()
         if args.lifecycle:
+            session_dir = Path(
+                os.environ.get("DEMO_SESSION_DIR", ROOT / ".runtime/server")
+            )
             other_context = await browser.new_context()
             other = await other_context.new_page()
             await other.goto(args.url)
@@ -290,9 +293,7 @@ async def main() -> None:
             async with asyncio.timeout(90):
                 while True:
                     checkpoints = list(
-                        (ROOT / ".runtime/server").glob(
-                            "console-*/tmp/**/browser-waiting"
-                        )
+                        session_dir.glob("console-*/tmp/**/browser-waiting")
                     )
                     if checkpoints:
                         break
