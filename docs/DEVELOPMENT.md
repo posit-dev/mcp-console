@@ -68,7 +68,9 @@ Smoke tests compare documented preparation defaults with public configuration an
 The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
 The full gate adds applicable tooling, shared functional, and installation tests; installation runs last because it can replace build/staging directories.
 
-CI is the comprehensive platform gate.
+Pull requests run the PR gate on macOS, Linux and Windows, with tooling tests on Linux.
+Each push to main runs the full matrix, including stress, installed packages and R package checks.
+Run `scripts/check --full` locally for tooling or installation changes and select relevant cases outside the PR profile explicitly.
 A focused pass or capability skip does not validate another platform.
 Report commands and missing coverage precisely.
 

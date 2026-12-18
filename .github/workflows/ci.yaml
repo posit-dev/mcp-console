@@ -16,6 +16,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  CHECK_PROFILE: ${{ github.event_name == 'pull_request' && '--pr' || '--full' }}
   CARGO_TERM_COLOR: always
   # Preserve compiler state for debug, test, and release builds across revisions.
   CARGO_INCREMENTAL: "1"
@@ -176,6 +177,7 @@ jobs:
           # Exact artifacts only: pin, pinned toolchain, target, OS and recipe.
           key: sandbox-runner-v3-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml', 'sandbox-runner.json', 'scripts/stage-sandbox-runner', 'scripts/stage-sandbox-runner.cmd', 'scripts/checkout_workflow.py', 'scripts/checkout_windows.py', 'build.rs') }}
       - name: Restore native Windows sandbox build intermediates
+        if: env.CHECK_PROFILE == '--full' || steps.sandbox-cache.outputs.cache-hit != 'true'
         id: sandbox-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -188,7 +190,7 @@ jobs:
       - name: Stage native Windows sandbox
         if: >-
           steps.sandbox-cache.outputs.cache-hit != 'true' ||
-          steps.sandbox-build-cache.outputs.cache-hit != 'true'
+          (env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true')
         run: scripts/stage-sandbox-runner.cmd --target x86_64-pc-windows-msvc
       - name: Validate native Windows sandbox artifacts
         run: |
@@ -213,7 +215,7 @@ jobs:
             target/sandbox-runner-build.json
           key: ${{ steps.sandbox-cache.outputs.cache-primary-key }}
       - name: Save native Windows sandbox build intermediates
-        if: steps.sandbox-build-cache.outputs.cache-hit != 'true'
+        if: env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .sandbox-runner-source/codex-rs/target
@@ -233,12 +235,13 @@ jobs:
           $rHome = & (Get-Command Rscript.exe).Source --vanilla -e 'cat(R.home())'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "R_HOME=$rHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Run native Windows development and installation checks
-        run: |
-          scripts/check.cmd --full
+      - name: Run native Windows checks
+        run: scripts/check.cmd ${{ env.CHECK_PROFILE }}
       - name: Run stress regressions
+        if: env.CHECK_PROFILE == '--full'
         run: scripts/test.cmd --stress --jobs 6
       - name: Check R package on Windows
+        if: env.CHECK_PROFILE == '--full'
         env:
           MCP_CONSOLE_TEST_BINARY: ${{ github.workspace }}/target/release/mcp-console.exe
           _R_CHECK_TESTS_NLINES_: "0"
@@ -336,9 +339,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           cache-local-path: ${{ runner.temp }}/mcp-console-cache
-          cache-suffix: runtime-v2-${{ steps.cache-epoch.outputs.value }}
-          prune-cache: false
-          save-cache: true
+          cache-suffix: runtime-v3-${{ steps.cache-epoch.outputs.value }}
+          prune-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install tools
         id: tools
@@ -474,6 +477,7 @@ jobs:
             sandbox-runner-v3-${{ steps.cache-epoch.outputs.value }}-${{ steps.cache-epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('sandbox-runner.json', 'scripts/stage-sandbox-runner') }}
 
       - name: Restore private sandbox build data
+        if: env.CHECK_PROFILE == '--full' || steps.sandbox-cache.outputs.cache-hit != 'true'
         id: sandbox-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -488,10 +492,10 @@ jobs:
             sandbox-build-v${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.cache-epoch.outputs.value }}-${{ steps.cache-epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml') }}-
 
       - name: Stage private sandbox runner
-        # Rebuild on either miss so source-install checks retain a warm workspace.
+        # Only source-install checks need intermediates after an exact artifact hit.
         if: >-
           steps.sandbox-cache.outputs.cache-hit != 'true' ||
-          steps.sandbox-build-cache.outputs.cache-hit != 'true'
+          (env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true')
         run: scripts/stage-sandbox-runner .sandbox-runner-source
 
       # Save each completed build before any tests run.
@@ -505,7 +509,7 @@ jobs:
           key: ${{ steps.sandbox-cache.outputs.cache-primary-key }}
 
       - name: Save private sandbox build data
-        if: steps.sandbox-build-cache.outputs.cache-hit != 'true'
+        if: env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .sandbox-runner-source/codex-rs/target
@@ -586,9 +590,11 @@ jobs:
       - name: Run core checks
         env:
           GITHUB_PAT: ${{ github.token }}
-        run: scripts/check-core --full
+        # Exercise the tooling suite on Linux for every change.
+        run: scripts/check-core ${{ runner.os == 'Linux' && '--full' || env.CHECK_PROFILE }}
 
       - name: Smoke-test Python package
+        if: env.CHECK_PROFILE == '--full'
         env:
           GITHUB_PAT: ${{ github.token }}
           UV_TOOL_DIR: ${{ runner.temp }}/mcp-console-tool
@@ -608,6 +614,7 @@ jobs:
             --without-r
 
       - name: Install R package dependencies
+        if: env.CHECK_PROFILE == '--full'
         uses: r-lib/actions/setup-r-dependencies@v2
         env:
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
@@ -620,6 +627,7 @@ jobs:
             deps::.
 
       - name: Check R package
+        if: env.CHECK_PROFILE == '--full'
         env:
           MCP_CONSOLE_TEST_BINARY: ${{ github.workspace }}/target/release/mcp-console
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
@@ -681,6 +689,10 @@ jobs:
           prewarm_r() {
             ir run \
               --with tidyverse \
+              --with dplyr \
+              --with dbplyr \
+              --with yyjsonr \
+              --with ggplot2 \
               --with reticulate \
               --with DBI \
               --with duckdb \
@@ -701,11 +713,15 @@ jobs:
           # Build optional Ragnar dependencies before the bounded sandbox case.
           prewarm_r --with ragnar
 
+          # Only the full matrix uses the dated DuckDB environments.
+          if [[ "$CHECK_PROFILE" == --pr ]]; then
+            exit 0
+          fi
+
           # Match the R-backed view fixture until DuckDB's rebinding fix (RT-7).
           view_snapshot_date="$(PYTHONPATH=tests python3 -c 'from support.r import r_duckdb_view_environment; print(r_duckdb_view_environment()["IR_EXCLUDE_NEWER"])')"
           IR_EXCLUDE_NEWER="$view_snapshot_date" prewarm_r \
             --rscript "$(command -v Rscript)" \
-            --with dplyr --with dbplyr --with yyjsonr --with ggplot2 \
             -e 'stopifnot(packageVersion("duckdb") == "2.0.0")'
 
           # Match the four dated SQL fixtures, including their RSQLite addition.
@@ -739,6 +755,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/transcript-metrics"
           {
             printf 'Revision: %s\n' "$(git rev-parse HEAD)"
+            printf 'Profile: %s\n' "$CHECK_PROFILE"
             printf 'Transcript workers: 6\n'
             printf 'Runner: %s / %s / %s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$ImageVersion"
             python3 -c 'import os; print(f"Logical CPUs: {os.cpu_count()}")'
@@ -750,9 +767,10 @@ jobs:
           esac
           /usr/bin/time "${time_args[@]}" \
             -o "$RUNNER_TEMP/transcript-metrics/resource-usage.txt" \
-            uv run --script tests/boundaries/_run.py --full --jobs 6
+            uv run --script tests/boundaries/_run.py "$CHECK_PROFILE" --jobs 6
 
       - name: Run stress regressions
+        if: env.CHECK_PROFILE == '--full'
         run: uv run --script tests/boundaries/_run.py --stress --jobs 6
 
       - name: Summarize transcript measurements
@@ -777,6 +795,7 @@ jobs:
           retention-days: 14
 
       - name: Check uv source installations
+        if: env.CHECK_PROFILE == '--full'
         env:
           # Run last: these checks replace and hide the shared target directory.
           MCP_CONSOLE_SANDBOX_SOURCE: ${{ github.workspace }}/.sandbox-runner-source

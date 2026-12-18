@@ -292,7 +292,7 @@ edition = "2021"
                 windows.index(name),
                 windows.index("Probe MXC and run Windows sandbox contracts"),
             )
-        self.assertIn("scripts/check.cmd --full", windows)
+        self.assertIn("scripts/check.cmd ${{ env.CHECK_PROFILE }}", windows)
         source = step("Prepare native Windows sandbox source archive")
         self.assertIn("--exclude=./.git", source)
         self.assertIn("--exclude=./codex-rs/target", source)
