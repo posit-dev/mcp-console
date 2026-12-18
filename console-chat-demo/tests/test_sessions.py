@@ -71,20 +71,8 @@ async def open_session(tmp_path, monkeypatch, catalog):
 
 
 @pytest.mark.asyncio
-async def test_full_tool_surface_and_sql(open_session):
+async def test_sql_and_named_sessions(open_session):
     session = await open_session()
-    properties = session.tool.schema["function"]["parameters"]["properties"]
-    assert {
-        "r",
-        "python",
-        "sql",
-        "session",
-        "requirements",
-        "stdin",
-        "control",
-        "note",
-        "timeout_ms",
-    } <= properties.keys()
     result = text(
         await session.send(
             sql="SELECT origin, count(*) AS departures FROM flights GROUP BY origin ORDER BY origin"
@@ -358,6 +346,19 @@ async def test_chatlas_tool_loop_keeps_images_and_clears_stale_suggestions(
         session = await open_session()
         await session.chat.chat_async("Draw a plot.", stream=False, echo="none")
         assert suggestion_counts == [0, 3, 0]
+        send = next(tool for tool in requests[0]["tools"] if tool["name"] == "send")
+        assert send["description"]
+        assert {
+            "r",
+            "python",
+            "sql",
+            "session",
+            "requirements",
+            "stdin",
+            "control",
+            "note",
+            "timeout_ms",
+        } <= send["input_schema"]["properties"].keys()
         # The model receives actual image content, not an HTML tag or placeholder.
         content = requests[-1]["messages"][-1]["content"]
         assert content[0]["type"] == "tool_result"

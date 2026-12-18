@@ -453,7 +453,9 @@ class Session:
                 tools = (await client.list_tools()).tools
                 send = next(tool for tool in tools if tool.name == "send")
                 self.tool = Tool.from_mcp(client.session, send)
-                self.chat.register_tool(self.tool)
+                # register_tool() would infer a new schema from the **args
+                # wrapper, losing Console's description and named parameters.
+                self.chat.set_tools([*self.chat.get_tools(), self.tool])
                 ready.set()
                 await asyncio.Future()  # Keep the connection open until close().
 
