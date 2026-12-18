@@ -74,6 +74,10 @@ knitr::knit_engines$set(sql = function(options) {{
   knitr::engine_output(options, code, knitr::kable(head(data, 10)))
 }})
 .console$sql_last_result <- function(n = NULL) {{
+  stopifnot(
+    is.null(n) || (is.numeric(n) && length(n) == 1L && is.finite(n) &&
+      n >= 0 && n == floor(n))
+  )
   data <- .console$result
   if (is.null(data)) stop("No retained R SQL result")
   rows <- if (is.null(n)) data else head(data, n)

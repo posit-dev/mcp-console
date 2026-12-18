@@ -509,6 +509,10 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
         sql="CREATE TEMP TABLE counts AS SELECT origin, count(*) AS n FROM flights GROUP BY origin;\n"
         "SELECT * FROM counts"
     )
+    # A rejected fetch leaves all rows available for the corrected call.
+    await session.send(
+        r="tryCatch(.console$sql_last_result(-1), error = function(e) cat('invalid', 'count'))"
+    )
     await session.send(
         r="departures <- .console$sql_last_result()\ncat('busiest', max(departures$n), '\\n')"
     )
@@ -518,6 +522,7 @@ async def test_report_renders_beside_the_data(open_session, tmp_path):
     assert report.index("**Question:**") < report.index("GROUP BY origin")
     assert report.index("r.departures") < report.index("EWR had the most")
     output = await knit_report(report, tmp_path)
+    assert "invalid count" in output, output
     assert "120835" in output and "busiest 120835" in output, output
     assert "total 336776" in output, output
     assert "Error" not in output, output
