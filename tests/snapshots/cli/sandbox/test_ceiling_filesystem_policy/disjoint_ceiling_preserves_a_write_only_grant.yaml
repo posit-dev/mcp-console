@@ -1,0 +1,8 @@
+---
+ceiling: false
+stdout: |
+  wrote output
+---
+ceiling: true
+stdout: |
+  wrote output

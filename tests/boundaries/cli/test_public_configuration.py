@@ -58,6 +58,23 @@ def observe(binary: Path, root: Path, document: dict, overrides=()) -> dict:
 
 
 @requires(SANDBOX, NATIVE_FIXTURES)
+def test_ceiling_compiles_to_the_ordinary_runner_policy(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        file = root / "ceiling.yaml"
+        file.write_text("network: {domains: {allow_only: []}}", encoding="utf-8")
+        expected = observe(binary, root, {"sandbox": {"network": "restricted"}})
+        effective = observe(
+            binary,
+            root,
+            {"sandbox": {"network": "enabled"}},
+            ("--sandbox-permission-ceiling", str(file)),
+        )
+        assert effective == expected, effective
+        return [{"native_policy_matches_restricted_network": True}]
+
+
+@requires(SANDBOX, NATIVE_FIXTURES)
 def test_user_to_native_policies(binary: Path) -> TranscriptWithCompanions:
     companions = {}
     with TemporaryDirectory() as temporary:

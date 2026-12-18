@@ -172,12 +172,11 @@ def command(name: str) -> Requirement:
 
 
 def case_insensitive_paths() -> Requirement:
-    with TemporaryDirectory() as directory:
-        probe = Path(directory) / "lowercase"
-        probe.mkdir()
+    with TemporaryDirectory(prefix="lowercase-") as directory:
+        probe = Path(directory)
         return Requirement(
             "case-insensitive paths",
-            probe.with_name("LOWERCASE").is_dir(),
+            probe.with_name(probe.name.upper()).is_dir(),
             "requires a case-insensitive temporary filesystem",
         )
 

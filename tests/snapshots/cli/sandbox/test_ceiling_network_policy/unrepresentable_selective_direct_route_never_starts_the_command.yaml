@@ -1,0 +1,5 @@
+---
+exit: 1
+stderr: >
+  sandbox permission ceiling: selective domain rules require an existing
+  isolated managed proxy

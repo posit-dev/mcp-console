@@ -1,0 +1,4 @@
+---
+stdout: |
+  temporary writes allowed, reference read denied
+stderr: ""

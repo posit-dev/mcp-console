@@ -34,8 +34,8 @@ def normalize_recording(transcript: Transcript, workspace: Path) -> Transcript:
 def normalize_process_diagnostic(text: str) -> str:
     """Share diagnostic presentation without dropping status or traceback text."""
     return re.sub(
-        r"(failed with )exit code: (-?\d+):",
-        r"\1exit status: \2:",
+        r"(failed with |sandbox preflight failed \()exit code: (-?\d+)(?=\)?:)",
+        r"\1exit status: \2",
         text.replace("\r\n", "\n"),
     )
 

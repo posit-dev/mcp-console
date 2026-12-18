@@ -65,6 +65,16 @@ Recurring release checks belong in [Release](../RELEASE.md).
   Verify the complete suite without requiring provider builds from source.
   This pin concerns development checks, not the versions Console can embed.
 
+- [ ] **SP-5 — Support selective domain and local binding ceilings on Windows.**
+  Selective domain filtering needs a route to the managed proxy that keeps other host services inaccessible.
+  Windows supports an empty domain allowlist in the [sandbox permission ceiling](SANDBOX_CONFIGURATION.md#sandbox-permission-ceiling). It rejects a ceiling with `deny_local_binding: true` because MXC permits a socket to bind inside the sandbox.
+  Supporting this setting requires a per-workload mechanism that prevents binding and listening while preserving ordinary outbound connections.
+
+- [ ] **SP-6 — Add launch diagnostics and inspection for sandbox permission ceilings.**
+  The ceiling caps ordinary grants. Invalid documents and unsupported combinations fail before the command starts.
+  Add a structured result that distinguishes an invalid ceiling, unsupported enforcement, native setup failure, and a started command's exit status.
+  A check-only entry point must share the launch compiler and preserve trusted input separately from ordinary configuration exports.
+
 ## Documentation and agent usability
 
 - [ ] **DX-1 — Evaluate tool-description changes with agents.**

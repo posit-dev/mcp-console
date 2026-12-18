@@ -199,6 +199,7 @@ Explicit images retain their call/worker owner without creating an ordinary numb
 Its current state can describe startup, preparation, evaluation, input, completion, pending delivery, restart, shutdown, failure, or idle.
 Inspection can return `busy` if state cannot be read immediately.
 The response does not reserve the worker.
+When a sandbox route is already known to prevent startup, `status` reports `failed` and `sessions` lists the worker as `stopped`, even before the first evaluation.
 
 `preview` reads bounded pending content, including partial terminal lines, without consuming output, acknowledging delivery, or changing omission accounting.
 A preview never waits for the recording writer.

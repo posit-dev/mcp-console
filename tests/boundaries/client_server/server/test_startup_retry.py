@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from boundaries.client_server.python.test_startup import selected_python
 from support.python import isolated_python
 from boundaries.client_server.python.test_without_r import environment as without_r
+from boundaries.client_server.sandbox.test_codex_inheritance import send_with_state
+from boundaries.client_server.sandbox.test_permission_ceiling import discovery_client
 from boundaries.client_server.server.test_startup import (
     wait_for_send_admission,
 )
@@ -33,7 +35,7 @@ from support.discovery import discovery_environment
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_process_diagnostic
-from support.previews import assert_preview, compact_previews
+from support.previews import assert_preview, compact_previews, recording_events
 from support.progress import without_elapsed
 from support.snapshots import execution_snapshots
 from support.processes import (
@@ -54,6 +56,60 @@ from support.requirements import (
 )
 from support.resolvers import checkpoint_uv_environment, expose_uv
 from support.suites import run_this_suite
+
+
+def test_captured_permission_conflict_is_terminal(binary: Path) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        cache = root / "cache"
+        ceiling = {"filesystem": {"deny": ["private"]}}
+        with discovery_client(
+            binary,
+            root,
+            ceiling,
+            "-c",
+            "sandbox.profile=inherit_codex",
+            "-c",
+            "languages=[python]",
+            "-c",
+            "python=" + json.dumps(sys.executable),
+            "-c",
+            "cache=" + json.dumps({"directory": str(cache)}),
+        ) as client:
+            client.initialize_and_list_tools()
+            reason = (
+                "a sandbox permission ceiling requires sandboxing; "
+                "--no-sandbox and inherited full access are unavailable"
+            )
+            first = send_with_state(
+                client, {"permissionProfile": {"type": "disabled"}}, python="1"
+            )["result"]
+            assert first["isError"] and first["content"][0]["text"] == reason, first
+            for arguments in [
+                {"control": "restart"},
+                {"session": "analysis", "python": "2"},
+                {"session": "analysis", "python": "3"},
+                {"session": "analysis", "control": "restart"},
+            ]:
+                result = client.send(**arguments)
+                assert result["isError"] and result["content"][0]["text"] == reason, (
+                    result
+                )
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == reason + "\n", stderr
+            transcript.append({"stderr": stderr})
+            assert not cache.exists(), "permission conflict started preparation"
+        (recording,) = (root / ".agents/console/sessions").iterdir()
+        failures = [
+            event["message"]
+            for event in recording_events(recording)
+            if event["event"] == "startup_failed"
+        ]
+        # The default and named session each record only their first attempt.
+        assert failures == [reason, reason], failures
+        return transcript
 
 
 def managed_python_environment(root: Path) -> dict[str, str]:

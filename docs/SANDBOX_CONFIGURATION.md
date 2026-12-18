@@ -14,8 +14,112 @@ Preparation also permits cache writes and approved downloads; see [Package setti
 
 Configuration is trusted launcher input and can widen permissions.
 Clearing a whole policy with `null` restores its defaults while retaining enforcement; [merge rules](CONFIGURATION.md#merge-rules) define valid child values.
-Use [host execution](#run-without-the-sandbox) to disable enforcement.
+Without an active permission ceiling, [host execution](#run-without-the-sandbox) disables enforcement.
 [`warmup`](CLI.md#check-your-installation) prepares dependencies with host permissions, then checks runtimes under the worker sandbox.
+
+## Set a sandbox permission ceiling {#sandbox-permission-ceiling}
+
+A trusted launcher can set the maximum filesystem and network permissions for evaluated code, dependency preparation, and standalone commands.
+Each gets the intersection of its ordinary sandbox permissions and the ceiling.
+A project configuration, `-c` override, or inherited client profile cannot raise that ceiling.
+Console's own configuration reads, cache-directory creation, and recording run outside those child sandboxes.
+
+Pass a YAML or JSON file to `serve` or `sandbox` with `--sandbox-permission-ceiling <PATH>`.
+The filename follows the usual [path rules](CONFIGURATION.md#paths), including leading `~` expansion, and must resolve to a regular file.
+
+```sh
+mcp-console serve --sandbox-permission-ceiling /etc/mcp-console/ceiling.yaml
+```
+
+The authority setting the ceiling must control the file and the arguments that select it.
+Keep the file in a directory where the project and sandboxed workloads cannot change or replace it.
+
+All fields are optional.
+This example protects existing private files, keeps existing reference data read-only, and closes network access.
+
+```yaml
+filesystem:
+  deny: [private, ~/.ssh]
+  deny_write: [reference-data]
+network:
+  domains:
+    allow_only: []
+```
+
+A launcher that keeps the document in its environment can pass `--sandbox-permission-ceiling-env <NAME>` instead.
+This POSIX shell command supplies the filesystem rules shown above.
+
+```sh
+CONSOLE_CEILING='{"filesystem":{"deny":["private","~/.ssh"],"deny_write":["reference-data"]}}' \
+  mcp-console sandbox --sandbox-permission-ceiling-env CONSOLE_CEILING -- python analysis.py
+```
+
+Pass one source option, either before or after the subcommand.
+Console rejects repeated or mixed source options before reading any ceiling document.
+Console reads the selected document once at startup and applies that copy across worker restarts.
+Start a new Console process to pick up changes.
+Both inputs accept the same mapping and resolve relative filesystem paths against the launcher's working directory when it starts Console.
+On Windows, use a fully qualified path or a path relative to that directory for both the ceiling file and its filesystem rules.
+Console rejects drive-relative paths such as `C:notes` and root-relative paths such as `\notes`.
+In either example, `private` names the `private` directory under that working directory, even if the ceiling file lives in `/etc/mcp-console`.
+`~` uses the launch user's home.
+Denied paths must be nonempty literals without `..` components.
+
+Console checks each filesystem target when it launches a standalone command, a worker, or a dependency resolver.
+If a target is missing, Console skips that entry and the command can start with the remaining restrictions.
+For example, if `reference-data` is absent and ordinary configuration allows writing in its parent, the command can create and modify it throughout that launch.
+The next launch checks again.
+To protect the path from the first launch, create it beforehand.
+An error inspecting a target, such as a permissions error, stops the launch.
+
+`filesystem.deny` blocks reads and writes to the existing target and its descendants.
+`filesystem.deny_write` blocks writes while preserving ordinary read restrictions.
+An omitted or empty filesystem list adds no restriction.
+
+`network.domains.allow_only` limits outbound destinations to the listed patterns.
+An omitted list adds no restriction, and an explicitly empty list closes host and external network access.
+`network.domains.deny` excludes additional destinations.
+A restricted network with no proxy stays closed.
+On Linux, an existing isolated managed proxy can apply both its ordinary DNS rules and the ceiling.
+For example, `allow_only: ["*.posit.co"]` limits destinations to ordinarily permitted subdomains of `posit.co`.
+Adding `deny: [blocked.posit.co]` excludes that host.
+Selective filtering on a managed proxy supports exact DNS names and leading DNS wildcards.
+IP literals and ordinary patterns outside this subset require a different configuration.
+Selective filtering requires a compatible route.
+Console reports an incompatible direct or upstream proxy route before launch.
+On macOS, `network.deny_local_binding: true` prevents binding and listening while preserving ordinary outbound connections.
+Linux and Windows reject this setting.
+Omitting it or setting it to `false` preserves the ordinary binding policy.
+
+The launcher must control the arguments and environment used to start Console.
+The ceiling applies to processes launched through that Console instance.
+For an environment-supplied ceiling, reserve a dedicated variable.
+Console strips that variable from child environments, including ordinary configuration assignments that would restore it.
+Names beginning with `MCP_CONSOLE_` are reserved.
+Avoid names such as `TMPDIR` and `HTTP_PROXY`, which the runner uses for other purposes.
+
+Either ceiling source can accompany ordinary configuration, including `--config-env`.
+Both options are available only on `serve` and `sandbox`.
+Configuration exports omit the ceiling.
+An active ceiling rejects `--no-sandbox`, inherited full access, and trusted installation warmup.
+The private `--runner-config-env` and `--settings-env` inputs conflict with both ceiling options.
+Invalid documents and unsupported combinations fail before the workload starts.
+The runner reports native setup errors without retrying with weaker permissions.
+
+### Filesystem support
+
+For an existing filesystem target, use the `read_only` profile and grant separate writable directories for output.
+The `workspace` profile is unsupported for these targets.
+Console can remove an ordinary write grant on a protected target or a descendant.
+An ordinary write grant on a parent of the target stops the launch.
+Supply physical paths to regular files or directories.
+Keep ordinary filesystem entries literal and existing, with ordinary denies separate from the protected paths.
+If a full deny covers an explicit ordinary read-only entry, Console also rejects that combination.
+A read-only entry can protect related paths, including the Git directory referenced by a worktree.
+Existing symlinks and Windows reparse points are unsupported in a protected path.
+The rules apply to the configured names.
+Console reports the field and entry index if it cannot express a restriction using the ordinary sandbox.
+Launchers can use filesystem rules independently of network restrictions.
 
 ## Choose a base profile {#profiles-and-temporary-storage}
 
@@ -227,9 +331,11 @@ Omission and explicit `null` select `auto`; a later `null` replaces an earlier b
 Console resolves it after normal file and CLI layering and shows the effective boolean in `config resolve --full`.
 Unix resolvers enable it by default because installers need coordination and DNS.
 Console rejects explicit `false` when the selected policy cannot honor it.
-To keep local binding disabled on Windows, select proxy-free `network: restricted` instead.
-It affects private-address checks and native local socket access, including macOS loopback traffic and DNS.
+The binding setting affects private-address checks and native local socket access, including macOS loopback traffic and DNS.
 It does not expose a Linux network namespace to a host browser.
+
+On Windows, proxy-free `network: restricted` blocks connections to host and external destinations.
+A process can still bind a socket inside the sandbox, so Windows rejects a permission ceiling with `deny_local_binding: true`.
 
 Direct connections allowed by socket/local permissions do not pass through the proxy's HTTP-method filter.
 Limited mode therefore does not restrict every granted channel to GET/HEAD/OPTIONS.
@@ -363,7 +469,7 @@ Console translates the current `permissionProfile` and uses `sandboxCwd` to reso
 | Managed, restricted filesystem     | Use recognized read, write, and deny entries as the base, including additional writable roots.                                                  |
 | Managed, unrestricted filesystem   | Permit host filesystem access, composing explicit local filesystem rules, while retaining Console's native supervision and selected networking. |
 | External filesystem enforcement    | Use unrestricted filesystem access within Console's runner; Console does not verify the external boundary.                                      |
-| Disabled enforcement (full access) | Disable Console's worker and preparation sandboxes, as with `--no-sandbox`.                                                                     |
+| Disabled enforcement (full access) | Disable Console's worker and preparation sandboxes, as with `--no-sandbox`. An active permission ceiling rejects full access.                   |
 | Restricted or enabled network      | Apply that worker network mode unless `sandbox.network` is explicitly configured.                                                               |
 
 Symbolic project roots use the client's sandbox working directory, which may differ from Console's launch directory; inheritance does not change the worker's working directory.
@@ -403,7 +509,7 @@ It removes native enforcement and native descendant cleanup, and omits managed t
 Normal relay shutdown still reaps its direct worker, but Console does not add a temporary-storage cleanup guarantee.
 See [Temporary storage](#temporary-storage) for runtime-specific behavior.
 
-`--no-sandbox` also conflicts with `--writable-root`.
+`--no-sandbox` also conflicts with `--writable-root` and an active [sandbox permission ceiling](#sandbox-permission-ceiling).
 For an exported configuration, pass `--no-sandbox` to both `config resolve` and `serve`; launch flags are not stored in YAML.
 See [Cache selection](PACKAGE_CONFIGURATION.md#cache-locations) for clearing inherited permission settings deliberately.
 
@@ -423,7 +529,7 @@ Setup failures do not trigger an automatic retry with weaker enforcement or with
 
 Normal sessions and standalone commands require MXC.
 Unsupported hosts and policies fail before the workload executes; there is no backend or host-execution fallback.
-Explicit `serve --no-sandbox` remains available.
+Explicit `serve --no-sandbox` selects host execution when no permission ceiling is active.
 
 The host must support native process security environments and the requested filesystem policy; read-deny rules need native deny-path support.
 Console probes actual creation and closure.

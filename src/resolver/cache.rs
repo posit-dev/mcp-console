@@ -262,7 +262,9 @@ pub(crate) fn writable_roots(settings: &SandboxSettings) -> Result<Vec<PathBuf>,
     {
         // macOS mktemp and shell here-documents use Darwin's user temporary
         // directory even when the native runner supplies a private TMPDIR.
-        let temporary = std::process::Command::new("/usr/bin/getconf")
+        let mut getconf = std::process::Command::new("/usr/bin/getconf");
+        crate::settings::permission_ceiling::remove_source_environment(&mut getconf, settings);
+        let temporary = getconf
             .arg("DARWIN_USER_TEMP_DIR")
             .output()
             .map_err(|error| {
