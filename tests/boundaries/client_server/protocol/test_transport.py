@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from support.assertions import last_tool_text
 from support.client import McpClient
 from support.discovery import discovery_environment
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.records import Transcript
 from support.suites import run_this_suite
 from support.requirements import POSIX, SQL, command, requires
@@ -38,7 +38,7 @@ def test_routes_send_over_sideband(binary: Path, execution: Execution) -> Transc
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_projects_console_kinds(binary: Path, execution: Execution) -> Transcript:
     zod = Path(__file__).resolve().parents[3] / "fixtures" / "zod"
     client = McpClient(
@@ -60,7 +60,7 @@ def test_projects_console_kinds(binary: Path, execution: Execution) -> Transcrip
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_returns_worker_images(binary: Path, execution: Execution) -> Transcript:
     zod = Path(__file__).resolve().parents[3] / "fixtures" / "zod"
     client = McpClient(

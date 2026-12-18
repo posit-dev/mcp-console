@@ -17,7 +17,7 @@ from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.events import Events
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.python import write_test_wheel
 from support.records import Transcript
@@ -502,7 +502,7 @@ def test_compacts_native_duckdb_progress_bar(
             return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_uses_200_column_default(binary: Path, execution: Execution) -> Transcript:
     client = McpClient(binary, execution.serve())
     client.initialize_and_list_tools()
@@ -536,7 +536,7 @@ NumPy linewidth: 200
     return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 @requires(R)
 def test_uses_200_column_default_after_r_initializes_python(
     binary: Path,
