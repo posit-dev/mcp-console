@@ -5,18 +5,21 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Each main commit must finish CI even while later commits arrive.
-  # New revisions of the same PR still replace its older CI run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # Only revisions of the same PR supersede each other. A full run may
+  # share a commit with the push check required for publishing a release.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  CHECK_PROFILE: ${{ github.event_name == 'pull_request' && '--pr' || '--full' }}
+  CHECK_PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--full' || '--pr' }}
   CARGO_TERM_COLOR: always
   # Preserve compiler state for debug, test, and release builds across revisions.
   CARGO_INCREMENTAL: "1"
@@ -239,7 +242,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "R_HOME=$rHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Run native Windows checks
+        id: windows-checks
         run: scripts/check.cmd ${{ env.CHECK_PROFILE }}
+      - name: Upload Windows check timings
+        if: ${{ !cancelled() && steps.windows-checks.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-metrics-windows
+          # The outer log combines native acceptance and shared transcripts.
+          # Include just their run records and per-case measurements.
+          path: |
+            .dev-workflow/runs/*/result.json
+            .dev-workflow/runs/*/case-timings.jsonl
+          include-hidden-files: true
+          retention-days: 14
       - name: Run stress regressions
         if: env.CHECK_PROFILE == '--full'
         run: scripts/test.cmd --stress --jobs 6
@@ -686,7 +703,7 @@ jobs:
         env:
           GITHUB_PAT: ${{ github.token }}
           IR_NO_LOCAL_SOURCES: "1"
-          IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: ${{ github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true' && '0' || '604800' }}
+          IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: ${{ env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true' && '0' || '604800' }}
         run: |
           prewarm_r() {
             ir run \
@@ -807,9 +824,11 @@ jobs:
         run: python3 tests/install.py
 
       - name: Save R environments
+        # A focused push omits the dated SQL environments. Only the full
+        # matrix can populate the complete cache for this key.
         if: >-
-          github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit !=
-          'true'
+          env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' &&
+          steps.ir-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/mcp-console-r-cache
