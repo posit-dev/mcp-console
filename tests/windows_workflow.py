@@ -392,6 +392,17 @@ class WindowsWorkflow(unittest.TestCase):
             "uv",
             "import json,sys\nfrom pathlib import Path\nPath('shared-arguments.json').write_text(json.dumps(sys.argv[1:]))\n",
         )
+        # Boundary selectors re-enter the checkout owner after discovery.
+        self.write(
+            "tests/boundaries/_run.py",
+            """
+            import subprocess, sys
+            assert sys.argv[1:3] == ["--bootstrap", "--build"]
+            raise SystemExit(subprocess.call(
+                [sys.executable, "scripts/checkout_workflow.py", "test", *sys.argv[3:]]
+            ))
+            """,
+        )
         environment = self.environment | {"MCP_CONSOLE_TEST_BINARY": "installed.exe"}
         for arguments, expected in (
             (
@@ -399,21 +410,19 @@ class WindowsWorkflow(unittest.TestCase):
                 ["transcripts"],
             ),
             (("--full",), ["native-tests", "transcripts"]),
-            (("--pr",), ["native-tests", "transcripts"]),
+            (("--pr", "--jobs=6", "--timeout=60"), ["native-tests", "transcripts"]),
             (("--stress",), ["transcripts"]),
         ):
             with self.subTest(arguments=arguments):
-                result = self.run_command(
-                    "checkout_workflow.py", "test", *arguments, environment=environment
-                )
+                result = self.run_command("test", *arguments, environment=environment)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                records = list((self.root / ".dev-workflow/runs").glob("*/result.json"))
-                record = max(records, key=lambda path: path.stat().st_mtime_ns)
+                records = (
+                    json.loads(path.read_text())
+                    for path in (self.root / ".dev-workflow/runs").glob("*/result.json")
+                )
+                (record,) = (r for r in records if r["command"] == ["test", *arguments])
                 self.assertEqual(
-                    [
-                        phase["name"]
-                        for phase in json.loads(record.read_text())["phases"]
-                    ],
+                    [phase["name"] for phase in record["phases"]],
                     expected,
                 )
                 self.assertEqual(

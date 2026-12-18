@@ -388,7 +388,9 @@ class Run:
         return 0
 
 
-def main() -> None:
+def main(
+    *, native_selectors: list[str] | None = None, run_transcripts: bool = True
+) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("check", "check-core", "test", "run", "phase"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -491,79 +493,41 @@ def main() -> None:
             ),
         ],
         "check-core": core,
-        "test": [
-            *(
-                []
-                if os.environ.get("MCP_CONSOLE_TEST_BINARY")
-                else [
-                    (
-                        "build",
-                        [
-                            "cargo",
-                            "build",
-                            *([] if WINDOWS else ["--release"]),
-                            "--target-dir",
-                            "target",
-                        ],
-                    )
-                ]
-            ),
-            (
-                "native-tests" if WINDOWS else "transcripts",
-                [
-                    sys.executable,
-                    "tests/windows.py",
-                    "-v",
-                    *[
-                        argument
-                        for argument in options.arguments
-                        if argument not in {"--full", "--pr", "--quick"}
-                    ],
-                ]
-                if WINDOWS
-                else [
-                    "uv",
-                    "run",
-                    "--script",
-                    "tests/boundaries/_run.py",
-                    *options.arguments,
-                ],
-            ),
-        ],
+        "test": [],
     }
 
-    if WINDOWS and options.mode == "test":
-        native_arguments = []
-        arguments = iter(options.arguments)
-        for argument in arguments:
-            if argument in {"--jobs", "--timeout"}:
-                next(arguments)
-            elif argument not in {"--full", "--pr", "--quick", "--stress", "--update"}:
-                native_arguments.append(argument)
-        boundary_selection = "--stress" in options.arguments or any(
-            "/" in argument for argument in options.arguments
-        )
-        if boundary_selection:
-            plans["test"] = [
-                phase for phase in plans["test"] if phase[0] != "native-tests"
-            ]
-        else:
-            plans["test"][-1] = (
-                "native-tests",
-                [sys.executable, "tests/windows.py", "-v", *native_arguments],
+    if options.mode == "test":
+        tests = plans["test"]
+        if not os.environ.get("MCP_CONSOLE_TEST_BINARY"):
+            tests.append(
+                (
+                    "build",
+                    [
+                        "cargo",
+                        "build",
+                        *([] if WINDOWS else ["--release"]),
+                        "--target-dir",
+                        "target",
+                    ],
+                )
             )
-        if boundary_selection or (
-            ("--full" in options.arguments or "--pr" in options.arguments)
-            and not native_arguments
-        ):
-            plans["test"].append(
+        # The Windows runner owns native selection. An empty list runs all
+        # native tests. Boundary selectors enter here via the shared runner.
+        if native_selectors is not None:
+            tests.append(
+                (
+                    "native-tests",
+                    [sys.executable, "tests/windows.py", "-v", *native_selectors],
+                )
+            )
+        if run_transcripts:
+            tests.append(
                 (
                     "transcripts",
                     [
                         "uv",
                         "run",
-                        "--python",
-                        sys.executable,
+                        *(["--python", sys.executable] if WINDOWS else []),
                         "--script",
                         "tests/boundaries/_run.py",
                         *options.arguments,

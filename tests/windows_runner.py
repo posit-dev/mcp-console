@@ -120,4 +120,7 @@ else:
     from checkout_workflow import main
 
     sys.argv.insert(1, "test")
-    main()
+    main(
+        native_selectors=options.selectors,
+        run_transcripts=(options.full or options.pr) and not options.selectors,
+    )
