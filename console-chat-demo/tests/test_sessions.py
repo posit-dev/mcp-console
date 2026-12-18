@@ -410,6 +410,32 @@ async def test_follow_up_plots_alternate_with_one_choice_per_language(
 
 
 @pytest.mark.asyncio
+async def test_turn_deadline_does_not_cancel_the_consumer(open_session, monkeypatch):
+    session = await open_session()
+
+    async def model_stream(prompt, **kwargs):
+        async def chunks():
+            yield "First"
+            yield "Second"
+
+        return chunks()
+
+    monkeypatch.setattr(session.chat, "stream_async", model_stream)
+    loop = asyncio.get_running_loop()
+    async with contextlib.aclosing(session.stream("Count flights")) as stream:
+        assert await anext(stream) == "First"
+        # Move past the turn deadline while ShinyChat is delivering the chunk.
+        now = loop.time
+        with monkeypatch.context() as clock:
+            clock.setattr(loop, "time", lambda: now() + 181)
+            delivered = asyncio.Event()
+            loop.call_later(0, delivered.set)
+            await delivered.wait()
+            with pytest.raises(TimeoutError):
+                await anext(stream)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [duckdb.InterruptException, duckdb.ParserException])
 async def test_cancelling_table_query_interrupts_before_closing(
     open_session, catalog, monkeypatch, failure

@@ -517,19 +517,37 @@ class Session:
             )
         return reports if recorded else None
 
+    def turn_timeout(self) -> asyncio.Timeout:
+        """Bound one operation without cancelling ShinyChat between chunks."""
+        # An expired asyncio timeout fires on the next loop iteration. Check
+        # here too, since the next chunk may already be buffered.
+        if asyncio.get_running_loop().time() >= self._turn_deadline:
+            raise TimeoutError
+        return asyncio.timeout_at(self._turn_deadline)
+
     async def stream(self, prompt: str) -> AsyncIterator[Any]:
         self.suggestions = []
         calls = 0
         # The first dynamic turn includes cold package preparation, which can
         # take several minutes on a fresh host.
-        async with asyncio.timeout(600 if self.dynamic else 180):
+        self._turn_deadline = asyncio.get_running_loop().time() + (
+            600 if self.dynamic else 180
+        )
+        async with self.turn_timeout():
             await self.send(note=f"**Question:** {prompt}")
             stream = await self.chat.stream_async(
                 prompt,
                 content="all",
                 echo="none",
             )
-            async for chunk in stream:
+        # A timeout spanning yield would cancel the consumer while it is
+        # displaying the chunk, bypassing the app's timeout handler.
+        async with contextlib.aclosing(stream):
+            while True:
+                async with self.turn_timeout():
+                    chunk = await anext(stream, None)
+                if chunk is None:
+                    break
                 if isinstance(chunk, ContentToolRequest):
                     calls += 1
                     if calls > 16:

@@ -79,6 +79,23 @@ async def main() -> None:
         await expect(first.get_by_role("button", name="Expand card")).to_be_hidden()
         await first.screenshot(path=str(artifacts / "initial.png"), full_page=True)
 
+        async def start_turn(page, action):
+            # A fast turn can return to Ready before Playwright's first check.
+            # Observe Working before triggering either kind of submission.
+            status = page.locator("#connection_status")
+            await status.evaluate("""el => {
+                el.sawWorking = false;
+                const observer = new MutationObserver(() => {
+                    if (el.textContent.trim() === "Working") {
+                        observer.disconnect();
+                        el.sawWorking = true;
+                    }
+                });
+                observer.observe(el, {childList: true, characterData: true, subtree: true});
+            }""")
+            await action()
+            await expect(status).to_have_js_property("sawWorking", True, timeout=30000)
+
         async def submit(page, prompt):
             editor = page.locator('[contenteditable="true"]')
             # Filling the contenteditable with a multiline string loses the
@@ -88,10 +105,7 @@ async def main() -> None:
             for line in rest:
                 await editor.press("Shift+Enter")
                 await page.keyboard.insert_text(line)
-            await editor.press("Enter")
-            await expect(page.locator("#connection_status")).to_have_text(
-                "Working", timeout=30000
-            )
+            await start_turn(page, lambda: editor.press("Enter"))
 
         async def completed(page, *, timeout_ms=180_000):
             await expect(page.locator("#connection_status")).to_have_text(
@@ -176,8 +190,7 @@ async def main() -> None:
             suggestion = first.locator('.next-question[data-kind="investigate"]')
             await expect(suggestion).to_be_visible()
             question = await suggestion.get_attribute("data-suggestion")
-            await suggestion.click()
-            await expect(first.locator("#connection_status")).to_have_text("Working")
+            await start_turn(first, suggestion.click)
             await completed(first)
             await expect(
                 first.get_by_role("log").get_by_text(question, exact=True).last

@@ -418,7 +418,9 @@ def create_app(
                             if isinstance(args, dict):
                                 if chunk.name == "show_data":
                                     args = {"sql": args.get("query")}
-                                if display := await cell(args):
+                                async with backend.turn_timeout():
+                                    display = await cell(args)
+                                if display:
                                     yield display
                         elif (
                             isinstance(chunk, ContentToolResult)
@@ -441,10 +443,11 @@ def create_app(
                                     ui.update_navset("inspection", selected="tables")
                                 # The panel's query runs outside Console, so the
                                 # report keeps it as prose rather than a chunk.
-                                await backend.send(
-                                    note=f"**Shown in Table views:** {chunk.extra['title']}\n\n"
-                                    + fenced("sql", chunk.extra["query"])
-                                )
+                                async with backend.turn_timeout():
+                                    await backend.send(
+                                        note=f"**Shown in Table views:** {chunk.extra['title']}\n\n"
+                                        + fenced("sql", chunk.extra["query"])
+                                    )
                             chunk.extra = {
                                 "display": ToolResultDisplay(
                                     title="Shown in Table views"
