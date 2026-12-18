@@ -103,6 +103,8 @@ if options.list or options.locate:
             else label
         )
     if options.list and (options.full or options.pr) and not selectors:
+        # Finish the native list before the child writes to the same stream.
+        sys.stdout.flush()
         raise SystemExit(
             subprocess.call(
                 [

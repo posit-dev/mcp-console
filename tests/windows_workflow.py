@@ -329,6 +329,11 @@ class WindowsWorkflow(unittest.TestCase):
             "WindowsPreparation.test_source_build_and_descendants_obey_resolver_permissions",
             result.stdout,
         )
+        native = result.stdout
+        self.write("tests/boundaries/_run.py", 'print("cli/test_public::selected")')
+        result = self.run_command("test", "--pr", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, native + "cli/test_public::selected\n")
         result = self.run_command(
             "test", "--locate", "WindowsRelay.test_drains_sideband_after_exit"
         )
