@@ -8,6 +8,7 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
@@ -129,20 +130,38 @@ class Catalog:
 
     async def show(self, query: str) -> tuple[Any, int]:
         """Return up to `rows` rows of a SELECT query and its total row count."""
-        query = query.strip().rstrip(";")
         cursor = self.connection.cursor()
+        started = threading.Event()
+        cancelled = threading.Event()
 
         def run() -> tuple[Any, int]:
+            started.set()
+            if cancelled.is_set():
+                raise duckdb.InterruptException()
             statements = cursor.extract_statements(query)
             if (
                 len(statements) != 1
                 or statements[0].type != duckdb.StatementType.SELECT
             ):
                 raise duckdb.InvalidInputException("Provide one SELECT query.")
+            # DuckDB token positions are byte offsets. Drop trailing comments
+            # and delimiters without touching quoted text in the SELECT.
+            source = query.encode()
+            end = len(source)
+            for offset, kind in reversed(duckdb.tokenize(query)):
+                if (
+                    kind != duckdb.token_type.comment
+                    and source[offset : offset + 1] != b";"
+                ):
+                    break
+                end = offset
+            select = source[:end].decode()
+            if cancelled.is_set():
+                raise duckdb.InterruptException()
             # A second execution can draw a different sample. Count before
             # limiting, and use position so all user column names are valid.
             data = cursor.execute(
-                f"SELECT *, count(*) OVER () FROM ({query}) LIMIT {self.rows}"
+                f"SELECT *, count(*) OVER () FROM ({select}\n) LIMIT {self.rows}"
             ).df()
             total = 0 if data.empty else int(data.iloc[0, -1])
             return data.iloc[:, :-1], total
@@ -152,6 +171,13 @@ class Catalog:
             async with asyncio.timeout(20):
                 return await asyncio.shield(task)
         except (TimeoutError, asyncio.CancelledError):
+            # An interrupt issued while queued has no effect on a later query.
+            # A thread starting after this point sees cancellation before it
+            # can touch the cursor, so queued work need not delay Stop.
+            cancelled.set()
+            if not started.is_set():
+                task.cancel()
+                raise
             cursor.interrupt()
             # Cancelling the await does not stop the SQL thread. Retire that
             # operation before closing its cursor or ending the session.
@@ -395,32 +421,30 @@ class Session:
     async def reports(self, answer: str) -> dict[str, str]:
         """Record the answer and snapshot each worker's document for download."""
         state = self.root / "private" / self.directory.name
-        # Console writes session documents before appending the corresponding
-        # note to transcript.md. A tool reply alone does not imply either write.
+        # A note can appear in the transcript before its worker starts.
+        # Wait for the answer in the same snapshot we offer for download.
         marker = f"<!-- console-chat:{uuid4().hex} -->"
         await self.send(note=f"{answer}\n\n{marker}")
-
-        def recorded() -> bool:
-            return any(
-                marker.encode() in path.read_bytes()
-                for path in state.glob("sessions/*/transcript.md")
-            )
 
         # Recheck on timeout too, in case the write preceded watch registration.
         changes = awatch(
             state, watch_filter=None, rust_timeout=500, yield_on_timeout=True
         )
         async with asyncio.timeout(5), contextlib.aclosing(changes):
-            while not await asyncio.to_thread(recorded):
+            while True:
+                reports = await asyncio.to_thread(self._snapshot, state, marker)
+                if reports is not None:
+                    return reports
                 await anext(changes)
-        return await asyncio.to_thread(self._snapshot, state)
 
-    def _snapshot(self, state: Path) -> dict[str, str]:
+    def _snapshot(self, state: Path, marker: str) -> dict[str, str] | None:
         """Keep named and restarted sessions separate when rendering."""
         documents = sorted(state.glob("sessions/*/sessions/session-*.qmd"))
         reports = {}
+        recorded = False
         for index, document in enumerate(documents, start=1):
             _, front, body = document.read_text(encoding="utf-8").split("---\n", 2)
+            recorded |= marker in body
             body = re.sub(r"\n\n<!-- console-chat:[0-9a-f]{32} -->", "", body)
             # Even a SQL-only conversation needs knitr for the R setup chunk.
             front = "\n".join(
@@ -430,7 +454,7 @@ class Session:
             reports[name] = (
                 f"---\n{front}\nengine: knitr\n---\n\n{REPORT_SETUP}\n{body.strip()}\n"
             )
-        return reports
+        return reports if recorded else None
 
     async def stream(self, prompt: str) -> AsyncIterator[Any]:
         self.suggestions = []
@@ -468,5 +492,7 @@ class Session:
                 await self._registration
         await self.chat.close_async()
         if self.directory is not None:
-            shutil.rmtree(self.directory)
-            shutil.rmtree(self.root / "private" / self.directory.name)
+            await asyncio.to_thread(shutil.rmtree, self.directory)
+            await asyncio.to_thread(
+                shutil.rmtree, self.root / "private" / self.directory.name
+            )

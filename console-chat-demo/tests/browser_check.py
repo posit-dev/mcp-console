@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 async def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--url", default="http://127.0.0.1:8008")
+    parser.add_argument("--url", default="http://127.0.0.1:8000")
     parser.add_argument("--browser", required=True, help="Path to Chrome or Chromium")
     parser.add_argument("--live", action="store_true")
     parser.add_argument(
@@ -126,16 +126,19 @@ async def main() -> None:
             await expect(
                 first.locator('.code-cell[data-language="SQL"]:visible')
             ).not_to_have_count(0)
+            await first.get_by_label("Format code").uncheck()
+            await expect(first.locator(".code-formatted:visible")).to_have_count(0)
             assert (
                 "browser_marker = 'alpha'"
                 in await first.locator(
                     '.code-cell[data-language="Python"]:visible'
                 ).first.inner_text()
             )
-            await first.get_by_label("Format code").uncheck()
-            await expect(first.locator(".code-formatted:visible")).to_have_count(0)
             await first.get_by_label("Format code").check()
             await expect(first.locator(".code-written:visible")).to_have_count(0)
+            await expect(
+                first.locator('.code-cell[data-language="Python"]:visible').first
+            ).to_contain_text('browser_marker = "alpha"')
             for kind in ("visualize", "investigate", "method"):
                 await expect(
                     first.locator(f'.next-question[data-kind="{kind}"]')

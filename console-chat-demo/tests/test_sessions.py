@@ -164,7 +164,7 @@ async def test_show_data_queries_original_tables_read_only(open_session, tmp_pat
     session = await open_session()
     show = next(t for t in session.chat.get_tools() if t.name == "show_data")
     result = await show.func(
-        query="SELECT carrier, count(*) AS n FROM flights GROUP BY carrier ORDER BY n DESC;",
+        query="SELECT carrier, count(*) AS n FROM flights GROUP BY carrier ORDER BY n DESC; -- by airline",
         title="Flights by carrier",
     )
     assert result.error is None, result.error
@@ -192,7 +192,8 @@ async def test_show_data_queries_original_tables_read_only(open_session, tmp_pat
     ):
         with pytest.raises(duckdb.Error):
             await show.func(query=query, title="Denied")
-    assert (await show.func(query="FROM planes", title="Planes")).extra["rows"] == 3322
+    planes = await show.func(query="FROM planes -- aircraft", title="Planes")
+    assert planes.extra["rows"] == 3322
     # Browsing must scan the same Parquet files, not copy their rows into a
     # second database. Only the five bundled files may be read by this tool.
     catalog = await show.func(
@@ -456,6 +457,13 @@ async def test_cancelling_table_query_interrupts_before_closing(
         finally:
             released.set()
             await asyncio.to_thread(finished.wait)
+
+
+@pytest.mark.asyncio
+async def test_report_includes_an_answer_before_the_first_cell(open_session):
+    session = await open_session()
+    reports = await session.reports("There are five tables.")
+    assert "There are five tables." in reports["analysis.qmd"]
 
 
 @pytest.mark.asyncio

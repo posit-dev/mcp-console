@@ -665,7 +665,7 @@ def create_app(
 
         @render.ui
         def export():
-            if not reports.get():
+            if status.get() != "Ready" or not reports.get():
                 return None
             return ui.download_button(
                 "download_analysis",
@@ -678,6 +678,7 @@ def create_app(
             filename="console-chat-analysis.zip", media_type="application/zip"
         )
         def download_analysis():
+            req(status.get() == "Ready" and reports.get())
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
                 for name, report in reports.get().items():
