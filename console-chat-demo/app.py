@@ -36,7 +36,7 @@ async def formatted(language: str, code: str) -> str:
             return ";\n\n".join(
                 sqlglot.transpile(code, read="duckdb", write="duckdb", pretty=True)
             )
-        except sqlglot.ParseError:
+        except (sqlglot.ParseError, sqlglot.TokenError):
             return code
     command = {
         "r": ["air", "format", "--no-configuration", "--stdin-file-path", "cell.R"],

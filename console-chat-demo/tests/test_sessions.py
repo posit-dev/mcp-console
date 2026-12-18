@@ -139,11 +139,13 @@ async def test_analysis_has_only_managed_temporary_writes(open_session):
     output = text(
         await session.send(
             python="""
+import errno
 from pathlib import Path
 import tempfile
 try:
     Path('generated.csv').write_text('x\\n1\\n')
-except PermissionError:
+except OSError as error:
+    assert error.errno in (errno.EACCES, errno.EPERM, errno.EROFS), error
     print('working-directory-read-only')
 else:
     raise AssertionError('working directory was writable')
@@ -172,6 +174,12 @@ async def test_show_data_queries_original_tables_read_only(open_session, tmp_pat
     assert "UA" in str(result.value) and "58665" in str(result.value)
     big = await show.func(query="FROM flights", title="All flights")
     assert big.extra["rows"] == 336776 and len(big.extra["data"]) == 5000
+    # A fresh sample has a different size. Count the rows in the same preview.
+    sample = await show.func(
+        query="FROM flights USING SAMPLE 1% (bernoulli) LIMIT 4000",
+        title="Sample",
+    )
+    assert sample.extra["rows"] == len(sample.extra["data"])
     # The queries run in the server process, outside Console's sandbox, so they
     # must not expose its environment or other files, or modify the source data.
     secret = tmp_path / "secret.csv"

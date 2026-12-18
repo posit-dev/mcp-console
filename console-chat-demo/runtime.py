@@ -55,9 +55,9 @@ flights (336,776 rows)
 has dates, scheduled and actual departure and arrival times, delays in minutes,
 carrier, tailnum, origin, dest, air_time and distance. airlines names carriers;
 airports describes airports by faa code; planes describes aircraft by tailnum;
-weather has hourly conditions by origin and time_hour. Times, including
-time_hour, are local New York time. Join flights to weather on origin and
-time_hour.
+weather has hourly conditions by origin and time_hour. Departures and time_hour
+use New York time. arr_time and sched_arr_time use the destination's local time.
+Join flights to weather on origin and time_hour.
 The first code cell in a new conversation must use send(sql=...) to inspect or
 select the data for the question. Use the existing views by name, e.g. SELECT
 count(*) FROM flights. They scan the shared Parquet files on demand.
@@ -136,9 +136,13 @@ class Catalog:
                 or statements[0].type != duckdb.StatementType.SELECT
             ):
                 raise duckdb.InvalidInputException("Provide one SELECT query.")
-            [(total,)] = cursor.execute(f"SELECT count(*) FROM ({query})").fetchall()
-            data = cursor.execute(f"FROM ({query}) LIMIT {self.rows}").df()
-            return data, total
+            # A second execution can draw a different sample. Count before
+            # limiting, and use position so all user column names are valid.
+            data = cursor.execute(
+                f"SELECT *, count(*) OVER () FROM ({query}) LIMIT {self.rows}"
+            ).df()
+            total = 0 if data.empty else int(data.iloc[0, -1])
+            return data.iloc[:, :-1], total
 
         task = asyncio.create_task(asyncio.to_thread(run))
         try:
