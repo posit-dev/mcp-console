@@ -490,7 +490,10 @@ async def test_cancelling_table_query_interrupts_before_closing(
             assert finished.is_set()
         finally:
             released.set()
-            await asyncio.to_thread(finished.wait)
+            # A failed dispatch never enters execute() to signal finished.
+            query.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await query
 
 
 @pytest.mark.asyncio
