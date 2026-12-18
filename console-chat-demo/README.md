@@ -214,4 +214,14 @@ uv pip install --python .venv/bin/python -r requirements-dev.txt
 ```
 
 The process tests use a dummy API key and exercise persistent R/Python state, concurrent execution, protected recordings and credentials, read-only working directories, managed temporary writes, and cleanup after disconnect or cancellation against real Console processes.
-Browser checks and live model validation are described in [VALIDATION.md](VALIDATION.md).
+
+With the app [running locally](#run-locally), run [the browser checks](tests/browser_check.py) from `console-chat-demo/` in a second terminal.
+Replace the example path with the path to Chrome or Chromium on your machine.
+
+```sh
+.venv/bin/python -B tests/browser_check.py \
+  --browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+```
+
+The default checks run without calling a model.
+**Adding `--live` or `--lifecycle` makes billable model requests using the running app's credentials.**
