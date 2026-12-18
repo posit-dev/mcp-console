@@ -169,7 +169,6 @@ def create_app(
                 "Which carriers have the worst departure delays from each New York "
                 "airport? Use SQL, and account for how many flights each carrier operates."
             ),
-            "The agent joins tables and compares groups.",
         ),
         (
             "R",
@@ -178,7 +177,6 @@ def create_app(
                 "Use R and ggplot2 to plot the average departure delay for each day "
                 "of 2013. Explain the seasonal pattern and the worst days."
             ),
-            "The agent plots patterns with ggplot2.",
         ),
         (
             "Python",
@@ -188,100 +186,79 @@ def create_app(
                 "visibility, precipitation and wind relate to departure delays. "
                 "Explain the limits."
             ),
-            "The agent combines a SQL join with a Python model.",
         ),
     ]
     greeting = ui.TagList(
-        ui.div("An agent with R, Python and SQL", class_="welcome-heading"),
+        ui.h2("Explore New York flights"),
         ui.p(
-            "Ask a question in plain English. The agent writes and runs code to join "
-            "and filter data, draw plots, fit models, and show selected rows or summaries. "
-            "It can pass results between R, Python and SQL as the analysis develops.",
-            class_="welcome-copy",
+            "Ask a question or choose an example. The agent runs R, Python and SQL "
+            "in MCP Console and can reuse results across languages."
         ),
         ui.tags.ul(
             *[
                 ui.tags.li(
                     ui.tags.button(
-                        ui.span(language + " ", class_="starter-language"),
-                        ui.strong(question + " "),
-                        ui.span(description, class_="starter-detail"),
+                        ui.span(language, class_="badge text-bg-secondary"),
+                        ui.strong(question, class_="d-block"),
                         type="button",
                         class_="suggestion submit",
                         **{"data-suggestion": prompt, "data-runtime": language},
                     )
                 )
-                for language, question, prompt, description in suggestions
-            ],
-            class_="starter-prompts",
-        ),
-        ui.p(
-            "Choose a question or ask your own. Follow-ups help you visualize, investigate, or model the data.",
-            class_="welcome-copy",
+                for language, question, prompt in suggestions
+            ]
         ),
     )
     app_ui = ui.page_fillable(
-        ui.tags.head(
-            ui.tags.link(rel="stylesheet", href="styles.css"),
-            ui.tags.meta(name="color-scheme", content="light"),
-        ),
-        ui.tags.header(
-            ui.div(
-                ui.div(">_", class_="brand-mark", **{"aria-hidden": "true"}),
-                ui.div(
-                    ui.h1("Console Chat"),
-                    ui.p("A data analysis agent with MCP Console"),
-                ),
-                class_="brand",
-            ),
-            ui.div(
-                ui.span("R + Python + SQL", class_="runtime-badge"),
-                ui.output_text("connection_status", inline=True),
-                class_="header-status",
-                **{"aria-live": "polite"},
-            ),
-            class_="app-header",
-        ),
+        ui.tags.style("""
+            body:has(#formatted_code:checked) .code-written,
+            body:not(:has(#formatted_code:checked)) .code-formatted { display: none; }
+            .card:has(#inspection [data-value="about"].active) .bslib-full-screen-enter { display: none; }
+        """),
         ui.layout_columns(
             ui.card(
                 ui.card_header(
-                    ui.div(
-                        ui.span("Your analysis", class_="section-title"),
-                        ui.div(
-                            ui.input_action_button(
-                                "stop",
-                                "Stop",
-                                class_="btn-sm btn-quiet",
-                                title="Stop the current work and discard this runtime and agent session",
-                            ),
-                            ui.input_action_button(
-                                "reset", "New session", class_="btn-sm btn-quiet"
-                            ),
-                            ui.output_ui("export", inline=True),
-                            ui.div(
-                                ui.input_switch(
-                                    "formatted_code", "Format code", value=True
-                                ),
-                                title="Format the displayed code for readability. The executed code is unchanged.",
-                                class_="package-mode",
-                            ),
-                            ui.div(
-                                ui.input_checkbox(
-                                    "dynamic", "Allow package installs", value=False
-                                ),
-                                title="Applies to the next session. Packages are prepared in its own sandbox; startup can take minutes.",
-                                class_="package-mode",
-                            )
-                            if offer_dynamic
-                            else None,
-                            class_="chat-actions",
+                    ui.h1("Console Chat", class_="h5 mb-0"),
+                    ui.output_text("connection_status", inline=True),
+                    ui.toolbar(
+                        ui.toolbar_input_button(
+                            "stop",
+                            "Stop",
+                            disabled=True,
+                            tooltip="Stop the current work and discard this runtime and agent session",
                         ),
-                        class_="section-bar",
-                    )
+                        ui.toolbar_input_button("reset", "New session"),
+                        ui.output_ui("export", inline=True),
+                    ),
+                    class_="flex-wrap gap-2",
                 ),
                 ui.chat_ui(
                     "chat",
                     greeting=greeting,
+                    toolbar_input=ui.toolbar(
+                        ui.input_switch(
+                            "formatted_code",
+                            ui.span(
+                                "Format code",
+                                title="Format the display without changing the executed code.",
+                            ),
+                            value=True,
+                            width="auto",
+                        ),
+                        ui.input_checkbox(
+                            "dynamic",
+                            ui.span(
+                                "Allow package installs",
+                                title="Applies to the next session. Package setup can take minutes.",
+                            ),
+                            width="auto",
+                        )
+                        if offer_dynamic
+                        else None,
+                        align="left",
+                        gap="1rem",
+                    ),
+                    footer=ui.output_text("session_info"),
                     placeholder="Ask a question about the flights…",
                     height="100%",
                     width="100%",
@@ -289,99 +266,92 @@ def create_app(
                     allow_attachments=False,
                     enable_cancel=False,
                 ),
-                ui.div(ui.output_text("session_info"), class_="session-info"),
                 class_="chat-card",
-                fill=True,
             ),
-            ui.div(
-                ui.navset_card_tab(
-                    ui.nav_panel(
-                        "About the demo",
-                        ui.h2("New York flights, 2013"),
-                        ui.p(
-                            "The agent's runtime has access to five read-only Parquet files "
-                            "from nycflights13: 336,776 scheduled flights from Newark, JFK "
-                            "and LaGuardia in 2013, plus weather, aircraft, airports and airlines."
-                        ),
-                        ui.tags.table(
-                            ui.tags.caption("Five Parquet files, one table per file"),
-                            ui.tags.thead(
-                                ui.tags.tr(ui.tags.th("Table"), ui.tags.th("Rows"))
-                            ),
-                            ui.tags.tbody(
-                                *[
-                                    ui.tags.tr(
-                                        ui.tags.td(name),
-                                        ui.tags.td(f"{item['rows']:,}"),
-                                    )
-                                    for name, item in originals.items()
-                                ]
-                            ),
-                            class_="dataset-table",
-                        ),
-                        ui.p(
-                            "The runtime exposes these files as table views. The agent can "
-                            "join, filter and summarize them on demand. Sessions share the files "
-                            "instead of loading a full copy into memory for each visitor. "
-                            "Query results and objects the agent creates still use memory."
-                        ),
-                        ui.h3("The agent's workspace"),
-                        ui.tags.ul(
-                            ui.tags.li(
-                                "The agent can run R, Python and SQL in one persistent workspace, "
-                                "reuse earlier results and pass objects between languages."
-                            ),
-                            ui.tags.li(
-                                "Each visitor gets a separate agent and sandboxed runtime. "
-                                "Several people can work at once on one app server."
-                            ),
-                            ui.tags.li(
-                                "The agent can use installed packages and temporary files. "
-                                "The sandbox restricts file writes and networking."
-                            ),
-                            ui.tags.li(
-                                "Each session has its own temporary directory. Other visitors "
-                                "using the same service account may be able to read those files."
-                            ),
-                        ),
-                        ui.p(
-                            "The agent's code, output and plots appear in the chat. It can also "
-                            "present selected rows or summaries in Table views. Download the "
-                            "analysis as a Quarto report when you finish."
-                        ),
-                        value="about",
+            ui.navset_card_tab(
+                ui.nav_panel(
+                    "About the demo",
+                    ui.h2("New York flights, 2013", class_="h4"),
+                    ui.p(
+                        "The agent's runtime has access to five read-only Parquet files "
+                        "from nycflights13: 336,776 scheduled flights from Newark, JFK "
+                        "and LaGuardia in 2013, plus weather, aircraft, airports and airlines."
                     ),
-                    ui.nav_panel(
-                        "Table views",
-                        ui.p(
-                            "Ask the agent to show a subset of the data or a summary here. "
-                            "Choose a source table or one of the views it has created."
+                    ui.tags.table(
+                        ui.tags.caption("Five Parquet files, one table per file"),
+                        ui.tags.thead(
+                            ui.tags.tr(
+                                ui.tags.th("Table"),
+                                ui.tags.th("Rows", class_="text-end"),
+                            )
                         ),
-                        ui.input_select(
-                            "table_view", "View", choices=choices, selected="flights"
+                        ui.tags.tbody(
+                            *[
+                                ui.tags.tr(
+                                    ui.tags.td(name),
+                                    ui.tags.td(f"{item['rows']:,}", class_="text-end"),
+                                )
+                                for name, item in originals.items()
+                            ]
                         ),
-                        ui.output_ui("data_header"),
-                        ui.output_data_frame("data_preview"),
-                        ui.output_ui("data_caption"),
-                        value="tables",
+                        class_="table table-sm caption-top",
                     ),
-                    id="inspection",
-                    selected="about",
-                    full_screen=True,
+                    ui.p(
+                        "The runtime exposes these files as table views. The agent can "
+                        "join, filter and summarize them on demand. Sessions share the files "
+                        "instead of loading a full copy into memory for each visitor. "
+                        "Query results and objects the agent creates still use memory."
+                    ),
+                    ui.h3("The agent's workspace", class_="h5"),
+                    ui.tags.ul(
+                        ui.tags.li(
+                            "The agent can run R, Python and SQL in one persistent workspace, "
+                            "reuse earlier results and pass objects between languages."
+                        ),
+                        ui.tags.li(
+                            "Each visitor gets a separate agent and sandboxed runtime. "
+                            "Several people can work at once on one app server."
+                        ),
+                        ui.tags.li(
+                            "The agent can use installed packages and temporary files. "
+                            "The sandbox restricts file writes and networking."
+                        ),
+                        ui.tags.li(
+                            "Each session has its own temporary directory. Other visitors "
+                            "using the same service account may be able to read those files."
+                        ),
+                    ),
+                    ui.p(
+                        "The agent's code, output and plots appear in the chat. It can also "
+                        "present selected rows or summaries in Table views. Download the "
+                        "analysis as a Quarto report when you finish."
+                    ),
+                    value="about",
                 ),
-                ui.p(
+                ui.nav_panel(
+                    "Table views",
+                    ui.p("Ask the agent to show a subset or summary here."),
+                    ui.input_select(
+                        "table_view", "View", choices=choices, selected="flights"
+                    ),
+                    ui.output_ui("data_header"),
+                    ui.output_data_frame("data_preview"),
+                    ui.output_ui("data_caption"),
+                    value="tables",
+                ),
+                id="inspection",
+                selected="about",
+                full_screen=True,
+                footer=ui.card_footer(
                     "Questions, requested data and tool output are sent to the model provider. "
                     "Your session ends when you disconnect or choose New session.",
-                    class_="privacy-note",
+                    class_="pe-5",
                 ),
-                class_="inspection-column",
             ),
-            col_widths=(7, 5),
-            class_="main-layout",
+            col_widths={"md": (7, 5)},
+            row_heights={"xs": ("90vh", "auto"), "md": (1,)},
         ),
         title="Console Chat",
-        fillable_mobile=True,
-        class_="console-chat-app",
     )
 
     def server(input: Inputs, output: Outputs, session: Session) -> None:
@@ -516,18 +486,16 @@ def create_app(
                     if kind == "visualize":
                         next_prompt += f"\n\nInclude a plot drawn in {language}."
                     yield ui.tags.button(
+                        ui.strong(label),
                         ui.span(
-                            ui.span(label, class_="next-category"),
-                            ui.span(
-                                language,
-                                class_="next-language",
-                                title="Preferred language",
-                            ),
-                            class_="next-heading",
+                            language,
+                            class_="next-language badge text-bg-secondary ms-1",
+                            title="Preferred language",
                         ),
-                        ui.span(question, class_="next-question-text"),
+                        ui.br(),
+                        question,
                         type="button",
-                        class_="suggestion submit next-question",
+                        class_="suggestion submit next-question btn btn-light w-100 text-start mt-2",
                         **{
                             "data-suggestion": next_prompt,
                             "data-runtime": language,
@@ -622,10 +590,10 @@ def create_app(
         @reactive.effect
         def controls() -> None:
             current = status.get()
-            ui.update_action_button(
+            ui.update_toolbar_input_button(
                 "stop", disabled=current not in ("Starting", "Working")
             )
-            ui.update_action_button("reset", disabled=current == "Stopping")
+            ui.update_toolbar_input_button("reset", disabled=current == "Stopping")
 
         @render.text
         def connection_status() -> str:
@@ -648,12 +616,11 @@ def create_app(
         def data_header():
             shown = selected_view()
             return ui.div(
-                ui.h2(shown["title"]),
+                ui.h2(shown["title"], class_="h4"),
                 ui.tags.details(
                     ui.tags.summary("View SQL query"),
                     ui.pre(ui.code(shown["query"], class_="language-sql")),
                 ),
-                class_="view-heading",
             )
 
         @render.data_frame
@@ -691,7 +658,7 @@ def create_app(
                 "Download last completed report"
                 if status.get() == "Error"
                 else "Download report",
-                class_="btn-sm btn-quiet",
+                class_="btn-sm",
                 title="Download a zip containing a Quarto (.qmd) report and its Parquet data",
             )
 
@@ -711,7 +678,7 @@ def create_app(
                     )
             yield buffer.getvalue()
 
-    app = App(app_ui, server, static_assets=HERE / "www")
+    app = App(app_ui, server)
 
     @app.on_shutdown
     def cleanup_catalog() -> None:

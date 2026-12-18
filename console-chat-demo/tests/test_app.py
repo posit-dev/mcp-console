@@ -9,7 +9,7 @@ from pathlib import Path
 from starlette.testclient import TestClient
 
 
-def test_app_serves_chat_and_only_public_assets(tmp_path, monkeypatch):
+def test_app_serves_chat_without_exposing_source_or_data(tmp_path, monkeypatch):
     directory = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(directory))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
@@ -40,7 +40,7 @@ def test_app_serves_chat_and_only_public_assets(tmp_path, monkeypatch):
         # Sessions use the host's prepared packages unless a user opts in.
         checkbox = re.search(r'<input[^>]*id="dynamic"[^>]*>', response.text)
         assert checkbox and "checked" not in checkbox.group()
-        assert client.get("/styles.css").status_code == 200
+        assert client.get("/app.py").status_code == 404
         assert client.get("/server.lock").status_code == 404
         assert client.get("/nycflights13/flights.parquet").status_code == 404
 

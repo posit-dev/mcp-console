@@ -17,7 +17,7 @@ Plots appear inline in the chat, with captions and figures in the order the cell
 **Format code** changes only the displayed code, using Air, Ruff or SQLGlot; it does not change what runs.
 If SQL formatting would change the query's DuckDB tokens, the app shows the original SQL.
 **Table views** lets you browse the five source tables and named views the agent creates.
-Its **Full screen** control expands the table to fill the window; **About the demo** remains the opening tab.
+Hover over the card and choose **Expand** to fill the window with the table.
 **Download report** exports Quarto source and the Parquet data in a zip.
 
 The interface builds on [querychat](https://posit-dev.github.io/querychat/py/)'s chat and data-view workflow.
@@ -195,7 +195,6 @@ Rscript data/nycflights13.R
 bundle="$(mktemp -d)/console-chat"
 mkdir -p "$bundle/data"
 cp app.py runtime.py requirements.txt .python-version "$bundle/"
-cp -R www "$bundle/"
 cp -R data/nycflights13 "$bundle/data/"
 uvx --python 3.13 --from rsconnect-python rsconnect write-manifest shiny --entrypoint app:app "$bundle"
 python3 deploy/r_manifest.py "$bundle/manifest.json" 4.6.1

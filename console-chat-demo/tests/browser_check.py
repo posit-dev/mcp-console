@@ -216,7 +216,7 @@ async def main() -> None:
                 "Show the flights from LGA to ORD on New Year's Day as a table view titled New Year flights.",
             )
             await completed(first)
-            panel = first.locator(".inspection-column")
+            panel = first.get_by_role("tabpanel")
             await expect(
                 first.get_by_role("tab", name="Table views")
             ).to_have_attribute("aria-selected", "true")
@@ -337,7 +337,7 @@ async def main() -> None:
         await first.set_viewport_size({"width": 390, "height": 844})
         await first.locator(".chat-card").scroll_into_view_if_needed()
         chat_box = await first.locator(".chat-card").bounding_box()
-        data_box = await first.locator(".inspection-column").bounding_box()
+        data_box = await first.get_by_role("tablist").bounding_box()
         assert data_box["y"] >= chat_box["y"] + chat_box["height"] + 10
         editor = first.locator('[contenteditable="true"]')
         await editor.scroll_into_view_if_needed()
