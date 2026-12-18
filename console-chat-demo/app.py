@@ -316,8 +316,12 @@ def create_app(
                                 "Several people can work at once on one app server."
                             ),
                             ui.tags.li(
-                                "The agent can use installed packages and private temporary files. "
+                                "The agent can use installed packages and temporary files. "
                                 "The sandbox restricts file writes and networking."
+                            ),
+                            ui.tags.li(
+                                "Each session has its own temporary directory. Other visitors "
+                                "using the same service account may be able to read those files."
                             ),
                         ),
                         ui.p(
@@ -363,7 +367,7 @@ def create_app(
     def server(input: Inputs, output: Outputs, session: Session) -> None:
         chat = ui.Chat("chat", history=False)
         status = reactive.value("Ready")
-        identity = reactive.value("A private session starts with your first question")
+        identity = reactive.value("Your session starts with your first question")
         # The latest recorded report outlives a stopped session until the next
         # New session, like the messages it accompanies.
         reports = reactive.value({})
@@ -605,7 +609,7 @@ def create_app(
                             "Your next question starts a fresh session; the earlier messages remain here for reference."
                         )
                         await chat.append_message(message)
-                    identity.set("A private session starts with your next question")
+                    identity.set("A new session starts with your next question")
                     status.set("Ready")
             except Exception:
                 failed = True
