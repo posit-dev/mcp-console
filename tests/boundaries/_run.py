@@ -94,8 +94,8 @@ parser.add_argument(
     "-j",
     "--jobs",
     type=int,
-    default=max(2, 2 * (os.cpu_count() or 1)),
-    help="concurrent transcript cases (default: %(default)s; twice the logical CPU count, at least 2)",
+    default=min(16, 2 * (os.cpu_count() or 1)),
+    help="concurrent transcript cases (default: %(default)s; twice the logical CPU count, between 2 and 16)",
 )
 parser.add_argument("selectors", nargs="*", metavar="BOUNDARY/SUITE[::CASE]")
 

@@ -89,7 +89,8 @@ Selectors retain their scope under every profile.
 Native Windows cases also accept `CLASS.CASE`, such as `WindowsConsole.test_python_without_r`.
 
 Use `--jobs N` for concurrency and `--timeout SECONDS` for case deadlines.
-Default concurrency is `max(2, 2 * N)` for logical CPU count `N`, or two when unavailable.
+By default, the runner uses twice the logical CPU count, with a minimum of two and a maximum of 16 workers.
+Each case can start multiple runtimes and resolvers, so higher concurrency can slow down individual cases and delay cleanup.
 `MCP_CONSOLE_TEST_BINARY` selects an absolute installed executable and skips the checkout build; sandbox cases still need its complete companion bundle.
 
 Only a successful full, unscoped update removes orphan snapshots.

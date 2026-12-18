@@ -2822,7 +2822,7 @@ class TranscriptDiscoveryTests(TranscriptRunnerFixture):
         self.assertEqual(stale.read_text(), "retained platform output\n")
 
     def test_help_reports_default_concurrency_for_available_cpus(self) -> None:
-        for cpu_count, jobs in ((None, 2), (0, 2), (1, 2), (2, 4), (8, 16), (64, 128)):
+        for cpu_count, jobs in ((None, 2), (0, 2), (1, 2), (2, 4), (8, 16), (64, 16)):
             with self.subTest(cpu_count=cpu_count):
                 result = subprocess.run(
                     [
@@ -2853,7 +2853,7 @@ class TranscriptDiscoveryTests(TranscriptRunnerFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(
                     f"concurrent transcript cases (default: {jobs}; "
-                    "twice the logical CPU count, at least 2)",
+                    "twice the logical CPU count, between 2 and 16)",
                     " ".join(result.stdout.split()),
                 )
 
