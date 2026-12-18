@@ -515,10 +515,25 @@ class Session:
         """Keep named and restarted sessions separate when rendering."""
         pattern = "sessions/*/sessions/session-*.qmd"
         checkpoint = marker.encode()
-        if not any(checkpoint in path.read_bytes() for path in state.glob(pattern)):
+        for document in state.glob(pattern):
+            if checkpoint in document.read_bytes():
+                break
+        else:
             return None
-        # The writer can publish a named session between listing the files and
-        # reading the answer. Only use a listing taken after that checkpoint.
+        # The answer can precede a named worker's first QMD. Console writes
+        # source_finished after projecting that call's source into its QMD.
+        pending = set()
+        with (document.parents[1] / "capture" / "events.jsonl").open("rb") as journal:
+            for line in journal:
+                if not line.endswith(b"\n"):
+                    return None  # The writer is still appending this event.
+                event = json.loads(line)
+                if event["event"] == "source_admitted":
+                    pending.add(event["call_id"])
+                elif event["event"] == "source_finished":
+                    pending.discard(event["call_id"])
+        if pending:
+            return None
         documents = sorted(state.glob(pattern))
         reports = {}
         for index, document in enumerate(documents, start=1):

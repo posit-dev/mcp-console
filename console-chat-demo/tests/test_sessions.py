@@ -592,7 +592,8 @@ async def test_export_keeps_independent_sessions_separate(open_session):
     first = "first_worker_only <- 42"
     second = "stopifnot(!exists('first_worker_only'))"
     await session.send(r=first)
-    await session.send(session="second", r=second)
+    # The model can finish the turn while a named worker is starting.
+    await session.send(session="second", r=second, timeout_ms=0)
     reports = await session.reports("The sessions are independent.")
     assert len(reports) == 2
     for name, report in reports.items():
