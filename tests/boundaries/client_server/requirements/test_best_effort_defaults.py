@@ -447,6 +447,10 @@ def test_configured_r_default_stays_required(
             assert result.get("isError"), result
             assert "synthetic `ir` failure for tidyverse" in last_result_text(client)
             assert "skipping default" not in last_result_text(client)
+            reset = client.send(requirements={"action": "reset"})
+            assert reset["isError"] and "synthetic `ir` failure for tidyverse" in str(
+                reset
+            ), reset
             return client.finish()
 
 

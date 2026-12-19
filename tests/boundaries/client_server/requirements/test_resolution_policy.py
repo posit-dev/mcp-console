@@ -16,6 +16,7 @@ from boundaries.client_server.lifecycle.test_control_admission import (
 from boundaries.client_server.output.test_recovery import cancel_held_result
 from boundaries.client_server.python.test_selection import configure, venv
 from boundaries.client_server.python.test_without_r import environment
+from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.requirements.test_actions import inspect
 from boundaries.client_server.requirements.test_r_automatic import (
     recording_fixture_r_environment,
@@ -797,6 +798,45 @@ def configured_python_environment(
         cache="host",
     )
     return environment(tools, inherited=fixture)
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_named_reset_requires_a_prepared_baseline(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        failure = Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"])
+        failure.unlink()
+        env = configured_python_environment(root, recorded)
+        reached, release = gate_initial_admission(root, resources, env)
+        env["MCP_CONSOLE_TEST_ADMISSION_ORDINAL"] = "1"
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            client.expect("ready\n", python="print('ready')")
+            failure.touch()
+            try:
+                client.send(session="fresh", python="x = 42", timeout_ms=0)
+                reached.wait("before named session discovery", client=client)
+                assert last_tool_text(client).endswith(
+                    "[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            await_event(client, root, "startup_failed")
+            reset = client.send(session="fresh", requirements={"action": "reset"})
+            assert reset["isError"] and "poll it before preparing" in str(reset), reset
+            state = client.send(session="fresh", requirements={"action": "get"})
+            assert not state["structuredContent"]["prepared"], state
+            failed = client.send(session="fresh")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            failure.unlink()
+            client.expect(
+                "[prepared]", session="fresh", requirements={"action": "reset"}
+            )
+            return client.finish()
 
 
 @requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))

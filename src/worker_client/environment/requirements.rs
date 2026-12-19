@@ -237,8 +237,10 @@ impl RequirementDelta {
         } else {
             requirements.into_declaration()
         };
-        let changed = candidate != current;
         let pending = matches!(environment.r_resolver, super::super::RResolver::Pending(_));
+        // A pending R environment still needs its first resolution even when
+        // the replacement matches the configured startup declaration.
+        let changed = pending || candidate != current;
         let python = candidate.python_manifest();
         let manages_python = environment.manages_python();
         if python != current.python_manifest() && !manages_python {
