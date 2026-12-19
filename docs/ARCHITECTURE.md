@@ -56,10 +56,11 @@ Restart or failure settles that request against its original worker connection.
 
 ## Startup and runtime ownership
 
-Runtime discovery runs once per connection under the captured preparation policy.
-Each named session resumes the discovered resolver context in its own preparation process.
-Each session can leave the discovery attempt independently.
-When the last session leaves, the resolver retires before discovery can retry.
+The server captures configuration once.
+The connection retains the first successful built-in runtime discovery, including interpreter inspections and the resolver's initial bootstrap choices.
+An overlapping start can finish its own discovery with a different result.
+Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices before preparing packages.
+Each session owns its startup, failure delivery, cancellation, requirements, and worker.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 
@@ -79,8 +80,7 @@ Early code can reserve the ordinary evaluation slot, but there is no cell queue 
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
-A failed discovery attempt stays visible across session names until an explicit restart retries it after confirmed cleanup.
-If the default session still holds a cell from the failed attempt, discovery can retry for another session, but default package preparation waits for new work.
+Initial discovery failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
 After discovery succeeds, each session can retry its startup packages on a later cell.
 Until preparation succeeds, the configured declaration is available for inspection but cannot satisfy an unchanged requirements request.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.

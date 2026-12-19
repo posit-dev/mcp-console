@@ -109,10 +109,6 @@ impl Client {
         Ok(self.operation()?.cell().cloned())
     }
 
-    pub(crate) fn has_pending_cell(&self) -> Result<bool, String> {
-        Ok(self.operation()?.cell().is_some())
-    }
-
     pub(super) fn fail_prelaunch(&self, generation: &WorkerGeneration, failure: SendFailure) {
         let mut operation = self.operation().expect("session operation lock");
         let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");

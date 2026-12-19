@@ -529,18 +529,8 @@ async fn handle(
             None,
         );
     }
-    // Install the independent startup owner before publishing a new name or
-    // yielding to recording and control-socket disconnects.
-    let startup = match server.sessions.select(&session, creates, |startup| {
-        if matches!(request, Request::Create { .. }) {
-            startup.retry_failed()?;
-        }
-        if creates {
-            startup.start(super::startup::Admission::Activate)?;
-        }
-        Ok(())
-    }) {
-        Ok((startup, ())) => startup,
+    let startup = match server.sessions.select(&session, creates) {
+        Ok(startup) => startup,
         Err(error) => {
             return (
                 failure(
@@ -556,6 +546,19 @@ async fn handle(
             );
         }
     };
+    if creates {
+        // Like MCP admission, install the independent startup owner before
+        // yielding to recording or observing a control-socket disconnect.
+        let started = (|| {
+            if session != "default" || matches!(request, Request::Create { .. }) {
+                startup.retry_failed()?;
+            }
+            startup.start()
+        })();
+        if let Err(error) = started {
+            return (failure(id, "execution_failed", error), None);
+        }
+    }
     let runtime = startup.runtime();
     let evaluation = matches!(&request, Request::Evaluate { .. });
     let output_snapshot = matches!(&request, Request::Output { .. });
@@ -636,14 +639,13 @@ async fn handle(
                 if server.inheritance.enabled() && !server.inheritance.captured() {
                     return Err(("not_ready", "waiting for MCP client permissions".into()));
                 }
-                let mode = if closing_session {
-                    IntegratorRestart::Stop
-                } else {
-                    IntegratorRestart::Replace
-                };
                 runtime
                     .worker
-                    .integrator_restart(mode, move || startup.finish_control_restart())
+                    .integrator_restart(if closing_session {
+                        IntegratorRestart::Stop
+                    } else {
+                        IntegratorRestart::Replace
+                    })
                     .await
                     .map(CallToolResult::structured)
                     .map_err(control_error)

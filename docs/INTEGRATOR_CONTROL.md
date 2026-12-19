@@ -111,7 +111,6 @@ The control socket rejects `restart`, `prepare`, and evaluation until MCP delive
 Cancelling the MCP poll leaves the error pending.
 
 `create` uses captured configuration and normal preparation/capacity admission, leaving interpreter startup to the first ordinary cell.
-If shared discovery failed, an explicit `create` can retry it after cleanup.
 A new name returns `{"session":"analysis","state":"stopped","worker_id":0}`.
 Creating an existing name does not clear state or requirements.
 Ordinary evaluation can also create a name; inspection and immediate execution cannot and return `unknown_session`.

@@ -7,7 +7,6 @@ mod presentation;
 mod sandbox;
 pub(crate) use presentation::{materialized_tool, parameter_schema};
 pub(crate) use sandbox::Configuration as SandboxConfiguration;
-mod discovery;
 mod sessions;
 mod startup;
 use std::error::Error;
@@ -109,6 +108,7 @@ impl ConsoleServer {
             .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
+        let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
             input_closed,
             runtime,
@@ -141,6 +141,7 @@ impl ConsoleServer {
                             languages: visibility,
                         },
                         sandbox.resolver,
+                        &discovery,
                         diagnostics,
                         started,
                     )?
@@ -162,7 +163,7 @@ impl ConsoleServer {
             },
         );
         if !uses_client_profile {
-            startup.start(startup::Admission::Activate)?;
+            startup.start()?;
         }
         Ok(Self {
             sessions: sessions::Sessions::new(startup.clone()),
@@ -282,35 +283,27 @@ impl ConsoleServer {
             transcript,
             call_id: call.id(),
         };
-        let admit = |startup: &startup::Startup| {
-            let worker = startup.runtime().worker.clone();
-            let restart = matches!(
-                request.control,
-                Some(crate::worker_client::SendControl::Restart)
-            );
-            let activating = request.cell.is_some()
-                || request
-                    .stdin
-                    .as_ref()
-                    .is_some_and(|input| !input.is_empty())
-                || request.requirements.as_ref().is_some_and(|requirements| {
-                    requirements.action != crate::worker_client::RequirementsAction::Get
-                })
-                || (restart && !worker.is_configured());
-            let activation = activating.then(|| worker.activate_session()).transpose()?;
-            let initial_restart = restart && startup.retry_failed()?;
-            startup.start(if activating {
-                startup::Admission::Activate
-            } else {
-                startup::Admission::Observe
-            })?;
-            Ok((activation, initial_restart))
-        };
-        let selected = request.validate(true).and_then(|()| {
-            self.sessions
-                .select(&session, request.cell.is_some(), admit)
-        });
-        let (startup, (_activation, initial_restart)) = match selected {
+        let (startup, _activation) = match request
+            .validate(true)
+            .and_then(|()| self.sessions.select(&session, request.cell.is_some()))
+            .and_then(|startup| {
+                let worker = startup.runtime().worker.clone();
+                let activating = request.cell.is_some()
+                    || request
+                        .stdin
+                        .as_ref()
+                        .is_some_and(|input| !input.is_empty())
+                    || request.requirements.as_ref().is_some_and(|requirements| {
+                        requirements.action != crate::worker_client::RequirementsAction::Get
+                    })
+                    || (matches!(
+                        request.control,
+                        Some(crate::worker_client::SendControl::Restart)
+                    ) && !worker.is_configured());
+                let activation = activating.then(|| worker.activate_session()).transpose()?;
+                startup.start()?;
+                Ok((startup, activation))
+            }) {
             Ok(startup) => startup,
             Err(error) => {
                 return Ok(response_to_tool_result(
@@ -334,7 +327,7 @@ impl ConsoleServer {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     return Ok(response_to_tool_result(
-                        crate::worker_client::Response::tool_error(error),
+                        runtime.worker.startup_failure_response(error),
                         &call,
                         &runtime.transcript,
                         &self.deliveries,
@@ -365,11 +358,16 @@ impl ConsoleServer {
             result.structured_content = Some(snapshot);
             return Ok(result);
         }
-        let response = runtime
-            .worker
-            .send(request, initial_restart)
-            .await
-            .unwrap_or_else(crate::worker_client::Response::tool_error);
+        let response = async {
+            let retry = matches!(
+                request.control,
+                Some(crate::worker_client::SendControl::Restart)
+            ) || (session != "default" && request.cell.is_some());
+            let initial_restart = retry && startup.retry_failed()?;
+            runtime.worker.send(request, initial_restart).await
+        }
+        .await
+        .unwrap_or_else(crate::worker_client::Response::tool_error);
         Ok(response_to_tool_result(
             response,
             &call,
@@ -399,18 +397,17 @@ impl ConsoleServer {
             let runtime = startup.runtime();
             let call_id = call.id();
             polls.push(async move {
-                let request = crate::worker_client::SendRequest {
-                    cell: None,
-                    stdin: None,
-                    requirements: None,
-                    control: None,
-                    deadline,
-                    transcript: runtime.transcript.clone(),
-                    call_id,
-                };
                 let response = runtime
                     .worker
-                    .poll_active(request, startup.interrupted_wait())
+                    .poll_active(crate::worker_client::SendRequest {
+                        cell: None,
+                        stdin: None,
+                        requirements: None,
+                        control: None,
+                        deadline,
+                        transcript: runtime.transcript.clone(),
+                        call_id,
+                    })
                     .await
                     .unwrap_or_else(crate::worker_client::Response::tool_error);
                 (name, runtime, response)
@@ -654,7 +651,7 @@ impl ServerHandler for ConsoleServer {
             .expect("console operations must carry transport sandbox capture");
         if self.inheritance.enabled()
             && inherited.is_ok()
-            && let Err(error) = self.startup.start(startup::Admission::Observe)
+            && let Err(error) = self.startup.start()
         {
             self.startup.runtime().worker.finish_startup(Err(error));
         }
@@ -663,10 +660,13 @@ impl ServerHandler for ConsoleServer {
         let runtime_probe =
             context.meta.get(crate::warmup::RUNTIME_META) == Some(&serde_json::Value::Bool(true));
         let runtime_worker = runtime.worker.clone();
-        // Shared discovery can install a configuration after this session
-        // detached. Its next call can still rejoin startup and wait for admission.
+        // A restart can reset completed failed readiness later in this call.
+        // Its wait stays cancellable until initial configuration is accepted.
         let cancellable_observation = poll_all
-            || selected.is_none_or(|startup| !startup.runtime().worker.startup_succeeded());
+            || selected.is_none_or(|startup| {
+                let runtime = startup.runtime();
+                !runtime.worker.startup_finished() || !runtime.worker.is_configured()
+            });
         context.extensions.insert(call.clone());
         // Call the known send route directly so argument decoding errors enter
         // the bounded renderer before the router converts them to plain text.

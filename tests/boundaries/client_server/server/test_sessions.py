@@ -490,11 +490,11 @@ def test_aggregate_poll_omits_delivered_named_discovery_failure(
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
         with McpClient(binary, execution.serve(), environment, root) as client:
-            client.initialize_and_list_tools()
+            initial = client.startup_error()
             failure = client.send(session="alpha", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
-            assert client.send(session="alpha", timeout_ms=0) == failure
+            assert last_result_text(client) == initial
             python.symlink_to(sys.executable)
             client.expect(
                 "[runtime discovery retried]\n[done]",
@@ -507,12 +507,16 @@ def test_aggregate_poll_omits_delivered_named_discovery_failure(
             }
             assert client.send(timeout_ms=0) == active
             assert client.send(timeout_ms=0) == active
+            assert client.send(session="alpha", timeout_ms=0) == failure
             client.expect("42\n", python="default_value")
-            client.expect(
-                "False\n", session="alpha", python="'rejected_cell' in globals()"
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
             )
+            assert stderr == initial + "\n", stderr
             return json.loads(
-                json.dumps(client.finish()).replace(str(root), "<workspace>")
+                json.dumps(transcript + [{"stderr": stderr}]).replace(
+                    str(root), "<workspace>"
+                )
             )
 
 

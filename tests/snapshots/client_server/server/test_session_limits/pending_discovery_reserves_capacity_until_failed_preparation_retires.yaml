@@ -3,16 +3,13 @@
 ---
 send:
   session: default
-  python: rejected = True
-  timeout_ms: 0
 result:
   content:
     - type: text
-      text: |-
-
-        [elapsed: <elapsed>s since admission; no new output; phase: startup]
-        [running; poll with an empty send]
-  isError: false
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
 ---
 send:
   session: alpha
@@ -79,14 +76,12 @@ result:
 
         [elapsed: <elapsed>s since admission; no new output; phase: startup]
         [running; poll with an empty send]
-        [session: "default"; status: starting]
-
-        [elapsed: <elapsed>s since admission; no new output; phase: startup]
-        [running; poll with an empty send]
-  isError: false
+        [session: "default"; status: stopped]
+        worker R home discovery failed with exit status: 17: fixture R discovery failed
+  isError: true
 ---
 send:
-  session: default
+  session: alpha
   timeout_ms: 60000
 result:
   content:
@@ -116,17 +111,6 @@ result:
       text: |
         42
   isError: false
----
-send:
-  session: alpha
-  timeout_ms: 60000
-result:
-  content:
-    - type: text
-      text: >-
-        worker R home discovery failed with exit status: 17: fixture R discovery
-        failed
-  isError: true
 ---
 send:
   session: alpha

@@ -521,13 +521,14 @@ impl Client {
             .activate()
     }
 
-    pub(crate) fn has_startup_stdin(&self, generation: &WorkerGeneration) -> bool {
+    /// Initial discovery retains all resolver receipts outside the worker owner.
+    pub(crate) fn finish_session_preparation(&self, cleanup_confirmed: bool) {
         let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-        lifecycle.generation.is(generation)
-            && lifecycle
-                .startup_stdin
-                .as_ref()
-                .is_some_and(|input| !input.is_empty())
+        if !cleanup_confirmed {
+            lifecycle.session.retain_preparation();
+        } else {
+            lifecycle.session.preparation_retired();
+        }
     }
 
     #[cfg(any(unix, windows))]
@@ -1655,21 +1656,29 @@ impl Client {
 
     pub(crate) fn clear_resolver_stop_handle(
         &self,
-        completed: &crate::resolver::ResolverStopHandle,
+        expected: &WorkerGeneration,
     ) -> Result<(), String> {
         let mut lifecycle = self
             .0
             .lifecycle
             .lock()
-            .map_err(|_| "worker lifecycle lock poisoned")?;
-        // Restart can replace the interrupt target before this operation
-        // retires. Its cleanup still counts against the same session slot.
-        if !completed.cleanup_confirmed() {
-            lifecycle.session.retain_preparation();
-        }
-        if let Some(resolver) = &lifecycle.processes.resolver
-            && resolver.same_operation(completed)
+            .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
+        if (matches!(
+            lifecycle.state,
+            LifecycleState::Ready | LifecycleState::Restarting { .. }
+        ) && lifecycle.generation.is(expected))
+            || matches!(lifecycle.state, LifecycleState::ShuttingDown { .. })
         {
+            // Successful operations keep their reusable preparation host open.
+            // Its connection lifetime does not keep a stopped worker slot alive.
+            if lifecycle
+                .processes
+                .resolver
+                .as_ref()
+                .is_some_and(|resolver| !resolver.cleanup_confirmed())
+            {
+                lifecycle.session.retain_preparation();
+            }
             lifecycle.processes.resolver = None;
         }
         Ok(())

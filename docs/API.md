@@ -178,16 +178,21 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 ### Server readiness
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
-Sessions on one connection share runtime discovery.
-A valid early cell can be accepted while that work is in progress.
+Later sessions on the same connection reuse the first successful runtime discovery.
+For example, if Console started without R, installing R takes effect on a new connection.
+Sessions that start before discovery succeeds can probe independently.
+Each session prepares its own packages.
+A valid early cell can be accepted while its session starts.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 
 An empty poll or requirements inspection can return `[worker starting]`.
-Standalone requirements wait for shared startup and preparation, including initial discovery, without a `timeout_ms` deadline.
+Standalone requirements wait for the session's startup and preparation, including initial discovery, without a `timeout_ms` deadline.
 Once transport is ready, `[idle]` does not necessarily mean every interpreter startup hook has finished.
 
-After initial discovery fails, fix the reported problem and use an explicit restart in the default session or an existing named session to retry it.
-Ordinary calls, including the first cell for a new name, report the discovery failure.
+If runtime discovery fails, only the affected session retains the error.
+Fix the reported problem before retrying.
+The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
+Polls and input alone retain the failure until discovery succeeds.
 If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
 Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
 If an admitted cell owns the error, poll that cell before submitting another cell or changing requirements.
@@ -220,9 +225,7 @@ Queue order does not determine which reader consumes the bytes.
 { "control": "interrupt" }
 ```
 
-During shared runtime discovery, interrupt ends the selected session's wait.
-It signals the discovery resolver only if no other session is waiting.
-After discovery, interrupt signals the active resolver or, if there is none, the current worker.
+Interrupt signals the active resolver, otherwise the current worker.
 It does not start a missing worker or retarget a replacement.
 Interruption is cooperative: code can catch, delay, or block it.
 Use restart when fresh state is required.

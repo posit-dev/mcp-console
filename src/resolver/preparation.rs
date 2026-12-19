@@ -15,9 +15,9 @@ mod host;
 #[cfg(not(any(unix, windows)))]
 mod unsupported;
 #[cfg(any(unix, windows))]
-pub(crate) use client::{Preparation, Snapshot};
+pub(crate) use client::Preparation;
 #[cfg(not(any(unix, windows)))]
-pub(crate) use unsupported::{Preparation, Snapshot};
+pub(crate) use unsupported::Preparation;
 
 const LIMIT: usize = 1024 * 1024;
 
@@ -39,10 +39,17 @@ pub(crate) struct Discovery {
     pub local_has_uv: Option<bool>,
 }
 
+/// Initial resolver choices, captured before any package operations.
+/// Only the resolver interprets the serialized host context.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) discovery: Discovery,
+    context: serde_json::Value,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
-    Capture,
     InspectR {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,
@@ -119,6 +126,8 @@ enum Input {
         mode: Mode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         installation: Option<crate::local_runtime::RInstallation>,
+        #[serde(default)]
+        capture: bool,
     },
     Run {
         id: u64,

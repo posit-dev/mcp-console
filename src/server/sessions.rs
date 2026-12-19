@@ -1,4 +1,4 @@
-//! Logical sessions share discovery and own their workers through retirement.
+//! Logical sessions retain independent startup, execution, and retirement owners.
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -30,33 +30,23 @@ impl Sessions {
             .cloned()
     }
 
-    /// Publish a new name only when admission succeeds. Dropping a refused
-    /// candidate releases its slot without exposing it to concurrent callers.
-    pub fn select<T>(
-        &self,
-        name: &str,
-        creates: bool,
-        admit: impl FnOnce(&Startup) -> Result<T, String>,
-    ) -> Result<(Startup, T), String> {
+    pub fn select(&self, name: &str, has_cell: bool) -> Result<Startup, String> {
         let mut state = self.0.lock().expect("sessions lock");
         if state.closed {
             return Err("MCP input closed before session execution".into());
         }
-        if let Some(session) = state.sessions.get(name).cloned() {
-            drop(state);
-            let admission = admit(&session)?;
-            return Ok((session, admission));
+        if let Some(session) = state.sessions.get(name) {
+            return Ok(session.clone());
         }
-        if !creates {
+        if !has_cell {
             return Err(format!(
                 "unknown session {}; submit a code cell to create it",
                 serde_json::json!(name)
             ));
         }
         let session = state.sessions["default"].named(name)?;
-        let admission = admit(&session)?;
         state.sessions.insert(name.into(), session.clone());
-        Ok((session, admission))
+        Ok(session)
     }
 
     pub fn snapshot(&self) -> Vec<(String, Startup)> {

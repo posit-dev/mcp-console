@@ -20,7 +20,6 @@ pub(crate) mod execution;
 pub(crate) mod preparation;
 #[cfg(any(unix, windows))]
 pub(crate) mod sandbox;
-pub(crate) mod subscriptions;
 
 pub(crate) fn run() -> Result<(), String> {
     preparation::run_local()

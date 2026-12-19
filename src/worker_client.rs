@@ -38,15 +38,14 @@ mod platform;
 
 use crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS;
 use configuration::RResolver;
-pub(crate) use configuration::{BuiltinSettings, ClientConfiguration, SessionConfiguration};
+pub(crate) use configuration::{BuiltinSettings, ClientConfiguration};
 pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
 use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
-pub(crate) use lifecycle::WorkerGeneration;
-use lifecycle::{LifecycleControl, OldGenerationCommitDisposition};
+use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
 use operation::SessionOperation;
 pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
@@ -369,9 +368,8 @@ impl Client {
         );
     }
 
-    pub(crate) fn finish_startup(&self, result: Result<(), String>) -> bool {
-        let published = self
-            .0
+    pub(crate) fn finish_startup(&self, result: Result<(), String>) {
+        self.0
             .startup
             .lock()
             .expect("startup result lock")
@@ -386,7 +384,6 @@ impl Client {
                 true
             });
         self.0.admission_changed.notify_waiters();
-        published
     }
 
     /// Wait for the shared discovery task to settle. Once configuration is
@@ -434,13 +431,6 @@ impl Client {
             .is_some()
     }
 
-    pub(crate) fn startup_succeeded(&self) -> bool {
-        matches!(
-            *self.0.startup.lock().expect("startup result lock").borrow(),
-            Some(Ok(()))
-        )
-    }
-
     pub(crate) fn retry_failed_startup(&self) -> bool {
         let active = self.0.operation.lock().expect("session operation lock");
         let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
@@ -466,7 +456,7 @@ impl Client {
         true
     }
 
-    /// Launch the process through the ordinary readiness/retirement path.
+    /// Launch the default process through the ordinary readiness/retirement path.
     /// Language runtimes retain their existing first-use initialization.
     pub(crate) fn prelaunch(&self, generation: &WorkerGeneration) {
         let result = (|| -> Result<(), SendFailure> {
@@ -510,13 +500,7 @@ impl Client {
         self.0.output.diagnostics()
     }
 
-    fn startup_failure_response(&self, error: String) -> Response {
-        // A failed readiness observation cannot collect an admitted cell's
-        // output. Only its evaluation claim may drain that interval.
-        let operation = self.0.operation.lock().expect("session operation lock");
-        if operation.cell().is_some() {
-            return Response::tool_error(error);
-        }
+    pub(crate) fn startup_failure_response(&self, error: String) -> Response {
         let mut response = self.0.output.take();
         response.push_tool_error(error);
         response

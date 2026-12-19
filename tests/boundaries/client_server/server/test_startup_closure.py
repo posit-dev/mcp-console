@@ -10,7 +10,6 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.evidence import compact_text
@@ -187,8 +186,6 @@ def test_eof_preserves_completed_setup_failure_without_resolver(
 @contextmanager
 def closed_between_stages(
     binary: Path,
-    *,
-    interrupt_default: bool = False,
 ) -> Iterator[tuple[McpClient, Path]]:
     with TemporaryDirectory(dir="/tmp") as directory, ExitStack() as resources:
         root = Path(directory)
@@ -214,25 +211,10 @@ def closed_between_stages(
                 "MCP_CONSOLE_TEST_STARTUP_EOF": str(eof.path),
             }
         )
-        if interrupt_default:
-            environment["MCP_CONSOLE_TEST_STARTUP_LOSE_CLOSE"] = "1"
-            environment["MCP_CONSOLE_TEST_STARTUP_CLOSE_LOST"] = str(
-                root / "close-lost"
-            )
         with McpClient(binary, ("serve", "--no-sandbox"), environment, root) as client:
             try:
                 client.initialize_and_list_tools()
                 reached.wait("discovery completed; Python inspection not registered")
-                if interrupt_default:
-                    for name in ("default", "alpha"):
-                        pending = client.send(session=name, python="42", timeout_ms=0)
-                        assert not pending["isError"], pending
-                        assert "[running; poll with an empty send]" in last_result_text(
-                            client
-                        )
-                    interrupted = client.send(session="default", control="interrupt")
-                    assert interrupted["isError"], interrupted
-                    assert last_result_text(client) == "worker startup interrupted"
                 client.stdin.close()
                 eof.wait("MCP reader received EOF while inspection is withheld")
                 release.release()
@@ -255,19 +237,6 @@ def test_eof_between_discovery_and_python_inspection_exits_cleanly(
                 "stderr": stderr,
             }
         ]
-
-
-@requires(POSIX, NATIVE_FIXTURES)
-def test_eof_after_default_interrupt_preserves_failed_inspection_close(
-    binary: Path,
-) -> list:
-    with closed_between_stages(binary, interrupt_default=True) as (client, root):
-        _, stderr = client.finish_with_standard_error(expected_exit_status=1)
-        assert (root / "close-lost").exists(), stderr
-        assert stderr == (
-            "MCP connection closed during runtime preparation; resolver input closed\n"
-        ), stderr
-        return [{"close_receipt_lost": True, "exit_status": 1, "stderr": stderr}]
 
 
 @requires(POSIX, NATIVE_FIXTURES)

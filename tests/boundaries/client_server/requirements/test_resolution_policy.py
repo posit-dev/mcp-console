@@ -809,8 +809,8 @@ def test_named_reset_requires_a_prepared_baseline(
         root = Path(temporary)
         fixture, reached, release = checkpoint_uv_environment(root, "packaging")
         fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
-        # Discovery is shared. Arm the failure only for the named session's
-        # own package preparation, after the default session is ready.
+        # Arm the failure for the named session's package preparation after
+        # the default session has finished preparing the same declaration.
         claim = Path(fixture["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"])
         claim.touch()
         env = configured_python_environment(root, fixture)

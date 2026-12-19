@@ -14,6 +14,7 @@ struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    #[serde(skip)]
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
     rscript: Option<OsString>,
@@ -140,7 +141,6 @@ impl Context {
             installation.validate()?;
         }
         match operation {
-            Operation::Capture => serde_json::to_value(self).map_err(|error| error.to_string()),
             Operation::InspectR { executable } => serde_json::to_value(
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )
@@ -420,16 +420,28 @@ pub(super) fn run() -> Result<(), String> {
             0,
             &job_events,
             |started| match first {
-                Input::Open { mode, installation } => {
-                    Context::discover(mode, installation, started)
-                        .map(|(context, discovery)| (context, Some(discovery)))
+                Input::Open {
+                    mode,
+                    installation,
+                    capture,
+                } => {
+                    let (context, discovery) = Context::discover(mode, installation, started)?;
+                    let result = if capture {
+                        serde_json::to_value(&context).and_then(|context| {
+                            serde_json::to_value(super::Snapshot { discovery, context })
+                        })
+                    } else {
+                        serde_json::to_value(discovery)
+                    }
+                    .map_err(|error| error.to_string())?;
+                    Ok((context, result))
                 }
                 Input::Resume { context } => {
-                    Context::resume(context).map(|context| (context, None))
+                    Context::resume(context).map(|context| (context, serde_json::Value::Null))
                 }
                 _ => unreachable!("validated opening frame"),
             },
-            |(_, discovery)| serde_json::to_value(discovery).expect("discovery serializes"),
+            |(_, result)| result.clone(),
         )?
         .0;
         for (id, operation) in work {
