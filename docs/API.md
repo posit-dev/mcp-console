@@ -180,8 +180,10 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
 Later sessions on the same connection reuse the first successful runtime discovery.
 For example, if Console started without R, installing R takes effect on a new connection.
-Sessions that start before discovery succeeds can probe independently.
-Each session prepares its own packages.
+Sessions with matching startup requirements can also reuse packages and DuckDB extensions that finished preparing successfully.
+Overlapping starts can discover runtimes and prepare packages independently.
+If preparation fails or skips a default, another session can try again.
+Later changes to a session's requirements stay local to that session.
 A valid early cell can be accepted while its session starts.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 

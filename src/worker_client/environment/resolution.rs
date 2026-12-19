@@ -52,16 +52,6 @@ fn classify_resolver_result<T>(
 }
 
 impl Client {
-    pub(in crate::worker_client) fn resolve_prestart_environment(
-        &self,
-        generation: &WorkerGeneration,
-        environment: &Environment,
-        delta: RequirementDelta,
-    ) -> Result<Environment, EnvironmentResolutionFailure> {
-        self.resolution(generation)
-            .prepare_environment(environment, delta)
-    }
-
     // Compare explicit requirements with the accepted baseline. Best-effort
     // startup can omit packages and extensions from the configured defaults.
     pub(in crate::worker_client) fn initial_requirement_delta(
@@ -201,14 +191,7 @@ impl Resolution<'_> {
             }
             _ => None,
         };
-        let pending_python = if let RResolver::Pending(setup) = &environment.r_resolver {
-            let python = setup.python_resolver.clone();
-            let resolver = self.call(|started| setup.bootstrap.prepare(started))?;
-            environment.r_resolver = RResolver::Configured(resolver);
-            python
-        } else {
-            None
-        };
+        let pending_python = environment.configure_r_resolver();
         if r_changed {
             environment.r = Some(self.resolve_managed_r(
                 &environment.r_resolver,

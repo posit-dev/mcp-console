@@ -2,8 +2,8 @@ use super::super::{Client, RResolver};
 use super::state::{Environment, PythonEnvironment};
 use crate::worker_protocol::PythonRequirementManifest;
 
-/// The declaration is derived from retained resolver results, never a candidate.
-#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+/// Normalized package requirements. Inspection uses the accepted declaration.
+#[derive(Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) struct Declaration {
     pub r: Vec<String>,
     pub python: Vec<String>,

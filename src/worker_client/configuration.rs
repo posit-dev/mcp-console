@@ -1,8 +1,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
+use super::environment::StartupPackages;
 use super::{Environment, PythonEnvironment, WorkerState, platform};
 use crate::resolver::preparation::{Mode, Preparation, Snapshot};
 use crate::settings::startup::{Language, Startup};
@@ -19,6 +20,7 @@ pub(crate) struct RuntimeDiscovery {
     installation: Option<crate::local_runtime::RInstallation>,
     python: Option<crate::local_runtime::Python>,
     resolver: Snapshot,
+    packages: Arc<StartupPackages>,
 }
 
 pub(crate) struct ClientConfiguration {
@@ -34,6 +36,7 @@ pub(crate) struct ClientConfiguration {
     pub(super) duckdb_extension_directory: Option<PathBuf>,
     pub(super) worker: Mutex<WorkerState>,
     pub(super) environment: Option<Mutex<Environment>>,
+    pub(super) startup_packages: Arc<StartupPackages>,
     pub(super) requirements_snapshot: Mutex<serde_json::Value>,
     pub(super) runtime_r_requirements: Vec<String>,
     pub(super) dynamic_resolution: bool,
@@ -95,6 +98,7 @@ impl ClientConfiguration {
                 r: None,
                 r_resolver: RResolver::Discover,
             },
+            Default::default(),
         )
     }
 
@@ -355,11 +359,17 @@ impl ClientConfiguration {
         }
         // Publish only after all inspections have succeeded. Concurrent cold
         // starts finish independently. The first success supplies later sessions.
+        // An overlapping discovery can select different runtimes. Only sessions
+        // that resume the same discovery can reuse its prepared packages.
+        let packages = cached
+            .map(|entry| entry.packages.clone())
+            .unwrap_or_default();
         if let Some(resolver) = fresh {
             let _ = discovery_cache.set(RuntimeDiscovery {
                 installation: runtime.installation.clone(),
                 python: runtime.python.clone(),
                 resolver,
+                packages: packages.clone(),
             });
         }
         let mut configuration = Self::with_arguments(
@@ -381,6 +391,7 @@ impl ClientConfiguration {
                 r: None,
                 r_resolver,
             },
+            packages,
         );
         configuration.duckdb_extension_directory = duckdb_extension_directory;
         configuration.resolver_settings = resolver_settings;
@@ -397,6 +408,7 @@ impl ClientConfiguration {
         no_sandbox: bool,
         sandbox_settings: crate::settings::SandboxSettings,
         environment: Environment,
+        startup_packages: Arc<StartupPackages>,
     ) -> Self {
         let dynamic_resolution = !matches!(environment.r_resolver, RResolver::Disabled);
         let python_only = environment
@@ -424,6 +436,7 @@ impl ClientConfiguration {
                 .collect(),
             r_resolution: environment.startup.r_resolution,
             environment: Some(Mutex::new(environment)),
+            startup_packages,
             dynamic_resolution,
             python_only,
             python_preparation,

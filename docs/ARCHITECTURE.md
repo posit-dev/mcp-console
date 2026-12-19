@@ -59,7 +59,12 @@ Restart or failure settles that request against its original worker connection.
 The server captures configuration once.
 The connection retains the first successful built-in runtime discovery, including interpreter inspections and the resolver's initial bootstrap choices.
 An overlapping start can finish its own discovery with a different result.
-Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices before preparing packages.
+Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices.
+The [startup cache](../src/worker_client/environment/startup.rs) belongs to that discovery and matches the normalized declaration, including which defaults are optional.
+Overlapping attempts run independently.
+The cache retains package selections and interpreter metadata from the first attempt that prepared the full declaration.
+Errors and skipped defaults stay local to the session.
+Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
 Each session owns its startup, failure delivery, cancellation, requirements, and worker.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.

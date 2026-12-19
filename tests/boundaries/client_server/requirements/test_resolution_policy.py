@@ -809,10 +809,6 @@ def test_named_reset_requires_a_prepared_baseline(
         root = Path(temporary)
         fixture, reached, release = checkpoint_uv_environment(root, "packaging")
         fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
-        # Arm the failure for the named session's package preparation after
-        # the default session has finished preparing the same declaration.
-        claim = Path(fixture["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"])
-        claim.touch()
         env = configured_python_environment(root, fixture)
         with (
             closing(reached),
@@ -820,14 +816,20 @@ def test_named_reset_requires_a_prepared_baseline(
             McpClient(binary, execution.serve(), env, root) as client,
         ):
             client.initialize_and_list_tools()
-            client.expect("ready\n", python="print('ready')")
-            claim.unlink()
+            # Leave no successful baseline for the named session to reuse.
+            reached.wait("default is preparing packaging", client=client)
+            release.release()
+            failed = client.send(python="x = 1")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            Path(fixture["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"]).unlink()
             try:
                 client.send(session="fresh", python="x = 42", timeout_ms=0)
                 reached.wait("named session is preparing packaging", client=client)
                 assert last_tool_text(client).endswith(
                     "[running; poll with an empty send]"
                 )
+                # A matching cold start can finish while fresh is still blocked.
+                client.expect("42\n", session="other", python="import packaging; 6 * 7")
             finally:
                 release.release()
             call = await_event(

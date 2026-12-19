@@ -54,7 +54,6 @@ pub(crate) enum Operation {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,
     },
-    Bootstrap,
     ResolveRStandalone {
         requirements: Vec<String>,
     },

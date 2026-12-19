@@ -22,14 +22,6 @@ impl PythonConfiguration {
 }
 
 impl Preparation {
-    pub(crate) fn prepare(
-        &self,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        self.call::<()>(Operation::Bootstrap, on_started)?;
-        Ok(self.clone())
-    }
-
     pub(crate) fn resolve_uv(
         &self,
         managed_r: &ManagedR,
