@@ -136,6 +136,58 @@ def test_eof_retires_stalled_discovery_capture(binary: Path) -> Transcript:
                 ]
 
 
+@requires(POSIX, R, command("ir"), command("rustc"))
+def test_named_retries_preserve_the_default_cell_failure(binary: Path) -> Transcript:
+    r, _ = r_test_environment()
+    with discovery_environment() as (probe, discovery):
+        root = discovery.root
+        env, _ = recording_ir_environment(root, fail_requirement="praise")
+        env.pop("R_HOME")
+        env["PATH"] = os.pathsep.join((probe["PATH"], env["PATH"]))
+        env["RETICULATE_PYTHON"] = sys.executable
+        arguments = DIRECT.serve("-c", "cache=host", "-c", 'r.packages=["praise"]')
+        with McpClient(binary, arguments, env, root) as client:
+            client.initialize_and_list_tools()
+            discovery.wait("default is discovering R")
+            pending = client.send(python="rejected = True", timeout_ms=0)
+            assert not pending["isError"] and "running" in str(pending), pending
+            discovery.release()
+            original = client.send(session="alpha", python="rejected = True")
+            assert original["isError"] and "fixture R discovery failed" in str(original)
+
+            # Neither inspection nor a failed reset can collect the first cell.
+            (root / "failure").write_text("second discovery failed")
+            retry = client.send(session="alpha", control="restart")
+            assert retry["isError"] and "second discovery failed" in str(retry), retry
+            for action in ("get", "reset"):
+                observed = client.send(requirements={"action": action})
+                assert observed == retry, observed
+
+            # The repair succeeds, but the default package declaration will fail.
+            (root / "r-home").write_text(r["R_HOME"], encoding="utf-8")
+            client.expect(
+                "[runtime discovery retried]\n42\n[done]",
+                session="alpha",
+                control="restart",
+                requirements={"action": "set", "r": []},
+                python="6 * 7",
+            )
+            inspected = client.send(requirements={"action": "get"})
+            assert inspected["structuredContent"]["prepared"] is False, inspected
+            previous = client.send(session="default")
+            assert previous == original, previous
+            new = client.send(python="rejected = True")
+            assert new["isError"] and "synthetic `ir` failure for praise" in str(new), (
+                new
+            )
+            client.expect(
+                "False\n",
+                requirements={"action": "set", "r": []},
+                python="'rejected' in globals()",
+            )
+            return normalize_recording(client.finish(), root)
+
+
 @requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
 def test_cancelled_restart_after_detaching_from_discovery(binary: Path) -> Transcript:
     r, _ = r_test_environment()

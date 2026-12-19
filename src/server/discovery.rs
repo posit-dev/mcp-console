@@ -13,7 +13,9 @@ impl Discovery {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
             result: watch::channel(None).0,
-            owner_settled: watch::channel(false).0,
+            // Only an admitted default startup has a reservation to release.
+            // EOF can finish discovery without starting the owner.
+            owner_settled: watch::channel(true).0,
             subscribers: Arc::default(),
         })
     }

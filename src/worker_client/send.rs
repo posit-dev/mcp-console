@@ -399,10 +399,13 @@ impl Client {
                                     .await?,
                             ));
                         }
-                        if let Some(result) = startup.borrow_and_update().as_ref() {
+                        // Release the watch borrow before taking the operation
+                        // lock. Admission takes those locks in the other order.
+                        let ready = startup.borrow_and_update().clone();
+                        if let Some(result) = ready {
                             if let Err(error) = result {
                                 return Ok(SendResponse::Failed(
-                                    self.startup_failure_response(error.clone()),
+                                    self.startup_failure_response(error),
                                 ));
                             }
                             break;

@@ -510,7 +510,13 @@ impl Client {
         self.0.output.diagnostics()
     }
 
-    pub(crate) fn startup_failure_response(&self, error: String) -> Response {
+    fn startup_failure_response(&self, error: String) -> Response {
+        // A failed readiness observation cannot collect an admitted cell's
+        // output. Only its evaluation claim may drain that interval.
+        let operation = self.0.operation.lock().expect("session operation lock");
+        if operation.cell().is_some() {
+            return Response::tool_error(error);
+        }
         let mut response = self.0.output.take();
         response.push_tool_error(error);
         response

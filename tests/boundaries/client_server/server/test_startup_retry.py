@@ -686,8 +686,6 @@ def test_retry_discards_failed_cell_requirements(
             )
             wait_for_send_admission(client)
             discovery.release()
-            # Keep the accepted cell's response owner until discovery fails;
-            # a readiness inspection can otherwise drain its shared output.
             client.receive(pending)
             cell_failure = pending["result"]
             assert cell_failure.get("isError"), cell_failure

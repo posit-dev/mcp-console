@@ -334,7 +334,7 @@ impl ConsoleServer {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     return Ok(response_to_tool_result(
-                        runtime.worker.startup_failure_response(error),
+                        crate::worker_client::Response::tool_error(error),
                         &call,
                         &runtime.transcript,
                         &self.deliveries,

@@ -130,6 +130,7 @@ impl Startup {
         }
         let default = matches!(self.source, Source::Discover(_));
         let worker = &self.runtime.worker;
+        let eager;
         let (activation, attempt, generation, startup_admission, handle, mut detached, launch) = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             let attempt = self.discovery.lock().expect("discovery lock").clone();
@@ -145,11 +146,15 @@ impl Startup {
             {
                 return Ok(());
             }
-            // An admitted cell owns its result through delivery. Observing it
-            // needs no capacity to join a replacement discovery attempt.
-            if admission == Admission::Observe && worker.has_pending_cell()? {
+            // An admitted cell owns its result through delivery. A poll can
+            // collect it without joining a replacement attempt. A retry can
+            // discover for other sessions, but must leave this session's
+            // package preparation to its next operation.
+            let pending_cell = worker.has_pending_cell()?;
+            if admission == Admission::Observe && pending_cell {
                 return Ok(());
             }
+            eager = self.prelaunch && !pending_cell;
             // Readiness belongs to the previous attempt until the new attempt owns capacity.
             let activation = self.runtime.worker.activate_session()?;
             let generation = worker.admit()?;
@@ -221,8 +226,7 @@ impl Startup {
             // The caller may already have stopped waiting. Launch for input
             // accepted during discovery even when this session starts lazily.
             let worker = &startup.runtime.worker;
-            let prelaunch =
-                result.is_ok() && (startup.prelaunch || worker.has_startup_stdin(&generation));
+            let prelaunch = result.is_ok() && (eager || worker.has_startup_stdin(&generation));
             if let Some((admit, watcher)) = observation {
                 let _ = admit.send(prelaunch);
                 if !interrupted_wait {
@@ -494,8 +498,7 @@ impl Startup {
                     self.discovery
                         .lock()
                         .expect("discovery lock")
-                        .result
-                        .send_replace(Some(Err(REGISTRATION_CLOSED.into())));
+                        .finish(Err(REGISTRATION_CLOSED.into()));
                 }
                 self.runtime
                     .worker
