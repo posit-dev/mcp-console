@@ -466,24 +466,20 @@ impl Client {
     pub(crate) fn prelaunch(&self, generation: &WorkerGeneration) {
         let result = (|| -> Result<(), SendFailure> {
             self.ensure_startup(generation)?;
-            // An already admitted declaration selects the initial candidate through
-            // the same transaction the evaluator uses after readiness.
+            // Only valid declarations select the initial candidate. Leave
+            // rejected ones with the evaluator so it can report validation
+            // and any default preparation failure in the same response.
             if let Some(active) = self.current_evaluation()? {
                 let requirements = active
                     .initial_requirements
                     .lock()
                     .map_err(|_| "initial requirements lock poisoned".to_string())?
-                    .take();
+                    .take_if(|requirements| {
+                        self.validate_initial_cell(active.language, Some(requirements))
+                            .is_ok()
+                    });
                 if let Some(requirements) = requirements {
-                    if let Err(error) = self
-                        .validate_language(active.language)
-                        .and_then(|()| self.validate_requirements(&requirements))
-                    {
-                        Response::tool_error(error).recover_to(self.0.output.clone());
-                        active.evaluation.complete_cell(Ok(()));
-                    } else {
-                        self.prepare_cell_requirements(requirements, generation)?;
-                    }
+                    self.prepare_cell_requirements(requirements, generation)?;
                 }
             }
             let _preparation = self.0.preparation.blocking_read();

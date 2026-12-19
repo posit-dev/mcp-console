@@ -809,7 +809,9 @@ def test_early_invalid_cell_collects_preparation_failure(
             try:
                 client.initialize_and_list_tools()
                 reached.wait("before runtime discovery")
-                client.send(r="print(1)", timeout_ms=0)
+                client.send(
+                    r="print(1)", requirements={"action": "reset"}, timeout_ms=0
+                )
                 assert last_tool_text(client).endswith(
                     "[running; poll with an empty send]"
                 )
@@ -847,6 +849,31 @@ def test_standalone_reset_collects_preparation_failure(
 
 @requires(POSIX, command("uv"))
 @executions(DIRECT)
+def test_restart_withholds_payload_on_pending_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            failed = client.send(
+                control="restart", python="x = 42", stdin="unexpected\n"
+            )
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            client.expect(
+                '[input requested: ""]\nexpected\n',
+                python="assert 'x' not in globals(); print(input())",
+                stdin="expected\n",
+            )
+            return client.finish()
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
 def test_failed_restart_reports_prelaunch_failure_once(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -859,6 +886,10 @@ def test_failed_restart_reports_prelaunch_failure_once(
             assert not inspect(client)["prepared"]
             failed = client.send(control="restart")
             assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            assert "starting new worker" not in str(failed)
+            retry = client.send(control="restart")
+            assert retry["isError"] and "synthetic uv failure" in str(retry), retry
+            assert "starting new worker" in str(retry)
             Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
             client.expect(
                 "recovered\n",

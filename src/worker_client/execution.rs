@@ -299,29 +299,23 @@ impl Client {
                 tokio::runtime::Handle::current().block_on(Self::wait_for_startup(readiness));
             self.ensure_generation(&generation)
                 .map_err(SendFailure::from)?;
-            if evaluation.admission.outcome()?.is_some() {
-                return Ok(());
-            }
-            // This evaluation collects the prelaunch diagnostic even when
-            // discovery also rules out the requested language.
+            let requirements = initial_requirements
+                .lock()
+                .map_err(|_| "initial requirements lock poisoned".to_string())?
+                .take();
             let startup_failed = self.take_startup_failure(&generation)?;
-            if let Err(error) = readiness.and_then(|()| self.validate_cell(&cell)) {
-                Response::tool_error(error).recover_to(self.0.output.clone());
+            let validation = readiness
+                .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
+            if startup_failed || validation.is_err() {
+                if let Err(error) = validation {
+                    Response::tool_error(error).recover_to(self.0.output.clone());
+                }
                 // Completion admits the next cell; release startup ownership first.
                 drop(startup);
                 evaluation.complete_cell(Ok(()));
                 return Ok(());
             }
-            if startup_failed {
-                drop(startup);
-                evaluation.complete_cell(Ok(()));
-                return Ok(());
-            }
-            if let Some(requirements) = initial_requirements
-                .lock()
-                .map_err(|_| "initial requirements lock poisoned".to_string())?
-                .take()
-            {
+            if let Some(requirements) = requirements {
                 self.prepare_cell_requirements(requirements, &generation)?;
             }
             let mut worker = self

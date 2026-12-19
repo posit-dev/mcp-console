@@ -61,6 +61,14 @@ result:
         }
         uv output:
         synthetic uv failure]
+  isError: true
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
         [starting new worker]
         [managed Python resolution failed:
         resolver input:

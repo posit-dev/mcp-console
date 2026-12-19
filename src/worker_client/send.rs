@@ -179,11 +179,9 @@ impl Client {
                 || self.0.dynamic_resolution
                 || self.0.python_preparation,
         )?;
-        // Ordinary requirements and callers joining a discovery retry must
-        // collect a pending failure before accepting any new work.
-        if (request.control.is_none() || initial_restart)
-            && let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)?
-        {
+        // A pending failure belongs to this response. In particular, do not
+        // run a replacement's payload while reporting a failed restart.
+        if let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
             return Ok(response);
         }
         if let Some(control) = request.control {
@@ -567,12 +565,19 @@ impl Client {
     }
 
     pub(super) fn validate_cell(&self, cell: &crate::cell::Cell) -> Result<(), String> {
-        self.validate_language(cell.language)
+        self.validate_initial_cell(cell.language, None)
     }
 
-    pub(super) fn validate_language(&self, language: crate::cell::Language) -> Result<(), String> {
+    pub(super) fn validate_initial_cell(
+        &self,
+        language: crate::cell::Language,
+        requirements: Option<&Requirements>,
+    ) -> Result<(), String> {
         if self.0.python_only && matches!(language, crate::cell::Language::R) {
             return Err("R cells are unavailable in Python sessions without R".into());
+        }
+        if let Some(requirements) = requirements {
+            self.validate_requirements(requirements)?;
         }
         Ok(())
     }
@@ -582,7 +587,6 @@ impl Client {
         requirements: Requirements,
         generation: &WorkerGeneration,
     ) -> Result<(), SendFailure> {
-        self.validate_requirements(&requirements)?;
         // This accepted cell owns its preparation. Admission's short read
         // reservation must settle before its background owner can begin.
         let preparation = self.0.preparation.blocking_write();
