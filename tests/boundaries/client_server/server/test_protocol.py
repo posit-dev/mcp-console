@@ -7,7 +7,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient, server_identity
-from support.execution import DIRECT
+from support.execution import DIRECT, PROTOCOL_ONLY
 from support.previews import live_recording_events, session_directory
 from support.records import Transcript
 from support.requirements import R, WORKER, requires
@@ -84,7 +84,7 @@ def test_modern_requests_work_without_discovery_and_validate_metadata(
     binary: Path,
 ) -> Transcript:
     identity = server_identity(binary)
-    with McpClient(binary, DIRECT.serve()) as client:
+    with McpClient(binary, PROTOCOL_ONLY) as client:
         listed = client.request("tools/list", _meta=request_metadata())["result"]
         assert listed["_meta"][SERVER_INFO] == identity, listed
         assert listed["resultType"] == "complete", listed
@@ -124,7 +124,7 @@ def test_modern_requests_work_without_discovery_and_validate_metadata(
 def test_legacy_clients_keep_initialization_and_result_shapes(
     binary: Path,
 ) -> Transcript:
-    with McpClient(binary, DIRECT.serve()) as client:
+    with McpClient(binary, PROTOCOL_ONLY) as client:
         client.initialize_and_list_tools()
         initialized = client.transcript[0]["result"]
         assert initialized["protocolVersion"] == "2025-11-25", initialized
@@ -145,13 +145,14 @@ def test_requests_beyond_the_sdk_default_line_limit_are_delivered(
 ) -> Transcript:
     # The Rust SDK drops incoming lines above 16 MiB by default, without a response.
     note = "x" * (16 * 1024 * 1024)
-    with McpClient(binary, DIRECT.serve()) as client:
+    with McpClient(binary, PROTOCOL_ONLY) as client:
         client.initialize_and_list_tools()
         result = client.send(note=note)
         assert result == {
             "content": [{"type": "text", "text": "[done]"}],
             "isError": False,
         }, result
+        client.finish()
         return [{"note_bytes": len(note), "result": result}]
 
 
