@@ -14,6 +14,7 @@ mod execution;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod integrator;
 mod lifecycle;
+mod operation;
 mod output;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod priority;
@@ -45,6 +46,7 @@ use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
 use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
+use operation::SessionOperation;
 pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
 #[cfg(unix)]
@@ -142,14 +144,14 @@ struct ClientInner {
     startup_generation: WorkerGeneration,
     /// Disposable presentation fact; admission still uses the startup outcome.
     startup_observation_complete: AtomicBool,
-    /// The one evaluation occupying this session, independently of who is polling it.
+    /// The one operation occupying this session, independently of who is polling it.
     ///
-    /// Lock order is `evaluation`, `lifecycle`, then an evaluation's own state.
+    /// Lock order is `operation`, `lifecycle`, then an evaluation's own state.
     /// Guards on all three cover state changes and bounded local bookkeeping,
     /// never a wait for a worker, a resolver, a client, or a response deadline.
     /// Status readers rely on that: they block on these locks rather than omit
     /// an observation because of contention.
-    evaluation: Mutex<Option<ActiveEvaluation>>,
+    operation: Mutex<SessionOperation>,
     priority: Mutex<Option<priority::Request>>,
     /// Wakes queued integrator admissions after response delivery or lifecycle changes.
     admission_changed: Arc<tokio::sync::Notify>,
@@ -341,7 +343,7 @@ impl Client {
             startup: Mutex::new(startup),
             startup_generation,
             startup_observation_complete: AtomicBool::new(false),
-            evaluation: Mutex::new(None),
+            operation: Mutex::new(SessionOperation::Idle),
             priority: Mutex::new(None),
             admission_changed: Arc::new(tokio::sync::Notify::new()),
             admission: tokio::sync::RwLock::new(()),
@@ -384,6 +386,9 @@ impl Client {
         self.0.admission_changed.notify_waiters();
     }
 
+    /// Wait for the shared discovery task to settle. Once configuration is
+    /// available, launch errors belong to the session operation, so inspection
+    /// can read the retained requirements without collecting a failure.
     pub(crate) async fn ready(&self) -> Result<(), String> {
         Self::wait_for_startup(self.startup_result()).await
     }
@@ -427,7 +432,7 @@ impl Client {
     }
 
     pub(crate) fn retry_failed_startup(&self) -> bool {
-        let active = self.0.evaluation.lock().expect("worker evaluation lock");
+        let active = self.0.operation.lock().expect("session operation lock");
         let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
         let mut startup = self.0.startup.lock().expect("startup result lock");
         if !matches!(*startup.borrow(), Some(Err(_))) {
@@ -435,7 +440,7 @@ impl Client {
         }
         // Match early admission's evaluation/startup lock order. Keep the failed
         // cell pollable, but exclude its declaration from the new attempt.
-        if let Some(active) = active.as_ref() {
+        if let Some(active) = active.cell() {
             *active
                 .initial_requirements
                 .lock()
@@ -478,33 +483,16 @@ impl Client {
                 .worker
                 .lock()
                 .map_err(|_| "worker lock poisoned".to_string())?;
-            if let Err(mut failure) = self.start_worker(
+            self.start_worker(
                 &mut worker,
                 generation.clone(),
                 false,
                 |handle| self.register_stop_handle(generation, handle),
                 || Ok(()),
-            ) {
-                if let Err(error) = self.clear_worker_stop_handle(generation) {
-                    failure.message.push_str(&format!("; {error}"));
-                }
-                return Err(failure);
-            }
-            Ok(())
+            )
         })();
         if let Err(failure) = result {
-            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-            if lifecycle.state == lifecycle::LifecycleState::Ready
-                && lifecycle.generation.is(generation)
-            {
-                // Input admitted before worker publication belongs to this attempt.
-                // Close the buffer before making the failure observable.
-                lifecycle.startup_stdin.take();
-                if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                    recording.startup_failed(&failure.message);
-                }
-                self.0.output.push_prelaunch_failure(failure);
-            }
+            self.fail_prelaunch(generation, failure);
         }
     }
 
@@ -536,9 +524,9 @@ impl WorkerCallbacks {
     ) -> Result<(), String> {
         // Keep the receipt cutoff atomic with cell publication, including an
         // evaluator that has not attached to the worker operation yet.
-        let active = self.client.evaluation()?;
+        let active = self.client.operation()?;
         let evaluation = active
-            .as_ref()
+            .cell()
             .filter(|active| active.evaluation.admission.generation.is(&self.generation))
             .map(|active| active.evaluation.as_ref());
         let result = operation.finish_bootstrap(interrupted, evaluation);

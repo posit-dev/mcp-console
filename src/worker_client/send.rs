@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use super::environment::{PreparationIntent, PrepareResult};
 use super::evaluation::{self, Evaluation, EvaluationWait};
-use super::lifecycle::{self, PrelaunchObservation, WorkerGeneration};
+use super::lifecycle::{self, WorkerGeneration};
 use super::output::{self, Response, SendFailure, SendResponse};
 use super::{
     Client, INTERRUPT_GRACE, IdleResponseSnapshot, Requirements, SendControl, SendRequest,
@@ -68,44 +68,69 @@ impl Client {
         request: SendRequest,
         initial_restart: bool,
     ) -> Result<Response, String> {
+        let starting = !self.startup_finished();
+        let ordinary = request.control.is_none()
+            && (request.requirements.is_none() || (starting && request.cell.is_some()));
+        let early_interrupt = starting
+            && matches!(request.control, Some(SendControl::Interrupt))
+            && request.cell.is_none()
+            && request.requirements.is_none();
+        // Ordinary sends can reserve an early cell. A configured restart can
+        // retire a blocked launch. Other controls and preparation need discovery.
+        let can_restart = matches!(request.control, Some(SendControl::Restart))
+            && !initial_restart
+            && request.requirements.is_none()
+            && self.is_configured();
+        if !ordinary && !early_interrupt && !can_restart {
+            if starting && let Some(response) = self.startup_response(&request)? {
+                return Ok(response);
+            }
+            let ready = if request.control.is_none() && request.cell.is_none() {
+                // Standalone preparation has no observation deadline.
+                self.ready().await
+            } else {
+                let remaining = request.deadline.saturating_duration_since(Instant::now());
+                let Ok(ready) = tokio::time::timeout(remaining, self.ready()).await else {
+                    let mut response = output::render_response(self.startup_progress()?);
+                    if request.cell.is_some() {
+                        response.push_tool_error(
+                            "startup is pending; control was not applied and cell was not run",
+                        );
+                    }
+                    return Ok(response);
+                };
+                ready
+            };
+            if let Err(error) = ready {
+                return Ok(self.startup_failure_response(error));
+            }
+        }
+
+        // Resolve the current owner's result before accepting any part of this
+        // call. Polls of an early cell keep using its ordinary delivery claim.
+        if let Some(response) = self.startup_response(&request)? {
+            return Ok(response);
+        }
         if self.is_configured()
             && let Some(cell) = &request.cell
         {
             self.validate_cell(cell)?;
         }
-        // Admission does not depend on discovery or readiness. The established
-        // evaluation slot owns an accepted early cell and all subsequent polls.
-        if request.control.is_none()
-            && (request.requirements.is_none()
-                || (!self.startup_finished() && request.cell.is_some()))
+        // A code-free restart joining a discovery retry observes that attempt.
+        // Like any poll, it routes input through the accepted cell if present.
+        if ordinary || (initial_restart && request.cell.is_none() && request.requirements.is_none())
         {
             request.validate(true)?;
-            return Ok(
-                match self
-                    .send_inner(
-                        request.cell,
-                        request.stdin,
-                        request.requirements,
-                        request.deadline,
-                        request.transcript,
-                        request.call_id,
-                    )
-                    .await
-                {
-                    Ok(response) => output::render_response(response),
-                    Err(failure) => {
-                        let mut response = Response::default();
-                        response.push_failure(failure);
-                        response
-                    }
-                },
-            );
+            return Ok(match self.send_inner(request).await {
+                Ok(response) => output::render_response(response),
+                Err(failure) => {
+                    let mut response = Response::default();
+                    response.push_failure(failure);
+                    response
+                }
+            });
         }
-        if matches!(request.control, Some(SendControl::Interrupt))
-            && request.cell.is_none()
-            && request.requirements.is_none()
-            && !self.startup_finished()
-        {
+        if early_interrupt {
             let startup_stdin = request
                 .stdin
                 .clone()
@@ -139,87 +164,15 @@ impl Client {
             }
             return Ok(output::render_response(self.startup_progress()?));
         }
-        if request.control.is_none() && request.cell.is_none() && request.requirements.is_some() {
-            // Standalone preparation has no output-observation deadline, including
-            // initial discovery. Its shared startup owner still handles cancellation.
-            if let Err(error) = self.ready().await {
-                return Ok(self.startup_failure_response(error));
-            }
-        } else if initial_restart
-            || request.requirements.is_some()
-            || !matches!(request.control, Some(SendControl::Restart))
-            || !self.is_configured()
-        {
-            match tokio::time::timeout(
-                request.deadline.saturating_duration_since(Instant::now()),
-                self.ready(),
-            )
-            .await
-            {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => return Ok(self.startup_failure_response(error)),
-                Err(_) => {
-                    let mut response = output::render_response(self.startup_progress()?);
-                    if request.cell.is_some() {
-                        response.push_tool_error(
-                            "startup is pending; control was not applied and cell was not run",
-                        );
-                    }
-                    return Ok(response);
-                }
-            }
-        }
         if let Some(requirements) = &request.requirements {
             self.validate_requirements(requirements)?;
-        }
-        if let Some(cell) = &request.cell {
-            self.validate_cell(cell)?;
         }
         request.validate(
             self.0.r_resolution == crate::settings::Resolution::Disabled
                 || self.0.dynamic_resolution
                 || self.0.python_preparation,
         )?;
-        // A pending failure belongs to this response. In particular, do not
-        // run a replacement's payload while reporting a failed restart.
-        if let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
-            return Ok(response);
-        }
-        // The early cell may still own the diagnostic. Collect it through
-        // that evaluation's normal delivery claim before replacing its state.
-        if self.0.output.prelaunch_failure_pending()
-            && let Some(active) = self.current_evaluation()?
-        {
-            let claim = active.evaluation.claim()?;
-            let remaining = request.deadline.saturating_duration_since(Instant::now());
-            let result = active.evaluation.wait(claim, remaining).await?;
-            return Ok(output::render_response(send_response_from_wait(result)));
-        }
         if let Some(control) = request.control {
-            if initial_restart && request.cell.is_none() && request.requirements.is_none() {
-                // Joining a retry is observation, not another generation change.
-                // Ordinary ownership routes stdin through any accepted evaluation.
-                return Ok(
-                    match self
-                        .send_inner(
-                            None,
-                            request.stdin,
-                            None,
-                            request.deadline,
-                            request.transcript,
-                            request.call_id,
-                        )
-                        .await
-                    {
-                        Ok(response) => output::render_response(response),
-                        Err(failure) => {
-                            let mut response = Response::default();
-                            response.push_failure(failure);
-                            response
-                        }
-                    },
-                );
-            }
             return self
                 .send_controlled(control, request, initial_restart)
                 .await;
@@ -373,24 +326,22 @@ impl Client {
         Ok(None)
     }
 
-    async fn send_inner(
-        &self,
-        cell: Option<crate::cell::Cell>,
-        stdin: Option<String>,
-        initial_requirements: Option<Requirements>,
-        deadline: Instant,
-        transcript: crate::transcript::Transcript,
-        call_id: Option<u64>,
-    ) -> Result<SendResponse, SendFailure> {
+    async fn send_inner(&self, request: SendRequest) -> Result<SendResponse, SendFailure> {
+        let SendRequest {
+            cell,
+            stdin,
+            requirements: initial_requirements,
+            deadline,
+            transcript,
+            call_id,
+            ..
+        } = request;
         let mut operation = Some(self.admit_operation()?);
         let generation = self.admit()?;
         let mut preparation = None;
         let (evaluation, wait_claim) = match cell {
             Some(cell) => {
                 preparation = Some(self.admit_send()?);
-                if let Some(failure) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
-                    return Ok(SendResponse::Failed(failure));
-                }
                 let mut prelude = None;
                 self.start_evaluation_admitted(
                     cell,
@@ -457,10 +408,7 @@ impl Client {
                             return Ok(self.startup_progress()?);
                         }
                     }
-                    if stdin.is_some()
-                        && let Some(failure) =
-                            self.take_prelaunch_output(PrelaunchObservation::Failure)?
-                    {
+                    if let Some(failure) = self.operation()?.take_startup_failure(self)? {
                         return Ok(SendResponse::Failed(failure));
                     }
                     if let Some(stdin) = stdin
@@ -468,8 +416,8 @@ impl Client {
                     {
                         match self.generation_status(&generation)? {
                             lifecycle::GenerationStatus::CurrentReady => {
-                                let active = self.evaluation()?;
-                                if active.is_some() {
+                                let active = self.operation()?;
+                                if active.cell().is_some() {
                                     return Err(failure);
                                 }
                                 // A later cell must capture this failure in its
@@ -499,10 +447,34 @@ impl Client {
         ))
     }
 
+    fn startup_response(&self, request: &SendRequest) -> Result<Option<Response>, String> {
+        let mut operation = self.operation()?;
+        if let Some(active) = operation.cell()
+            && active.evaluation.startup_failed()
+        {
+            if request.control.is_some() {
+                return active.evaluation.collect_startup_failure().map(Some);
+            }
+            if request.cell.is_some() {
+                return Err(active.evaluation.reject_new_cell_message().into());
+            }
+            if request.requirements.is_some() {
+                return Err(active.evaluation.reject_preparation_message().into());
+            }
+        }
+        operation.take_startup_failure(self)
+    }
+
     fn startup_progress(&self) -> Result<SendResponse, String> {
-        let output = self
-            .take_prelaunch_output(PrelaunchObservation::Progress)?
-            .unwrap_or_default();
+        let mut operation = self.operation()?;
+        if let Some(failure) = operation.take_startup_failure(self)? {
+            return Ok(SendResponse::Failed(failure));
+        }
+        let output = if operation.cell().is_none() && self.admit().is_ok() {
+            self.0.output.take()
+        } else {
+            Response::default()
+        };
         Ok(if output.is_error() {
             SendResponse::Failed(output)
         } else {
@@ -516,17 +488,17 @@ impl Client {
         &self,
         generation: &WorkerGeneration,
     ) -> Result<SendResponse, SendFailure> {
-        let evaluation = self.evaluation()?;
-        if evaluation.is_some() {
+        let mut operation = self.operation()?;
+        if operation.cell().is_some() {
             return Err("worker started evaluating before idle output was collected"
                 .to_string()
                 .into());
         }
         self.ensure_generation(generation)?;
-        if let Some(failure) = self.0.output.take_prelaunch_failure()? {
+        if let Some(failure) = operation.take_startup_failure(self)? {
             return Ok(SendResponse::Failed(failure));
         }
-        drop(evaluation);
+        drop(operation);
 
         let mut worker = self
             .0

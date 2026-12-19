@@ -2,7 +2,8 @@
 !same-as fixed MCP initialization for this execution mode
 ---
 send:
-  session: default
+  stdin: |
+    unexpected
   timeout_ms: 0
 result:
   content:

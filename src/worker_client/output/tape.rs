@@ -43,9 +43,6 @@ pub(super) struct OutputTapeState {
     /// Native diagnostics and server notices do not advance this revision.
     worker_revision: u64,
     recovered: Option<Response>,
-    /// Delivery releases the marker. A cancelled reply returns it to the
-    /// session with the diagnostic, without a separate acknowledgment path.
-    prelaunch_failure: std::sync::Weak<()>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -316,40 +313,6 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn push_failure(&self, failure: SendFailure) {
         self.change().push_failure(failure);
-    }
-
-    pub(in crate::worker_client) fn push_prelaunch_failure(&self, failure: SendFailure) {
-        let mut state = self.change();
-        let marker = Arc::new(());
-        state.prelaunch_failure = Arc::downgrade(&marker);
-        state.push_failure(failure);
-        state.current.response.prelaunch_failure = Some(marker);
-    }
-
-    pub(in crate::worker_client) fn prelaunch_failure_pending(&self) -> bool {
-        self.lock().prelaunch_failure.strong_count() != 0
-    }
-
-    pub(in crate::worker_client) fn ensure_prelaunch_delivered(&self) -> Result<(), String> {
-        if self.prelaunch_failure_pending() {
-            return Err("worker startup failed. Collect Console output before retrying".into());
-        }
-        Ok(())
-    }
-
-    /// The caller has excluded an active evaluation from owning this output.
-    pub(in crate::worker_client) fn take_prelaunch_failure(
-        &self,
-    ) -> Result<Option<Response>, String> {
-        if !self.prelaunch_failure_pending() {
-            return Ok(None);
-        }
-        let mut output = self.take();
-        output.recover_to(self.clone());
-        if output.prelaunch_failure.is_none() {
-            return Err("previous send response delivery is still pending".into());
-        }
-        Ok(Some(output))
     }
 
     pub(in crate::worker_client) fn cut(&self) -> OutputCut {

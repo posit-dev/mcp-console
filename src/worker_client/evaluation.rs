@@ -88,6 +88,7 @@ enum EvaluationPhase {
 #[derive(Clone, Copy)]
 enum CompletionKind {
     Cell,
+    StartupFailed,
     ReplacementReady,
     ReplacementFailed,
 }
@@ -681,6 +682,41 @@ impl Evaluation {
         self.complete(result, CompletionKind::Cell, None);
     }
 
+    /// Startup settles an early cell before publishing the session's readiness.
+    /// No later observer, including the waiting evaluator, can run that cell.
+    pub(super) fn fail_startup(&self, failure: SendFailure, validation: Option<String>) {
+        self.complete(Err(failure), CompletionKind::StartupFailed, validation);
+    }
+
+    pub(super) fn startup_failed(&self) -> bool {
+        !self.is_integrator()
+            && matches!(
+                self.state.lock().expect("evaluation state").phase,
+                EvaluationPhase::Complete(CompletionKind::StartupFailed)
+            )
+    }
+
+    /// A following control can collect this failure, but cannot present an
+    /// earlier cancelled progress reply as acceptance of its own payload.
+    pub(super) fn collect_startup_failure(self: &Arc<Self>) -> Result<Response, String> {
+        let _claim = self.claim()?;
+        match self.reported_state(false)? {
+            EvaluationStatus::Report(EvaluationWait::Completed(response)) => {
+                Ok(project_completed(response))
+            }
+            EvaluationStatus::Report(EvaluationWait::Reclaimed(response))
+                if self
+                    .state
+                    .lock()
+                    .expect("evaluation state")
+                    .completion_collected =>
+            {
+                Ok(response)
+            }
+            _ => Err("poll the previous evaluation before retrying".into()),
+        }
+    }
+
     pub(super) fn complete_cell_after_grace(self: &Arc<Self>) {
         self.admission
             .finish(super::admission::CellOutcome::Completed);
@@ -755,19 +791,25 @@ impl Evaluation {
         &self,
         result: Result<(), SendFailure>,
         completion: CompletionKind,
-        cut: Option<OutputCut>,
+        validation: Option<String>,
     ) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         state.input_request = None;
+        if matches!(completion, CompletionKind::StartupFailed) {
+            self.admission.finish(super::admission::CellOutcome::Failed);
+        }
+        if let Some(error) = validation {
+            Response::tool_error(error).recover_to(self.output.clone());
+        }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
         {
             self.output.push_failure(failure);
         }
         state.phase = EvaluationPhase::Complete(completion);
-        state.completion_cut = Some(cut.unwrap_or_else(|| self.finish_cell_output()));
+        state.completion_cut = Some(self.finish_cell_output());
         state.completion_collected = false;
         self.changed.notify_one();
     }
@@ -944,7 +986,9 @@ impl Evaluation {
         }
         match state.phase {
             EvaluationPhase::Complete(
-                completion @ (CompletionKind::Cell | CompletionKind::ReplacementFailed),
+                completion @ (CompletionKind::Cell
+                | CompletionKind::StartupFailed
+                | CompletionKind::ReplacementFailed),
             ) => {
                 state.completion_collected = true;
                 let cut = state
@@ -988,13 +1032,6 @@ impl Evaluation {
         let Some(request) = state.input_request.as_ref() else {
             if at_deadline {
                 let cut = self.output.cut();
-                // The evaluator must observe failed preparation before a
-                // progress poll can deliver its diagnostic and release it.
-                if self.output.prelaunch_failure_pending() {
-                    return Ok(EvaluationStatus::Report(EvaluationWait::Running(
-                        self.unobserved_progress(),
-                    )));
-                }
                 let mut output = take_owned_response(&mut state, &self.output, cut);
                 let no_new_output = cut.worker_revision == state.observed_worker_revision;
                 state.observed_worker_revision = cut.worker_revision;
@@ -1040,13 +1077,8 @@ impl EvaluationState {
             self.delivery.is_none(),
             "an evaluation can have only one response awaiting delivery"
         );
-        let (acknowledgment, delivered) = mpsc::sync_channel(1);
-        response.acknowledge_with(
-            acknowledgment,
-            Arc::clone(&self.delivery_changed),
-            output.clone(),
-        );
-        self.delivery = Some(delivered);
+        self.delivery =
+            Some(response.track_delivery(self.delivery_changed.clone(), output.clone()));
     }
 
     fn settle_delivery(&mut self) -> Result<bool, String> {
@@ -1094,7 +1126,9 @@ impl EvaluationReservation {
                     project_completed(response)
                 }
             }
-            Some(CompletionKind::ReplacementFailed) => project_completed(response),
+            Some(CompletionKind::StartupFailed | CompletionKind::ReplacementFailed) => {
+                project_completed(response)
+            }
             Some(CompletionKind::ReplacementReady) => project_replacement_ready(response),
             None => response,
         }
@@ -1163,9 +1197,7 @@ impl EvaluationReservation {
         }
         // Publish the single settlement without waiting for restart's receiver
         // to be scheduled. Restart still receives it before composing its reply.
-        let (acknowledged, wait_for_acknowledgment) = mpsc::sync_channel(1);
-        response.acknowledge_with(
-            acknowledged,
+        let wait_for_acknowledgment = response.track_delivery(
             Arc::clone(&self.evaluation.delivery_changed),
             self.evaluation.output.clone(),
         );

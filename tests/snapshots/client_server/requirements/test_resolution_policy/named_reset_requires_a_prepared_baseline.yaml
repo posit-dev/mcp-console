@@ -78,6 +78,8 @@ result:
 ---
 send:
   session: fresh
+  control: restart
+  python: y = 1
 result:
   content:
     - type: text
@@ -105,4 +107,14 @@ result:
   content:
     - type: text
       text: "[prepared]"
+  isError: false
+---
+send:
+  session: fresh
+  python: print('x' in globals(), 'y' in globals())
+result:
+  content:
+    - type: text
+      text: |
+        False False
   isError: false

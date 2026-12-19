@@ -45,9 +45,6 @@ enum DirectOutputStream {
 pub(crate) struct Response {
     preview: Box<Preview>,
     is_error: bool,
-    // Only the deliverable response owns this marker. It follows the error
-    // through evaluation handoff, transport cancellation and output recovery.
-    prelaunch_failure: Option<Arc<()>>,
     delivery: Option<Box<ResponseDeliveryTarget>>,
     terminal: Option<TerminalState>,
     phase: Option<super::status::Source>,
@@ -63,7 +60,7 @@ pub(super) enum ResponseAcknowledgment {
 }
 
 enum ResponseDeliveryTarget {
-    Evaluation(
+    Operation(
         SyncSender<ResponseAcknowledgment>,
         Arc<tokio::sync::Notify>,
         OutputTape,
@@ -190,7 +187,6 @@ impl Response {
             unclaimed: Some(Response {
                 preview: response.preview.clone(),
                 is_error: response.is_error,
-                prelaunch_failure: response.prelaunch_failure.take(),
                 terminal: response.terminal,
                 phase: response.phase.take(),
                 settled_phase: None,
@@ -253,7 +249,6 @@ impl Response {
         Self {
             preview: Box::new(self.preview.inspection_copy()),
             is_error: self.is_error,
-            prelaunch_failure: None,
             delivery: None,
             terminal: None,
             phase: None,
@@ -340,7 +335,6 @@ impl Response {
             unclaimed: Some(Response {
                 preview: std::mem::take(&mut self.preview),
                 is_error,
-                prelaunch_failure: self.prelaunch_failure.take(),
                 delivery: None,
                 terminal: self.terminal,
                 phase: self.phase.take(),
@@ -401,21 +395,24 @@ impl Response {
         self.with_builder(|builder| builder.append_cell_after_idle_prelude(other));
     }
 
-    pub(super) fn acknowledge_with(
+    /// The operation retains its slot until the transport delivers this reply
+    /// or returns it for collection by the next observer.
+    pub(super) fn track_delivery(
         &mut self,
-        acknowledgment: SyncSender<ResponseAcknowledgment>,
         changed: Arc<tokio::sync::Notify>,
         output: OutputTape,
-    ) {
+    ) -> std::sync::mpsc::Receiver<ResponseAcknowledgment> {
         assert!(
             self.delivery.is_none(),
             "a response can carry only one acknowledgment"
         );
-        self.delivery = Some(Box::new(ResponseDeliveryTarget::Evaluation(
+        let (acknowledgment, receipt) = std::sync::mpsc::sync_channel(1);
+        self.delivery = Some(Box::new(ResponseDeliveryTarget::Operation(
             acknowledgment,
             changed,
             output,
         )));
+        receipt
     }
 
     pub(super) fn recover_to(&mut self, output: OutputTape) {
@@ -517,9 +514,6 @@ impl ResponseBuilder {
             .preview
             .extend(*std::mem::take(&mut other.preview));
         self.response.is_error |= other.is_error;
-        if other.prelaunch_failure.is_some() {
-            self.response.prelaunch_failure = other.prelaunch_failure.take();
-        }
         if other.execution_error.is_some() {
             self.response.execution_error = other.execution_error.take();
         }
@@ -693,7 +687,6 @@ impl Drop for Response {
         let response = Self {
             preview: std::mem::take(&mut self.preview),
             is_error: self.is_error,
-            prelaunch_failure: self.prelaunch_failure.take(),
             delivery: None,
             terminal: self.terminal,
             phase: self.phase.take(),
@@ -706,7 +699,7 @@ impl Drop for Response {
 
 impl ResponseDeliveryTarget {
     fn delivered(self) {
-        if let Self::Evaluation(acknowledgment, changed, output) = self {
+        if let Self::Operation(acknowledgment, changed, output) = self {
             let _ = acknowledgment.send(ResponseAcknowledgment::Delivered);
             changed.notify_waiters();
             output.notify_observers();
@@ -715,7 +708,7 @@ impl ResponseDeliveryTarget {
 
     fn unclaimed(self, response: Response) {
         match self {
-            Self::Evaluation(acknowledgment, changed, output) => {
+            Self::Operation(acknowledgment, changed, output) => {
                 let _ = acknowledgment.send(ResponseAcknowledgment::Unclaimed(response));
                 changed.notify_waiters();
                 output.notify_observers();

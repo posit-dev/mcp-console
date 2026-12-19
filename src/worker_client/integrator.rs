@@ -6,7 +6,7 @@ use super::environment::{PreparationIntent, PrepareResult};
 use super::evaluation::Origin;
 use super::execution::EvaluationStartError;
 use super::lifecycle::LifecycleState;
-use super::{Client, Content, Response};
+use super::{Client, Content, Response, SessionOperation};
 
 #[derive(Clone)]
 pub(crate) struct IntegratorObservation {
@@ -88,7 +88,7 @@ impl Client {
             return Ok(PreparationStatus::Busy);
         };
         startup?;
-        self.0.output.ensure_prelaunch_delivered()?;
+        self.operation()?.ensure_startup_delivered()?;
         let Ok(_operation) = self.0.admission.try_read() else {
             return Ok(PreparationStatus::Busy);
         };
@@ -100,7 +100,7 @@ impl Client {
         };
         // Match standalone preparation's idle requirement, including completed
         // evaluations whose owner has not yet collected their output.
-        if self.evaluation()?.is_some() {
+        if self.operation()?.cell().is_some() {
             return Ok(PreparationStatus::Busy);
         }
         {
@@ -185,14 +185,14 @@ impl Client {
         evaluation_id: u64,
         input: String,
     ) -> Result<(), IntegratorError> {
-        let active = self.evaluation()?;
+        let active = self.operation()?;
         let lifecycle = self
             .0
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
         let evaluation = &active
-            .as_ref()
+            .cell()
             .filter(|active| active.evaluation.id() == evaluation_id)
             .ok_or(IntegratorError::StaleEvaluation)?
             .evaluation;
@@ -234,9 +234,7 @@ impl Client {
                 .clone()
                 .ok_or(IntegratorError::Busy)??;
         }
-        // Readiness retains successful configuration even when prelaunch failed.
-        // The MCP response owns the failure until delivery.
-        if self.0.output.prelaunch_failure_pending() {
+        if self.operation()?.startup_failed() {
             return Err(IntegratorError::Failed(
                 "worker startup failed; code was not run".into(),
             ));
@@ -351,16 +349,16 @@ impl Client {
             let mut result = result.map(|wait| {
                 super::output::render_response(super::send::send_response_from_wait(wait))
             });
-            let mut active = client.0.evaluation.lock().expect("worker evaluation lock");
+            let mut active = client.0.operation.lock().expect("session operation lock");
             evaluation.restore_idle_prelude();
             if let Ok(response) = &mut result {
                 response.settle_delivery();
             }
             if active
-                .as_ref()
+                .cell()
                 .is_some_and(|current| std::sync::Arc::ptr_eq(&current.evaluation, &evaluation))
             {
-                *active = None;
+                *active = SessionOperation::Idle;
             }
             client.0.admission_changed.notify_waiters();
             result
@@ -381,17 +379,11 @@ impl Client {
     }
 
     pub(crate) fn integrator_status(&self) -> serde_json::Value {
-        let Ok(mut active) = self.0.evaluation.try_lock() else {
+        let Ok(mut active) = self.0.operation.try_lock() else {
             return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
         };
-        if active.as_ref().is_some_and(|active| {
-            active
-                .evaluation
-                .reap_delivered_completion()
-                .unwrap_or(false)
-        }) {
-            *active = None;
-            self.0.admission_changed.notify_waiters();
+        if active.settle_delivery(self).is_err() {
+            return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
         }
         let Ok(lifecycle) = self.0.lifecycle.try_lock() else {
             return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
@@ -399,7 +391,7 @@ impl Client {
         let (state, evaluation) = match lifecycle.state {
             LifecycleState::Restarting { .. } => ("restarting", serde_json::Value::Null),
             LifecycleState::ShuttingDown { .. } => ("shutting_down", serde_json::Value::Null),
-            LifecycleState::Ready => match active.as_ref() {
+            LifecycleState::Ready => match active.cell() {
                 Some(active) => {
                     let (state, started) = active.evaluation.observation();
                     (
@@ -420,7 +412,7 @@ impl Client {
                     .borrow()
                     .as_ref()
                     .is_some_and(Result::is_err)
-                    || self.0.output.prelaunch_failure_pending() =>
+                    || active.startup_failed() =>
                 {
                     ("failed", serde_json::Value::Null)
                 }
@@ -440,17 +432,15 @@ impl Client {
         &self,
         writer: crate::transcript::WriterState,
     ) -> Result<Vec<Content>, IntegratorError> {
-        let active = self
-            .0
-            .evaluation
-            .lock()
-            .map_err(|_| IntegratorError::Busy)?;
-        match active.as_ref() {
-            Some(active) => active
+        match &*self.operation()? {
+            SessionOperation::Cell(active) => active
                 .evaluation
                 .preview(writer)
                 .ok_or(IntegratorError::Busy),
-            None => Ok(self.0.output.preview(writer)),
+            SessionOperation::StartupFailed(response) => Ok(response.preview(writer)),
+            SessionOperation::Idle | SessionOperation::DeliveringStartup(_) => {
+                Ok(self.0.output.preview(writer))
+            }
         }
     }
 

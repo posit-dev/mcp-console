@@ -58,16 +58,8 @@ impl Client {
         environment: &Environment,
         delta: RequirementDelta,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
-        let result = self
-            .resolution(generation)
-            .prepare_environment(environment, delta);
-        if result.is_err() {
-            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-            if lifecycle.generation.is(generation) {
-                lifecycle.startup_stdin.take();
-            }
-        }
-        result
+        self.resolution(generation)
+            .prepare_environment(environment, delta)
     }
 
     // Compare explicit requirements with the accepted baseline. Best-effort

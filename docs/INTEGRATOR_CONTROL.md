@@ -106,7 +106,7 @@ MCP controls for the same name still affect the shared session.
 Entries contain `name`, `state`, and `worker_id`; states are `starting`, `running`, `waiting_for_stdin`, `idle`, or `stopped`.
 Stopped names remain reusable.
 
-If the default worker fails during prelaunch, MCP owns the pending error.
+If eager startup or the launch of an MCP cell fails, MCP owns the pending error.
 The control socket rejects `restart`, `prepare`, and evaluation until MCP delivers that error.
 Cancelling the MCP poll leaves the error pending.
 

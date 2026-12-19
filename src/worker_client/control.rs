@@ -609,8 +609,8 @@ impl Client {
         control: &ControlledSendAdmission,
         cell_follows: bool,
     ) -> Result<PriorEvaluation, String> {
-        let mut active = self.evaluation()?;
-        let Some(current) = active.as_ref() else {
+        let mut active = self.operation()?;
+        let Some(current) = active.cell() else {
             return Ok(PriorEvaluation::None);
         };
         self.ensure_controlled_generation(control, generation)?;
@@ -634,7 +634,7 @@ impl Client {
         let Some(reservation) = reservation else {
             return Ok(PriorEvaluation::Active(evaluation));
         };
-        *active = None;
+        *active = super::SessionOperation::Idle;
         drop(active);
         match self.settle_reserved_evaluation(Some(reservation), false) {
             Ok(response) => Ok(if outcome == Some(super::admission::CellOutcome::Failed) {

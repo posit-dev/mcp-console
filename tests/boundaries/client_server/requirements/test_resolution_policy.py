@@ -825,16 +825,33 @@ def test_named_reset_requires_a_prepared_baseline(
                 )
             finally:
                 release.release()
-            await_event(client, root, "startup_failed")
+            call = await_event(
+                client,
+                root,
+                "tool_call",
+                lambda event: event["request"]["arguments"].get("session") == "fresh",
+            )
+            await_event(
+                client,
+                root,
+                "source_finished",
+                lambda event: event["call_id"] == call["call_id"],
+            )
             reset = client.send(session="fresh", requirements={"action": "reset"})
             assert reset["isError"] and "poll it before preparing" in str(reset), reset
             state = client.send(session="fresh", requirements={"action": "get"})
             assert not state["structuredContent"]["prepared"], state
-            failed = client.send(session="fresh")
-            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
             failure.unlink()
+            failed = client.send(session="fresh", control="restart", python="y = 1")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            assert "starting new worker" not in str(failed), failed
             client.expect(
                 "[prepared]", session="fresh", requirements={"action": "reset"}
+            )
+            client.expect(
+                "False False\n",
+                session="fresh",
+                python="print('x' in globals(), 'y' in globals())",
             )
             return client.finish()
 
@@ -891,6 +908,27 @@ def test_standalone_reset_collects_preparation_failure(
             return client.finish()
 
 
+def gate_startup_return(
+    root: Path, resources: ExitStack, env: dict[str, str]
+) -> tuple[FifoCheckpoint, FifoCheckpoint]:
+    reached, release, parked = [
+        resources.enter_context(closing(FifoCheckpoint.create(root / name)))
+        for name in ("reached", "release", "parked")
+    ]
+    armed = root / "armed"
+    armed.touch()
+    env.update(
+        {
+            LOADER_VARIABLE: str(build_interposer(root, "startup_return_interposer")),
+            "MCP_CONSOLE_TEST_COMPLETION_ARMED": str(armed),
+            "MCP_CONSOLE_TEST_COMPLETION_STARTED": str(reached.path),
+            "MCP_CONSOLE_TEST_COMPLETION_RELEASE": str(release.path),
+            "MCP_CONSOLE_TEST_COMPLETION_PARKED": str(parked.path),
+        }
+    )
+    return reached, release
+
+
 @requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
 @executions(DIRECT)
 def test_restart_withholds_payload_on_pending_preparation_failure(
@@ -898,25 +936,34 @@ def test_restart_withholds_payload_on_pending_preparation_failure(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
         root = Path(temporary)
-        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
-        env = configured_python_environment(root, recorded)
-        reached, release = gate_initial_admission(root, resources, env)
+        fixture, started, unblock = checkpoint_uv_environment(root, "packaging")
+        resources.callback(started.close)
+        resources.callback(unblock.close)
+        fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
+        env = configured_python_environment(root, fixture)
+        reached, release = gate_startup_return(root, resources, env)
         with McpClient(binary, execution.serve(), env, root) as client:
             try:
                 client.initialize_and_list_tools()
-                reached.wait("before runtime discovery")
+                started.wait("preparing configured Python packages", client=client)
                 client.send(python="original = 1", timeout_ms=0)
                 assert last_tool_text(client).endswith(
                     "[running; poll with an empty send]"
                 )
+                unblock.release()
+                reached.wait("prelaunch failed before startup readiness", client=client)
+                failed = client.send(
+                    control="restart",
+                    python="x = 42",
+                    stdin="unexpected\n",
+                    timeout_ms=0,
+                )
+                assert failed["isError"] and "synthetic uv failure" in str(failed), (
+                    failed
+                )
             finally:
                 release.release()
             assert not inspect(client)["prepared"]
-            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
-            failed = client.send(
-                control="restart", python="x = 42", stdin="unexpected\n"
-            )
-            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
             client.expect(
                 '[input requested: ""]\nexpected\n',
                 python="assert 'original' not in globals() and 'x' not in globals(); print(input())",
@@ -1095,28 +1142,12 @@ def test_rejects_stdin_after_failed_startup_closes_input(
         root = Path(temporary)
         recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
         env = configured_python_environment(root, recorded)
-        reached, release, parked = [
-            resources.enter_context(closing(FifoCheckpoint.create(root / name)))
-            for name in ("reached", "release", "parked")
-        ]
-        armed = root / "armed"
-        armed.touch()
-        env.update(
-            {
-                LOADER_VARIABLE: str(
-                    build_interposer(root, "startup_return_interposer")
-                ),
-                "MCP_CONSOLE_TEST_COMPLETION_ARMED": str(armed),
-                "MCP_CONSOLE_TEST_COMPLETION_STARTED": str(reached.path),
-                "MCP_CONSOLE_TEST_COMPLETION_RELEASE": str(release.path),
-                "MCP_CONSOLE_TEST_COMPLETION_PARKED": str(parked.path),
-            }
-        )
+        reached, release = gate_startup_return(root, resources, env)
         with McpClient(binary, execution.serve(), env, root) as client:
             try:
                 client.initialize_and_list_tools()
                 reached.wait("prelaunch failed before startup readiness", client=client)
-                failed = client.send(session="default", timeout_ms=0)
+                failed = client.send(stdin="unexpected\n", timeout_ms=0)
                 assert failed["isError"] and "synthetic uv failure" in str(failed), (
                     failed
                 )
