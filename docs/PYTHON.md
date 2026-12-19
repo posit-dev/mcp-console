@@ -106,7 +106,7 @@ Each visitor gets a separate conversation and a Console process that keeps R, Py
    Test a question and a follow-up on Connect.
    The first question starts Console.
 
-For a deployment that only needs R, see [Build a Shiny app with ellmer](SHINY.md#deploy-on-posit-connect).
+For Shiny in R, see [Build a Shiny app with ellmer](SHINY.md#deploy-on-posit-connect).
 
 ## Work with the session
 

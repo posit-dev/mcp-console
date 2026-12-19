@@ -164,7 +164,7 @@ Treat the model provider as a recipient of that data.
 
 This example uses [Shiny for Python](https://docs.posit.co/connect/user/shiny-python/) with local execution on Linux.
 Check that the server offers Python 3.13 and R and allows [Console's Linux sandbox](../docs/LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
-For an R-only deployment, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-posit-connect).
+For Shiny in R, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-posit-connect).
 
 ### Publish the app
 
