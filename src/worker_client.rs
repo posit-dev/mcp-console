@@ -324,6 +324,21 @@ struct ActiveEvaluation {
     initial_requirements: Arc<Mutex<Option<Requirements>>>,
 }
 
+impl ActiveEvaluation {
+    fn associate_if_prepared(&self) {
+        // A declaration admitted during prelaunch can replace the unused
+        // worker. Its source must wait until preparation selects a worker.
+        if self
+            .initial_requirements
+            .lock()
+            .expect("initial requirements lock")
+            .is_none()
+        {
+            self.evaluation.associate_waiting_session();
+        }
+    }
+}
+
 impl Client {
     pub(crate) fn pending(slot: SessionSlot) -> Self {
         Self::pending_session(SessionKind::Default, slot)

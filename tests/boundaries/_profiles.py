@@ -77,6 +77,7 @@ PR = (
     "client_server/integrations/test_python_protocol",
     "client_server/integrations/test_python::callable_preserves_mixed_language_state",
     "client_server/recording/test_markdown",
+    "client_server/recording/test_pending_source",
     "client_server/recording/test_sources",
 )
 

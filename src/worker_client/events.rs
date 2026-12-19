@@ -183,7 +183,7 @@ fn dispatch_worker_events(
                         let retained = callbacks.client.inspect_requirements();
                         output.worker_started(pid, &retained["requirements"]);
                         if let Some(active) = callbacks.client.operation()?.cell() {
-                            active.evaluation.associate_waiting_session();
+                            active.associate_if_prepared();
                         }
                         Ok(())
                     }
