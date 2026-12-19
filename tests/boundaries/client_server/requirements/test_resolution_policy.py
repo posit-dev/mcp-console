@@ -26,6 +26,7 @@ from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, Execution, executions
+from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
@@ -1042,6 +1043,53 @@ def test_early_locked_request_waits_for_configured_startup(
             )
             client.send(requirements={"action": "set", **startup["requirements"]})
             assert inspect(client) == startup
+            return client.finish()
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_rejects_stdin_after_failed_startup_closes_input(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        reached, release, parked = [
+            resources.enter_context(closing(FifoCheckpoint.create(root / name)))
+            for name in ("reached", "release", "parked")
+        ]
+        armed = root / "armed"
+        armed.touch()
+        env.update(
+            {
+                LOADER_VARIABLE: str(
+                    build_interposer(root, "startup_return_interposer")
+                ),
+                "MCP_CONSOLE_TEST_COMPLETION_ARMED": str(armed),
+                "MCP_CONSOLE_TEST_COMPLETION_STARTED": str(reached.path),
+                "MCP_CONSOLE_TEST_COMPLETION_RELEASE": str(release.path),
+                "MCP_CONSOLE_TEST_COMPLETION_PARKED": str(parked.path),
+            }
+        )
+        with McpClient(binary, execution.serve(), env, root) as client:
+            try:
+                client.initialize_and_list_tools()
+                reached.wait("prelaunch failed before startup readiness", client=client)
+                failed = client.send(session="default", timeout_ms=0)
+                assert failed["isError"] and "synthetic uv failure" in str(failed), (
+                    failed
+                )
+                rejected = client.send(stdin="lost\n", timeout_ms=0)
+                assert rejected["isError"] and "stdin" in str(rejected), rejected
+            finally:
+                release.release()
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect(
+                '[input requested: ""]\nretry\n',
+                python="print(input())",
+                stdin="retry\n",
+            )
             return client.finish()
 
 

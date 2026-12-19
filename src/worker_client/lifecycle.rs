@@ -539,11 +539,11 @@ impl Client {
                 .unused_default
                 .store(false, std::sync::atomic::Ordering::Release);
             worker.write_startup_stdin(input)
-        } else {
-            if let Some(buffer) = &mut lifecycle.startup_stdin {
-                buffer.push_str(&input);
-            }
+        } else if let Some(buffer) = &mut lifecycle.startup_stdin {
+            buffer.push_str(&input);
             Ok(())
+        } else {
+            Err("worker startup failed. Retry stdin after startup settles".into())
         }
     }
     pub(crate) async fn cancel_startup(&self, deadline: Instant) -> Result<(), String> {
