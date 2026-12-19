@@ -312,11 +312,7 @@ impl OutputTape {
     }
 
     pub(in crate::worker_client) fn push_failure(&self, failure: SendFailure) {
-        let mut state = self.change();
-        state.flush_decoders();
-        state.flush_terminal();
-        state.history.text("notice", &failure.message);
-        state.current.send_failure(failure);
+        self.change().push_failure(failure);
     }
 
     pub(in crate::worker_client) fn cut(&self) -> OutputCut {
@@ -551,6 +547,13 @@ impl DirectOutput {
 }
 
 impl OutputTapeState {
+    fn push_failure(&mut self, failure: SendFailure) {
+        self.flush_decoders();
+        self.flush_terminal();
+        self.history.text("notice", &failure.message);
+        self.current.send_failure(failure);
+    }
+
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {
         let cut = self.seal(true);
         if let Some(output) = self.cell_output.take() {

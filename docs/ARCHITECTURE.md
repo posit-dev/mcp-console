@@ -77,7 +77,9 @@ Early code can reserve the ordinary evaluation slot, but there is no cell queue 
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
-Initial discovery or preparation failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+Initial discovery failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+After discovery succeeds, each session can retry its startup packages on a later cell.
+Until preparation succeeds, the configured declaration is available for inspection but cannot satisfy an unchanged requirements request.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.
 A later successful stage cannot erase earlier missing cleanup evidence.
 
@@ -109,7 +111,10 @@ Automatic recovery can reuse a generation, so connection identity also fences fo
 A cell has one admission owner before a worker exists.
 It records pending, dispatched, or withheld source separately from worker entry.
 Terminal worker receipts or generation failure settle execution; observation deadlines and output delivery do not.
-An unclaimed result retains the ordinary cell slot.
+An admitted cell owns its startup result, even if the worker never receives its code.
+If eager startup fails before a cell is admitted, the session holds the error in the same operation slot.
+Delivery releases the slot and cancellation returns the response to its owner.
+Admission never depends on the contents of an output interval.
 The [send reference](API.md#operations) owns combined control-and-cell ordering.
 
 Restart prepares changed requirements before retiring the worker.
