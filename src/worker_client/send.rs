@@ -146,6 +146,7 @@ impl Client {
                 return Ok(self.startup_failure_response(error));
             }
         } else if initial_restart
+            || request.requirements.is_some()
             || !matches!(request.control, Some(SendControl::Restart))
             || !self.is_configured()
         {
@@ -183,6 +184,16 @@ impl Client {
         // run a replacement's payload while reporting a failed restart.
         if let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
             return Ok(response);
+        }
+        // The early cell may still own the diagnostic. Collect it through
+        // that evaluation's normal delivery claim before replacing its state.
+        if self.0.output.prelaunch_failure_pending()
+            && let Some(active) = self.current_evaluation()?
+        {
+            let claim = active.evaluation.claim()?;
+            let remaining = request.deadline.saturating_duration_since(Instant::now());
+            let result = active.evaluation.wait(claim, remaining).await?;
+            return Ok(output::render_response(send_response_from_wait(result)));
         }
         if let Some(control) = request.control {
             if initial_restart && request.cell.is_none() && request.requirements.is_none() {
@@ -377,6 +388,9 @@ impl Client {
         let (evaluation, wait_claim) = match cell {
             Some(cell) => {
                 preparation = Some(self.admit_send()?);
+                if let Some(failure) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
+                    return Ok(SendResponse::Failed(failure));
+                }
                 let mut prelude = None;
                 self.start_evaluation_admitted(
                     cell,
@@ -508,13 +522,11 @@ impl Client {
                 .to_string()
                 .into());
         }
-        if self.take_startup_failure(generation)? {
-            let mut output = self.0.output.take();
-            output.recover_to(self.0.output.clone());
-            return Ok(SendResponse::Failed(output));
+        self.ensure_generation(generation)?;
+        if let Some(failure) = self.0.output.take_prelaunch_failure()? {
+            return Ok(SendResponse::Failed(failure));
         }
         drop(evaluation);
-        self.ensure_generation(generation)?;
 
         let mut worker = self
             .0

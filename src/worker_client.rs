@@ -384,16 +384,6 @@ impl Client {
         self.0.admission_changed.notify_waiters();
     }
 
-    fn take_startup_failure(&self, generation: &WorkerGeneration) -> Result<bool, String> {
-        let mut lifecycle = self
-            .0
-            .lifecycle
-            .lock()
-            .map_err(|_| "worker lifecycle lock poisoned")?;
-        lifecycle.ensure_generation(generation)?;
-        Ok(std::mem::take(&mut lifecycle.startup_failed))
-    }
-
     pub(crate) async fn ready(&self) -> Result<(), String> {
         Self::wait_for_startup(self.startup_result()).await
     }
@@ -513,8 +503,7 @@ impl Client {
                 if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
                     recording.startup_failed(&failure.message);
                 }
-                self.0.output.push_failure(failure);
-                lifecycle.startup_failed = true;
+                self.0.output.push_prelaunch_failure(failure);
             }
         }
     }

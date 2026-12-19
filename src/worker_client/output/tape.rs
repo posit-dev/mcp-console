@@ -43,6 +43,9 @@ pub(super) struct OutputTapeState {
     /// Native diagnostics and server notices do not advance this revision.
     worker_revision: u64,
     recovered: Option<Response>,
+    /// Delivery releases the marker. A cancelled reply returns it to the
+    /// session with the diagnostic, without a separate acknowledgment path.
+    prelaunch_failure: std::sync::Weak<()>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -312,11 +315,34 @@ impl OutputTape {
     }
 
     pub(in crate::worker_client) fn push_failure(&self, failure: SendFailure) {
+        self.change().push_failure(failure);
+    }
+
+    pub(in crate::worker_client) fn push_prelaunch_failure(&self, failure: SendFailure) {
         let mut state = self.change();
-        state.flush_decoders();
-        state.flush_terminal();
-        state.history.text("notice", &failure.message);
-        state.current.send_failure(failure);
+        let marker = Arc::new(());
+        state.prelaunch_failure = Arc::downgrade(&marker);
+        state.push_failure(failure);
+        state.current.response.prelaunch_failure = Some(marker);
+    }
+
+    pub(in crate::worker_client) fn prelaunch_failure_pending(&self) -> bool {
+        self.lock().prelaunch_failure.strong_count() != 0
+    }
+
+    /// The caller has excluded an active evaluation from owning this output.
+    pub(in crate::worker_client) fn take_prelaunch_failure(
+        &self,
+    ) -> Result<Option<Response>, String> {
+        if !self.prelaunch_failure_pending() {
+            return Ok(None);
+        }
+        let mut output = self.take();
+        output.recover_to(self.clone());
+        if !output.has_prelaunch_failure() {
+            return Err("previous send response delivery is still pending".into());
+        }
+        Ok(Some(output))
     }
 
     pub(in crate::worker_client) fn cut(&self) -> OutputCut {
@@ -551,6 +577,13 @@ impl DirectOutput {
 }
 
 impl OutputTapeState {
+    fn push_failure(&mut self, failure: SendFailure) {
+        self.flush_decoders();
+        self.flush_terminal();
+        self.history.text("notice", &failure.message);
+        self.current.send_failure(failure);
+    }
+
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {
         let cut = self.seal(true);
         if let Some(output) = self.cell_output.take() {

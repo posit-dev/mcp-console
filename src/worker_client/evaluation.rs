@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use super::lifecycle::RestartFailure;
 use super::output::{
     OutputCut, OutputTape, Response, ResponseAcknowledgment, SendFailure, project_completed,
     project_controlled_completed, project_replacement_ready,
@@ -122,11 +123,6 @@ pub(super) struct EvaluationReservation {
 pub(super) enum RestartDelivery {
     Waiting(mpsc::Receiver<ResponseAcknowledgment>),
     Unclaimed(Response),
-}
-
-pub(super) struct RestartDeliveryFailure {
-    pub(super) message: String,
-    pub(super) response: Response,
 }
 
 /// Releases one response-draining claim whenever its `send` path exits.
@@ -992,6 +988,13 @@ impl Evaluation {
         let Some(request) = state.input_request.as_ref() else {
             if at_deadline {
                 let cut = self.output.cut();
+                // The evaluator must observe failed preparation before a
+                // progress poll can deliver its diagnostic and release it.
+                if self.output.prelaunch_failure_pending() {
+                    return Ok(EvaluationStatus::Report(EvaluationWait::Running(
+                        self.unobserved_progress(),
+                    )));
+                }
                 let mut output = take_owned_response(&mut state, &self.output, cut);
                 let no_new_output = cut.worker_revision == state.observed_worker_revision;
                 state.observed_worker_revision = cut.worker_revision;
@@ -1145,14 +1148,14 @@ impl EvaluationReservation {
     pub(super) fn deliver(
         self,
         mut response: Response,
-    ) -> Result<RestartDelivery, RestartDeliveryFailure> {
+    ) -> Result<RestartDelivery, Box<RestartFailure>> {
         let mut state = match self.evaluation.state.lock() {
             Ok(state) => state,
             Err(_) => {
-                return Err(RestartDeliveryFailure {
-                    message: "worker evaluation state lock poisoned".to_string(),
+                return Err(RestartFailure::with_response(
+                    "worker evaluation state lock poisoned".to_string(),
                     response,
-                });
+                ));
             }
         };
         if !state.waiting {

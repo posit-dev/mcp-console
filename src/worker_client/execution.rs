@@ -303,10 +303,9 @@ impl Client {
                 .lock()
                 .map_err(|_| "initial requirements lock poisoned".to_string())?
                 .take();
-            let startup_failed = self.take_startup_failure(&generation)?;
             let validation = readiness
                 .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
-            if startup_failed || validation.is_err() {
+            if self.0.output.prelaunch_failure_pending() || validation.is_err() {
                 if let Err(error) = validation {
                     Response::tool_error(error).recover_to(self.0.output.clone());
                 }

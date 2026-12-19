@@ -45,6 +45,9 @@ enum DirectOutputStream {
 pub(crate) struct Response {
     preview: Box<Preview>,
     is_error: bool,
+    // Only the deliverable response owns this marker. It follows the error
+    // through evaluation handoff, transport cancellation and output recovery.
+    prelaunch_failure: Option<Arc<()>>,
     delivery: Option<Box<ResponseDeliveryTarget>>,
     terminal: Option<TerminalState>,
     phase: Option<super::status::Source>,
@@ -187,6 +190,7 @@ impl Response {
             unclaimed: Some(Response {
                 preview: response.preview.clone(),
                 is_error: response.is_error,
+                prelaunch_failure: response.prelaunch_failure.take(),
                 terminal: response.terminal,
                 phase: response.phase.take(),
                 settled_phase: None,
@@ -249,6 +253,7 @@ impl Response {
         Self {
             preview: Box::new(self.preview.inspection_copy()),
             is_error: self.is_error,
+            prelaunch_failure: None,
             delivery: None,
             terminal: None,
             phase: None,
@@ -335,6 +340,7 @@ impl Response {
             unclaimed: Some(Response {
                 preview: std::mem::take(&mut self.preview),
                 is_error,
+                prelaunch_failure: self.prelaunch_failure.take(),
                 delivery: None,
                 terminal: self.terminal,
                 phase: self.phase.take(),
@@ -428,6 +434,10 @@ impl Response {
         self.is_error
     }
 
+    pub(super) fn has_prelaunch_failure(&self) -> bool {
+        self.prelaunch_failure.is_some()
+    }
+
     pub(crate) fn push_notice(&mut self, message: impl Into<String>) {
         self.with_builder(|builder| builder.notice(message));
     }
@@ -511,6 +521,9 @@ impl ResponseBuilder {
             .preview
             .extend(*std::mem::take(&mut other.preview));
         self.response.is_error |= other.is_error;
+        if other.prelaunch_failure.is_some() {
+            self.response.prelaunch_failure = other.prelaunch_failure.take();
+        }
         if other.execution_error.is_some() {
             self.response.execution_error = other.execution_error.take();
         }
@@ -684,6 +697,7 @@ impl Drop for Response {
         let response = Self {
             preview: std::mem::take(&mut self.preview),
             is_error: self.is_error,
+            prelaunch_failure: self.prelaunch_failure.take(),
             delivery: None,
             terminal: self.terminal,
             phase: self.phase.take(),

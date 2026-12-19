@@ -92,7 +92,7 @@ impl Client {
                     lifecycle.ensure_generation(&lifecycle.generation)?;
                 }
             }
-            if lifecycle.worker_bootstrapping()? || lifecycle.startup_failed {
+            if lifecycle.worker_bootstrapping()? || self.0.output.prelaunch_failure_pending() {
                 return Err(IntegratorError::Busy);
             }
             let connection = lifecycle.worker_connection().ok_or_else(|| {

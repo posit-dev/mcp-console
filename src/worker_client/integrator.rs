@@ -234,15 +234,8 @@ impl Client {
                 .ok_or(IntegratorError::Busy)??;
         }
         // Readiness retains successful configuration even when prelaunch failed.
-        // MCP owns that failure flag and its output; an integrator must neither
-        // consume them nor admit a cell that the evaluator would skip as failed.
-        if self
-            .0
-            .lifecycle
-            .lock()
-            .map_err(|_| "worker lifecycle lock poisoned".to_string())?
-            .startup_failed
-        {
+        // The MCP response owns the failure until delivery.
+        if self.0.output.prelaunch_failure_pending() {
             return Err(IntegratorError::Failed(
                 "worker startup failed; code was not run".into(),
             ));
@@ -426,7 +419,7 @@ impl Client {
                     .borrow()
                     .as_ref()
                     .is_some_and(Result::is_err)
-                    || lifecycle.startup_failed =>
+                    || self.0.output.prelaunch_failure_pending() =>
                 {
                     ("failed", serde_json::Value::Null)
                 }
