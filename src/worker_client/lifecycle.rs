@@ -521,14 +521,13 @@ impl Client {
             .activate()
     }
 
-    /// Initial discovery retains all resolver receipts outside the worker owner.
-    pub(crate) fn finish_session_preparation(&self, cleanup_confirmed: bool) {
+    pub(crate) fn has_startup_stdin(&self, generation: &WorkerGeneration) -> bool {
         let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-        if !cleanup_confirmed {
-            lifecycle.session.retain_preparation();
-        } else {
-            lifecycle.session.preparation_retired();
-        }
+        lifecycle.generation.is(generation)
+            && lifecycle
+                .startup_stdin
+                .as_ref()
+                .is_some_and(|input| !input.is_empty())
     }
 
     #[cfg(any(unix, windows))]

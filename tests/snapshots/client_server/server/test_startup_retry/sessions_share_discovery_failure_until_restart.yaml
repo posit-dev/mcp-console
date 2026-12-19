@@ -83,9 +83,22 @@ result:
 ---
 send:
   session: alpha
+  stdin: |
+    first input
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  session: alpha
   python: |
     assert "rejected_cell" not in globals()
     print(input("retry> "))
+    print(input("next> "))
   stdin: |
     accepted input
 result:
@@ -93,6 +106,8 @@ result:
     - type: text
       text: |
         [input requested: "retry> "]
+        first input
+        [input requested: "next> "]
         accepted input
   isError: false
 ---

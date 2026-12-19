@@ -490,13 +490,15 @@ def test_sessions_share_discovery_failure_until_restart(
                 control="restart",
                 python="assert 'rejected_cell' not in globals(); 6 * 7",
             )
+            client.expect("\n[idle]", session="alpha", stdin="first input\n")
             client.expect(
-                '[input requested: "retry> "]\naccepted input\n',
+                '[input requested: "retry> "]\nfirst input\n[input requested: "next> "]\naccepted input\n',
                 session="alpha",
                 # fmt: python
                 python=code("""
                     assert "rejected_cell" not in globals()
                     print(input("retry> "))
+                    print(input("next> "))
                     """),
                 stdin="accepted input\n",
             )

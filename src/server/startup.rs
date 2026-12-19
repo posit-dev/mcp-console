@@ -205,16 +205,20 @@ impl Startup {
             let (mut result, interrupted_wait) = startup
                 .wait_for_discovery(&attempt, handle, &mut detached)
                 .await;
+            // The caller may already have stopped waiting. Launch for input
+            // accepted during discovery even when this session starts lazily.
+            let worker = &startup.runtime.worker;
+            let prelaunch =
+                result.is_ok() && (startup.prelaunch || worker.has_startup_stdin(&generation));
             if let Some((admit, watcher)) = observation {
-                let _ = admit.send(result.is_ok());
+                let _ = admit.send(prelaunch);
                 if !interrupted_wait {
                     result = watcher
                         .await
                         .expect("discovery observer returned")
                         .and(result);
                 }
-            } else if result.is_ok() && default && startup.prelaunch {
-                // A rejoining default owns a fresh prelaunch after detachment.
+            } else if prelaunch {
                 let owner = startup.clone();
                 result = tokio::task::spawn_blocking(move || {
                     observe_input(owner.input_closed.clone(), || {
@@ -227,7 +231,6 @@ impl Startup {
                 .and_then(|result| result);
             }
             drop(startup_admission);
-            let worker = &startup.runtime.worker;
             let mut control = startup
                 .cancellation
                 .lock()
@@ -239,13 +242,6 @@ impl Startup {
             {
                 return;
             }
-            worker.finish_session_preparation(
-                interrupted_wait
-                    || control.resolvers.iter().all(|resolver| {
-                        resolver.cleanup_confirmed()
-                            && (result.is_ok() || resolver.retirement_confirmed())
-                    }),
-            );
             control.interrupted_wait = worker.finish_startup(result) && interrupted_wait;
             control.retrying = false;
             if default {
@@ -273,7 +269,7 @@ impl Startup {
                 }
                 target.finish(discovered);
                 // Only prelaunch if the original default subscription is still attached.
-                if matches!(admitted.blocking_recv(), Ok(true)) && self.prelaunch {
+                if matches!(admitted.blocking_recv(), Ok(true)) {
                     self.runtime.worker.prelaunch(&generation);
                 }
                 Ok(())

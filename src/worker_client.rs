@@ -459,7 +459,7 @@ impl Client {
         true
     }
 
-    /// Launch the default process through the ordinary readiness/retirement path.
+    /// Launch the process through the ordinary readiness/retirement path.
     /// Language runtimes retain their existing first-use initialization.
     pub(crate) fn prelaunch(&self, generation: &WorkerGeneration) {
         let result = (|| -> Result<(), SendFailure> {

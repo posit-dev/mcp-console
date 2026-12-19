@@ -97,16 +97,12 @@ impl SessionSlot {
         slot.release_if_idle();
     }
 
+    /// A private preparation without confirmed cleanup keeps the slot.
+    /// Completion of shared discovery cannot retire that session's resolver.
     pub(super) fn retain_preparation(&self) {
         let mut slot = self.0.lock().expect("session slot lock");
         assert!(slot.reserved);
         slot.preparation_retained = true;
-    }
-
-    pub(super) fn preparation_retired(&self) {
-        let mut slot = self.0.lock().expect("session slot lock");
-        slot.preparation_retained = false;
-        slot.release_if_idle();
     }
 }
 
