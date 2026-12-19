@@ -310,12 +310,10 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             assert receive() == "Hello"
             discovery = receive()["Completed"]
             assert discovery["confirmed"] and "Ok" in discovery["result"], discovery
-            send({"Run": {"id": 1, "operation": "Bootstrap"}})
-            assert receive()["Completed"]["result"] == {"Ok": None}
             send(
                 {
                     "Run": {
-                        "id": 2,
+                        "id": 1,
                         "operation": {
                             "PythonVersion": {
                                 "constraints": [],
@@ -333,11 +331,11 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             identities.append(
                 capture_process_identity(int((root / "stage-pid").read_text()))
             )
-            send({"Control": {"id": 2, "control": "Interrupted"}})
-            assert receive() == {"Controlled": {"id": 2, "result": {"Ok": True}}}
+            send({"Control": {"id": 1, "control": "Interrupted"}})
+            assert receive() == {"Controlled": {"id": 1, "result": {"Ok": True}}}
             completed = receive()["Completed"]
             assert completed == {
-                "id": 2,
+                "id": 1,
                 "result": {
                     "Err": "managed Python version resolution failed with exit status: 23: independent inventory failure"
                 },
