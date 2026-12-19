@@ -593,9 +593,15 @@ def test_dbi_bounds_fetches_and_preserves_transactions(
                   cleared
                 })
                 sqlite <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
-                invisible(DBI::dbExecute(sqlite, "CREATE TABLE transaction_state (id INTEGER)"))
+                invisible(DBI::dbExecute(
+                  sqlite,
+                  "CREATE TABLE transaction_state (id INTEGER, payload BLOB)"
+                ))
                 DBI::dbBegin(sqlite)
-                invisible(DBI::dbExecute(sqlite, "INSERT INTO transaction_state VALUES (1)"))
+                invisible(DBI::dbExecute(
+                  sqlite,
+                  "INSERT INTO transaction_state (id) VALUES (1)"
+                ))
                 counted <- new("CountConnection", native = sqlite)
                 .console$sql_connection(counted)
                 """),
@@ -627,13 +633,15 @@ def test_dbi_bounds_fetches_and_preserves_transactions(
                 writeLines("DBI fetch bounds and native transaction retained")
                 """),
         )
-        client.send(sql="SELECT 1 AS id WHERE FALSE")
+        client.send(sql="SELECT id, payload FROM transaction_state")
+        assert "<binary>" in last_tool_text(client)
         client.expect(
             "empty DBI frame preserves columns\n",
             # fmt: r
             r=code("""
                 result <- .console$sql_last_result()
-                stopifnot(identical(names(result), "id"), nrow(result) == 0L)
+                stopifnot(identical(names(result), c("id", "payload")), nrow(result) == 0L)
+                stopifnot(inherits(result$payload, "blob"))
                 writeLines("empty DBI frame preserves columns")
                 """),
         )

@@ -440,14 +440,15 @@ base::local(
         dim(values) <- NULL
         valid <- rep(TRUE, nrow(x))
         sizes <- rep.int(ncol(x), nrow(x))
-      } else if (vctrs::obj_is_list(x)) {
-        # Arrow lists have one child type. Check before combining values
-        # so a VARIANT column cannot silently turn FALSE into 0.
+      } else if (vctrs::vec_is_list(x)) {
+        # vec_is_list() and the ptype attribute work back to vctrs 0.5.0.
         valid <- !vapply(x, is.null, logical(1))
         parts <- x[valid]
         if (!length(parts) && inherits(x, "vctrs_list_of")) {
-          parts <- list(vctrs::list_of_ptype(x))
+          parts <- list(attr(x, "ptype", exact = TRUE))
         }
+        # Arrow lists have one child type. Check before combining values
+        # so a VARIANT column cannot silently turn FALSE into 0.
         types <- unique(lapply(parts, vctrs::vec_slice, integer()))
         if (length(types) > 1L) {
           stop("Cannot preview a DBI list with mixed element types")
