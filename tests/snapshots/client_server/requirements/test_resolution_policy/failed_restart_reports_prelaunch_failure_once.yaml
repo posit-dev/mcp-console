@@ -1,5 +1,5 @@
 ---
-!same-as fixed MCP initialization for this execution mode
+!same-as MCP initialization for this execution mode
 ---
 send:
   requirements:
@@ -80,12 +80,11 @@ result:
 send:
   requirements:
     python:
-      - packaging
-  python: import packaging; print('recovered')
+      - six
+  python: import packaging, six; print('recovered')
 result:
   content:
     - type: text
       text: |
-        [starting new worker]
         recovered
   isError: false

@@ -991,7 +991,11 @@ impl Client {
         }
         self.clear_restart_stop_handle()
             .map_err(RestartFailure::new)?;
-        if matches!(retirement, WorkerRetirement::NeverStarted) {
+        // A failed first preparation leaves the worker eligible for prestart
+        // requirements. Only an explicit stop should mark it stopped.
+        if matches!(retirement, WorkerRetirement::NeverStarted)
+            && matches!(launch, RestartLaunch::OnNextSend)
+        {
             *worker = WorkerState::Stopped;
         }
         let retired_worker = matches!(retirement, WorkerRetirement::Stopped { .. });

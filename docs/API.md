@@ -189,6 +189,8 @@ After initial runtime discovery fails, fix the reported problem.
 The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
 Polls and input alone retain the failure until discovery succeeds.
 If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
+If the error is still pending, the next ordinary cell, input, poll, or requirements change reports it before accepting new work.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 

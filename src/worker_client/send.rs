@@ -179,7 +179,9 @@ impl Client {
                 || self.0.dynamic_resolution
                 || self.0.python_preparation,
         )?;
-        if initial_restart
+        // Ordinary requirements and callers joining a discovery retry must
+        // collect a pending failure before accepting any new work.
+        if (request.control.is_none() || initial_restart)
             && let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)?
         {
             return Ok(response);
@@ -304,9 +306,6 @@ impl Client {
                 return Ok(PreparedEvaluation::Failed(response));
             }
         };
-        if let Some(failure) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
-            return Ok(PreparedEvaluation::Failed(failure));
-        }
         let prepared = match self.prepare_admitted(
             requirements,
             &generation,

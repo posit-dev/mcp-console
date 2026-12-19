@@ -302,6 +302,9 @@ impl Client {
             if evaluation.admission.outcome()?.is_some() {
                 return Ok(());
             }
+            // This evaluation collects the prelaunch diagnostic even when
+            // discovery also rules out the requested language.
+            let startup_failed = self.take_startup_failure(&generation)?;
             if let Err(error) = readiness.and_then(|()| self.validate_cell(&cell)) {
                 Response::tool_error(error).recover_to(self.0.output.clone());
                 // Completion admits the next cell; release startup ownership first.
@@ -309,7 +312,7 @@ impl Client {
                 evaluation.complete_cell(Ok(()));
                 return Ok(());
             }
-            if self.take_startup_failure(&generation)? {
+            if startup_failed {
                 drop(startup);
                 evaluation.complete_cell(Ok(()));
                 return Ok(());

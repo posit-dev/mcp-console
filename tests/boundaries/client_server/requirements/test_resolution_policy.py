@@ -5,11 +5,14 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.lifecycle.test_control_admission import (
+    gate_initial_admission,
+)
 from boundaries.client_server.python.test_selection import configure, venv
 from boundaries.client_server.python.test_without_r import environment
 from boundaries.client_server.requirements.test_actions import inspect
@@ -26,7 +29,14 @@ from support.normalization import (
     normalize_trailing_spaces,
 )
 from support.records import Transcript
-from support.requirements import POSIX, R, command, requires
+from support.requirements import (
+    NATIVE_FIXTURES,
+    POSIX,
+    PTHREAD_RUNTIME_PARKING,
+    R,
+    command,
+    requires,
+)
 from support.r import r_test_environment
 from support.resolvers import (
     bare_runtime_environment,
@@ -764,7 +774,9 @@ def test_deferred_declaration_and_mcp_requirements_prepare_together(
             return client.finish()
 
 
-def locked_python_environment(root: Path, fixture: dict[str, str]) -> dict[str, str]:
+def configured_python_environment(
+    root: Path, fixture: dict[str, str], *, resolution: str = "fixed"
+) -> dict[str, str]:
     tools = root / "tools"
     tools.mkdir()
     (tools / "python3").symlink_to(sys.executable)
@@ -775,12 +787,62 @@ def locked_python_environment(root: Path, fixture: dict[str, str]) -> dict[str, 
             "managed": {
                 "version": "3.13",
                 "packages": ["packaging"],
-                "resolution": "fixed",
+                "resolution": resolution,
             }
         },
         cache="host",
     )
     return environment(tools, inherited=fixture)
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_early_invalid_cell_collects_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        reached, release = gate_initial_admission(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            try:
+                client.initialize_and_list_tools()
+                reached.wait("before runtime discovery")
+                client.send(r="print(1)", timeout_ms=0)
+                assert last_tool_text(client).endswith(
+                    "[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            failed = client.send(session="default")
+            assert failed["isError"] and "R cells are unavailable" in str(failed), (
+                failed
+            )
+            assert "synthetic uv failure" in str(failed), failed
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect("recovered\n", python="import packaging; print('recovered')")
+            return client.finish()
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_standalone_reset_collects_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            failed = client.send(requirements={"action": "reset"})
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            client.expect("[prepared]", requirements={"action": "reset"})
+            client.expect("recovered\n", python="import packaging; print('recovered')")
+            return client.finish()
 
 
 @requires(POSIX, command("uv"))
@@ -791,7 +853,7 @@ def test_failed_restart_reports_prelaunch_failure_once(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
-        env = locked_python_environment(root, recorded)
+        env = configured_python_environment(root, recorded, resolution="explicit")
         with McpClient(binary, execution.serve(), env, root) as client:
             client.initialize_and_list_tools()
             assert not inspect(client)["prepared"]
@@ -799,9 +861,9 @@ def test_failed_restart_reports_prelaunch_failure_once(
             assert failed["isError"] and "synthetic uv failure" in str(failed), failed
             Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
             client.expect(
-                "[starting new worker]\nrecovered\n",
-                requirements={"python": ["packaging"]},
-                python="import packaging; print('recovered')",
+                "recovered\n",
+                requirements={"python": ["six"]},
+                python="import packaging, six; print('recovered')",
             )
             return client.finish()
 
@@ -814,7 +876,7 @@ def test_early_locked_request_waits_for_configured_startup(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         checkpoint_env, started, release = checkpoint_uv_environment(root, "packaging")
-        env = locked_python_environment(root, checkpoint_env)
+        env = configured_python_environment(root, checkpoint_env)
         with (
             closing(started),
             closing(release),
@@ -856,7 +918,7 @@ def test_failed_initial_preparation_retries_locked_baseline(
         recorded, uv_record = recording_uv_environment(
             root, fail_requirement="packaging"
         )
-        env = locked_python_environment(root, recorded)
+        env = configured_python_environment(root, recorded)
         with McpClient(binary, execution.serve(), env, root) as client:
             client.initialize_and_list_tools()
             pending = inspect(client)["requirements"]
