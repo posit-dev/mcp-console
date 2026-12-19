@@ -645,6 +645,13 @@ def test_prepares_managed_python_at_startup_and_restart(
         )
         with McpClient(binary, execution.serve(), env, workspace) as client:
             client.initialize_and_list_tools()
+            # Finish prelaunch so the first declaration consistently replaces
+            # the unused worker and the recorded session numbers are stable.
+            initial = client.send(
+                requirements={"action": "get"},
+                timeout_ms=int(client.response_timeout * 1_000),
+            )
+            assert initial["structuredContent"]["prepared"], initial
             client.send(
                 requirements={"python": ["py-yaml12"]},
                 # fmt: python

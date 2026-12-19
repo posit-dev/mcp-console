@@ -18,6 +18,7 @@ from support.checkpoints import FifoCheckpoint, wait_for_checkpoint, wait_for_pa
 from support.client import McpClient
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
+from support.previews import cell_output_path
 from support.python import write_test_wheel
 from support.records import Transcript
 from support.snapshots import execution_snapshots, platform_snapshots
@@ -30,6 +31,7 @@ from support.requirements import (
     requires,
 )
 from support.suites import run_this_suite
+from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.server.test_no_r import no_r_environment
 
 
@@ -463,9 +465,10 @@ def test_compacts_native_duckdb_progress_bar(
 
                 progress = (root / "progress.bin").read_bytes()
                 session = next((root / ".agents/console/sessions").iterdir())
-                raw = session / "capture/sessions/001/cell-002.txt"
-                # The worker can reach the FIFO before the server has handled
-                # cell entry. Keep native stdout gated until capture is open.
+                # Preparing DuckDB can replace an unused prewarmed worker.
+                # Follow the recorded owner and gate stdout until capture opens.
+                await_event(client, root, "cell_started", lambda e: e["call_id"] == 2)
+                raw = cell_output_path(session, 2)
                 wait_for_path(raw, "DuckDB cell capture opened", client=client)
                 response = client.start_send(session="default", timeout_ms=220_000)
                 release.release()

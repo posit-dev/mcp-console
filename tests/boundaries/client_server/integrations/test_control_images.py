@@ -24,7 +24,12 @@ from support.evidence import compact_text
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_recording
 from support.native import LOADER_VARIABLE, build_interposer
-from support.previews import OMISSION, assert_preview, recording_events
+from support.previews import (
+    OMISSION,
+    assert_preview,
+    live_recording_events,
+    recording_events,
+)
 from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import NATIVE_FIXTURES, POSIX, R, requires
 from support.suites import run_this_suite
@@ -416,15 +421,17 @@ def test_preview_does_not_publish_omission_for_completed_intervals(
             middle = str(paths[1].relative_to(recording))
             before = [
                 event
-                for event in recording_events(recording)
+                for event in live_recording_events(recording)
                 if event["event"] == "session_output" and event["path"] == middle
             ]
             assert before and before[-1]["inline_omitted_bytes"] == 0, before
             previews = [control.request(op="preview") for _ in range(2)]
             assert previews[0]["result"] == previews[1]["result"], previews
+            # The recorded ping follows both previews without collecting output.
+            assert client.request("ping")["result"] == {}
             after = [
                 event
-                for event in recording_events(recording)
+                for event in live_recording_events(recording)
                 if event["event"] == "session_output" and event["path"] == middle
             ]
             assert all(event["inline_omitted_bytes"] == 0 for event in after), after
