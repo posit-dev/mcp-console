@@ -14,9 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.progress import without_elapsed
 from support.assertions import last_result_text
-from support.checkpoints import FifoCheckpoint
+from support.checkpoints import FifoCheckpoint, wait_for_checkpoint, wait_for_path
 from support.client import McpClient
-from support.events import Events
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.python import write_test_wheel
@@ -439,7 +438,6 @@ def test_compacts_native_duckdb_progress_bar(
                 no_r_environment(root),
                 current_directory=root,
             ) as client,
-            Events() as events,
         ):
             client.initialize_and_list_tools()
             # Finish startup and preparation before observing native progress.
@@ -466,18 +464,20 @@ def test_compacts_native_duckdb_progress_bar(
                 progress = (root / "progress.bin").read_bytes()
                 session = next((root / ".agents/console/sessions").iterdir())
                 raw = session / "capture/sessions/001/cell-002.txt"
-                events.watch_file(raw)
+                # The worker can reach the FIFO before the server has handled
+                # cell entry. Keep native stdout gated until capture is open.
+                wait_for_path(raw, "DuckDB cell capture opened", client=client)
                 response = client.start_send(session="default", timeout_ms=220_000)
                 release.release()
                 # Native stdout and completion use independent transports. The
                 # public recording proves the server received every redraw before
                 # the worker is allowed to complete this response interval.
-                deadline = time.monotonic() + 10
-                while raw.read_bytes() != progress:
-                    remaining = deadline - time.monotonic()
-                    assert remaining > 0 and events.wait(remaining), (
-                        "native progress did not reach the server recording"
-                    )
+                wait_for_checkpoint(
+                    lambda: raw if raw.read_bytes() == progress else None,
+                    "native progress reached the server recording",
+                    root=raw,
+                    client=client,
+                )
                 completion.release()
                 client.receive(response)
             finally:
