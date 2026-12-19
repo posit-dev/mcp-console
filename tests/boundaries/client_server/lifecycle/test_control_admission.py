@@ -163,19 +163,15 @@ def test_lost_interrupt_ack_does_not_signal_replacement(
                 checkpoints["fault-release"].release()
 
 
-@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING)
-@executions(DIRECT)
-def test_interrupt_before_first_resolver_registration_withholds_accepted_cell(
-    binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
-        root = Path(temporary)
-        checkpoints = {
-            name: resources.enter_context(closing(FifoCheckpoint.create(root / name)))
-            for name in ("reached", "release", "shutdown")
-        }
-        environment = {
-            **os.environ,
+def gate_initial_admission(
+    root: Path, resources: ExitStack, environment: dict[str, str]
+) -> tuple[FifoCheckpoint, FifoCheckpoint]:
+    checkpoints = {
+        name: resources.enter_context(closing(FifoCheckpoint.create(root / name)))
+        for name in ("reached", "release", "shutdown")
+    }
+    environment.update(
+        {
             LOADER_VARIABLE: str(
                 build_interposer(root, "startup_admission_checkpoint")
             ),
@@ -184,12 +180,23 @@ def test_interrupt_before_first_resolver_registration_withholds_accepted_cell(
             "MCP_CONSOLE_TEST_ADMISSION_RELEASE": str(checkpoints["release"].path),
             "MCP_CONSOLE_TEST_ADMISSION_SHUTDOWN": str(checkpoints["shutdown"].path),
         }
+    )
+    return checkpoints["reached"], checkpoints["release"]
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING)
+@executions(DIRECT)
+def test_interrupt_before_first_resolver_registration_withholds_accepted_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        environment = os.environ.copy()
+        reached, release = gate_initial_admission(root, resources, environment)
         with McpClient(binary, execution.serve(), environment, root) as client:
             try:
                 client.initialize_and_list_tools()
-                checkpoints["reached"].wait(
-                    "startup has not registered a resolver or worker"
-                )
+                reached.wait("startup has not registered a resolver or worker")
                 accepted = client.send(python="discarded_cell = True", timeout_ms=0)
                 assert not accepted.get("isError"), accepted
                 assert tool_text(accepted).endswith(
@@ -197,7 +204,7 @@ def test_interrupt_before_first_resolver_registration_withholds_accepted_cell(
                 ), accepted
                 interrupted = client.send(control="interrupt", timeout_ms=0)
                 assert not interrupted.get("isError"), interrupted
-                checkpoints["release"].release()
+                release.release()
                 settled = client.send(session="default")
                 assert settled.get("isError") is True, settled
                 assert "worker startup interrupted" in str(settled), settled
@@ -206,7 +213,7 @@ def test_interrupt_before_first_resolver_registration_withholds_accepted_cell(
                 assert tool_text(client.transcript[-1]["result"]) == "42\n"
                 return client.finish()
             finally:
-                checkpoints["release"].release()
+                release.release()
 
 
 if __name__ == "__main__":

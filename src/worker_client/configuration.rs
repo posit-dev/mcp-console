@@ -99,8 +99,6 @@ impl ClientConfiguration {
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
     ) -> Result<Self, String> {
-        #[cfg(windows)]
-        let _ = &diagnostics;
         let duckdb_extension_directory =
             crate::resolver::cache::duckdb_extension_directory(&resolver_settings)?;
         let BuiltinSettings {
@@ -179,9 +177,6 @@ impl ClientConfiguration {
                 )
             })
             .transpose()?;
-        let local_runtime;
-        #[cfg(any(unix, windows))]
-        let resolver_preparation;
         #[cfg(any(unix, windows))]
         let (preparation, discovery) = crate::resolver::preparation::Preparation::open_local(
             if skip_python { Mode::R } else { Mode::Auto },
@@ -242,138 +237,61 @@ impl ClientConfiguration {
             }
         };
         let python_only = r_home.is_none();
-        // Disabled R keeps native startup and SQL routing, while managed Python
-        // uses the existing standalone uv path without R bootstrap.
-        #[cfg(any(unix, windows))]
-        let (r, duckdb_extensions, python, r_resolver) = if python_only
-            || (!r_settings.resolution.prepares_startup()
-                && manage_python
-                && (explicit_managed || discovery.local_has_uv == Some(true)))
-        {
-            let resolver = crate::resolver::execution::PythonConfiguration {
-                preparation: preparation.clone(),
-                has_uv: discovery
-                    .local_has_uv
-                    .ok_or("local Python discovery has no uv result")?,
-            };
-            let selected = crate::local_runtime::Selection::python(
-                configured_python.clone(),
-                startup.python.manifest(python_only),
-                if startup.python.packages.is_none() {
-                    startup.python.manifest(python_only).packages
-                } else {
-                    Vec::new()
-                },
-                &resolver,
-                duckdb_extension_directory.clone(),
-                |executable, started| {
-                    crate::resolver::preparation::Preparation::inspect(
-                        crate::resolver::preparation::Operation::InspectPython {
-                            executable: executable.to_owned(),
-                        },
-                        inspection_settings.clone(),
-                        no_sandbox,
-                        diagnostics.clone(),
-                        started,
-                    )
-                },
-                on_started,
-            )
-            .and_then(|(selection, managed)| {
-                let extensions = if python_only {
-                    selection.prepare_default_duckdb_extensions(
-                        managed.as_ref(),
-                        &resolver,
-                        on_started,
-                    )?
-                } else {
-                    Default::default()
-                };
-                Ok((selection, managed, extensions))
-            });
-            let (mut selection, managed, extensions) = match selected {
-                Ok(selection) => selection,
-                Err(error) => {
-                    preparation
-                        .close()
-                        .map_err(|cleanup| format!("{error}; {cleanup}"))?;
-                    return Err(error);
-                }
-            };
-            selection.r_settings = r_settings;
-            selection.r_home = r_home;
-            selection.installation = installation;
-            // Reset retries built-in defaults after a skipped DuckDB package.
-            // Configured package lists without a provider keep extensions absent.
-            if extensions.is_some()
-                || (python_only && managed.is_some() && startup.python.packages.is_none())
-            {
-                startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
-                    .iter()
-                    .map(|extension| (*extension).into())
-                    .collect();
-            }
-            let extensions = extensions.unwrap_or_default();
-            local_runtime = Some(selection);
-            resolver_preparation = Some(preparation);
-            let python = Some(match managed {
-                Some(selected) => PythonEnvironment::Managed { selected, resolver },
-                None => bare_python,
-            });
-            (None, extensions, python, RResolver::Disabled)
-        } else {
-            if explicit_managed && !discovery.managed {
-                let error = crate::local_runtime::RESOLUTION_UNAVAILABLE;
+        let prepare_r = r_settings.resolution.prepares_startup();
+        let python_resolver = crate::resolver::execution::PythonConfiguration {
+            preparation: preparation.clone(),
+            has_uv: discovery
+                .local_has_uv
+                .ok_or("local runtime discovery has no uv result")?,
+        };
+        // Standalone Python needs uv at discovery. Package materialization
+        // and interpreter inspection then belong to retryable preparation.
+        let standalone = python_only
+            || (!prepare_r && manage_python && (explicit_managed || python_resolver.has_uv()));
+        let (python, r_resolver) = if standalone && manage_python {
+            if !python_resolver.has_uv() {
+                let error = "Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment";
                 preparation
                     .close()
                     .map_err(|cleanup| format!("{error}; {cleanup}"))?;
                 return Err(error.into());
             }
-            let prepare_r = r_settings.resolution.prepares_startup();
-            local_runtime = Some(crate::local_runtime::Selection {
-                r_home,
-                installation,
-                r_settings,
-                automatic_python_resolution: false,
-                python: None,
-            });
-            resolver_preparation = Some(preparation.clone());
-            if discovery.managed && prepare_r {
-                let python_resolver =
-                    manage_python.then_some(crate::resolver::execution::PythonConfiguration {
-                        preparation: preparation.clone(),
-                        has_uv: discovery
-                            .local_has_uv
-                            .ok_or("local R discovery has no uv result")?,
-                    });
-                (
-                    None,
-                    Default::default(),
-                    (!manage_python).then_some(bare_python),
-                    RResolver::Pending(BuiltinSetup {
-                        bootstrap: preparation,
-                        python_resolver,
-                    }),
-                )
-            } else {
-                (
-                    None,
-                    Default::default(),
-                    Some(bare_python),
-                    RResolver::Disabled,
-                )
+            if python_only && startup.python.packages.is_none() {
+                startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
+                    .iter()
+                    .map(|extension| (*extension).into())
+                    .collect();
             }
+            (
+                Some(PythonEnvironment::Pending(python_resolver)),
+                RResolver::Disabled,
+            )
+        } else if !standalone && explicit_managed && !discovery.managed {
+            let error = crate::local_runtime::RESOLUTION_UNAVAILABLE;
+            preparation
+                .close()
+                .map_err(|cleanup| format!("{error}; {cleanup}"))?;
+            return Err(error.into());
+        } else if !standalone && discovery.managed && prepare_r {
+            (
+                (!manage_python).then_some(bare_python),
+                RResolver::Pending(BuiltinSetup {
+                    bootstrap: preparation.clone(),
+                    python_resolver: manage_python.then_some(python_resolver),
+                }),
+            )
+        } else {
+            (Some(bare_python), RResolver::Disabled)
         };
-        // Configured environments are captured before either interpreter starts.
-        // Windows also retains its independent legacy peer-runtime selection.
-        let mut local_runtime = local_runtime;
-        if let Some(runtime) = &mut local_runtime {
-            runtime.automatic_python_resolution =
-                startup.python.resolution.permits_implicit_additions();
-        }
-        if let Some(runtime) = &mut local_runtime
-            && runtime.python.is_none()
-            && inspect_explicit
+        let mut runtime = crate::local_runtime::Selection {
+            r_home,
+            installation,
+            r_settings,
+            python: None,
+            automatic_python_resolution: startup.python.resolution.permits_implicit_additions(),
+        };
+        if (inspect_explicit || python_only)
+            && !matches!(python, Some(PythonEnvironment::Pending(_)))
         {
             let explicit = existing_python.or_else(|| {
                 (!python_configured && cfg!(windows) && matches!(r_resolver, RResolver::Disabled))
@@ -383,7 +301,6 @@ impl ClientConfiguration {
                     .flatten()
             });
             if let Some(explicit) = explicit {
-                let preparation = resolver_preparation.as_ref().expect("local preparation");
                 let selected = crate::python::explicit_executable(&explicit)
                     .and_then(|executable| {
                         crate::resolver::preparation::Preparation::inspect(
@@ -417,18 +334,18 @@ impl ClientConfiguration {
             sandbox_settings,
             Environment {
                 startup,
-                local_runtime,
+                local_runtime: Some(runtime),
                 custom_worker: false,
-                duckdb_extensions,
+                duckdb_extensions: Default::default(),
                 duckdb_r_targets: Vec::new(),
                 python,
-                r,
+                r: None,
                 r_resolver,
             },
         );
         configuration.duckdb_extension_directory = duckdb_extension_directory;
         configuration.resolver_settings = resolver_settings;
-        configuration.resolver_preparation = Mutex::new(resolver_preparation);
+        configuration.resolver_preparation = Mutex::new(Some(preparation));
         configuration.startup_source = startup_source;
         configuration.languages = Some(languages);
         Ok(configuration)
@@ -447,12 +364,7 @@ impl ClientConfiguration {
             .local_runtime
             .as_ref()
             .is_some_and(crate::local_runtime::Selection::python_only);
-        let python_preparation = matches!(environment.r_resolver, RResolver::Disabled)
-            && environment
-                .python
-                .as_ref()
-                .and_then(PythonEnvironment::managed)
-                .is_some();
+        let python_preparation = matches!(environment.python, Some(PythonEnvironment::Pending(_)));
         Self {
             runtime: platform::WorkerRuntime,
             program,

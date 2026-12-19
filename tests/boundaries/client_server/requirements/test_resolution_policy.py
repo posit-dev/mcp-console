@@ -5,28 +5,43 @@ import os
 import subprocess
 import sys
 import tempfile
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.lifecycle.test_control_admission import (
+    gate_initial_admission,
+)
+from boundaries.client_server.output.test_recovery import cancel_held_result
 from boundaries.client_server.python.test_selection import configure, venv
 from boundaries.client_server.python.test_without_r import environment
+from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.requirements.test_actions import inspect
 from boundaries.client_server.requirements.test_r_automatic import (
     recording_fixture_r_environment,
 )
+from support.allocations import AllocationProfile
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
+from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, Execution, executions
+from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
     normalize_trailing_spaces,
 )
-from support.records import Transcript
-from support.requirements import POSIX, R, command, requires
+from support.records import Transcript, TranscriptWithCompanions
+from support.requirements import (
+    NATIVE_FIXTURES,
+    POSIX,
+    PTHREAD_RUNTIME_PARKING,
+    R,
+    command,
+    requires,
+)
 from support.r import r_test_environment
 from support.resolvers import (
     bare_runtime_environment,
@@ -764,6 +779,320 @@ def test_deferred_declaration_and_mcp_requirements_prepare_together(
             return client.finish()
 
 
+def configured_python_environment(
+    root: Path, fixture: dict[str, str], *, resolution: str = "fixed"
+) -> dict[str, str]:
+    tools = root / "tools"
+    tools.mkdir()
+    (tools / "python3").symlink_to(sys.executable)
+    (tools / "uv").symlink_to(fixture["RETICULATE_UV"])
+    configure(
+        root,
+        {
+            "managed": {
+                "version": "3.13",
+                "packages": ["packaging"],
+                "resolution": resolution,
+            }
+        },
+        cache="host",
+    )
+    return environment(tools, inherited=fixture)
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_named_reset_requires_a_prepared_baseline(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        failure = Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"])
+        failure.unlink()
+        env = configured_python_environment(root, recorded)
+        reached, release = gate_initial_admission(root, resources, env)
+        env["MCP_CONSOLE_TEST_ADMISSION_ORDINAL"] = "1"
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            client.expect("ready\n", python="print('ready')")
+            failure.touch()
+            try:
+                client.send(session="fresh", python="x = 42", timeout_ms=0)
+                reached.wait("before named session discovery", client=client)
+                assert last_tool_text(client).endswith(
+                    "[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            call = await_event(
+                client,
+                root,
+                "tool_call",
+                lambda event: event["request"]["arguments"].get("session") == "fresh",
+            )
+            await_event(
+                client,
+                root,
+                "source_finished",
+                lambda event: event["call_id"] == call["call_id"],
+            )
+            reset = client.send(session="fresh", requirements={"action": "reset"})
+            assert reset["isError"] and "poll it before preparing" in str(reset), reset
+            state = client.send(session="fresh", requirements={"action": "get"})
+            assert not state["structuredContent"]["prepared"], state
+            failure.unlink()
+            failed = client.send(session="fresh", control="restart", python="y = 1")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            assert "starting new worker" not in str(failed), failed
+            client.expect(
+                "[prepared]", session="fresh", requirements={"action": "reset"}
+            )
+            client.expect(
+                "False False\n",
+                session="fresh",
+                python="print('x' in globals(), 'y' in globals())",
+            )
+            return client.finish()
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_early_invalid_cell_collects_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        reached, release = gate_initial_admission(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            try:
+                client.initialize_and_list_tools()
+                reached.wait("before runtime discovery")
+                client.send(
+                    r="print(1)", requirements={"action": "reset"}, timeout_ms=0
+                )
+                assert last_tool_text(client).endswith(
+                    "[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            failed = client.send(session="default")
+            assert failed["isError"] and "R cells are unavailable" in str(failed), (
+                failed
+            )
+            assert "synthetic uv failure" in str(failed), failed
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect("recovered\n", python="import packaging; print('recovered')")
+            return client.finish()
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_standalone_reset_collects_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            failed = client.send(requirements={"action": "reset"})
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            client.expect("[prepared]", requirements={"action": "reset"})
+            client.expect("recovered\n", python="import packaging; print('recovered')")
+            return client.finish()
+
+
+def gate_startup_return(
+    root: Path, resources: ExitStack, env: dict[str, str]
+) -> tuple[FifoCheckpoint, FifoCheckpoint]:
+    reached, release, parked = [
+        resources.enter_context(closing(FifoCheckpoint.create(root / name)))
+        for name in ("reached", "release", "parked")
+    ]
+    armed = root / "armed"
+    armed.touch()
+    env.update(
+        {
+            LOADER_VARIABLE: str(build_interposer(root, "startup_return_interposer")),
+            "MCP_CONSOLE_TEST_COMPLETION_ARMED": str(armed),
+            "MCP_CONSOLE_TEST_COMPLETION_STARTED": str(reached.path),
+            "MCP_CONSOLE_TEST_COMPLETION_RELEASE": str(release.path),
+            "MCP_CONSOLE_TEST_COMPLETION_PARKED": str(parked.path),
+        }
+    )
+    return reached, release
+
+
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_restart_withholds_payload_on_pending_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        fixture, started, unblock = checkpoint_uv_environment(root, "packaging")
+        resources.callback(started.close)
+        resources.callback(unblock.close)
+        fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
+        env = configured_python_environment(root, fixture)
+        reached, release = gate_startup_return(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            try:
+                client.initialize_and_list_tools()
+                started.wait("preparing configured Python packages", client=client)
+                client.send(python="original = 1", timeout_ms=0)
+                assert last_tool_text(client).endswith(
+                    "[running; poll with an empty send]"
+                )
+                unblock.release()
+                reached.wait("prelaunch failed before startup readiness", client=client)
+                failed = client.send(
+                    control="restart",
+                    python="x = 42",
+                    stdin="unexpected\n",
+                    timeout_ms=0,
+                )
+                assert failed["isError"] and "synthetic uv failure" in str(failed), (
+                    failed
+                )
+            finally:
+                release.release()
+            assert not inspect(client)["prepared"]
+            client.expect(
+                '[input requested: ""]\nexpected\n',
+                python="assert 'original' not in globals() and 'x' not in globals(); print(input())",
+                stdin="expected\n",
+            )
+            return client.finish()
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_restart_waits_for_pending_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        fixture, started, release = checkpoint_uv_environment(root, "packaging")
+        fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
+        env = configured_python_environment(root, fixture)
+        with (
+            closing(started),
+            closing(release),
+            McpClient(binary, execution.serve(), env, root) as client,
+        ):
+            client.initialize_and_list_tools()
+            started.wait("configured initial Python preparation")
+            pending = client.start_send(
+                control="restart", requirements={"action": "reset"}, python="x = 42"
+            )
+            client.await_received(pending)
+            release.release()
+            client.receive(pending)
+            failed = pending["result"]
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            assert not inspect(client)["prepared"]
+            client.expect(
+                "recovered\n", python="assert 'x' not in globals(); print('recovered')"
+            )
+            return client.finish()
+
+
+@requires(NATIVE_FIXTURES, POSIX, command("uv"))
+@executions(DIRECT)
+def test_cancelled_poll_restores_preparation_failure(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary)
+        endpoint = root / "control.sock"
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        with (
+            closing(FifoCheckpoint.create(root / "result-reached")) as reached,
+            closing(FifoCheckpoint.create(root / "result-release")) as release,
+            closing(AllocationProfile(root)) as profile,
+            McpClient(
+                binary,
+                execution.serve("--control-socket", str(endpoint)),
+                env
+                | profile.environment
+                | {
+                    "MCP_CONSOLE_TEST_RESULT_REACHED": str(reached.path),
+                    "MCP_CONSOLE_TEST_RESULT_RELEASE": str(release.path),
+                },
+                root,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect("ready\n", session="alpha", python="print('ready')")
+            profile.pause_results(True)
+            try:
+                pending = client.start_send()
+                reached.wait(
+                    "MCP poll holds the failed preparation reply", client=client
+                )
+                with ControlClient(endpoint) as control:
+                    prepared = control.request(
+                        op="prepare", requirements={"python": ["packaging"]}
+                    )["result"]
+                    restart = control.request(op="restart")
+                cancel_held_result(client, pending, release)
+            finally:
+                profile.pause_results(False)
+                release.release()
+            assert "synthetic uv failure" in str(pending["result"]), pending
+            assert prepared["status"] == "failed" and not prepared["prepared"], prepared
+            assert (
+                "error" in restart and restart["error"]["code"] == "execution_failed"
+            ), restart
+            failed = client.send(python="x = 42", stdin="unexpected\n")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            client.expect(
+                '[input requested: ""]\nexpected\n',
+                python="assert 'x' not in globals(); print(input())",
+                stdin="expected\n",
+            )
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_failed_restart_reports_prelaunch_failure_once(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded, resolution="explicit")
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            failed = client.send(control="restart")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            assert "starting new worker" not in str(failed)
+            retry = client.send(control="restart")
+            assert retry["isError"] and "synthetic uv failure" in str(retry), retry
+            assert "starting new worker" in str(retry)
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect(
+                "recovered\n",
+                requirements={"python": ["six"]},
+                python="import packaging, six; print('recovered')",
+            )
+            return client.finish()
+
+
 @requires(POSIX, command("uv"))
 @executions(DIRECT)
 def test_early_locked_request_waits_for_configured_startup(
@@ -772,29 +1101,7 @@ def test_early_locked_request_waits_for_configured_startup(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         checkpoint_env, started, release = checkpoint_uv_environment(root, "packaging")
-        tools = root / "tools"
-        tools.mkdir()
-        (tools / "python3").symlink_to(sys.executable)
-        (tools / "uv").symlink_to(checkpoint_env["RETICULATE_UV"])
-        env = {
-            **environment(tools),
-            **{
-                key: value
-                for key, value in checkpoint_env.items()
-                if key.startswith("MCP_CONSOLE_TEST_") or key == "UV_TOOL_DIR"
-            },
-        }
-        configure(
-            root,
-            {
-                "managed": {
-                    "version": "3.13",
-                    "packages": ["packaging"],
-                    "resolution": "fixed",
-                }
-            },
-            cache="host",
-        )
+        env = configured_python_environment(root, checkpoint_env)
         with (
             closing(started),
             closing(release),
@@ -826,6 +1133,37 @@ def test_early_locked_request_waits_for_configured_startup(
             return client.finish()
 
 
+@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@executions(DIRECT)
+def test_rejects_stdin_after_failed_startup_closes_input(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = configured_python_environment(root, recorded)
+        reached, release = gate_startup_return(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            try:
+                client.initialize_and_list_tools()
+                reached.wait("prelaunch failed before startup readiness", client=client)
+                failed = client.send(stdin="unexpected\n", timeout_ms=0)
+                assert failed["isError"] and "synthetic uv failure" in str(failed), (
+                    failed
+                )
+                rejected = client.send(stdin="lost\n", timeout_ms=0)
+                assert rejected["isError"] and "stdin" in str(rejected), rejected
+            finally:
+                release.release()
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect(
+                '[input requested: ""]\nretry\n',
+                python="print(input())",
+                stdin="retry\n",
+            )
+            return client.finish()
+
+
 @requires(POSIX, command("uv"))
 @executions(DIRECT)
 def test_failed_initial_preparation_retries_locked_baseline(
@@ -836,36 +1174,19 @@ def test_failed_initial_preparation_retries_locked_baseline(
         recorded, uv_record = recording_uv_environment(
             root, fail_requirement="packaging"
         )
-        tools = root / "tools"
-        tools.mkdir()
-        (tools / "python3").symlink_to(sys.executable)
-        (tools / "uv").symlink_to(recorded["RETICULATE_UV"])
-        env = {
-            **environment(tools),
-            **{
-                key: value
-                for key, value in recorded.items()
-                if key.startswith("MCP_CONSOLE_TEST_") or key == "UV_TOOL_DIR"
-            },
-        }
-        configure(
-            root,
-            {
-                "managed": {
-                    "version": "3.13",
-                    "packages": ["packaging"],
-                    "resolution": "fixed",
-                }
-            },
-            cache="host",
-        )
+        env = configured_python_environment(root, recorded)
         with McpClient(binary, execution.serve(), env, root) as client:
             client.initialize_and_list_tools()
-            failed = client.send(requirements={"action": "get"})
+            pending = inspect(client)["requirements"]
+            assert pending["python"] == ["packaging"]
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            failed = client.send(stdin="unexpected\n")
             assert failed.get("isError") and "synthetic uv failure" in str(failed), (
                 failed
             )
-            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect("[prepared]", requirements={"action": "set", **pending})
+            assert inspect(client)["prepared"]
+            assert uv_tool_run_requirements(uv_record) == [["packaging"], ["packaging"]]
             configure(
                 root, {"managed": {"packages": ["six"], "resolution": "implicit"}}
             )
@@ -882,8 +1203,9 @@ def test_failed_initial_preparation_retries_locked_baseline(
                 "requirements"
             ]["python_version"] == ["3.13"], startup
             client.expect(
-                "retry retained startup\n",
-                python="import packaging; print('retry retained startup')",
+                '[input requested: ""]\nexpected\n',
+                python="import packaging; print(input())",
+                stdin="expected\n",
             )
             baseline = uv_tool_run_requirements(uv_record)
             assert baseline == [["packaging"], ["packaging"]], baseline

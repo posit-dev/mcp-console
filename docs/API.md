@@ -185,9 +185,14 @@ An empty poll or requirements inspection can return `[worker starting]`.
 Standalone requirements wait for shared startup and preparation, including initial discovery, without a `timeout_ms` deadline.
 Once transport is ready, `[idle]` does not necessarily mean every interpreter startup hook has finished.
 
-After initial runtime discovery or preparation fails, fix the reported problem.
+After initial runtime discovery fails, fix the reported problem.
 The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
 Polls and input alone retain the failure until discovery succeeds.
+If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
+If an admitted cell owns the error, poll that cell before submitting another cell or changing requirements.
+Otherwise the next cell, input, poll, requirements change, or control reports the pending error before accepting new work.
+A restart that collects either error does not start a replacement or run bundled code.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 
