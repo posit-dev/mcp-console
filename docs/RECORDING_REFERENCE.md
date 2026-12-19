@@ -54,6 +54,7 @@ The journal and Markdown transcript retain the original note text.
 
 Source admitted before worker acquisition stays pending until its worker is known, even if an initial response has already returned.
 If the first cell's requirements replace an unused prewarmed worker, only the replacement's QMD contains that cell.
+If an explicit restart cancels the cell before preparation selects a worker, its source and any accompanying note stay in the journal and Markdown transcript only.
 A validation-rejected restart leaves its source with the surviving addressed worker.
 A note submitted with source follows that source's worker association, including across a restart.
 Without source, a note belongs to the selected logical session's worker when the call is received, or waits for that session's next actual worker if none exists.

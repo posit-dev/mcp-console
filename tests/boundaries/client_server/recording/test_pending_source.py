@@ -8,8 +8,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.requirements.test_resolution_policy import (
     configured_python_environment,
+    gate_startup_return,
 )
 from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
@@ -19,7 +21,7 @@ from support.normalization import code
 from support.previews import live_recording_events, recording_events
 from support.progress import without_elapsed
 from support.records import Transcript
-from support.requirements import POSIX, command, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, command, requires
 from support.resolvers import checkpoint_uv_environment
 from support.suites import run_this_suite
 
@@ -123,6 +125,53 @@ def test_early_requirements_record_source_only_on_the_executing_worker(
         (document,) = (recording / "sessions").glob("*.qmd")
         assert document.name == "session-002.qmd"
         assert document.read_text().count(source) == 1
+        return transcript
+
+
+@requires(NATIVE_FIXTURES, command("uv"))
+@executions(DIRECT)
+def test_restart_retires_pending_source(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
+        root = Path(directory)
+        fixture, resolving, unblock = checkpoint_uv_environment(root, "six")
+        resources.callback(resolving.close)
+        resources.callback(unblock.close)
+        env = configured_python_environment(root, fixture, resolution="explicit")
+        ready, release = gate_startup_return(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.transcript.append(
+                {
+                    "scenario": "Restart cancels the first cell before preparation selects its worker.",
+                    "fixture": "Hold startup until the cell is admitted, then block uv while it prepares six.",
+                }
+            )
+            client.initialize_and_list_tools()
+            try:
+                ready.wait("prewarmed worker before startup returns", client=client)
+                client.send(
+                    python="import six",
+                    note="An abandoned import.",
+                    requirements={"python": ["six"]},
+                    timeout_ms=0,
+                )
+                assert without_elapsed(last_result_text(client)) == (
+                    "\n[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            try:
+                resolving.wait("preparing the early cell", client=client)
+                client.send(control="restart")
+            finally:
+                unblock.release()
+            await_event(client, root, "source_finished")
+            transcript = client.finish()
+        (recording,) = (root / ".agents/console/sessions").iterdir()
+        events = recording_events(recording)
+        assert not [event for event in events if event["event"] == "source_associated"]
+        assert not list((recording / "sessions").glob("*.qmd"))
         return transcript
 
 

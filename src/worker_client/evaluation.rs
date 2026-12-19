@@ -508,7 +508,12 @@ impl Evaluation {
     }
 
     pub(super) fn associate_waiting_session(&self) {
-        self.transcript.associate_waiting_call(self.call_id);
+        // Restart retires the evaluation under this lock before changing
+        // workers. Keep it held while selecting the pending source's owner.
+        let state = self.state.lock().expect("evaluation state");
+        if !state.retired {
+            self.transcript.associate_waiting_call(self.call_id);
+        }
     }
 
     pub(super) fn associate_session(&self) {
