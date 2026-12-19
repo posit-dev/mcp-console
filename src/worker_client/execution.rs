@@ -123,9 +123,6 @@ impl Client {
             .owned_by(origin, self.0.admission_changed.clone()),
         );
         evaluation.observe_source(&cell, observation);
-        // Controlled restart retires its worker before admitting this evaluation.
-        // Early ordinary cells also need association while awaiting startup.
-        evaluation.associate_waiting_session();
         let wait_claim = evaluation
             .claim()
             .expect("a new evaluation must accept its first wait claim");
@@ -135,11 +132,13 @@ impl Client {
                 .expect("a new evaluation must accept initial stdin");
         }
         let initial_requirements = Arc::new(Mutex::new(initial_requirements));
-        *active = super::SessionOperation::Cell(ActiveEvaluation {
+        let admitted = ActiveEvaluation {
             evaluation: evaluation.clone(),
             language: cell.language,
             initial_requirements: initial_requirements.clone(),
-        });
+        };
+        admitted.associate_if_prepared();
+        *active = super::SessionOperation::Cell(admitted);
         let readiness = self.startup_result();
         drop(retry_admission);
         drop(active);
@@ -288,6 +287,7 @@ impl Client {
             let validation = readiness
                 .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
             if let Err(error) = validation {
+                evaluation.associate_waiting_session();
                 Response::tool_error(error).recover_to(self.0.output.clone());
                 // Completion admits the next cell; release startup ownership first.
                 drop(startup);
@@ -295,7 +295,11 @@ impl Client {
                 return Ok(());
             }
             if let Some(requirements) = requirements {
-                self.prepare_cell_requirements(requirements, &generation)?;
+                let prepared = self.prepare_cell_requirements(requirements, &generation);
+                // A surviving worker keeps rejected source. If it was retired,
+                // the replacement's acquisition will associate the source.
+                evaluation.associate_waiting_session();
+                prepared?;
             }
             let mut worker = self
                 .0

@@ -1,11 +1,10 @@
 ---
-!same-as modern MCP initialization for this execution mode
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.modern-custom.direct.yaml
 ---
 send:
-  python: 6 * 7
+  note: modern client
 result:
   content:
     - type: text
-      text: |
-        42
+      text: "[done]"
   isError: false

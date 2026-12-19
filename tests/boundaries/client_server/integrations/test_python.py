@@ -580,6 +580,7 @@ def test_sync_and_async_clients_receive_bounded_previews(
                     if entry["input"]["method"] == "tools/call"
                 )
                 assert output["content"] == [{"type": "text", "text": result.text}]
+                assert result.meta == output["_meta"]
                 # Check the original byte budget and complete raw log before
                 # normalizing only the fixture-owned recording path.
                 output["content"][0]["text"] = result.text.replace(

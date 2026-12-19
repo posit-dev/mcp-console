@@ -74,8 +74,10 @@ PR = (
     "client_server/sql/test_startup::r_startup_interrupt_preserves_transaction_without_replay",
     "client_server/sql/test_startup::python_startup_preserves_identity_transactions_and_captured_restart",
     "client_server/integrations/test_control",
+    "client_server/integrations/test_python_protocol",
     "client_server/integrations/test_python::callable_preserves_mixed_language_state",
     "client_server/recording/test_markdown",
+    "client_server/recording/test_pending_source",
     "client_server/recording/test_sources",
 )
 
