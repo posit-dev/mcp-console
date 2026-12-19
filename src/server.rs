@@ -108,6 +108,7 @@ impl ConsoleServer {
             .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
+        let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
             input_closed,
             runtime,
@@ -140,6 +141,7 @@ impl ConsoleServer {
                             languages: visibility,
                         },
                         sandbox.resolver,
+                        &discovery,
                         diagnostics,
                         started,
                     )?

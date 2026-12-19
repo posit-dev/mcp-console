@@ -204,16 +204,12 @@ def test_stopped_preparation_reserves_capacity_but_inspection_does_not(
 def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
     binary: Path,
 ) -> Transcript:
-    with discovery_environment() as (environment, discovery):
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
+    with discovery_environment(fail_default=True) as (environment, discovery):
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(
             binary, DIRECT.serve("-c", "sessions.max=2"), environment, discovery.root
         ) as client:
-            client.initialize_and_list_tools()
-            client.expect(python="retained = 40")
-            hidden.rename(discovery.executable)
+            failure = discovery.fail_default(client)
             accepted = client.send(
                 session="alpha", python="rejected = True", timeout_ms=0
             )
@@ -238,22 +234,31 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
                 missing = client.send(session=name, timeout_ms=0)
                 assert missing["isError"] is True, missing
                 assert f'unknown session "{name}"' in last_result_text(client)
-            assert without_elapsed_result(client.send(timeout_ms=0)) == {
+            observed = without_elapsed_result(client.send(timeout_ms=0))
+            assert observed == {
                 "content": [
                     {
                         "type": "text",
                         "text": '[session: "alpha"; status: starting]\n\n[running; poll with an empty send]\n'
-                        '[session: "default"; status: idle]\n\n[idle]',
+                        f'[session: "default"; status: stopped]\n{failure}',
                     }
                 ],
-                "isError": False,
-            }
+                "isError": True,
+            }, observed
             discovery.release()
             failed = client.send(session="alpha", timeout_ms=60000)
             assert failed["isError"] is True, failed
             assert "fixture R discovery failed" in last_result_text(client)
             discovery.assert_retired()
+            hidden = discovery.executable.with_name("hidden-R")
             discovery.executable.rename(hidden)
+            client.expect(
+                "[runtime discovery retried]\n[done]",
+                control="restart",
+                python="retained = 40",
+            )
+            # A new name reuses the successful retry even when R reappears.
+            hidden.rename(discovery.executable)
             client.expect("42\n", session="beta", python="print(42)")
             assert_limit(
                 client, 2, session="alpha", python="raise AssertionError('ran')"

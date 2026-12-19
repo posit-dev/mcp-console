@@ -2,15 +2,50 @@
 !same-as python-only MCP initialization for this execution mode
 ---
 send:
-  python: default_value = 42
+  session: default
+  python: rejected_cell = True
 result:
   content:
     - type: text
-      text: "[done]"
-  isError: false
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
 ---
 send:
   session: alpha
+  python: rejected_cell = True
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
+---
+send:
+  session: beta
+  python: rejected_cell = True
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
+---
+send:
+  session: gamma
+  python: private = 42; print(private)
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: default
   python: rejected_cell = True
 result:
   content:
@@ -45,9 +80,8 @@ result:
 send:
   session: alpha
   python: |
-    assert "rejected_cell" not in globals()
-    answer = input("retry> ")
-    print(answer)
+    assert "rejected_cell" not in globals() and "private" not in globals()
+    print(input("retry> "))
   stdin: |
     accepted input
 result:
@@ -59,24 +93,17 @@ result:
   isError: false
 ---
 send:
-  python: default_value
+  session: default
+  control: restart
+  python: assert 'rejected_cell' not in globals(); 6 * 7
 result:
   content:
     - type: text
-      text: |
+      text: |-
+        [runtime discovery retried]
         42
+        [done]
   isError: false
----
-send:
-  session: beta
-  python: rejected_cell = True
-result:
-  content:
-    - type: text
-      text: >-
-        selected Python executable is not an absolute file:
-        <workspace>/selected-python
-  isError: true
 ---
 send:
   session: beta
@@ -100,6 +127,16 @@ result:
   isError: false
 ---
 send:
+  session: gamma
+  python: private
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
   timeout_ms: 0
 result:
   content:
@@ -109,6 +146,9 @@ result:
 
         [idle]
         [session: "default"; status: idle]
+
+        [idle]
+        [session: "gamma"; status: idle]
 
         [idle]
   isError: false

@@ -800,26 +800,31 @@ def configured_python_environment(
     return environment(tools, inherited=fixture)
 
 
-@requires(NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, command("uv"))
+@requires(POSIX, command("uv"))
 @executions(DIRECT)
 def test_named_reset_requires_a_prepared_baseline(
     binary: Path, execution: Execution
 ) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+    with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
-        failure = Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"])
-        failure.unlink()
-        env = configured_python_environment(root, recorded)
-        reached, release = gate_initial_admission(root, resources, env)
-        env["MCP_CONSOLE_TEST_ADMISSION_ORDINAL"] = "1"
-        with McpClient(binary, execution.serve(), env, root) as client:
+        fixture, reached, release = checkpoint_uv_environment(root, "packaging")
+        fixture["MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT"] = "1"
+        # Arm the failure for the named session's package preparation after
+        # the default session has finished preparing the same declaration.
+        claim = Path(fixture["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"])
+        claim.touch()
+        env = configured_python_environment(root, fixture)
+        with (
+            closing(reached),
+            closing(release),
+            McpClient(binary, execution.serve(), env, root) as client,
+        ):
             client.initialize_and_list_tools()
             client.expect("ready\n", python="print('ready')")
-            failure.touch()
+            claim.unlink()
             try:
                 client.send(session="fresh", python="x = 42", timeout_ms=0)
-                reached.wait("before named session discovery", client=client)
+                reached.wait("named session is preparing packaging", client=client)
                 assert last_tool_text(client).endswith(
                     "[running; poll with an empty send]"
                 )
@@ -841,7 +846,6 @@ def test_named_reset_requires_a_prepared_baseline(
             assert reset["isError"] and "poll it before preparing" in str(reset), reset
             state = client.send(session="fresh", requirements={"action": "get"})
             assert not state["structuredContent"]["prepared"], state
-            failure.unlink()
             failed = client.send(session="fresh", control="restart", python="y = 1")
             assert failed["isError"] and "synthetic uv failure" in str(failed), failed
             assert "starting new worker" not in str(failed), failed

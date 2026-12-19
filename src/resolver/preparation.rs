@@ -39,6 +39,14 @@ pub(crate) struct Discovery {
     pub local_has_uv: Option<bool>,
 }
 
+/// Initial resolver choices, captured before any package operations.
+/// Only the resolver interprets the serialized host context.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) discovery: Discovery,
+    context: serde_json::Value,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
@@ -110,11 +118,16 @@ impl Mode {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 enum Input {
+    Resume {
+        context: serde_json::Value,
+    },
     Open {
         #[serde(default, skip_serializing_if = "Mode::is_r")]
         mode: Mode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         installation: Option<crate::local_runtime::RInstallation>,
+        #[serde(default)]
+        capture: bool,
     },
     Run {
         id: u64,

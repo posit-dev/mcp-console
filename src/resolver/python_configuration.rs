@@ -2,8 +2,11 @@ use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::sync::Arc;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ManagedPythonResolverConfiguration {
+    // A resumed resolver inherits the same launch settings. Keep UV environment
+    // values, including credentials, inside that resolver process.
+    #[serde(skip, default = "capture_uv_environment")]
     environment: Arc<BTreeMap<OsString, OsString>>,
     explicit_uv: Option<OsString>,
     reticulate_uv: Option<OsString>,
@@ -12,9 +15,6 @@ pub(crate) struct ManagedPythonResolverConfiguration {
 
 impl ManagedPythonResolverConfiguration {
     pub(crate) fn capture() -> Self {
-        let environment = std::env::vars_os()
-            .filter(|(name, _)| is_uv_environment_variable(name) && name != "UV_OFFLINE")
-            .collect::<BTreeMap<_, _>>();
         let explicit_uv = std::env::var_os("RETICULATE_UV");
         let reticulate_uv = explicit_uv
             .clone()
@@ -24,7 +24,7 @@ impl ManagedPythonResolverConfiguration {
             .filter(|uv| uv.as_os_str() != OsStr::new("managed"))
             .cloned();
         Self {
-            environment: Arc::new(environment),
+            environment: capture_uv_environment(),
             explicit_uv,
             reticulate_uv,
             uv,
@@ -116,6 +116,14 @@ impl ManagedPythonResolverConfiguration {
         }
         Ok(())
     }
+}
+
+fn capture_uv_environment() -> Arc<BTreeMap<OsString, OsString>> {
+    Arc::new(
+        std::env::vars_os()
+            .filter(|(name, _)| is_uv_environment_variable(name) && name != "UV_OFFLINE")
+            .collect(),
+    )
 }
 
 fn is_uv_environment_variable(name: &OsStr) -> bool {
