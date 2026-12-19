@@ -63,6 +63,14 @@ struct Cancellation {
     interrupted_wait: bool,
 }
 
+impl Cancellation {
+    fn discovery_retired(&self) -> bool {
+        self.resolvers
+            .iter()
+            .all(|resolver| resolver.cleanup_confirmed() && resolver.retirement_confirmed())
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Admission {
     Observe,
@@ -421,11 +429,7 @@ impl Startup {
         if !self.runtime.worker.startup_finished() {
             return Ok(shared_retry);
         }
-        if control
-            .resolvers
-            .iter()
-            .any(|resolver| !resolver.cleanup_confirmed() || !resolver.retirement_confirmed())
-        {
+        if !control.discovery_retired() {
             return Err("runtime discovery retry requires confirmed preparation cleanup".into());
         }
         let _activation = self.runtime.worker.activate_session()?;
@@ -504,49 +508,49 @@ impl Startup {
                 .await
                 .expect("discovery owner is retained");
             if let Some(Err(error)) = result.as_ref() {
-                self.finish_failed_preparation(error.clone())?;
+                self.finish_failed_discovery(error.clone())?;
             }
         }
         Ok(())
     }
 
-    pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
-        // A failed initializer has no installed configuration to own shutdown. Suppress only
-        // connection refusal before admission or resolver cancellation with confirmed
-        // cleanup. Completed setup errors must survive even without a resolver handle.
+    // The connection owns discovery even after the default session detaches.
+    // A refusal or cancellation cannot excuse a missing retirement receipt.
+    fn finish_failed_discovery(&self, error: String) -> Result<(), String> {
         let control = self.cancellation.lock().expect("startup cancellation lock");
-        // Shared discovery failures are reported and retired by the default owner.
+        if !control.discovery_retired() {
+            return Err(error);
+        }
+        let cancelled = if control.admission_cancelled || control.registration_closed {
+            // A close failure appended to the refusal must survive.
+            error == REGISTRATION_CLOSED
+        } else {
+            control.resolvers.last().is_some_and(|resolver| {
+                resolver.terminal_report().is_some_and(|report| {
+                    report.confirmed
+                        && report.control
+                            == Some(crate::resolver::ResolverControlOutcome::Cancelled)
+                        && report.result == Err(error.clone())
+                })
+            })
+        };
+        if cancelled { Ok(()) } else { Err(error) }
+    }
+
+    // Session readiness can report a local failure, a detached wait or a copy
+    // of the discovery failure already handled by the connection at EOF.
+    pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
+        let control = self.cancellation.lock().expect("startup cancellation lock");
         if (control.interrupted_wait
             && (error == "worker startup interrupted" || error == REGISTRATION_CLOSED))
-            || (matches!(self.source, Source::Shared(_))
-                && control.started.as_ref().is_some_and(|attempt| {
-                    attempt
-                        .result
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|result| result.as_ref().is_err_and(|shared| shared == &error))
-                }))
-        {
-            return Ok(());
-        }
-        if control.closed
-            && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
-                || (control.resolvers.iter().all(|resolver| {
-                    resolver.cleanup_confirmed() && resolver.retirement_confirmed()
-                }) && control.resolvers.last().is_some_and(|resolver| {
-                    // A close/retirement failure appended by the initializer is
-                    // independent of the registration refusal and must survive.
-                    if control.registration_closed {
-                        error == REGISTRATION_CLOSED
-                    } else {
-                        resolver.terminal_report().is_some_and(|report| {
-                            report.confirmed
-                                && report.control
-                                    == Some(crate::resolver::ResolverControlOutcome::Cancelled)
-                                && report.result == Err(error.clone())
-                        })
-                    }
-                })))
+            || (control.admission_cancelled && error == REGISTRATION_CLOSED)
+            || control.started.as_ref().is_some_and(|attempt| {
+                attempt
+                    .result
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|result| result.as_ref().is_err_and(|shared| shared == &error))
+            })
         {
             Ok(())
         } else {

@@ -699,19 +699,20 @@ impl Opening {
             response,
         } = self;
         let handle = connection.stop_handle(0, &state);
-        if let Err(error) = on_started(handle.clone()) {
-            let _ = handle.stop();
-            let _ = connection.close();
-            return Err(error);
+        let discovery = match on_started(handle.clone()) {
+            Ok(()) => response
+                .recv()
+                .map_err(|_| format!("{} discovery stopped", LABEL))
+                .and_then(|result| result),
+            Err(error) => {
+                let _ = handle.stop();
+                Err(error)
+            }
         }
-        let discovery = response
-            .recv()
-            .map_err(|_| format!("{} discovery stopped", LABEL))
-            .and_then(|result| result)
-            .and_then(|discovery| {
-                serde_json::from_value(discovery)
-                    .map_err(|error| format!("invalid local resolver capability result: {error}"))
-            });
+        .and_then(|discovery| {
+            serde_json::from_value(discovery)
+                .map_err(|error| format!("invalid local resolver capability result: {error}"))
+        });
         match discovery {
             Ok(discovery) => {
                 state.confirmed.store(true, Ordering::SeqCst);

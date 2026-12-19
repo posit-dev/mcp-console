@@ -220,7 +220,9 @@ Queue order does not determine which reader consumes the bytes.
 { "control": "interrupt" }
 ```
 
-Interrupt signals the active resolver, otherwise the current worker.
+During shared runtime discovery, interrupt ends the selected session's wait.
+It signals the discovery resolver only if no other session is waiting.
+After discovery, interrupt signals the active resolver or, if there is none, the current worker.
 It does not start a missing worker or retarget a replacement.
 Interruption is cooperative: code can catch, delay, or block it.
 Use restart when fresh state is required.
