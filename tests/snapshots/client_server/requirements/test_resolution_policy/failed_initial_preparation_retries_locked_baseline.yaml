@@ -43,7 +43,8 @@ result:
   isError: false
 ---
 send:
-  session: default
+  stdin: |
+    unexpected
 result:
   content:
     - type: text
@@ -134,12 +135,15 @@ result:
   isError: false
 ---
 send:
-  python: import packaging; print('retry retained startup')
+  python: import packaging; print(input())
+  stdin: |
+    expected
 result:
   content:
     - type: text
       text: |
-        retry retained startup
+        [input requested: ""]
+        expected
   isError: false
 ---
 send:

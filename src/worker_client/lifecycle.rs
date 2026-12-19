@@ -42,6 +42,8 @@ pub(super) struct LifecycleControl {
     startup: Option<WorkerStartup>,
     /// Input admitted before the current attempt publishes its worker transport.
     pub(super) startup_stdin: Option<String>,
+    /// The prelaunch error belongs to the first caller that collects its output.
+    pub(super) startup_failed: bool,
     // Registration transfers interrupt ownership before transport readiness.
     startup_transport: Option<Weak<AtomicBool>>,
 }
@@ -169,6 +171,11 @@ pub(super) enum RestartLaunch {
     OnNextSend,
 }
 
+pub(super) enum PrelaunchObservation {
+    Progress,
+    Failure,
+}
+
 impl LifecycleControl {
     pub(super) fn new(session: super::SessionSlot) -> Self {
         Self {
@@ -181,6 +188,7 @@ impl LifecycleControl {
             processes: ProcessStopHandles::default(),
             startup: None,
             startup_stdin: Some(String::new()),
+            startup_failed: false,
             startup_transport: None,
         }
     }
@@ -202,6 +210,8 @@ impl LifecycleControl {
         self.processes.resolver = None;
         self.startup = None;
         self.startup_stdin = Some(String::new());
+        // Restart collects the old output even if the new launch fails.
+        self.startup_failed = false;
         self.startup_transport = None;
         (stop_handles, deadline, self.generation.clone())
     }
@@ -1195,7 +1205,10 @@ impl Client {
         worker.finish_retirement()
     }
 
-    pub(crate) fn take_prelaunch_failure(&self) -> Result<Option<super::Response>, String> {
+    pub(super) fn take_prelaunch_output(
+        &self,
+        observation: PrelaunchObservation,
+    ) -> Result<Option<Response>, String> {
         // Admission and idle collection acquire evaluation before lifecycle.
         // Retain both guards so an accepted cell keeps ownership of its failure.
         let evaluation = self.evaluation()?;
@@ -1204,14 +1217,23 @@ impl Client {
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned")?;
-        if lifecycle.state != LifecycleState::Ready || lifecycle.controlled_send.is_some() {
+        if evaluation.is_some()
+            || lifecycle.state != LifecycleState::Ready
+            || lifecycle.controlled_send.is_some()
+            || !lifecycle.generation.is(&self.0.startup_generation)
+        {
             return Ok(None);
         }
-        // An accepted cell owns its startup failure and the accompanying output.
-        if evaluation.is_some() || !self.consume_startup_failure(&mut lifecycle) {
-            return Ok(None);
+        if !lifecycle.startup_failed {
+            return Ok(match observation {
+                PrelaunchObservation::Progress => Some(self.0.output.take()),
+                PrelaunchObservation::Failure => None,
+            });
         }
-        Ok(Some(self.0.output.take()))
+        lifecycle.startup_failed = false;
+        let mut output = self.0.output.take();
+        output.recover_to(self.0.output.clone());
+        Ok(Some(output))
     }
 
     pub(crate) fn admit(&self) -> Result<WorkerGeneration, String> {

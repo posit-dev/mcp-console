@@ -522,7 +522,6 @@ impl Client {
             return Ok(self.return_controlled_response(response));
         };
         if !initial_restart {
-            self.0.startup_failed.store(false, Ordering::Release);
             self.finish_startup(Ok(()));
         }
         self.ensure_controlled_generation(control, &generation)?;

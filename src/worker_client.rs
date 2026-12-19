@@ -159,7 +159,6 @@ struct ClientInner {
     output: OutputTape,
     lifecycle: Mutex<LifecycleControl>,
     recording: Mutex<Option<crate::transcript::Transcript>>,
-    startup_failed: AtomicBool,
 }
 
 impl std::ops::Deref for ClientInner {
@@ -350,7 +349,6 @@ impl Client {
             output: OutputTape::new(),
             lifecycle: Mutex::new(lifecycle),
             recording: Mutex::new(None),
-            startup_failed: AtomicBool::new(false),
         }))
     }
 
@@ -393,15 +391,7 @@ impl Client {
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned")?;
         lifecycle.ensure_generation(generation)?;
-        Ok(self.consume_startup_failure(&mut lifecycle))
-    }
-
-    fn consume_startup_failure(&self, lifecycle: &mut LifecycleControl) -> bool {
-        let failed = self.0.startup_failed.swap(false, Ordering::AcqRel);
-        if failed {
-            lifecycle.startup_stdin.take();
-        }
-        failed
+        Ok(std::mem::take(&mut lifecycle.startup_failed))
     }
 
     pub(crate) async fn ready(&self) -> Result<(), String> {
@@ -528,7 +518,7 @@ impl Client {
                     recording.startup_failed(&failure.message);
                 }
                 self.0.output.push_failure(failure);
-                self.0.startup_failed.store(true, Ordering::Release);
+                lifecycle.startup_failed = true;
             }
         }
     }

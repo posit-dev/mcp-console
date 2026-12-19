@@ -163,10 +163,6 @@ impl Client {
             let generation = restart.generation.ok_or_else(|| {
                 "session restart did not complete; collect Console output for details".to_string()
             })?;
-            client
-                .0
-                .startup_failed
-                .store(false, std::sync::atomic::Ordering::Release);
             client.finish_startup(Ok(()));
             client.ensure_controlled_generation(&control, &generation)?;
             Ok(serde_json::json!({
@@ -242,8 +238,10 @@ impl Client {
         // consume them nor admit a cell that the evaluator would skip as failed.
         if self
             .0
+            .lifecycle
+            .lock()
+            .map_err(|_| "worker lifecycle lock poisoned".to_string())?
             .startup_failed
-            .load(std::sync::atomic::Ordering::Acquire)
         {
             return Err(IntegratorError::Failed(
                 "worker startup failed; code was not run".into(),
@@ -428,10 +426,7 @@ impl Client {
                     .borrow()
                     .as_ref()
                     .is_some_and(Result::is_err)
-                    || self
-                        .0
-                        .startup_failed
-                        .load(std::sync::atomic::Ordering::Acquire) =>
+                    || lifecycle.startup_failed =>
                 {
                     ("failed", serde_json::Value::Null)
                 }

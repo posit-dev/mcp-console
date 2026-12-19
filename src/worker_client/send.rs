@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use super::environment::{PreparationIntent, PrepareResult};
 use super::evaluation::{self, Evaluation, EvaluationWait};
-use super::lifecycle::{self, WorkerGeneration};
+use super::lifecycle::{self, PrelaunchObservation, WorkerGeneration};
 use super::output::{self, Response, SendFailure, SendResponse};
 use super::{
     Client, INTERRUPT_GRACE, IdleResponseSnapshot, Requirements, SendControl, SendRequest,
@@ -137,9 +137,7 @@ impl Client {
                         .await?,
                 )));
             }
-            return Ok(output::render_response(SendResponse::ReplacementStarting(
-                self.0.output.take(),
-            )));
+            return Ok(output::render_response(self.startup_progress()?));
         }
         if request.control.is_none() && request.cell.is_none() && request.requirements.is_some() {
             // Standalone preparation has no output-observation deadline, including
@@ -160,9 +158,7 @@ impl Client {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => return Ok(self.startup_failure_response(error)),
                 Err(_) => {
-                    let mut response = output::render_response(SendResponse::ReplacementStarting(
-                        self.0.output.take(),
-                    ));
+                    let mut response = output::render_response(self.startup_progress()?);
                     if request.cell.is_some() {
                         response.push_tool_error(
                             "startup is pending; control was not applied and cell was not run",
@@ -183,7 +179,9 @@ impl Client {
                 || self.0.dynamic_resolution
                 || self.0.python_preparation,
         )?;
-        if initial_restart && let Some(response) = self.take_prelaunch_failure()? {
+        if initial_restart
+            && let Some(response) = self.take_prelaunch_output(PrelaunchObservation::Failure)?
+        {
             return Ok(response);
         }
         if let Some(control) = request.control {
@@ -306,8 +304,8 @@ impl Client {
                 return Ok(PreparedEvaluation::Failed(response));
             }
         };
-        if let Some(failure) = self.take_prelaunch_failure()? {
-            return Ok(self.recover_failed_evaluation(failure));
+        if let Some(failure) = self.take_prelaunch_output(PrelaunchObservation::Failure)? {
+            return Ok(PreparedEvaluation::Failed(failure));
         }
         let prepared = match self.prepare_admitted(
             requirements,
@@ -445,8 +443,14 @@ impl Client {
                         .await
                         .is_err()
                         {
-                            return Ok(SendResponse::ReplacementStarting(self.0.output.take()));
+                            return Ok(self.startup_progress()?);
                         }
+                    }
+                    if stdin.is_some()
+                        && let Some(failure) =
+                            self.take_prelaunch_output(PrelaunchObservation::Failure)?
+                    {
+                        return Ok(SendResponse::Failed(failure));
                     }
                     if let Some(stdin) = stdin
                         && let Err(failure) = self.write_idle_stdin(stdin, generation.clone()).await
@@ -482,6 +486,17 @@ impl Client {
                 )
                 .await?,
         ))
+    }
+
+    fn startup_progress(&self) -> Result<SendResponse, String> {
+        let output = self
+            .take_prelaunch_output(PrelaunchObservation::Progress)?
+            .unwrap_or_default();
+        Ok(if output.is_error() {
+            SendResponse::Failed(output)
+        } else {
+            SendResponse::ReplacementStarting(output)
+        })
     }
 
     /// Drains through an idle-response cut while this call owns the generation,

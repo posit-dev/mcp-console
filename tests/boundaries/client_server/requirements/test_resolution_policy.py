@@ -764,6 +764,48 @@ def test_deferred_declaration_and_mcp_requirements_prepare_together(
             return client.finish()
 
 
+def locked_python_environment(root: Path, fixture: dict[str, str]) -> dict[str, str]:
+    tools = root / "tools"
+    tools.mkdir()
+    (tools / "python3").symlink_to(sys.executable)
+    (tools / "uv").symlink_to(fixture["RETICULATE_UV"])
+    configure(
+        root,
+        {
+            "managed": {
+                "version": "3.13",
+                "packages": ["packaging"],
+                "resolution": "fixed",
+            }
+        },
+        cache="host",
+    )
+    return environment(tools, inherited=fixture)
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_failed_restart_reports_prelaunch_failure_once(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
+        env = locked_python_environment(root, recorded)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.initialize_and_list_tools()
+            assert not inspect(client)["prepared"]
+            failed = client.send(control="restart")
+            assert failed["isError"] and "synthetic uv failure" in str(failed), failed
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            client.expect(
+                "[starting new worker]\nrecovered\n",
+                requirements={"python": ["packaging"]},
+                python="import packaging; print('recovered')",
+            )
+            return client.finish()
+
+
 @requires(POSIX, command("uv"))
 @executions(DIRECT)
 def test_early_locked_request_waits_for_configured_startup(
@@ -772,29 +814,7 @@ def test_early_locked_request_waits_for_configured_startup(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         checkpoint_env, started, release = checkpoint_uv_environment(root, "packaging")
-        tools = root / "tools"
-        tools.mkdir()
-        (tools / "python3").symlink_to(sys.executable)
-        (tools / "uv").symlink_to(checkpoint_env["RETICULATE_UV"])
-        env = {
-            **environment(tools),
-            **{
-                key: value
-                for key, value in checkpoint_env.items()
-                if key.startswith("MCP_CONSOLE_TEST_") or key == "UV_TOOL_DIR"
-            },
-        }
-        configure(
-            root,
-            {
-                "managed": {
-                    "version": "3.13",
-                    "packages": ["packaging"],
-                    "resolution": "fixed",
-                }
-            },
-            cache="host",
-        )
+        env = locked_python_environment(root, checkpoint_env)
         with (
             closing(started),
             closing(release),
@@ -836,40 +856,18 @@ def test_failed_initial_preparation_retries_locked_baseline(
         recorded, uv_record = recording_uv_environment(
             root, fail_requirement="packaging"
         )
-        tools = root / "tools"
-        tools.mkdir()
-        (tools / "python3").symlink_to(sys.executable)
-        (tools / "uv").symlink_to(recorded["RETICULATE_UV"])
-        env = {
-            **environment(tools),
-            **{
-                key: value
-                for key, value in recorded.items()
-                if key.startswith("MCP_CONSOLE_TEST_") or key == "UV_TOOL_DIR"
-            },
-        }
-        configure(
-            root,
-            {
-                "managed": {
-                    "version": "3.13",
-                    "packages": ["packaging"],
-                    "resolution": "fixed",
-                }
-            },
-            cache="host",
-        )
+        env = locked_python_environment(root, recorded)
         with McpClient(binary, execution.serve(), env, root) as client:
             client.initialize_and_list_tools()
             pending = inspect(client)["requirements"]
             assert pending["python"] == ["packaging"]
-            failed = client.send(session="default")
+            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
+            failed = client.send(stdin="unexpected\n")
             assert failed.get("isError") and "synthetic uv failure" in str(failed), (
                 failed
             )
             client.expect("[prepared]", requirements={"action": "set", **pending})
             assert uv_tool_run_requirements(uv_record) == [["packaging"]]
-            Path(recorded["MCP_CONSOLE_TEST_UV_FAILURE_MARKER"]).unlink()
             configure(
                 root, {"managed": {"packages": ["six"], "resolution": "implicit"}}
             )
@@ -886,8 +884,9 @@ def test_failed_initial_preparation_retries_locked_baseline(
                 "requirements"
             ]["python_version"] == ["3.13"], startup
             client.expect(
-                "retry retained startup\n",
-                python="import packaging; print('retry retained startup')",
+                '[input requested: ""]\nexpected\n',
+                python="import packaging; print(input())",
+                stdin="expected\n",
             )
             baseline = uv_tool_run_requirements(uv_record)
             assert baseline == [["packaging"], ["packaging"]], baseline
