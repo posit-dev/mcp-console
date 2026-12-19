@@ -29,14 +29,17 @@ pub(super) fn send_response_from_wait(wait: EvaluationWait) -> SendResponse {
 }
 
 impl Client {
-    /// Aggregate polls collect undelivered output without repeating a dormant
-    /// named session's cached discovery error. Targeted calls retain that error.
-    pub(crate) async fn poll_active(&self, request: SendRequest) -> Result<Response, String> {
-        if self.0.session_kind == super::SessionKind::Named
+    /// A detached waiter or failed named session retains its error for
+    /// targeted calls. Aggregate polls collect only its undelivered output.
+    pub(crate) async fn poll_active(
+        &self,
+        request: SendRequest,
+        interrupted_wait: bool,
+    ) -> Result<Response, String> {
+        let failed_named = self.0.session_kind == super::SessionKind::Named
             && self.startup_finished()
-            && !self.is_configured()
-            && self.current_evaluation()?.is_none()
-        {
+            && !self.is_configured();
+        if (interrupted_wait || failed_named) && self.current_evaluation()?.is_none() {
             let mut output = self.0.output.take();
             if output.has_pending_output() {
                 output.recover_to(self.0.output.clone());

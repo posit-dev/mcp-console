@@ -94,7 +94,15 @@ def test_interrupt_default_during_shared_discovery(binary: Path) -> Transcript:
                 ), inspection
             finally:
                 discovery.release()
-            client.expect("42\n", session="alpha")
+            # Aggregate polls collect alpha without replaying default's
+            # delivered interruption. A targeted poll still observes it.
+            for expected in ("42\n", "\n[idle]"):
+                poll = client.send(timeout_ms=60_000)
+                assert poll == {
+                    "content": [{"type": "text", "text": expected}],
+                    "isError": False,
+                }, poll
+            assert client.send(session="default") == interrupted
             client.expect("42\n", session="alpha", python="answer")
             client.expect(
                 "False\n", session="default", python='print("withheld" in globals())'
@@ -138,6 +146,22 @@ def test_interrupt_named_wait_releases_capacity_during_discovery(
             discovery.release()
             client.expect("42\n", session="alpha")
             return normalize_recording(client.finish(), discovery.root)
+
+
+def cancel_pending_send(client: McpClient, root: Path, request_id: int | str) -> None:
+    # Keep startup blocked until the journal confirms handler cancellation.
+    client.notify("notifications/cancelled", requestId=request_id)
+    assert client.request("ping")["result"] == {}
+    call = await_event(
+        client, root, "tool_call", lambda event: event["request_id"] == request_id
+    )
+    cancelled = await_event(
+        client, root, "tool_result", lambda event: event["call_id"] == call["call_id"]
+    )
+    assert cancelled["error"] == {
+        "code": -32603,
+        "message": "request cancelled; poll with an empty send for any admitted cell",
+    }, cancelled
 
 
 @requires(NATIVE_FIXTURES, PROCESS_EVENTS, command("rustc"))
@@ -206,26 +230,7 @@ def test_cancelled_aggregate_poll_releases_named_startup_observation(
                     assert delivered["delivered"] is True, delivered
                     pending = client.start_send(**selection, timeout_ms=60_000)
                     wait_for_send_admission(client, session="alpha")
-                    client.notify("notifications/cancelled", requestId=pending["id"])
-                    assert client.request("ping")["result"] == {}
-                    call = await_event(
-                        client,
-                        root,
-                        "tool_call",
-                        lambda event: event["request_id"] == pending["id"],
-                    )
-                    # The journal confirms handler cancellation while discovery is
-                    # still blocked, before the next poll attempts the released claim.
-                    cancelled = await_event(
-                        client,
-                        root,
-                        "tool_result",
-                        lambda event: event["call_id"] == call["call_id"],
-                    )
-                    assert cancelled["error"] == {
-                        "code": -32603,
-                        "message": "request cancelled; poll with an empty send for any admitted cell",
-                    }, cancelled
+                    cancel_pending_send(client, root, pending["id"])
                     if selection:
                         armed.touch()
                         # The held write returns only on release, so the recording

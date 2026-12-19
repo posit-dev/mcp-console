@@ -69,13 +69,31 @@ result:
   isError: true
 ---
 send:
-  session: alpha
+  timeout_ms: 60000
 result:
   content:
     - type: text
       text: |
         42
   isError: false
+---
+send:
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: worker startup interrupted
+  isError: true
 ---
 send:
   session: alpha

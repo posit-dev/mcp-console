@@ -434,6 +434,13 @@ impl Client {
             .is_some()
     }
 
+    pub(crate) fn startup_succeeded(&self) -> bool {
+        matches!(
+            *self.0.startup.lock().expect("startup result lock").borrow(),
+            Some(Ok(()))
+        )
+    }
+
     pub(crate) fn retry_failed_startup(&self) -> bool {
         let active = self.0.operation.lock().expect("session operation lock");
         let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");

@@ -399,17 +399,18 @@ impl ConsoleServer {
             let runtime = startup.runtime();
             let call_id = call.id();
             polls.push(async move {
+                let request = crate::worker_client::SendRequest {
+                    cell: None,
+                    stdin: None,
+                    requirements: None,
+                    control: None,
+                    deadline,
+                    transcript: runtime.transcript.clone(),
+                    call_id,
+                };
                 let response = runtime
                     .worker
-                    .poll_active(crate::worker_client::SendRequest {
-                        cell: None,
-                        stdin: None,
-                        requirements: None,
-                        control: None,
-                        deadline,
-                        transcript: runtime.transcript.clone(),
-                        call_id,
-                    })
+                    .poll_active(request, startup.interrupted_wait())
                     .await
                     .unwrap_or_else(crate::worker_client::Response::tool_error);
                 (name, runtime, response)
@@ -662,13 +663,10 @@ impl ServerHandler for ConsoleServer {
         let runtime_probe =
             context.meta.get(crate::warmup::RUNTIME_META) == Some(&serde_json::Value::Bool(true));
         let runtime_worker = runtime.worker.clone();
-        // A restart can reset completed failed readiness later in this call.
-        // Its wait stays cancellable until initial configuration is accepted.
+        // Shared discovery can install a configuration after this session
+        // detached. Its next call can still rejoin startup and wait for admission.
         let cancellable_observation = poll_all
-            || selected.is_none_or(|startup| {
-                let runtime = startup.runtime();
-                !runtime.worker.startup_finished() || !runtime.worker.is_configured()
-            });
+            || selected.is_none_or(|startup| !startup.runtime().worker.startup_succeeded());
         context.extensions.insert(call.clone());
         // Call the known send route directly so argument decoding errors enter
         // the bounded renderer before the router converts them to plain text.

@@ -11,7 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server._harness import wait_for_stopped_process
-from support.assertions import last_tool_text
+from boundaries.client_server.server.test_session_startup import cancel_pending_send
+from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.discovery import discovery_environment
@@ -133,6 +134,56 @@ def test_eof_retires_stalled_discovery_capture(binary: Path) -> Transcript:
                 return normalize_recording(transcript, root) + [
                     {"stderr": errors, "session_resolver_retired": True}
                 ]
+
+
+@requires(POSIX, PROCESS_EVENTS, R, command("ir"), command("rustc"))
+def test_cancelled_restart_after_detaching_from_discovery(binary: Path) -> Transcript:
+    r, _ = r_test_environment()
+    with discovery_environment(r_home=Path(r["R_HOME"])) as (probe, discovery):
+        root = discovery.root
+        env, _ = recording_ir_environment(root)
+        env.pop("R_HOME")
+        env["PATH"] = os.pathsep.join((probe["PATH"], env["PATH"]))
+        env["RETICULATE_PYTHON"] = sys.executable
+        with (
+            closing(FifoCheckpoint.create(root / "ir-started")) as started,
+            closing(FifoCheckpoint.create(root / "ir-release")) as release,
+        ):
+            env.update(
+                MCP_CONSOLE_TEST_IR_BLOCK_REQUIREMENT="praise",
+                MCP_CONSOLE_TEST_IR_STARTED=str(started.path),
+                MCP_CONSOLE_TEST_IR_RELEASE=str(release.path),
+            )
+            arguments = DIRECT.serve("-c", "cache=host", "-c", 'r.packages=["praise"]')
+            with McpClient(binary, arguments, env, root) as client:
+                client.initialize_and_list_tools()
+                discovery.wait("default is discovering R")
+                client.send(session="default", python="withheld = True", timeout_ms=0)
+                client.send(
+                    session="alpha",
+                    requirements={"action": "set", "r": []},
+                    python="42",
+                    timeout_ms=0,
+                )
+                try:
+                    interrupted = client.send(session="default", control="interrupt")
+                    assert interrupted["isError"], interrupted
+                    assert last_result_text(client) == "worker startup interrupted"
+                finally:
+                    discovery.release()
+                client.expect("42\n", session="alpha")
+                pending = client.start_send(
+                    control="restart", python="cancelled_cell = True"
+                )
+                try:
+                    started.wait(
+                        "default is preparing packages after rejoining", client=client
+                    )
+                    cancel_pending_send(client, root, pending["id"])
+                finally:
+                    release.release()
+                client.expect("False\n", python="'cancelled_cell' in globals()")
+                return normalize_recording(client.finish(), root)
 
 
 if __name__ == "__main__":

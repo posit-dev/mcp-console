@@ -472,6 +472,13 @@ impl Startup {
         self.runtime.clone()
     }
 
+    pub fn interrupted_wait(&self) -> bool {
+        self.cancellation
+            .lock()
+            .expect("startup cancellation lock")
+            .interrupted_wait
+    }
+
     pub async fn cancel(&self, deadline: std::time::Instant) -> Result<(), String> {
         {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
