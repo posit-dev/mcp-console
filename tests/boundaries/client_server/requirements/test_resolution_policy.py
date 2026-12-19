@@ -2,7 +2,6 @@
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,7 +19,7 @@ from boundaries.client_server.requirements.test_r_automatic import (
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
-from support.execution import DIRECT, Execution, executions
+from support.execution import DIRECT, RUNTIME, Execution, executions
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
@@ -28,8 +27,9 @@ from support.normalization import (
 )
 from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
-from support.r import isolated_r_home, r_test_environment
+from support.r import r_test_environment
 from support.resolvers import (
+    bare_runtime_environment,
     checkpoint_uv_environment,
     ir_run_records,
     recording_ir_environment,
@@ -432,6 +432,7 @@ def test_fixed_rejects_py_require_preparation(
         configure(
             root,
             {"managed": {"version": "3.13", "packages": [], "resolution": "fixed"}},
+            languages=["r"],
             cache="host",
             r={"packages": [], "resolution": "fixed"},
         )
@@ -439,6 +440,9 @@ def test_fixed_rejects_py_require_preparation(
             client.initialize_and_list_tools()
             startup = inspect(client)
             baseline = uv_tool_run_requirements(uv_record)
+            assert baseline, (
+                "an explicit managed Python selection must still prepare Python"
+            )
             client.expect(
                 # fmt: r
                 r=code("""
@@ -478,6 +482,22 @@ def test_fixed_rejects_py_require_preparation(
             assert inspect(client) == startup
             assert uv_tool_run_requirements(uv_record) == baseline
             return client.finish()
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_r_only_uses_preinstalled_r_without_preparing_python(
+    binary: Path, execution: Execution
+) -> Transcript:
+    env, _ = r_test_environment()
+    env.pop("RETICULATE_PYTHON", None)
+    args = execution.serve("-c", "languages=[r]", "-c", "r.resolution=disabled")
+    with McpClient(binary, args, env) as client:
+        client.initialize_and_list_tools()
+        client.expect("[1] 42\n", r="sum(40, 2)")
+        startup = inspect(client)
+        assert not startup["prepared"] and startup["requirements"]["python"] == []
+        return client.finish()
 
 
 @requires(POSIX, R, command("uv"), command("ir"))
@@ -568,27 +588,8 @@ def test_promised_r_startup_requires_tooling(
         root = Path(temporary)
         selected = venv(root)
         env, _ = r_test_environment()
-        # R_LIBS cannot hide reticulate installed in R's own library. Its uv
-        # bootstrap would otherwise make package preparation available without uv or ir.
-        home = isolated_r_home(root, env)
-        library = home / "library"
-        installed = library.resolve()
-        library.unlink()
-        library.mkdir()
-        for package in installed.iterdir():
-            if package.name != "reticulate":
-                (library / package.name).symlink_to(package)
-        empty = root / "empty-library"
-        empty.mkdir()
-        for name in ("uname", "sed", "rm", "sh"):
-            (home / "bin" / name).symlink_to(shutil.which(name, path=os.defpath))
-        env.update(
-            PATH=str(home / "bin"),
-            R_LIBS=str(empty),
-            R_LIBS_USER=str(empty),
-            R_LIBS_SITE=str(empty),
-        )
-        env.pop("RETICULATE_UV", None)
+        env = bare_runtime_environment(env, root / "empty-library")
+        env["PATH"] = os.defpath
         for mode, packages in (("explicit", None), ("fixed", [])):
             r = {"resolution": mode}
             if packages is not None:

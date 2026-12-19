@@ -36,8 +36,8 @@ mod platform;
 mod platform;
 
 use crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS;
-pub(crate) use configuration::ClientConfiguration;
 use configuration::RResolver;
+pub(crate) use configuration::{BuiltinSettings, ClientConfiguration};
 pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};

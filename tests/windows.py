@@ -767,8 +767,10 @@ class WindowsConsole(unittest.TestCase):
         from support.checkpoints import wait_for_checkpoint
         from support.previews import live_recording_events
 
-        session = self.session()
-        session.send(python="pass")
+        session = Session(python=sys.executable, overrides=("r.resolution=disabled",))
+        self.addCleanup(session.close)
+        session.initialize()
+        session.expect("before restart", python="print('before restart')")
         (recording,) = (
             Path(session.directory.name) / ".agents/console/sessions"
         ).iterdir()
@@ -797,7 +799,7 @@ class WindowsConsole(unittest.TestCase):
             wait_for_checkpoint(
                 running_result,
                 "stream prefix was returned while the cell was gated",
-                root=recording / "capture",
+                root=recording / "capture/events.jsonl",
                 timeout=session.timeout,
             )
             gate.sendall(b"1")
@@ -840,7 +842,10 @@ class WindowsConsole(unittest.TestCase):
             with McpClient(
                 BINARY,
                 DIRECT.serve(
-                    "-c", "r=null", "-c", "python=" + json.dumps(sys.executable)
+                    "-c",
+                    "r.resolution=disabled",
+                    "-c",
+                    "python=" + json.dumps(sys.executable),
                 ),
                 os.environ.copy(),
                 root,

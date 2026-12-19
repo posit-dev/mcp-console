@@ -13,7 +13,7 @@ from support.execution import SANDBOXED, Execution
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.processes import ProcessIdentity, child_process_identities
-from support.r import r_test_environment
+from support.r import isolate_system_reticulate, r_test_environment
 from support.requirements import R
 from support.python import virtualenv_python
 
@@ -468,6 +468,7 @@ def bare_runtime_environment(
     environment.pop("RETICULATE_PYTHON", None)
     for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
         environment[name] = str(library)
+    isolate_system_reticulate(environment, library)
     return environment
 
 

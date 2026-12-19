@@ -509,6 +509,7 @@ class WebsiteTests(unittest.TestCase):
         for route in (
             "build",
             "r-guide",
+            "shiny",
             "python-guide",
             "send_operations",
         ):
@@ -525,6 +526,7 @@ class WebsiteTests(unittest.TestCase):
                 for target in (
                     "build",
                     "r-guide",
+                    "shiny",
                     "python-guide",
                     "send_operations",
                     "tool_configuration",

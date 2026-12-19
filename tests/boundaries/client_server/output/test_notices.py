@@ -12,7 +12,7 @@ from support.previews import cell_output_path
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.previews import OMISSION, TEXT_BUDGET, assert_preview
 from support.records import Transcript
@@ -173,7 +173,7 @@ def test_qualifies_retained_files_after_recording_stops(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_starts_notice_on_new_line_after_polled_partial_line(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -207,7 +207,7 @@ def test_starts_notice_on_new_line_after_polled_partial_line(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_starts_cell_notice_at_line_start_after_partial_cell_output(
     binary: Path, execution: Execution
 ) -> Transcript:

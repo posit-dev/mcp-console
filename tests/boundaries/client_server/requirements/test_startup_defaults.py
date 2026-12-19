@@ -15,7 +15,11 @@ from support.execution import DIRECT, Execution, executions
 from support.normalization import code
 from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
-from support.resolvers import expose_uv, recording_uv_environment
+from support.resolvers import (
+    bare_runtime_environment,
+    expose_uv,
+    recording_uv_environment,
+)
 from support.r import r_test_environment
 from boundaries.client_server.requirements.test_actions import inspect
 from boundaries.client_server.python.test_selection import configure, venv
@@ -375,14 +379,8 @@ def test_requested_r_packages_require_preparation(
         tools.mkdir()
         environments = {"without R": environment(tools)}
         bare, _ = r_test_environment()
-        bare.update(
-            PATH=os.defpath,
-            R_LIBS=str(root / "empty-library"),
-            R_LIBS_USER=str(root / "empty-library"),
-            R_LIBS_SITE=str(root / "empty-library"),
-        )
-        bare.pop("RETICULATE_UV", None)
-        (root / "empty-library").mkdir()
+        bare = bare_runtime_environment(bare, root / "empty-library")
+        bare["PATH"] = os.defpath
         environments["without R preparation"] = bare
         for label, env in environments.items():
             configure(root, {"existing": str(selected)}, r={"packages": ["praise"]})
