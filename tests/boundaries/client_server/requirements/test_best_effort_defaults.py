@@ -333,6 +333,29 @@ def test_reset_restores_extensions_after_python_duckdb_default_recovers(
             ], accepted
             assert accepted["requirements"]["duckdb"] == [], accepted
 
+            # A first explicit set can match the configured defaults even
+            # though preparation omitted DuckDB from the accepted declaration.
+            first = client.send(
+                session="fresh",
+                requirements={
+                    "action": "set",
+                    "python": [*accepted["requirements"]["python"], "duckdb"],
+                    "duckdb": ["icu", "json", "sqlite"],
+                },
+                python="should_not_run = True",
+            )
+            assert first["isError"] and "python.managed.resolution=fixed" in str(
+                first
+            ), first
+            first["content"][0]["text"] = normalize_python_resolution_error(
+                last_result_text(client)
+            )
+            client.expect(
+                "False\n",
+                session="fresh",
+                python="print('should_not_run' in globals())",
+            )
+
             for action in ("add", "set"):
                 result = client.send(
                     control="restart",
@@ -424,6 +447,10 @@ def test_configured_r_default_stays_required(
             assert result.get("isError"), result
             assert "synthetic `ir` failure for tidyverse" in last_result_text(client)
             assert "skipping default" not in last_result_text(client)
+            reset = client.send(requirements={"action": "reset"})
+            assert reset["isError"] and "synthetic `ir` failure for tidyverse" in str(
+                reset
+            ), reset
             return client.finish()
 
 

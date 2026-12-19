@@ -187,6 +187,10 @@ They do not count the complete result.
 The whole-response text budget can shorten them further.
 A preview is not a data export: fetch and save results explicitly when you need the complete dataset.
 
+On a selected R DBI connection, list previews reflect the R values returned by the driver.
+At each level, non-`NULL` elements must share an R type.
+For lists with mixed types, such as DuckDB `[1::VARIANT, FALSE::VARIANT]`, use `DBI::dbGetQuery()` directly in R.
+
 ### Retrieve the last SQL result
 
 After inspecting a SQL preview, retrieve its result in the connection's owning language:

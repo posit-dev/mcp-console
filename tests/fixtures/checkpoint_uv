@@ -48,6 +48,9 @@ def checkpoint() -> None:
     if interruptible:
         wait_for_interrupt()
     wait(os.environ["MCP_CONSOLE_TEST_UV_RELEASE"])
+    if "MCP_CONSOLE_TEST_UV_FAIL_AT_CHECKPOINT" in os.environ:
+        print("synthetic uv failure", file=sys.stderr)
+        raise SystemExit(99)
 
 
 def reuse_resolved_python() -> None:

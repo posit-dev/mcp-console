@@ -43,7 +43,8 @@ result:
   isError: false
 ---
 send:
-  session: default
+  stdin: |
+    unexpected
 result:
   content:
     - type: text
@@ -77,6 +78,47 @@ result:
   content:
     - type: text
       text: "[prepared]"
+  isError: false
+---
+send:
+  requirements:
+    action: get
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [
+              "packaging"
+            ],
+            "duckdb": [],
+            "python_version": [
+              "3.13"
+            ],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python:
+        - packaging
+      duckdb: []
+      python_version:
+        - "3.13"
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r: []
+      python: []
   isError: false
 ---
 send:
@@ -134,12 +176,15 @@ result:
   isError: false
 ---
 send:
-  python: import packaging; print('retry retained startup')
+  python: import packaging; print(input())
+  stdin: |
+    expected
 result:
   content:
     - type: text
       text: |
-        retry retained startup
+        [input requested: ""]
+        expected
   isError: false
 ---
 send:

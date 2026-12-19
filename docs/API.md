@@ -189,6 +189,10 @@ Once transport is ready, `[idle]` does not necessarily mean every interpreter st
 After initial discovery fails, fix the reported problem and use an explicit restart in the default session or an existing named session to retry it.
 Ordinary calls, including the first cell for a new name, report the discovery failure.
 If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
+If an admitted cell owns the error, poll that cell before submitting another cell or changing requirements.
+Otherwise the next cell, input, poll, requirements change, or control reports the pending error before accepting new work.
+A restart that collects either error does not start a replacement or run bundled code.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 

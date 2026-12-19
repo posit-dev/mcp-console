@@ -42,7 +42,8 @@ def test_host_temp_preserves_environment_and_r_cleans_its_session(
         settings = {
             "cache": "host",
             "python": sys.executable,
-            "r": {"packages": []},
+            # Redirecting XDG_CACHE_HOME would rebuild an unrelated R library.
+            "r": {"resolution": "disabled"},
             "languages": ["r", "python"],
             "environment": {
                 "TMPDIR": str(temporary),

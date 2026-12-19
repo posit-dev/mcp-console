@@ -4,6 +4,15 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use super::{Environment, PythonEnvironment, WorkerState, platform};
+use crate::resolver::preparation::Mode;
+use crate::settings::startup::{Language, Startup};
+
+pub(crate) struct BuiltinSettings {
+    pub r: crate::settings::R,
+    pub python: Option<crate::settings::PythonChoice>,
+    pub startup: Option<Startup>,
+    pub languages: Option<crate::cell::Languages>,
+}
 
 pub(crate) struct ClientConfiguration {
     pub(super) runtime: platform::WorkerRuntime,
@@ -43,8 +52,7 @@ pub(super) enum RResolver {
 #[derive(Clone)]
 pub(super) struct BuiltinSetup {
     pub(super) bootstrap: crate::resolver::preparation::Preparation,
-    pub(super) python_resolver: crate::resolver::execution::PythonConfiguration,
-    pub(super) configured_python: Option<OsString>,
+    pub(super) python_resolver: Option<crate::resolver::execution::PythonConfiguration>,
 }
 
 /// Launch settings and discovered runtime choices captured before a session can change them.
@@ -118,14 +126,6 @@ impl ClientConfiguration {
         session
     }
 
-    pub(crate) fn with_startup(
-        mut self,
-        startup: Option<crate::settings::startup::Startup>,
-    ) -> Self {
-        self.startup_source = startup;
-        self
-    }
-
     pub(crate) fn with_resolver_settings(
         mut self,
         settings: crate::settings::SandboxSettings,
@@ -164,16 +164,20 @@ impl ClientConfiguration {
     pub(crate) fn builtin(
         no_sandbox: bool,
         sandbox_settings: crate::settings::SandboxSettings,
-        python: Option<crate::settings::PythonChoice>,
-        r_settings: crate::settings::R,
+        settings: BuiltinSettings,
         resolver_settings: crate::settings::SandboxSettings,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
     ) -> Result<Self, String> {
         let duckdb_extension_directory =
             crate::resolver::cache::duckdb_extension_directory(&resolver_settings)?;
-        let languages = crate::cell::Languages::from_environment()?;
-        let legacy_python = python.is_none();
+        let BuiltinSettings {
+            r: r_settings,
+            python,
+            startup: startup_source,
+            languages: visibility,
+        } = settings;
+        let python_configured = python.is_some();
         let mut startup = super::environment::StartupRequirements {
             r: r_settings.packages.clone(),
             r_resolution: r_settings.resolution,
@@ -186,7 +190,6 @@ impl ClientConfiguration {
         let explicit_managed = python
             .as_ref()
             .is_some_and(|python| python.executable.is_none());
-        let inspect_explicit = python.is_some() || cfg!(windows);
         let configured_python = python
             .map(|python| {
                 python
@@ -195,6 +198,29 @@ impl ClientConfiguration {
                     .unwrap_or_else(|| "managed".into())
             })
             .or_else(|| std::env::var_os("RETICULATE_PYTHON"));
+        let existing_python = configured_python
+            .clone()
+            .filter(|value| !value.is_empty() && value != "managed");
+        let python_requested = python_configured
+            || existing_python.is_some()
+            || startup_source
+                .as_ref()
+                .is_some_and(|source| matches!(source.language, Language::Python));
+        // Only the public R-only setting opts out of preparation. The internal
+        // language mask independently controls eager interpreter initialization.
+        let skip_python = !python_requested
+            && visibility
+                .is_some_and(|languages| languages.r && !languages.python && !languages.sql);
+        let mut languages = crate::cell::Languages::from_environment()?;
+        if skip_python {
+            languages.r = true;
+            languages.python = false;
+        }
+        let manage_python = existing_python.is_none() && !skip_python;
+        let bare_python = existing_python
+            .clone()
+            .map_or(PythonEnvironment::Ambient, PythonEnvironment::UserSelected);
+        let inspect_explicit = python_configured || (cfg!(windows) && !skip_python);
         let program = std::env::current_exe()
             .map_err(|error| format!("failed to locate the R worker executable: {error}"))?;
         // Windows discovery executes inside the same boundary as preparation;
@@ -223,7 +249,7 @@ impl ClientConfiguration {
             .transpose()?;
         #[cfg(any(unix, windows))]
         let (preparation, discovery) = crate::resolver::preparation::Preparation::open_local(
-            crate::resolver::preparation::Mode::Auto,
+            if skip_python { Mode::R } else { Mode::Auto },
             resolver_settings.clone(),
             no_sandbox,
             configured_python.as_deref(),
@@ -281,7 +307,6 @@ impl ClientConfiguration {
             }
         };
         let python_only = r_home.is_none();
-        let managed = PythonEnvironment::uses_managed(configured_python.as_deref());
         let prepare_r = r_settings.resolution.prepares_startup();
         let python_resolver = crate::resolver::execution::PythonConfiguration {
             preparation: preparation.clone(),
@@ -292,8 +317,8 @@ impl ClientConfiguration {
         // Standalone Python needs uv at discovery. Package materialization
         // and interpreter inspection then belong to retryable preparation.
         let standalone = python_only
-            || (!prepare_r && managed && (explicit_managed || python_resolver.has_uv()));
-        let (python, r_resolver) = if standalone && managed {
+            || (!prepare_r && manage_python && (explicit_managed || python_resolver.has_uv()));
+        let (python, r_resolver) = if standalone && manage_python {
             if !python_resolver.has_uv() {
                 let error = "Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment";
                 preparation
@@ -319,18 +344,14 @@ impl ClientConfiguration {
             return Err(error.into());
         } else if !standalone && discovery.managed && prepare_r {
             (
-                None,
+                (!manage_python).then_some(bare_python),
                 RResolver::Pending(BuiltinSetup {
                     bootstrap: preparation.clone(),
-                    python_resolver,
-                    configured_python: configured_python.clone(),
+                    python_resolver: manage_python.then_some(python_resolver),
                 }),
             )
         } else {
-            (
-                Some(PythonEnvironment::bare(configured_python.clone())),
-                RResolver::Disabled,
-            )
+            (Some(bare_python), RResolver::Disabled)
         };
         let mut runtime = crate::local_runtime::Selection {
             r_home,
@@ -342,15 +363,13 @@ impl ClientConfiguration {
         if (inspect_explicit || python_only)
             && !matches!(python, Some(PythonEnvironment::Pending(_)))
         {
-            let explicit = configured_python
-                .filter(|value| !value.is_empty() && value != "managed")
-                .or_else(|| {
-                    (legacy_python && cfg!(windows) && matches!(r_resolver, RResolver::Disabled))
-                        .then(|| {
-                            crate::resolver::find_path_entry("python").map(PathBuf::into_os_string)
-                        })
-                        .flatten()
-                });
+            let explicit = existing_python.or_else(|| {
+                (!python_configured && cfg!(windows) && matches!(r_resolver, RResolver::Disabled))
+                    .then(|| {
+                        crate::resolver::find_path_entry("python").map(PathBuf::into_os_string)
+                    })
+                    .flatten()
+            });
             if let Some(explicit) = explicit {
                 let selected = crate::python::explicit_executable(&explicit)
                     .and_then(|executable| {
@@ -397,6 +416,7 @@ impl ClientConfiguration {
         configuration.duckdb_extension_directory = duckdb_extension_directory;
         configuration.resolver_settings = resolver_settings;
         configuration.resolver_preparation = Mutex::new(Some(preparation));
+        configuration.startup_source = startup_source;
         configuration.languages = Some(languages);
         Ok(configuration)
     }

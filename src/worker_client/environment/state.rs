@@ -47,6 +47,7 @@ impl Environment {
             },
         }
     }
+
     pub(in crate::worker_client) fn rebind_preparation(
         &mut self,
         preparation: &crate::resolver::preparation::Preparation,
@@ -55,7 +56,9 @@ impl Environment {
         match &mut self.r_resolver {
             RResolver::Pending(setup) => {
                 setup.bootstrap = preparation.clone();
-                setup.python_resolver.preparation = preparation.clone();
+                if let Some(resolver) = &mut setup.python_resolver {
+                    resolver.preparation = preparation.clone();
+                }
             }
             RResolver::Configured(resolver) => *resolver = preparation.clone(),
             RResolver::Disabled | RResolver::Discover => {}
@@ -92,21 +95,6 @@ pub(in crate::worker_client) enum PythonEnvironment {
 }
 
 impl PythonEnvironment {
-    pub(in crate::worker_client) fn uses_managed(configured: Option<&std::ffi::OsStr>) -> bool {
-        !configured.is_some_and(|configured| !configured.is_empty() && configured != "managed")
-    }
-
-    pub(in crate::worker_client) fn bare(configured: Option<OsString>) -> Self {
-        if let Some(configured) = configured
-            && !configured.is_empty()
-            && configured != "managed"
-        {
-            Self::UserSelected(configured)
-        } else {
-            Self::Ambient
-        }
-    }
-
     pub(in crate::worker_client) fn managed(&self) -> Option<&crate::resolver::ManagedPython> {
         match self {
             Self::Managed { selected, .. } => Some(selected),
@@ -169,21 +157,15 @@ pub(super) fn ensure_managed_python_available(environment: &Environment) -> Resu
     if environment.custom_worker {
         return Err("Python requirements are unavailable with a custom worker".to_string());
     }
-    if let super::super::RResolver::Pending(setup) = &environment.r_resolver {
-        return if PythonEnvironment::uses_managed(setup.configured_python.as_deref()) {
-            Ok(())
-        } else {
-            Err(USER_SELECTED_PYTHON_ERROR.to_string())
-        };
+    if environment.manages_python() {
+        return Ok(());
     }
-    match environment.python.as_ref() {
-        Some(PythonEnvironment::Managed { .. } | PythonEnvironment::Pending(_)) => Ok(()),
-        Some(PythonEnvironment::UserSelected(_)) => Err(USER_SELECTED_PYTHON_ERROR.to_string()),
-        Some(PythonEnvironment::Ambient) => {
-            Err("dynamic environment resolution is unavailable".to_string())
-        }
-        None => Err("managed Python environment is unavailable".to_string()),
-    }
+    environment
+        .python
+        .as_ref()
+        .ok_or("managed Python environment is unavailable")?
+        .managed_parts()
+        .map(|_| ())
 }
 
 pub(super) fn commit_managed_r(

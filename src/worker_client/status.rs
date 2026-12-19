@@ -31,7 +31,7 @@ impl Source {
         };
         // Wait for the owners instead of omitting a contended observation.
         // See the guard invariant on `ClientInner`.
-        let active = client.evaluation.lock().expect("worker evaluation lock");
+        let active = client.operation.lock().expect("session operation lock");
         let lifecycle = client.lifecycle.lock().expect("worker lifecycle lock");
         if !lifecycle.generation.is(&self.generation)
             || matches!(lifecycle.state, LifecycleState::ShuttingDown { .. })
@@ -65,7 +65,7 @@ impl Source {
             // Retained sources can outlive a failed refresh. Observe the current
             // evaluation before falling back to lifecycle work.
             if active
-                .as_ref()
+                .cell()
                 .filter(|active| active.evaluation.admission.generation.is(&self.generation))
                 .is_some_and(|active| active.evaluation.replacement_observation())
             {
@@ -118,9 +118,9 @@ impl Client {
         let generation = lifecycle.generation.clone();
         let has_worker = lifecycle.has_worker();
         drop(lifecycle);
-        let evaluation = self.0.evaluation.lock().expect("worker evaluation lock");
+        let evaluation = self.0.operation.lock().expect("session operation lock");
         if let Some(active) = evaluation
-            .as_ref()
+            .cell()
             .filter(|active| active.evaluation.admission.generation.is(&generation))
         {
             let status = active.evaluation.session_status();
@@ -143,10 +143,10 @@ impl Client {
     pub(super) fn status_source(&self, generation: WorkerGeneration) -> Option<Source> {
         let evaluation = self
             .0
-            .evaluation
+            .operation
             .lock()
-            .expect("worker evaluation lock")
-            .as_ref()
+            .expect("session operation lock")
+            .cell()
             .filter(|active| active.evaluation.admission.generation.is(&generation))
             .map(|active| std::sync::Arc::downgrade(&active.evaluation));
         let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");

@@ -134,14 +134,17 @@ impl ConsoleServer {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
                         sandbox.policy,
-                        python.clone(),
-                        r.clone(),
+                        crate::worker_client::BuiltinSettings {
+                            python: python.clone(),
+                            r: r.clone(),
+                            startup: startup.clone(),
+                            languages: visibility,
+                        },
                         sandbox.resolver,
                         diagnostics,
                         started,
                     )?
                 };
-                let configuration = configuration.with_startup(startup.clone());
                 let transcript = crate::transcript::Transcript::configured(
                     recording_directory
                         .as_ref()

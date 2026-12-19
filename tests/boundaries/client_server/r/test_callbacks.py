@@ -21,14 +21,14 @@ from support.assertions import (
 )
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import r_input_handler_client, r_test_environment, reference_plots
 from support.records import Transcript
 from support.suites import run_this_suite
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_evaluates_a_complete_cell(binary: Path, execution: Execution) -> Transcript:
     client = McpClient(binary, execution.serve())
     client.initialize_and_list_tools()

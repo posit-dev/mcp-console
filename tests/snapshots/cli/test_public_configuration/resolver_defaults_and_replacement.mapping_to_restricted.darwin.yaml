@@ -90,6 +90,12 @@ macos_seatbelt_profile_extension: |
       (regex #"^/dev/ttys[0-9]+")
       (extension "com.apple.sandbox.pty")))
 
+  ; PyTorch 2.16 aborts during import on Apple Silicon if Xbyak cannot read
+  ; either CPU feature. See cli/sandbox/test_pytorch.
+  (allow sysctl-read
+    (sysctl-name "hw.optional.floatingpoint")
+    (sysctl-name "hw.optional.neon"))
+
   ; These entries were local exceptions in read_only_policy.sbpl. None is supplied
   ; by the pinned base. Their individual provenance and remaining attribution gaps
   ; are recorded in docs/SANDBOX.md; passing a workflow alone does not

@@ -845,7 +845,7 @@ def test_callable_tools_follow_connected_server_fields(
 
 
 @requires(WORKER)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 @requires(R, SQL)
 def test_callable_preserves_mixed_language_state(
     binary: Path, execution: Execution
@@ -1238,7 +1238,7 @@ def test_sync_responses_preserves_text_and_images(
 
 
 @requires(R)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_callable_tools_preserve_image_results(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:

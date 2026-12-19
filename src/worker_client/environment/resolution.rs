@@ -58,20 +58,12 @@ impl Client {
         environment: &Environment,
         delta: RequirementDelta,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
-        let result = self
-            .resolution(generation)
-            .prepare_environment(environment, delta);
-        if result.is_err() {
-            let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-            if lifecycle.generation.is(generation) {
-                lifecycle.startup_stdin.take();
-            }
-        }
-        result
+        self.resolution(generation)
+            .prepare_environment(environment, delta)
     }
 
-    // Standalone Python chooses its initial interpreter and available DuckDB
-    // extensions before applying a session's first changed declaration.
+    // Compare explicit requirements with the accepted baseline. Best-effort
+    // startup can omit packages and extensions from the configured defaults.
     pub(in crate::worker_client) fn initial_requirement_delta(
         &self,
         generation: &WorkerGeneration,
@@ -80,21 +72,10 @@ impl Client {
     ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
         use EnvironmentResolutionFailure::Operation;
         if matches!(environment.python, Some(PythonEnvironment::Pending(_))) {
-            let unchanged_fixed = requirements.action == super::RequirementsAction::Set
-                && !environment
-                    .startup
-                    .python
-                    .resolution
-                    .permits_deliberate_changes()
-                && requirements.clone().into_declaration() == environment.declaration();
             let baseline =
                 RequirementDelta::calculate(environment, Default::default()).map_err(Operation)?;
             *environment = self.resolve_prestart_environment(generation, environment, baseline)?;
             self.publish_requirements(environment);
-            if unchanged_fixed {
-                return RequirementDelta::calculate(environment, Default::default())
-                    .map_err(Operation);
-            }
         }
         RequirementDelta::calculate(environment, requirements).map_err(Operation)
     }
@@ -205,7 +186,7 @@ impl Resolution<'_> {
             .is_some_and(crate::local_runtime::Selection::python_only);
         let python_changed = python_candidate.is_some();
         let early_resolver = match &environment.r_resolver {
-            RResolver::Pending(setup) => Some(&setup.python_resolver),
+            RResolver::Pending(setup) => setup.python_resolver.as_ref(),
             _ => match environment.python.as_ref() {
                 Some(PythonEnvironment::Managed { resolver, .. }) => Some(resolver),
                 _ => None,
@@ -225,12 +206,6 @@ impl Resolution<'_> {
         let pending_python = if let RResolver::Pending(setup) = &environment.r_resolver {
             let python = setup.python_resolver.clone();
             let resolver = self.call(|started| setup.bootstrap.prepare(started))?;
-            let python = if PythonEnvironment::uses_managed(setup.configured_python.as_deref()) {
-                Some(python)
-            } else {
-                environment.python = Some(PythonEnvironment::bare(setup.configured_python.clone()));
-                None
-            };
             environment.r_resolver = RResolver::Configured(resolver);
             python
         } else {
