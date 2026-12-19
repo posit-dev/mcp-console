@@ -1,0 +1,40 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  r: cat(42, '\n', sep='')
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: alpha
+  r: stop('must not run')
+result:
+  content:
+    - type: text
+      text: >-
+        [R installation resource <workspace>/chosen-R is unusable: No such file
+        or directory (os error 2); local resolver setup or retirement deadline
+        exceeded; cannot terminate local resolver: Operation not permitted (os
+        error 1); retirement unconfirmed]
+  isError: true
+---
+send:
+  session: beta
+  r: cat(42)
+result:
+  content:
+    - type: text
+      text: >-
+        session limit reached (sessions.max = 2); stop a named session before
+        starting another
+  isError: true
+---
+stderr: >
+  local resolver setup or retirement deadline exceeded; cannot terminate
+  local resolver: Operation not permitted (os error 1); retirement
+  unconfirmed

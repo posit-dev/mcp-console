@@ -403,6 +403,17 @@ def test_unconfirmed_shared_discovery_blocks_replacement(
 def test_failed_resolver_resume_retains_capacity_until_retirement(
     binary: Path,
 ) -> Transcript:
+    return failed_resolver_resume(binary, restart=True)
+
+
+@requires(POSIX, NATIVE_FIXTURES, PROCESS_EVENTS, R, command("ir"))
+def test_failed_resolver_resume_reports_retirement_error_after_retry(
+    binary: Path,
+) -> Transcript:
+    return failed_resolver_resume(binary, restart=False)
+
+
+def failed_resolver_resume(binary: Path, *, restart: bool) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         environment, rscript = r_test_environment()
@@ -420,6 +431,8 @@ def test_failed_resolver_resume_retains_capacity_until_retirement(
                 "MCP_CONSOLE_TEST_REAP_DENY_KILL": str(root / "denied-kill"),
             }
         )
+        if not restart:
+            environment["MCP_CONSOLE_TEST_REAP_DENY_ONCE"] = "1"
         arguments = DIRECT.serve(
             "-c",
             "sessions.max=2",
@@ -445,14 +458,26 @@ def test_failed_resolver_resume_retains_capacity_until_retirement(
                 int((root / "resolver-pid").read_text())
             )
             try:
-                client.receive(pending)
-                failed = pending["result"]
-                assert failed["isError"] and "retirement unconfirmed" in str(failed), (
-                    failed
-                )
+                if restart:
+                    # Replace the interrupt target while the failed resolver
+                    # still owns retirement for the previous generation.
+                    stopped = client.start_send(session="alpha", control="restart")
+                    client.receive_many([pending, stopped])
+                    assert not stopped["result"]["isError"], stopped
+                    assert pending["result"]["isError"], pending
+                else:
+                    client.receive(pending)
+                    failed = pending["result"]
+                    assert failed["isError"] and "retirement unconfirmed" in str(
+                        failed
+                    ), failed
                 launcher.symlink_to(rscript.with_name("R"))
                 assert_limit(client, 2, session="beta", r="cat(42)")
-                assert live_processes([resolver]) == [resolver[0]]
+                if restart:
+                    assert live_processes([resolver]) == [resolver[0]]
+                else:
+                    assert (root / "reaped").exists()
+                    assert not live_processes([resolver])
                 transcript, stderr = client.finish_with_standard_error(
                     expected_exit_status=1
                 )

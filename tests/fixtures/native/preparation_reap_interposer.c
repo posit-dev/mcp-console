@@ -103,9 +103,9 @@ static bool joined(void) {
 
 static pid_t gated_waitpid(pid_t pid, int *status, int options) {
     bool held = pid > 0 && resolver(pid);
-    if (held && getenv("MCP_CONSOLE_TEST_REAP_CORRUPT") == NULL) {
-        // Closed and EOF have reached the controller. Hold the actual reap
-        // until its owner is joined, including a join that started earlier.
+    if (held && getenv("MCP_CONSOLE_TEST_REAP_DENY_KILL") == NULL) {
+        // Hold the normal reap until its owner is joined. After a denied
+        // termination, a separate reaper must finish before it can be joined.
         pthread_mutex_lock(&lock);
         while (!joined()) pthread_cond_wait(&changed, &lock);
         pthread_mutex_unlock(&lock);

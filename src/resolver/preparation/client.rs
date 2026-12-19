@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::io::{BufReader, Read};
 use std::process::{Child, Stdio};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
@@ -101,10 +101,10 @@ struct Opening {
 struct Connection {
     events: mpsc::Sender<Event>,
     sequence: AtomicU64,
-    owner: Mutex<Option<thread::JoinHandle<Result<(), String>>>>,
+    owner: Mutex<Option<thread::JoinHandle<()>>>,
     unconfirmed: Arc<Mutex<Option<UnconfirmedChild>>>,
     blocked: Arc<Mutex<Option<String>>>,
-    retired: Arc<AtomicBool>,
+    retirement: Arc<OnceLock<Result<(), String>>>,
 }
 
 struct UnconfirmedChild {
@@ -185,7 +185,7 @@ struct Control {
     id: u64,
     events: mpsc::Sender<Event>,
     state: Arc<State>,
-    retired: Arc<AtomicBool>,
+    retirement: Arc<OnceLock<Result<(), String>>>,
 }
 
 impl ResolverControl for Control {
@@ -240,7 +240,7 @@ impl ResolverControl for Control {
         self.state.confirmed.load(Ordering::SeqCst) || (self.id == 0 && self.retirement_confirmed())
     }
     fn retirement_confirmed(&self) -> bool {
-        self.retired.load(Ordering::SeqCst)
+        self.retirement.get().is_some_and(Result::is_ok)
     }
     fn terminal_report(&self) -> Option<crate::resolver::ResolverTerminalReport> {
         self.state
@@ -590,8 +590,8 @@ impl Connection {
         let owner_blocked = blocked.clone();
         let unconfirmed = Arc::new(Mutex::new(None));
         let owner_unconfirmed = unconfirmed.clone();
-        let retired = Arc::new(AtomicBool::new(false));
-        let owner_retired = retired.clone();
+        let retirement = Arc::new(OnceLock::new());
+        let owner_retirement = retirement.clone();
         let owner = thread::spawn(move || {
             let result = run(
                 received,
@@ -668,10 +668,9 @@ impl Connection {
                     LABEL
                 ));
             }
-            // Operation receipts precede connection closure. Publish this
-            // separate receipt only after successful retirement and I/O joins.
-            owner_retired.store(result.is_ok(), Ordering::SeqCst);
-            result
+            // Operation receipts precede connection closure. All close callers
+            // observe the same outcome after retirement and I/O joins.
+            owner_retirement.set(result).expect("sole retirement owner");
         });
         let connection = Arc::new(Self {
             events,
@@ -679,7 +678,7 @@ impl Connection {
             owner: Mutex::new(Some(owner)),
             unconfirmed,
             blocked,
-            retired,
+            retirement,
         });
         Ok(Opening {
             connection,
@@ -736,7 +735,7 @@ impl Connection {
             id,
             events: self.events.clone(),
             state: state.clone(),
-            retired: self.retired.clone(),
+            retirement: self.retirement.clone(),
         })
     }
 
@@ -786,12 +785,11 @@ impl Connection {
         // Hold the lock through the join so every close caller waits for the
         // owner to reap its child, even after Closed and EOF arrive.
         let mut owner = self.owner.lock().map_err(|_| "preparation owner lock")?;
-        let _ = self.events.send(Event::Close);
-        let result = owner.take().map_or(Ok(()), |owner| {
-            owner
-                .join()
-                .map_err(|_| format!("{} owner panicked", LABEL))?
-        });
+        if let Some(owner) = owner.take() {
+            let _ = self.events.send(Event::Close);
+            // A panic leaves the retirement receipt unset.
+            let _ = owner.join();
+        }
         let retry = self
             .unconfirmed
             .lock()
@@ -800,7 +798,11 @@ impl Connection {
             .map_or(Ok(()), |child| child.retry());
         // A later exit or successful retry does not erase the original
         // protocol/retirement failure or confirm native descendant cleanup.
-        result.and(retry)
+        self.retirement
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Err(format!("{LABEL} owner panicked")))
+            .and(retry)
     }
 }
 

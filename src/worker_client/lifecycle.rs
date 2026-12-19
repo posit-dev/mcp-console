@@ -1662,13 +1662,14 @@ impl Client {
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned")?;
-        // Discovery and replacement preparation can overlap in one generation.
+        // Restart can replace the interrupt target before this operation
+        // retires. Its cleanup still counts against the same session slot.
+        if !completed.cleanup_confirmed() {
+            lifecycle.session.retain_preparation();
+        }
         if let Some(resolver) = &lifecycle.processes.resolver
             && resolver.same_operation(completed)
         {
-            if !resolver.cleanup_confirmed() {
-                lifecycle.session.retain_preparation();
-            }
             lifecycle.processes.resolver = None;
         }
         Ok(())

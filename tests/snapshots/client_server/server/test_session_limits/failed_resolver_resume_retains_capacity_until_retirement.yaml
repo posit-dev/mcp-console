@@ -16,12 +16,19 @@ send:
 result:
   content:
     - type: text
-      text: >-
-        [R installation resource <workspace>/chosen-R is unusable: No such file
-        or directory (os error 2); local resolver setup or retirement deadline
-        exceeded; cannot terminate local resolver: Operation not permitted (os
-        error 1); retirement unconfirmed]
+      text: "[stopped by session restart request before evaluation finished]"
   isError: true
+---
+send:
+  session: alpha
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [active evaluation stopped by session restart request]
+        [stopped]
+  isError: false
 ---
 send:
   session: beta
@@ -35,5 +42,6 @@ result:
   isError: true
 ---
 stderr: >
-  cannot terminate local resolver: Operation not permitted (os error 1);
-  retirement unconfirmed
+  local resolver setup or retirement deadline exceeded; cannot terminate
+  local resolver: Operation not permitted (os error 1); retirement
+  unconfirmed
