@@ -26,7 +26,7 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
-    pub(super) fn into_declaration(self) -> super::Declaration {
+    fn into_declaration(self) -> super::Declaration {
         super::Declaration {
             r: self.r,
             python: self.python,

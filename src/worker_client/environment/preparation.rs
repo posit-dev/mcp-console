@@ -108,22 +108,11 @@ impl Client {
         match environment.try_lock() {
             Ok(environment) => {
                 self.ensure_generation(generation)?;
-                let unchanged = if matches!(
+                if !matches!(
                     environment.python,
                     Some(super::state::PythonEnvironment::Pending(_))
-                ) {
-                    matches!(intent, PreparationIntent::Standalone)
-                        && requirements.action == super::RequirementsAction::Set
-                        && !environment
-                            .startup
-                            .python
-                            .resolution
-                            .permits_deliberate_changes()
-                        && requirements.clone().into_declaration() == environment.declaration()
-                } else {
-                    RequirementDelta::calculate(&environment, requirements.clone())?.is_empty()
-                };
-                if unchanged {
+                ) && RequirementDelta::calculate(&environment, requirements.clone())?.is_empty()
+                {
                     return Ok(PrepareResult::Prepared);
                 }
             }

@@ -70,8 +70,8 @@ impl Client {
         result
     }
 
-    // Standalone Python chooses its initial interpreter and available DuckDB
-    // extensions before applying a session's first changed declaration.
+    // Compare explicit requirements with the accepted baseline. Best-effort
+    // startup can omit packages and extensions from the configured defaults.
     pub(in crate::worker_client) fn initial_requirement_delta(
         &self,
         generation: &WorkerGeneration,
@@ -80,21 +80,10 @@ impl Client {
     ) -> Result<RequirementDelta, EnvironmentResolutionFailure> {
         use EnvironmentResolutionFailure::Operation;
         if matches!(environment.python, Some(PythonEnvironment::Pending(_))) {
-            let unchanged_fixed = requirements.action == super::RequirementsAction::Set
-                && !environment
-                    .startup
-                    .python
-                    .resolution
-                    .permits_deliberate_changes()
-                && requirements.clone().into_declaration() == environment.declaration();
             let baseline =
                 RequirementDelta::calculate(environment, Default::default()).map_err(Operation)?;
             *environment = self.resolve_prestart_environment(generation, environment, baseline)?;
             self.publish_requirements(environment);
-            if unchanged_fixed {
-                return RequirementDelta::calculate(environment, Default::default())
-                    .map_err(Operation);
-            }
         }
         RequirementDelta::calculate(environment, requirements).map_err(Operation)
     }

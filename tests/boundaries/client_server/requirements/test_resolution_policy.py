@@ -1066,7 +1066,8 @@ def test_failed_initial_preparation_retries_locked_baseline(
                 failed
             )
             client.expect("[prepared]", requirements={"action": "set", **pending})
-            assert uv_tool_run_requirements(uv_record) == [["packaging"]]
+            assert inspect(client)["prepared"]
+            assert uv_tool_run_requirements(uv_record) == [["packaging"], ["packaging"]]
             configure(
                 root, {"managed": {"packages": ["six"], "resolution": "implicit"}}
             )
