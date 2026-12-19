@@ -620,7 +620,6 @@ def test_evaluates_with_default_managed_r(
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
         environment, record = recording_ir_environment(workspace)
-        environment["MCP_CONSOLE_LANGUAGES"] = "r"
         ambient_library = workspace / "ambient-library"
         ambient_library.mkdir()
         environment["R_LIBS"] = os.pathsep.join(
@@ -629,7 +628,7 @@ def test_evaluates_with_default_managed_r(
 
         client = McpClient(
             binary,
-            execution.serve("-c", "cache=host"),
+            execution.serve("-c", "cache=host", "-c", "languages=[r]"),
             environment,
             current_directory=workspace,
         )
@@ -676,6 +675,8 @@ def test_evaluates_with_default_managed_r(
             """)
         client.expect(None, r=r)
         assert last_result_text(client) == "[1] 42\n", client.transcript[-1]
+        inventory = client.send(requirements={"action": "get"})
+        assert inventory["structuredContent"]["requirements"]["python"] == []
         # Repository labels vary by mirror. Check the default package references
         # passed to ir, including the registry release of reticulate.
         runs = ir_run_records(record)

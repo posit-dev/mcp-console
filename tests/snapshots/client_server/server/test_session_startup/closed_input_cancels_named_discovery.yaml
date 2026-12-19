@@ -2,6 +2,16 @@
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
 ---
 send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
+---
+send:
   session: alpha
   python: raise AssertionError('cell executed')
 result:
@@ -10,11 +20,6 @@ result:
       text: "[worker is shutting down]"
   isError: true
 ---
-send:
-  session: alpha
-  timeout_ms: 0
-result:
-  content:
-    - type: text
-      text: "[worker evaluation is already being polled]"
-  isError: true
+stderr: >
+  worker R home discovery failed with exit status: 17: fixture R discovery
+  failed

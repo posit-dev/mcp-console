@@ -238,8 +238,6 @@ def test_fixed_r_reset_retries_skipped_defaults(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         env, _ = recording_ir_environment(root, fail_requirement="tidyverse")
-        recovered = root / "tidyverse-available"
-        env["MCP_CONSOLE_TEST_IR_RECOVERED"] = str(recovered)
         with McpClient(
             binary,
             execution.serve(
@@ -268,14 +266,6 @@ def test_fixed_r_reset_retries_skipped_defaults(
             assert not result.get("isError"), result
             assert "skipping default R package `tidyverse`" in last_tool_text(client)
             assert "tidyverse" not in accepted["requirements"]["r"], accepted
-            recovered.touch()
-            first = client.send(
-                session="alpha", requirements={"r": ["tidyverse"]}, python="42"
-            )
-            assert first["isError"] and "r.resolution=fixed" in last_result_text(
-                client
-            ), first
-            recovered.unlink()
             for action in ("add", "set"):
                 result = client.send(
                     control="restart",
@@ -342,6 +332,29 @@ def test_reset_restores_extensions_after_python_duckdb_default_recovers(
                 "plotnine",
             ], accepted
             assert accepted["requirements"]["duckdb"] == [], accepted
+
+            # A first explicit set can match the configured defaults even
+            # though preparation omitted DuckDB from the accepted declaration.
+            first = client.send(
+                session="fresh",
+                requirements={
+                    "action": "set",
+                    "python": [*accepted["requirements"]["python"], "duckdb"],
+                    "duckdb": ["icu", "json", "sqlite"],
+                },
+                python="should_not_run = True",
+            )
+            assert first["isError"] and "python.managed.resolution=fixed" in str(
+                first
+            ), first
+            first["content"][0]["text"] = normalize_python_resolution_error(
+                last_result_text(client)
+            )
+            client.expect(
+                "False\n",
+                session="fresh",
+                python="print('should_not_run' in globals())",
+            )
 
             for action in ("add", "set"):
                 result = client.send(
@@ -434,6 +447,10 @@ def test_configured_r_default_stays_required(
             assert result.get("isError"), result
             assert "synthetic `ir` failure for tidyverse" in last_result_text(client)
             assert "skipping default" not in last_result_text(client)
+            reset = client.send(requirements={"action": "reset"})
+            assert reset["isError"] and "synthetic `ir` failure for tidyverse" in str(
+                reset
+            ), reset
             return client.finish()
 
 

@@ -13,7 +13,7 @@ from support.execution import SANDBOXED, Execution
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.processes import ProcessIdentity, child_process_identities
-from support.r import r_test_environment
+from support.r import isolate_system_reticulate, r_test_environment
 from support.requirements import R
 from support.python import virtualenv_python
 
@@ -123,9 +123,7 @@ def probing_uv(directory: Path, python: Path, probe: str) -> None:
     )
 
 
-def local_resolver_owner(
-    server: ProcessIdentity, binary: Path, *, exclude: ProcessIdentity | None = None
-) -> ProcessIdentity:
+def local_resolver_owner(server: ProcessIdentity, binary: Path) -> ProcessIdentity:
     # Native sandbox launchers own the resolver beneath the server's children.
     pending = list(child_process_identities(server))
     owners = []
@@ -138,8 +136,7 @@ def local_resolver_owner(
             check=True,
         ).stdout.strip()
         if arguments == f"{binary} resolve":
-            if child != exclude:
-                owners.append(child)
+            owners.append(child)
         else:
             pending.extend(child_process_identities(child))
     assert len(owners) == 1, owners
@@ -471,6 +468,7 @@ def bare_runtime_environment(
     environment.pop("RETICULATE_PYTHON", None)
     for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
         environment[name] = str(library)
+    isolate_system_reticulate(environment, library)
     return environment
 
 

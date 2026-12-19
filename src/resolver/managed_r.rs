@@ -113,10 +113,9 @@ impl ManagedRBootstrap {
     }
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
+#[derive(Clone)]
 pub(crate) struct ManagedRResolverConfiguration {
     ir: IrCommand,
-    #[serde(with = "crate::local_runtime::native_path")]
     rscript: PathBuf,
 }
 

@@ -1,0 +1,34 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+send:
+  session: alpha
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
+---
+send:
+  control: restart
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |-
+        [runtime discovery retried]
+        42
+        [done]
+  isError: false

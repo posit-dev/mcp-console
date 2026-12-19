@@ -1,5 +1,5 @@
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use super::evaluation::{self, Evaluation};
 use super::lifecycle::{self, ControlledSendAdmission, WorkerGeneration};
@@ -93,12 +93,13 @@ impl Client {
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), EvaluationStartError> {
         self.ensure_evaluation_admission(&generation, control)?;
 
-        let mut active = self.evaluation()?;
-        if let Some(active) = active.as_ref() {
+        let mut active = self.operation()?;
+        if let Some(active) = active.cell() {
             return Err(EvaluationStartError::Busy(
                 active.evaluation.reject_new_cell_message().to_string(),
             ));
         }
+        active.ensure_startup_delivered()?;
         self.ensure_evaluation_admission(&generation, control)?;
         let startup = self.reserve_worker_startup(&generation)?;
         // Serialize retry cancellation with publishing its accepted cell.
@@ -133,12 +134,12 @@ impl Client {
                 .submit_stdin(stdin)
                 .expect("a new evaluation must accept initial stdin");
         }
-        *active = Some(ActiveEvaluation {
+        let initial_requirements = Arc::new(Mutex::new(initial_requirements));
+        *active = super::SessionOperation::Cell(ActiveEvaluation {
             evaluation: evaluation.clone(),
             language: cell.language,
-            initial_requirements: Arc::new(Mutex::new(initial_requirements)),
+            initial_requirements: initial_requirements.clone(),
         });
-        let initial_requirements = active.as_ref().unwrap().initial_requirements.clone();
         let readiness = self.startup_result();
         drop(retry_admission);
         drop(active);
@@ -175,28 +176,6 @@ impl Client {
             Some(control) => self.ensure_controlled_generation(control, generation),
             None => self.ensure_ordinary_generation(generation),
         }
-    }
-
-    pub(super) fn current_evaluation(&self) -> Result<Option<ActiveEvaluation>, String> {
-        Ok(self.evaluation()?.clone())
-    }
-
-    pub(super) fn evaluation(&self) -> Result<MutexGuard<'_, Option<ActiveEvaluation>>, String> {
-        let mut active = self
-            .0
-            .evaluation
-            .lock()
-            .map_err(|_| "worker evaluation lock poisoned".to_string())?;
-        let reap = active
-            .as_ref()
-            .map(|active| active.evaluation.reap_delivered_completion())
-            .transpose()?
-            .unwrap_or(false);
-        if reap {
-            *active = None;
-            self.0.admission_changed.notify_waiters();
-        }
-        Ok(active)
     }
 
     pub(super) fn admit_send(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, String> {
@@ -297,28 +276,25 @@ impl Client {
         let result = (|| {
             let readiness =
                 tokio::runtime::Handle::current().block_on(Self::wait_for_startup(readiness));
-            self.ensure_generation(&generation)
-                .map_err(SendFailure::from)?;
-            if evaluation.admission.outcome()?.is_some() {
+            if evaluation.startup_failed() {
                 return Ok(());
             }
-            if let Err(error) = readiness.and_then(|()| self.validate_cell(&cell)) {
+            self.ensure_generation(&generation)
+                .map_err(SendFailure::from)?;
+            let requirements = initial_requirements
+                .lock()
+                .map_err(|_| "initial requirements lock poisoned".to_string())?
+                .take();
+            let validation = readiness
+                .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
+            if let Err(error) = validation {
                 Response::tool_error(error).recover_to(self.0.output.clone());
                 // Completion admits the next cell; release startup ownership first.
                 drop(startup);
                 evaluation.complete_cell(Ok(()));
                 return Ok(());
             }
-            if self.take_startup_failure(&generation)? {
-                drop(startup);
-                evaluation.complete_cell(Ok(()));
-                return Ok(());
-            }
-            if let Some(requirements) = initial_requirements
-                .lock()
-                .map_err(|_| "initial requirements lock poisoned".to_string())?
-                .take()
-            {
+            if let Some(requirements) = requirements {
                 self.prepare_cell_requirements(requirements, &generation)?;
             }
             let mut worker = self
@@ -326,17 +302,29 @@ impl Client {
                 .worker
                 .lock()
                 .map_err(|_| SendFailure::from("worker lock poisoned".to_string()))?;
-            let result = self.evaluate_with_worker(&mut worker, cell, &evaluation, generation);
+            self.ensure_generation(&generation)?;
+            // Only an established worker can publish idle output in the admission
+            // gap. A new worker's startup output remains part of this call.
+            let capture_idle_prelude = matches!(*worker, WorkerState::Running(_));
+            let launch = self.start_ordinary_worker(&mut worker, &generation);
             drop(startup);
             // Restart waits for this lock before taking the old output cut.
-            // Publish failures before releasing it, including startup failures.
-            if let Err(failure) = result {
+            // Publish startup and execution failures before releasing it.
+            if let Err(failure) = launch {
+                evaluation.fail_startup(failure, None);
+            } else if let Err(failure) = self.evaluate_with_worker(
+                &mut worker,
+                cell,
+                &evaluation,
+                generation,
+                capture_idle_prelude,
+            ) {
                 evaluation.complete_cell(Err(failure));
             }
             Ok(())
         })();
         if let Err(failure) = result {
-            evaluation.complete_cell(Err(failure));
+            evaluation.fail_startup(failure, None);
         }
     }
 
@@ -346,13 +334,8 @@ impl Client {
         cell: crate::cell::Cell,
         evaluation: &Arc<Evaluation>,
         generation: WorkerGeneration,
+        capture_idle_prelude: bool,
     ) -> Result<(), SendFailure> {
-        self.ensure_generation(&generation)
-            .map_err(SendFailure::from)?;
-        // Only an established worker can publish idle output in the admission
-        // gap. A new worker's startup output remains part of this call.
-        let capture_idle_prelude = matches!(worker, WorkerState::Running(_));
-        self.start_ordinary_worker(worker, &generation)?;
         let WorkerState::Running(running) = worker else {
             return Err(SendFailure::from("worker is not running".to_string()));
         };
@@ -492,9 +475,6 @@ impl Client {
                 lifecycle.ensure_startup(&generation)?;
                 **environment = prepared;
                 self.publish_requirements(environment);
-            }
-            if let Some(environment) = environment.as_mut() {
-                environment.startup_base = None;
             }
             let python = environment
                 .as_ref()

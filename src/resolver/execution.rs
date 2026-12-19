@@ -22,18 +22,10 @@ impl PythonConfiguration {
 }
 
 impl Preparation {
-    pub(crate) fn prepare(
-        &self,
-        on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Self, String> {
-        self.call::<()>(Operation::Bootstrap, on_started)?;
-        Ok(self.clone())
-    }
-
     pub(crate) fn resolve_uv(
         &self,
         managed_r: &ManagedR,
-        on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<std::ffi::OsString, String> {
         self.call(
             Operation::Uv {
@@ -47,7 +39,7 @@ impl Preparation {
         &self,
         requirements: Vec<String>,
         defaults: Vec<String>,
-        on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<ManagedR, String> {
         self.call(
             Operation::R {
@@ -65,7 +57,7 @@ pub(crate) fn resolve_python_manifest(
     configuration: &PythonConfiguration,
     managed_r: Option<&ManagedR>,
     selected_python: Option<&std::path::Path>,
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<ManagedPython, String> {
     configuration.preparation.call(
         Operation::Python {
@@ -82,7 +74,7 @@ pub(crate) fn resolve_python_version(
     constraints: Vec<String>,
     configuration: &PythonConfiguration,
     managed_r: Option<&ManagedR>,
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<String, String> {
     configuration.preparation.call(
         Operation::PythonVersion {
@@ -96,7 +88,7 @@ pub(crate) fn resolve_python_version(
 pub(crate) fn inspect_native(
     configuration: &PythonConfiguration,
     executable: &std::path::Path,
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<crate::python::NativePython, String> {
     configuration.preparation.call(
         Operation::InspectPython {
@@ -111,7 +103,7 @@ pub(crate) fn resolve_duckdb_extensions(
     managed_r: &ManagedR,
     extensions: &[String],
     defaults: &[String],
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     let preparation = preparation.ok_or("DuckDB resolver has no preparation owner")?;
     preparation.call(
@@ -130,7 +122,7 @@ pub(crate) fn resolve_python_duckdb_extensions(
     extensions: &[String],
     defaults: &[String],
     extension_directory: &std::path::Path,
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     configuration.preparation.call(
         Operation::DuckdbPython {
@@ -146,7 +138,7 @@ pub(crate) fn resolve_python_duckdb_extensions(
 pub(crate) fn python_duckdb_available(
     configuration: &PythonConfiguration,
     python: &ManagedPython,
-    on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<bool, String> {
     configuration.preparation.call(
         Operation::PythonDuckdbAvailable {

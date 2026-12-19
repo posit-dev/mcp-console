@@ -11,92 +11,13 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Discovery, Input, Mode, Operation, Output};
+use super::{Discovery, Input, Mode, Operation, Output, Snapshot};
 #[cfg(unix)]
 use crate::process_io::Io;
 use crate::resolver::{ResolverControl, ResolverControlOutcome, ResolverStopHandle};
 
 #[derive(Clone)]
-pub(crate) struct Preparation {
-    peer: Arc<Mutex<Peer>>,
-    launch: Arc<Launch>,
-    blocked: Arc<Mutex<Option<String>>>,
-}
-
-enum Peer {
-    Dormant {
-        context: serde_json::Value,
-        diagnostics: crate::process_output::Diagnostics,
-    },
-    Active(Arc<Connection>),
-    Closed(Option<Arc<Connection>>),
-}
-
-struct Launch {
-    settings: crate::settings::SandboxSettings,
-    no_sandbox: bool,
-    python: Option<std::ffi::OsString>,
-}
-
-/// Controller-owned selections for an independent resolver with the same permissions.
-#[derive(Clone)]
-pub(crate) struct Snapshot {
-    launch: Arc<Launch>,
-    context: serde_json::Value,
-}
-
-impl Snapshot {
-    pub(crate) fn resume(&self, diagnostics: crate::process_output::Diagnostics) -> Preparation {
-        Preparation {
-            peer: Arc::new(Mutex::new(Peer::Dormant {
-                context: self.context.clone(),
-                diagnostics,
-            })),
-            launch: self.launch.clone(),
-            blocked: Arc::default(),
-        }
-    }
-}
-
-impl Launch {
-    fn open(
-        &self,
-        input: Input,
-        blocked: Arc<Mutex<Option<String>>>,
-        diagnostics: crate::process_output::Diagnostics,
-    ) -> Result<Opening, String> {
-        let mut settings = self.settings.clone();
-        let python = self.python.as_deref();
-        let mut command = if !self.no_sandbox {
-            // Preparation and the retained worker must agree on whether Python
-            // is managed, including with an isolated resolver environment.
-            crate::settings::preserve_environment(
-                &mut settings,
-                [("RETICULATE_PYTHON".as_ref(), python)],
-            )?;
-            crate::resolver::sandbox::command(settings, std::process::id())?
-        } else {
-            let mut command = std::process::Command::new(
-                std::env::current_exe().map_err(|error| error.to_string())?,
-            );
-            crate::settings::configure_environment(&mut command, &settings);
-            command
-        };
-        if let Some(python) = python {
-            command.env("RETICULATE_PYTHON", python);
-        } else {
-            command.env_remove("RETICULATE_PYTHON");
-        }
-        command.arg("resolve");
-        Connection::open_with(command, blocked, input, diagnostics)
-    }
-}
-
-struct Opening {
-    connection: Arc<Connection>,
-    handle: ResolverStopHandle,
-    response: mpsc::Receiver<Result<serde_json::Value, String>>,
-}
+pub(crate) struct Preparation(Arc<Connection>);
 
 struct Connection {
     events: mpsc::Sender<Event>,
@@ -315,16 +236,17 @@ impl Preparation {
                 );
         }
         command.arg("resolve").env_remove("RETICULATE_PYTHON");
-        let (preparation, _): (_, Discovery) = Connection::open_with(
+        let (preparation, _) = Self::open_with::<Discovery>(
             command,
             Arc::default(),
             Input::Open {
                 mode: Mode::PythonOnly,
                 installation: None,
+                capture: false,
             },
             diagnostics,
-        )?
-        .finish(on_started)?;
+            on_started,
+        )?;
         let result = preparation.call(operation, on_started);
         let closed = preparation.close();
         match (result, closed) {
@@ -336,6 +258,7 @@ impl Preparation {
 
     pub(crate) fn check_ready(&self) -> Result<(), String> {
         if let Some(error) = &*self
+            .0
             .blocked
             .lock()
             .map_err(|_| "preparation session lock")?
@@ -353,141 +276,68 @@ impl Preparation {
         installation: Option<crate::local_runtime::RInstallation>,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<(Self, Discovery), String> {
-        let launch = Arc::new(Launch {
-            settings,
-            no_sandbox,
-            python: python.map(ToOwned::to_owned),
-        });
-        let blocked = Arc::default();
-        let (connection, discovery) = launch
-            .open(
-                Input::Open { mode, installation },
-                Arc::clone(&blocked),
-                diagnostics,
-            )?
-            .finish(on_started)?;
-        Ok((
-            Self {
-                peer: Arc::new(Mutex::new(Peer::Active(connection))),
-                launch,
-                blocked,
-            },
-            discovery,
-        ))
-    }
-
-    pub(crate) fn snapshot(
-        &self,
-        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<Snapshot, String> {
-        let connection = match &*self.peer.lock().expect("preparation peer lock") {
-            Peer::Dormant { context, .. } => {
-                return Ok(Snapshot {
-                    launch: self.launch.clone(),
-                    context: context.clone(),
-                });
-            }
-            Peer::Active(connection) => connection.clone(),
-            Peer::Closed(_) => return Err("local resolver is closed".into()),
+    ) -> Result<(Self, Snapshot), String> {
+        let command = Self::local_command(settings, no_sandbox, python)?;
+        let open = Input::Open {
+            mode,
+            installation,
+            capture: true,
         };
-        Ok(Snapshot {
-            launch: self.launch.clone(),
-            context: connection.call(Operation::Capture, on_started)?,
-        })
+        Self::open_with(command, Arc::default(), open, diagnostics, on_started)
     }
 
-    pub(crate) fn adopt(
-        &self,
+    pub(crate) fn resume_local(
         snapshot: &Snapshot,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<(), String> {
-        let connection = match &mut *self.peer.lock().expect("preparation peer lock") {
-            Peer::Dormant { context, .. } => {
-                *context = snapshot.context.clone();
-                return Ok(());
-            }
-            Peer::Active(connection) => connection.clone(),
-            Peer::Closed(_) => return Err("local resolver is closed".into()),
+        settings: crate::settings::SandboxSettings,
+        no_sandbox: bool,
+        python: Option<&std::ffi::OsStr>,
+        diagnostics: crate::process_output::Diagnostics,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let command = Self::local_command(settings, no_sandbox, python)?;
+        let open = Input::Resume {
+            context: snapshot.context.clone(),
         };
-        connection.call(
-            Operation::Adopt {
-                context: snapshot.context.clone(),
-            },
-            on_started,
-        )
+        Self::open_with::<()>(command, Arc::default(), open, diagnostics, on_started)
+            .map(|(preparation, ())| preparation)
     }
 
-    pub(crate) fn call<T: serde::de::DeserializeOwned>(
-        &self,
-        operation: Operation,
-        mut on_started: impl FnMut(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<T, String> {
-        self.check_ready()?;
-        let mut peer = self.peer.lock().expect("preparation peer lock");
-        let connection = match &*peer {
-            Peer::Active(connection) => connection.clone(),
-            Peer::Closed(_) => return Err("local resolver is closed".into()),
-            Peer::Dormant {
-                context,
-                diagnostics,
-            } => {
-                let opening = self.launch.open(
-                    Input::Resume {
-                        context: context.clone(),
-                    },
-                    self.blocked.clone(),
-                    diagnostics.clone(),
-                )?;
-                // Session admission serializes package work. Publish this peer
-                // before awaiting its receipt so shutdown can retire it.
-                let dormant =
-                    std::mem::replace(&mut *peer, Peer::Active(opening.connection.clone()));
-                drop(peer);
-                let (connection, ()) = opening.finish(&mut on_started).inspect_err(|_| {
-                    let mut peer = self.peer.lock().expect("preparation peer lock");
-                    if matches!(*peer, Peer::Active(_)) && self.check_ready().is_ok() {
-                        *peer = dormant;
-                    }
-                })?;
-                return connection.call(operation, on_started);
-            }
+    fn local_command(
+        mut settings: crate::settings::SandboxSettings,
+        no_sandbox: bool,
+        python: Option<&std::ffi::OsStr>,
+    ) -> Result<std::process::Command, String> {
+        let mut command = if !no_sandbox {
+            // Preparation and the retained worker must agree on whether Python
+            // is managed, including with an isolated resolver environment.
+            crate::settings::preserve_environment(
+                &mut settings,
+                [("RETICULATE_PYTHON".as_ref(), python)],
+            )?;
+            crate::resolver::sandbox::command(settings, std::process::id())?
+        } else {
+            let mut command = std::process::Command::new(
+                std::env::current_exe().map_err(|error| error.to_string())?,
+            );
+            crate::settings::configure_environment(&mut command, &settings);
+            command
         };
-        drop(peer);
-        connection.call(operation, on_started)
-    }
-
-    fn closing_connection(&self) -> Option<Arc<Connection>> {
-        let mut peer = self.peer.lock().expect("preparation peer lock");
-        let connection = match &*peer {
-            Peer::Active(connection) => Some(connection.clone()),
-            Peer::Dormant { .. } => None,
-            Peer::Closed(connection) => connection.clone(),
-        };
-        *peer = Peer::Closed(connection.clone());
-        connection
-    }
-
-    /// Start the bounded close while the operation owner is still awaiting its result.
-    pub(crate) fn request_close(&self) {
-        if let Some(connection) = self.closing_connection() {
-            let _ = connection.events.send(Event::Close);
+        if let Some(python) = python {
+            command.env("RETICULATE_PYTHON", python);
+        } else {
+            command.env_remove("RETICULATE_PYTHON");
         }
+        command.arg("resolve");
+        Ok(command)
     }
 
-    pub(crate) fn close(&self) -> Result<(), String> {
-        self.closing_connection()
-            .map_or(Ok(()), |connection| connection.close())
-    }
-}
-
-impl Connection {
-    fn open_with(
+    fn open_with<T: serde::de::DeserializeOwned>(
         mut command: std::process::Command,
         blocked: Arc<Mutex<Option<String>>>,
         open: Input,
         diagnostics: crate::process_output::Diagnostics,
-    ) -> Result<Opening, String> {
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<(Self, T), String> {
         // The trusted-warmup hint belongs to the controller, not the resolver
         // or any installation/build subprocess it starts.
         command.env_remove(crate::warmup::PREPARATION_ENVIRONMENT);
@@ -692,38 +542,20 @@ impl Connection {
             owner_retired.store(result.is_ok(), Ordering::SeqCst);
             result
         });
-        let connection = Arc::new(Self {
+        let connection = Self(Arc::new(Connection {
             events: events.clone(),
             sequence: AtomicU64::new(1),
             owner: Mutex::new(Some(owner)),
             unconfirmed,
             blocked,
             retired,
-        });
+        }));
         let handle = ResolverStopHandle::new(Control {
             id: 0,
             events,
             state,
-            retired: connection.retired.clone(),
+            retired: connection.0.retired.clone(),
         });
-        Ok(Opening {
-            connection,
-            handle,
-            response,
-        })
-    }
-}
-
-impl Opening {
-    fn finish<T: serde::de::DeserializeOwned>(
-        self,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<(Arc<Connection>, T), String> {
-        let Self {
-            connection,
-            handle,
-            response,
-        } = self;
         if let Err(error) = on_started(handle.clone()) {
             let _ = handle.stop();
             let _ = connection.close();
@@ -749,18 +581,14 @@ impl Opening {
             }
         }
     }
-}
 
-impl Connection {
-    fn call<T: serde::de::DeserializeOwned>(
+    pub(crate) fn call<T: serde::de::DeserializeOwned>(
         &self,
         operation: Operation,
         on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<T, String> {
-        if let Some(error) = &*self.blocked.lock().expect("preparation session lock") {
-            return Err(error.clone());
-        }
-        let id = self.sequence.fetch_add(1, Ordering::SeqCst);
+        self.check_ready()?;
+        let id = self.0.sequence.fetch_add(1, Ordering::SeqCst);
         let request = Input::Run {
             id,
             operation: Box::new(operation),
@@ -771,12 +599,13 @@ impl Connection {
         let state = Arc::new(State::default());
         let handle = ResolverStopHandle::new(Control {
             id,
-            events: self.events.clone(),
+            events: self.0.events.clone(),
             state: state.clone(),
-            retired: self.retired.clone(),
+            retired: self.0.retired.clone(),
         });
         let (reply, response) = mpsc::channel();
-        self.events
+        self.0
+            .events
             .send(Event::Run {
                 id,
                 request,
@@ -794,22 +623,27 @@ impl Connection {
             .map_err(|_| format!("{} owner stopped", LABEL))??;
         serde_json::from_value(value).map_err(|error| {
             let error = format!("invalid local resolver result: {error}");
-            *self.blocked.lock().expect("preparation session lock") = Some(error.clone());
+            *self.0.blocked.lock().expect("preparation session lock") = Some(error.clone());
             error
         })
     }
 
-    fn close(&self) -> Result<(), String> {
+    pub(crate) fn request_close(&self) {
+        let _ = self.0.events.send(Event::Close);
+    }
+
+    pub(crate) fn close(&self) -> Result<(), String> {
         // Hold the lock through the join so every close caller waits for the
         // owner to reap its child, even after Closed and EOF arrive.
-        let mut owner = self.owner.lock().map_err(|_| "preparation owner lock")?;
-        let _ = self.events.send(Event::Close);
+        let mut owner = self.0.owner.lock().map_err(|_| "preparation owner lock")?;
+        let _ = self.0.events.send(Event::Close);
         let result = owner.take().map_or(Ok(()), |owner| {
             owner
                 .join()
                 .map_err(|_| format!("{} owner panicked", LABEL))?
         });
         let retry = self
+            .0
             .unconfirmed
             .lock()
             .map_err(|_| "preparation retirement lock")?
@@ -829,7 +663,6 @@ fn run(
     blocked: &Mutex<Option<String>>,
     diagnostics: &crate::process_output::Diagnostics,
 ) -> Result<(), String> {
-    const RETIREMENT_TIMEOUT: Duration = Duration::from_secs(7);
     let owner = LABEL;
     let mut diagnostic = diagnostics();
     let mut active = Some(initial);
@@ -875,13 +708,6 @@ fn run(
                         outgoing
                             .send(Input::Control { id, control })
                             .map_err(|_| format!("{owner} writer stopped"))?;
-                        // Discovery can still own this connection before any worker
-                        // can close it. A cancelled operation must settle or retire
-                        // its unresponsive host under the same deadline as Close.
-                        if control == ResolverControlOutcome::Cancelled {
-                            retirement_deadline
-                                .get_or_insert_with(|| Instant::now() + RETIREMENT_TIMEOUT);
-                        }
                         controls.push_back((id, control, reply));
                     } else if let Some(reply) = reply {
                         let _ = reply.send(Ok(false));
@@ -998,8 +824,7 @@ fn run(
                             .send(Input::Close)
                             .map_err(|_| format!("{owner} writer stopped"))?;
                         close_requested = true;
-                        retirement_deadline
-                            .get_or_insert_with(|| Instant::now() + RETIREMENT_TIMEOUT);
+                        retirement_deadline = Some(Instant::now() + Duration::from_secs(7));
                     }
                 }
                 Event::Received(Ok(Output::Closed)) if close_requested && active.is_none() => {

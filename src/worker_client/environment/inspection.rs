@@ -2,7 +2,7 @@ use super::super::{Client, RResolver};
 use super::state::{Environment, PythonEnvironment};
 use crate::worker_protocol::PythonRequirementManifest;
 
-/// The declaration is derived from retained resolver results, never a candidate.
+/// Normalized package requirements. Inspection uses the accepted declaration.
 #[derive(Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) struct Declaration {
     pub r: Vec<String>,
@@ -49,9 +49,7 @@ const R_RUNTIME_REQUIREMENTS: &[&str] = &[
 impl Environment {
     pub(super) fn manages_python(&self) -> bool {
         match &self.r_resolver {
-            RResolver::Pending(setup) => {
-                PythonEnvironment::uses_managed(setup.configured_python.as_deref())
-            }
+            RResolver::Pending(setup) => setup.python_resolver.is_some(),
             _ => matches!(
                 self.python,
                 Some(PythonEnvironment::Pending(_) | PythonEnvironment::Managed { .. })
@@ -83,13 +81,13 @@ impl Environment {
             },
             python: python.packages,
             python_version: python.python_version,
-            duckdb: if managed_r || self.startup.native_duckdb == Some(true) {
+            duckdb: if managed_r {
                 super::super::DEFAULT_DUCKDB_EXTENSIONS
                     .iter()
                     .map(|s| (*s).into())
                     .collect()
             } else {
-                Vec::new()
+                self.startup.native_duckdb.iter().cloned().collect()
             },
             ..Default::default()
         }

@@ -24,6 +24,14 @@ from support.snapshots import platform_snapshots
 from support.suites import run_this_suite
 
 
+def runtime_arguments(execution: Execution) -> tuple[str, ...]:
+    # Base R and Python's standard library suffice. The launcher fixture
+    # also needs to avoid package builds for its synthetic R architecture.
+    return execution.serve(
+        "-c", "r.resolution=disabled", "-c", "python.managed.packages=[]"
+    )
+
+
 def native_r_launchers(source: str) -> str:
     if os.name != "nt":
         return source
@@ -155,7 +163,10 @@ def test_uses_selected_r_resource_directories(
         modules.mkdir()
         (modules / "sitecustomize.py").write_text(DEFER_R_STARTUP)
         environment["RETICULATE_PYTHONPATH"] = str(modules)
-        with McpClient(binary, execution.serve(), environment) as client:
+        # R CMD config cannot build packages with spaced resource paths. Use
+        # the installed packages to exercise the selected interpreter itself.
+        arguments = execution.serve("-c", "r.resolution=disabled")
+        with McpClient(binary, arguments, environment) as client:
             client.initialize_and_list_tools()
             defer_r_bootstrap(client)
             wait_for_evaluation_output(
@@ -250,7 +261,7 @@ def test_uses_selected_r_launcher_default_architecture(
             text=True,
         )
         assert reference == "/identity-test", reference
-        with McpClient(binary, execution.serve(), environment) as client:
+        with McpClient(binary, runtime_arguments(execution), environment) as client:
             client.initialize_and_list_tools()
             wait_for_evaluation_output(
                 client,
@@ -296,7 +307,7 @@ def test_shows_interactive_interpreter_identity(
     with (
         tempfile.TemporaryDirectory() as directory,
         McpClient(
-            binary, execution.serve(), current_directory=Path(directory)
+            binary, runtime_arguments(execution), current_directory=Path(directory)
         ) as client,
     ):
         (Path(directory) / "identity.py").write_text(
@@ -315,12 +326,13 @@ def test_shows_interactive_interpreter_identity(
             identical(commandArgs()[1L], file.path(R.home("bin"), "R"))
             interactive()
             """)
-        client.send(r=native_r_launchers(r))
         launcher = "R.exe" if os.name == "nt" else "R"
-        assert last_tool_text(client) == (
-            f'[1] "<R_HOME>/bin/{launcher}"\n[1] TRUE\n[1] TRUE\n'
-        ), last_tool_text(client)
-        client.send(
+        client.expect(
+            f'[1] "<R_HOME>/bin/{launcher}"\n[1] TRUE\n[1] TRUE\n',
+            r=native_r_launchers(r),
+        )
+        client.expect(
+            None,
             # fmt: python
             python=code(r"""
                 import subprocess
@@ -359,7 +371,7 @@ def test_launches_r_children_from_interpreter_identity(
     binary: Path, execution: Execution
 ) -> Transcript:
     environment, _ = r_test_environment()
-    with McpClient(binary, execution.serve(), environment) as client:
+    with McpClient(binary, runtime_arguments(execution), environment) as client:
         client.initialize_and_list_tools()
         # fmt: r
         r = code(r"""
@@ -447,7 +459,7 @@ def test_launches_r_children_from_interpreter_identity(
 
 @executions(DIRECT, SANDBOXED)
 def test_detects_cpu_cores(binary: Path, execution: Execution) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     # fmt: r
     r = code(r"""
@@ -468,7 +480,7 @@ def test_rejects_incomplete_and_invalid_source(
     binary: Path,
     execution: Execution,
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     client.send(r="answer <- 41")
     # fmt: r
@@ -537,7 +549,7 @@ def test_rejects_incomplete_and_invalid_source(
 def test_rejects_source_without_error_side_effects(
     binary: Path, execution: Execution
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     # Seed a real traceback and verify the error hook still handles runtime errors.
     # fmt: r
@@ -593,7 +605,7 @@ def test_rejects_source_without_error_side_effects(
 def test_preserves_parser_warning_behavior(
     binary: Path, execution: Execution
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     client.send(r="invisible(1.0L)")
     assert last_tool_text(client).count("unnecessary decimal point") == 1
@@ -638,7 +650,7 @@ def test_preserves_parser_warning_behavior(
 def test_preserves_parser_warning_handlers(
     binary: Path, execution: Execution
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     # The native REPL's R_ToplevelExec isolates condition handlers between cells.
     # Register the handler in the cell where the native parser will warn.
@@ -677,7 +689,7 @@ def test_preserves_parser_warning_handlers(
 def test_runs_native_top_level_bookkeeping(
     binary: Path, execution: Execution
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     # fmt: r
     r = code(r"""
@@ -724,7 +736,7 @@ def test_runs_native_top_level_bookkeeping(
 def test_preserves_native_stack_and_last_value_binding(
     binary: Path, execution: Execution
 ) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, runtime_arguments(execution))
     client.initialize_and_list_tools()
     # The private parser must not resolve helpers from the user's workspace.
     # fmt: r

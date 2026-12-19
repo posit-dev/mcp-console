@@ -14,6 +14,7 @@ struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    #[serde(skip)]
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
     rscript: Option<OsString>,
@@ -140,31 +141,15 @@ impl Context {
             installation.validate()?;
         }
         match operation {
-            Operation::Capture => serde_json::to_value(self).map_err(|error| error.to_string()),
-            Operation::Adopt { context } => {
-                *self = serde_json::from_value(context).map_err(|error| error.to_string())?;
-                Ok(serde_json::Value::Null)
-            }
             Operation::InspectR { executable } => serde_json::to_value(
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )
             .map_err(|error| error.to_string()),
-            Operation::Bootstrap => {
-                let bootstrap = self
-                    .bootstrap
-                    .as_ref()
-                    .ok_or("dynamic environment resolution is unavailable")?;
-                // Capture choices once; a failed selected bootstrap remains an error.
-                if self.r.is_none() {
-                    self.r = Some(bootstrap.prepare(&mut self.python, on_started)?);
-                }
-                Ok(serde_json::Value::Null)
-            }
             Operation::R {
                 requirements,
                 defaults,
             } => {
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
+                let configuration = self.prepare_r(on_started)?;
                 let (r, _) = resolver::defaults::resolve(
                     "R package",
                     requirements,
@@ -228,13 +213,9 @@ impl Context {
             }
             Operation::Uv { r } => {
                 let r = r.on_host(self.rscript());
-                if let Some(uv) = self.python.selected_uv() {
-                    return serde_json::to_value(uv).map_err(|error| error.to_string());
-                }
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-                let uv = configuration.resolve_uv(&r, &self.python, on_started)?;
-                self.python.set_resolved_uv(uv.clone());
-                serde_json::to_value(uv).map_err(|error| error.to_string())
+                self.prepare_uv(Some(&r), on_started)?;
+                serde_json::to_value(self.python.selected_uv().expect("prepared uv"))
+                    .map_err(|error| error.to_string())
             }
             Operation::Duckdb {
                 r,
@@ -295,6 +276,22 @@ impl Context {
         }
     }
 
+    // A session can start from prepared packages without invoking ir. Bootstrap
+    // its private resolver only when it first needs to resolve more packages.
+    fn prepare_r(
+        &mut self,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<&resolver::ManagedRResolverConfiguration, String> {
+        if self.r.is_none() {
+            let bootstrap = self
+                .bootstrap
+                .as_ref()
+                .ok_or("dynamic environment resolution is unavailable")?;
+            self.r = Some(bootstrap.prepare(&mut self.python, on_started)?);
+        }
+        Ok(self.r.as_ref().expect("prepared R resolver"))
+    }
+
     fn prepare_uv(
         &mut self,
         r: Option<&resolver::ManagedR>,
@@ -305,9 +302,12 @@ impl Context {
         }
         if !self.python.has_uv() {
             let r = r.ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
-            let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-            let uv = configuration.resolve_uv(r, &self.python, on_started)?;
-            self.python.set_resolved_uv(uv);
+            let configuration = self.prepare_r(on_started)?.clone();
+            // Bootstrapping ir through reticulate can itself select uv.
+            if !self.python.has_uv() {
+                let uv = configuration.resolve_uv(r, &self.python, on_started)?;
+                self.python.set_resolved_uv(uv);
+            }
         }
         Ok(())
     }
@@ -424,16 +424,28 @@ pub(super) fn run() -> Result<(), String> {
             0,
             &job_events,
             |started| match first {
-                Input::Open { mode, installation } => {
-                    Context::discover(mode, installation, started)
-                        .map(|(context, discovery)| (context, Some(discovery)))
+                Input::Open {
+                    mode,
+                    installation,
+                    capture,
+                } => {
+                    let (context, discovery) = Context::discover(mode, installation, started)?;
+                    let result = if capture {
+                        serde_json::to_value(&context).and_then(|context| {
+                            serde_json::to_value(super::Snapshot { discovery, context })
+                        })
+                    } else {
+                        serde_json::to_value(discovery)
+                    }
+                    .map_err(|error| error.to_string())?;
+                    Ok((context, result))
                 }
                 Input::Resume { context } => {
-                    Context::resume(context).map(|context| (context, None))
+                    Context::resume(context).map(|context| (context, serde_json::Value::Null))
                 }
                 _ => unreachable!("validated opening frame"),
             },
-            |(_, discovery)| serde_json::to_value(discovery).expect("discovery serializes"),
+            |(_, result)| result.clone(),
         )?
         .0;
         for (id, operation) in work {

@@ -191,7 +191,9 @@ Do not cache accounts, credentials, ACLs, or provisioning state.
 MXC capability probing and full Windows acceptance still run on a clean host after restoring build/staging caches; unavailable native execution cases are skipped as documented in [Windows validation](docs/WINDOWS_DEVELOPMENT.md#validation).
 Exact cache-key and timestamp-restoration mechanics belong in the workflow and staging scripts.
 
-CI uses CRAN binaries for macOS and Windows x64 and PPM's portable Linux binaries for both Linux architectures.
+CI uses CRAN binaries for macOS and Windows x64.
+The Ubuntu 24.04 checks use Posit Package Manager's Noble binaries.
+Linux wheel tests use its portable manylinux binaries on both architectures.
 Windows ARM64 tests both startup orders with native R and Python, preinstalled `reticulate`, and `r.resolution` set to `disabled`.
 The R-first test uses `RSQLite` to open the connection required by its configured startup block.
 The managed R resolver, `r-lib-ir`, currently lacks a Windows ARM64 wheel.
@@ -231,8 +233,9 @@ Record the exact Console and companion revisions with the CI evidence.
 
 ## Publish
 
-Merge only with passing CI and a verified GPT connector reviewer thumbs-up for the current head.
+Merge only with passing CI for the current head.
 Then require successful push CI on `main` for the exact merged commit.
+Only the push result satisfies this check, even when a nightly or manual full run passed on the same commit.
 Compare its tree with the rehearsed tree; rehearse again if different.
 Later merges can continue: they do not cancel this commit's CI or change the chosen release revision.
 

@@ -48,7 +48,7 @@ See [R startup behavior](RUNTIME_CONFIGURATION.md#native-r-startup) for profiles
 
 | Setting                  | Accepted values and defaults                                                                                                                                                                                           |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python`                 | An existing executable/virtual-environment path, a mapping, or `null`. Omission honors launch-time `RETICULATE_PYTHON` when set, otherwise selects managed Python. An empty mapping explicitly selects managed Python. |
+| `python`                 | An existing executable or virtual environment, a mapping, or `null`. An empty mapping explicitly selects managed Python. See [default Python selection policy](RUNTIME_CONFIGURATION.md#python-environment-selection). |
 | `python.existing`        | A nonempty path to an existing CPython executable or standard virtual environment. Use its installed packages; accept no managed settings alongside it.                                                                |
 | `python.managed`         | A mapping with `version`, `packages`, and `resolution`. These fields may instead appear directly under `python`.                                                                                                       |
 | `python.version`         | A quoted version or constraint, such as `"3.13"` or `">=3.12,<3.14"`. Omission adds no constraint; CPython older than 3.10 is excluded.                                                                                |
@@ -174,7 +174,7 @@ See [recognized environment variables](ENVIRONMENT.md), [package sources](PACKAG
 
 | Setting                              | Accepted values and defaults                                                                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Default: all three. Changes tool visibility and accepted source fields, not runtime availability or permissions. |
+| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Defaults to all three. See [tool fields and R-only startup](TOOL_CONFIGURATION.md#model-visible-languages).      |
 | `tool`                               | Mapping of `description`, `instructions`, and `parameters`.                                                                                                               |
 | `tool.description`                   | String replacing the complete `send` description, or `null` for generated text.                                                                                           |
 | `tool.instructions`                  | String replacing server initialization instructions, or `null` for generated text.                                                                                        |

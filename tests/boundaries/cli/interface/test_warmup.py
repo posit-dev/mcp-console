@@ -232,6 +232,10 @@ def test_respects_configuration_and_disabled_languages(
             json.dumps(
                 {
                     "languages": ["r", "python"],
+                    # The startup hook only uses the standard library. Keep
+                    # cold package preparation out of this configuration check.
+                    "r": {"resolution": "disabled"},
+                    "python": {"existing": sys.executable},
                     "tool": {
                         "parameters": {
                             "r": {"enabled": False},

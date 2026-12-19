@@ -178,21 +178,28 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 ### Server readiness
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
-Sessions on one connection share runtime discovery.
-New sessions with matching startup requirements share package preparation, including an attempt already in progress.
-Different startup declarations can prepare concurrently.
-A valid early cell can be accepted while that work is in progress.
+Later sessions on the same connection reuse the first successful runtime discovery.
+For example, if Console started without R, installing R takes effect on a new connection.
+Sessions with matching startup requirements can also reuse packages and DuckDB extensions that finished preparing successfully.
+Overlapping starts can discover runtimes and prepare packages independently.
+If preparation fails or skips a default, another session can try again.
+Later changes to a session's requirements stay local to that session.
+A valid early cell can be accepted while its session starts.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 
 An empty poll or requirements inspection can return `[worker starting]`.
-Standalone requirements wait for shared startup and preparation, including initial discovery, without a `timeout_ms` deadline.
+Standalone requirements wait for the session's startup and preparation, including initial discovery, without a `timeout_ms` deadline.
 Once transport is ready, `[idle]` does not necessarily mean every interpreter startup hook has finished.
 
-After initial discovery fails, fix the reported problem and use an explicit restart in the default session or an existing named session to retry it.
-Ordinary calls, including the first cell for a new name, report the discovery failure.
-If startup package preparation fails after discovery, cells waiting on that attempt receive its error.
-If it failed in the background before a cell arrived, an ordinary cell or poll in the default session can collect the error.
-A later cell can retry preparation.
+If runtime discovery fails, only the affected session retains the error.
+Fix the reported problem before retrying.
+The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
+Polls and input alone retain the failure until discovery succeeds.
+If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
+If an admitted cell owns the error, poll that cell before submitting another cell or changing requirements.
+Otherwise the next cell, input, poll, requirements change, or control reports the pending error before accepting new work.
+A restart that collects either error does not start a replacement or run bundled code.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 
