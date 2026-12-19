@@ -94,7 +94,7 @@ impl Launch {
 
 struct Opening {
     connection: Arc<Connection>,
-    handle: ResolverStopHandle,
+    state: Arc<State>,
     response: mpsc::Receiver<Result<serde_json::Value, String>>,
 }
 
@@ -235,7 +235,9 @@ impl ResolverControl for Control {
         *self.state.outcome.lock().expect("preparation control lock")
     }
     fn cleanup_confirmed(&self) -> bool {
-        self.state.confirmed.load(Ordering::SeqCst)
+        // An opening that never handed off a reusable connection owns its
+        // host through retirement, even after the operation sent Completed.
+        self.state.confirmed.load(Ordering::SeqCst) || (self.id == 0 && self.retirement_confirmed())
     }
     fn retirement_confirmed(&self) -> bool {
         self.retired.load(Ordering::SeqCst)
@@ -672,22 +674,16 @@ impl Connection {
             result
         });
         let connection = Arc::new(Self {
-            events: events.clone(),
+            events,
             sequence: AtomicU64::new(1),
             owner: Mutex::new(Some(owner)),
             unconfirmed,
             blocked,
             retired,
         });
-        let handle = ResolverStopHandle::new(Control {
-            id: 0,
-            events,
-            state,
-            retired: connection.retired.clone(),
-        });
         Ok(Opening {
             connection,
-            handle,
+            state,
             response,
         })
     }
@@ -700,9 +696,10 @@ impl Opening {
     ) -> Result<(Arc<Connection>, T), String> {
         let Self {
             connection,
-            handle,
+            state,
             response,
         } = self;
+        let handle = connection.stop_handle(0, &state);
         if let Err(error) = on_started(handle.clone()) {
             let _ = handle.stop();
             let _ = connection.close();
@@ -717,10 +714,13 @@ impl Opening {
                     .map_err(|error| format!("invalid local resolver capability result: {error}"))
             });
         match discovery {
-            Ok(discovery) => Ok((connection, discovery)),
+            Ok(discovery) => {
+                state.confirmed.store(true, Ordering::SeqCst);
+                Ok((connection, discovery))
+            }
             Err(error) => {
-                // Startup has no Client to own shutdown after discovery fails.
-                // Join preparation cleanup before the MCP process can exit.
+                // Neither failed discovery nor a failed resume can leave a
+                // reusable host. Wait for its retirement before returning.
                 match connection.close() {
                     Ok(()) => Err(error),
                     Err(cleanup) => Err(format!("{error}; {cleanup}")),
@@ -731,6 +731,15 @@ impl Opening {
 }
 
 impl Connection {
+    fn stop_handle(&self, id: u64, state: &Arc<State>) -> ResolverStopHandle {
+        ResolverStopHandle::new(Control {
+            id,
+            events: self.events.clone(),
+            state: state.clone(),
+            retired: self.retired.clone(),
+        })
+    }
+
     fn call<T: serde::de::DeserializeOwned>(
         &self,
         operation: Operation,
@@ -748,12 +757,7 @@ impl Connection {
         // resolver work. No retirement confirmation is needed for a rejected input.
         super::encode(&request)?;
         let state = Arc::new(State::default());
-        let handle = ResolverStopHandle::new(Control {
-            id,
-            events: self.events.clone(),
-            state: state.clone(),
-            retired: self.retired.clone(),
-        });
+        let handle = self.stop_handle(id, &state);
         let (reply, response) = mpsc::channel();
         self.events
             .send(Event::Run {
@@ -960,7 +964,10 @@ fn run(
                             control: cause,
                             confirmed,
                         });
-                    pending.state.confirmed.store(true, Ordering::SeqCst);
+                    // Opening::finish confirms the handoff for Open and Resume.
+                    if id != 0 {
+                        pending.state.confirmed.store(true, Ordering::SeqCst);
+                    }
                     pending.state.finished.store(true, Ordering::SeqCst);
                     let _ = active
                         .take()

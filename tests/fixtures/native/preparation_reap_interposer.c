@@ -46,12 +46,16 @@ static ssize_t observe_write(int fd, const void *bytes, size_t count) {
     // short-lived preparation peer. Fault only the retained dependency peer.
     if (getenv("RETICULATE_PYTHON") != NULL &&
         count == 8 && memcmp(bytes, "\"Closed\"", 8) == 0) {
-        int marker = open(getenv("MCP_CONSOLE_TEST_REAP_PID"), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        // Only stall the first closing peer. Other sessions must be able to
+        // retire normally without overwriting the blocked peer's identity.
+        const char *blocked = getenv("MCP_CONSOLE_TEST_REAP_BLOCK_CLOSE");
+        int marker = open(getenv("MCP_CONSOLE_TEST_REAP_PID"),
+                          O_WRONLY | O_CREAT | (blocked ? O_EXCL : O_TRUNC), 0600);
+        if (blocked && marker < 0 && errno == EEXIST) return native_write(fd, bytes, count);
         char pid[32];
         int length = snprintf(pid, sizeof(pid), "%ld", (long)getpid());
         if (marker < 0 || native_write(marker, pid, (size_t)length) != length) _exit(121);
         close(marker);
-        const char *blocked = getenv("MCP_CONSOLE_TEST_REAP_BLOCK_CLOSE");
         if (blocked != NULL) {
             int checkpoint = open(blocked, O_WRONLY);
             if (checkpoint < 0 || native_write(checkpoint, "1", 1) != 1) _exit(123);

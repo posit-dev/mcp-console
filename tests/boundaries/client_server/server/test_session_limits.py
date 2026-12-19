@@ -19,6 +19,7 @@ from support.client import McpClient
 from support.control import ControlClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, RUNTIME, Execution, executions
+from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import normalize_process_diagnostic
 from support.progress import without_elapsed_result
 from support.previews import recording_events
@@ -29,11 +30,13 @@ from support.processes import (
     kill_processes,
     live_processes,
 )
+from support.r import r_test_environment
 from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import (
     NATIVE_FIXTURES,
     POSIX,
     PROCESS_EVENTS,
+    R,
     command,
     requires,
 )
@@ -394,6 +397,73 @@ def test_unconfirmed_shared_discovery_blocks_replacement(
                         )
                     )
                 kill_processes(identities)
+
+
+@requires(POSIX, NATIVE_FIXTURES, PROCESS_EVENTS, R, command("ir"))
+def test_failed_resolver_resume_retains_capacity_until_retirement(
+    binary: Path,
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        environment, rscript = r_test_environment()
+        launcher = root / "chosen-R"
+        launcher.symlink_to(rscript.with_name("R"))
+        environment.update(
+            {
+                "RETICULATE_PYTHON": sys.executable,
+                LOADER_VARIABLE: str(
+                    build_interposer(root, "preparation_reap_interposer")
+                ),
+                "MCP_CONSOLE_TEST_REAP_PID": str(root / "resolver-pid"),
+                "MCP_CONSOLE_TEST_REAP_DONE": str(root / "reaped"),
+                "MCP_CONSOLE_TEST_REAP_BLOCK_CLOSE": str(root / "blocked-close"),
+                "MCP_CONSOLE_TEST_REAP_DENY_KILL": str(root / "denied-kill"),
+            }
+        )
+        arguments = DIRECT.serve(
+            "-c",
+            "sessions.max=2",
+            "-c",
+            "cache=host",
+            "-c",
+            "r.executable=./chosen-R",
+            "-c",
+            "r.packages=[]",
+        )
+        with (
+            closing(FifoCheckpoint.create(root / "blocked-close")) as blocked,
+            McpClient(binary, arguments, environment, root) as client,
+        ):
+            client.initialize_and_list_tools()
+            client.expect("42\n", r="cat(42, '\\n', sep='')")
+            # The resumed resolver must validate the installation captured by
+            # the default session before it can prepare the named session.
+            launcher.unlink()
+            pending = client.start_send(session="alpha", r="stop('must not run')")
+            blocked.wait("failed resolver resume is closing", client=client)
+            resolver = capture_process_identity(
+                int((root / "resolver-pid").read_text())
+            )
+            try:
+                client.receive(pending)
+                failed = pending["result"]
+                assert failed["isError"] and "retirement unconfirmed" in str(failed), (
+                    failed
+                )
+                launcher.symlink_to(rscript.with_name("R"))
+                assert_limit(client, 2, session="beta", r="cat(42)")
+                assert live_processes([resolver]) == [resolver[0]]
+                transcript, stderr = client.finish_with_standard_error(
+                    expected_exit_status=1
+                )
+                assert "retirement unconfirmed" in stderr, stderr
+                return json.loads(
+                    json.dumps(transcript + [{"stderr": stderr}]).replace(
+                        str(root), "<workspace>"
+                    )
+                )
+            finally:
+                kill_processes([resolver])
 
 
 @executions(RUNTIME)
