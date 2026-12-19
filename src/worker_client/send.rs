@@ -39,7 +39,7 @@ impl Client {
         let failed_named = self.0.session_kind == super::SessionKind::Named
             && self.startup_finished()
             && !self.is_configured();
-        if (interrupted_wait || failed_named) && self.current_evaluation()?.is_none() {
+        if (interrupted_wait || failed_named) && !self.has_pending_cell()? {
             let mut output = self.0.output.take();
             if output.has_pending_output() {
                 output.recover_to(self.0.output.clone());
@@ -134,6 +134,8 @@ impl Client {
             });
         }
         if early_interrupt {
+            // Keep this attempt's result even if another call rejoins discovery.
+            let startup = self.startup_result();
             let startup_stdin = request
                 .stdin
                 .clone()
@@ -148,7 +150,8 @@ impl Client {
                 #[cfg(any(unix, windows))]
                 self.queue_startup_stdin(&generation, input)?;
             }
-            tokio::time::sleep(INTERRUPT_GRACE).await;
+            let outcome =
+                tokio::time::timeout(INTERRUPT_GRACE, Self::wait_for_startup(startup)).await;
             if let Some(active) = self.current_evaluation()? {
                 let Some(claim) = active.evaluation.claim_for_interrupt()? else {
                     return Ok(output::render_response(SendResponse::Running(
@@ -164,6 +167,9 @@ impl Client {
                         )
                         .await?,
                 )));
+            }
+            if let Ok(Err(error)) = outcome {
+                return Ok(self.startup_failure_response(error));
             }
             return Ok(output::render_response(self.startup_progress()?));
         }

@@ -145,6 +145,11 @@ impl Startup {
             {
                 return Ok(());
             }
+            // An admitted cell owns its result through delivery. Observing it
+            // needs no capacity to join a replacement discovery attempt.
+            if admission == Admission::Observe && worker.has_pending_cell()? {
+                return Ok(());
+            }
             // Readiness belongs to the previous attempt until the new attempt owns capacity.
             let activation = self.runtime.worker.activate_session()?;
             let generation = worker.admit()?;

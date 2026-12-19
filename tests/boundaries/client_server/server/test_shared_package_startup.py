@@ -158,7 +158,6 @@ def test_cancelled_restart_after_detaching_from_discovery(binary: Path) -> Trans
             with McpClient(binary, arguments, env, root) as client:
                 client.initialize_and_list_tools()
                 discovery.wait("default is discovering R")
-                client.send(session="default", python="withheld = True", timeout_ms=0)
                 client.send(
                     session="alpha",
                     requirements={"action": "set", "r": []},
@@ -166,6 +165,7 @@ def test_cancelled_restart_after_detaching_from_discovery(binary: Path) -> Trans
                     timeout_ms=0,
                 )
                 try:
+                    # Default has no cell to report its interrupted wait.
                     interrupted = client.send(session="default", control="interrupt")
                     assert interrupted["isError"], interrupted
                     assert last_result_text(client) == "worker startup interrupted"

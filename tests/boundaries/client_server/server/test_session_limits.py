@@ -248,11 +248,10 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
                 "isError": False,
             }
             discovery.release()
-            failed = client.send(session="alpha", timeout_ms=60000)
+            failed = client.send(session="default", timeout_ms=60_000)
             assert failed["isError"] is True, failed
             assert "fixture R discovery failed" in last_result_text(client)
             discovery.assert_retired()
-            assert client.send(session="default", timeout_ms=60_000) == failed
             discovery.executable.rename(discovery.executable.with_name("hidden-R"))
             client.expect(
                 "[runtime discovery retried]\n[done]",
@@ -260,6 +259,10 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
                 python="retained = 40",
             )
             client.expect("42\n", session="beta", python="print(42)")
+            # Alpha still owns the previous cell's result. Collecting it at
+            # capacity must not involve joining the repaired discovery.
+            previous = client.send(session="alpha", timeout_ms=60_000)
+            assert previous == failed, previous
             assert_limit(
                 client, 2, session="alpha", python="raise AssertionError('ran')"
             )

@@ -86,17 +86,6 @@ result:
   isError: false
 ---
 send:
-  session: alpha
-  timeout_ms: 60000
-result:
-  content:
-    - type: text
-      text: >-
-        worker R home discovery failed with exit status: 17: fixture R discovery
-        failed
-  isError: true
----
-send:
   session: default
   timeout_ms: 60000
 result:
@@ -127,6 +116,17 @@ result:
       text: |
         42
   isError: false
+---
+send:
+  session: alpha
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
 ---
 send:
   session: alpha
