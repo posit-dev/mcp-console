@@ -376,12 +376,20 @@ def test_managed_python_requires_home_for_default_extensions(
                 timeout_ms=int(client.response_timeout * 1_000),
             )
             assert failure.get("isError"), failure
+            if execution is DIRECT:
+                assert last_result_text(client) == (
+                    "[DuckDB extension preparation requires an absolute HOME at server startup]"
+                ), failure
+                startup = client.send(requirements={"action": "get"})
+                assert startup["structuredContent"]["prepared"] is False, startup
+                client.request("ping")
+                return client.finish()[3:]
+
+            # The sandbox rejects the resolver configuration during discovery.
             diagnostic = (
                 "resolver.environment: preparation requires an absolute HOME or "
                 "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY; configure one when "
                 "inherit_environment is false"
-                if execution is SANDBOXED
-                else "DuckDB extension preparation requires an absolute HOME at server startup"
             )
             assert last_result_text(client) == diagnostic, failure
             assert client.send(requirements={"action": "get"}) == failure
