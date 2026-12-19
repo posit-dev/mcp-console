@@ -88,6 +88,7 @@ impl Client {
             return Ok(PreparationStatus::Busy);
         };
         startup?;
+        self.0.output.ensure_prelaunch_delivered()?;
         let Ok(_operation) = self.0.admission.try_read() else {
             return Ok(PreparationStatus::Busy);
         };

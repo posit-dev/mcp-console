@@ -106,6 +106,10 @@ MCP controls for the same name still affect the shared session.
 Entries contain `name`, `state`, and `worker_id`; states are `starting`, `running`, `waiting_for_stdin`, `idle`, or `stopped`.
 Stopped names remain reusable.
 
+If the default worker fails during prelaunch, MCP owns the pending error.
+The control socket rejects `restart`, `prepare`, and evaluation until MCP delivers that error.
+Cancelling the MCP poll leaves the error pending.
+
 `create` uses captured configuration and normal preparation/capacity admission, leaving interpreter startup to the first ordinary cell.
 A new name returns `{"session":"analysis","state":"stopped","worker_id":0}`.
 Creating an existing name does not clear state or requirements.

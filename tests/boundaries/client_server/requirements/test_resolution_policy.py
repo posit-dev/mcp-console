@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from boundaries.client_server.lifecycle.test_control_admission import (
     gate_initial_admission,
 )
-from boundaries.client_server.output.test_recovery import cancel_result
+from boundaries.client_server.output.test_recovery import cancel_held_result
 from boundaries.client_server.python.test_selection import configure, venv
 from boundaries.client_server.python.test_without_r import environment
 from boundaries.client_server.requirements.test_actions import inspect
@@ -24,13 +24,14 @@ from support.allocations import AllocationProfile
 from support.assertions import last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
+from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, Execution, executions
 from support.normalization import (
     code,
     normalize_python_traceback_paths,
     normalize_trailing_spaces,
 )
-from support.records import Transcript
+from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import (
     NATIVE_FIXTURES,
     POSIX,
@@ -919,9 +920,10 @@ def test_restart_waits_for_pending_preparation_failure(
 @executions(DIRECT)
 def test_cancelled_poll_restores_preparation_failure(
     binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary:
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
         root = Path(temporary)
+        endpoint = root / "control.sock"
         recorded, _ = recording_uv_environment(root, fail_requirement="packaging")
         env = configured_python_environment(root, recorded)
         with (
@@ -930,7 +932,7 @@ def test_cancelled_poll_restores_preparation_failure(
             closing(AllocationProfile(root)) as profile,
             McpClient(
                 binary,
-                execution.serve(),
+                execution.serve("--control-socket", str(endpoint)),
                 env
                 | profile.environment
                 | {
@@ -947,11 +949,23 @@ def test_cancelled_poll_restores_preparation_failure(
             profile.pause_results(True)
             try:
                 pending = client.start_send()
-                cancel_result(client, pending, reached, release)
+                reached.wait(
+                    "MCP poll holds the failed preparation reply", client=client
+                )
+                with ControlClient(endpoint) as control:
+                    prepared = control.request(
+                        op="prepare", requirements={"python": ["packaging"]}
+                    )["result"]
+                    restart = control.request(op="restart")
+                cancel_held_result(client, pending, release)
             finally:
                 profile.pause_results(False)
                 release.release()
             assert "synthetic uv failure" in str(pending["result"]), pending
+            assert prepared["status"] == "failed" and not prepared["prepared"], prepared
+            assert (
+                "error" in restart and restart["error"]["code"] == "execution_failed"
+            ), restart
             failed = client.send(python="x = 42", stdin="unexpected\n")
             assert failed["isError"] and "synthetic uv failure" in str(failed), failed
             client.expect(
@@ -959,7 +973,9 @@ def test_cancelled_poll_restores_preparation_failure(
                 python="assert 'x' not in globals(); print(input())",
                 stdin="expected\n",
             )
-            return client.finish()
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
 
 
 @requires(POSIX, command("uv"))

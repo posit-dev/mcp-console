@@ -330,6 +330,13 @@ impl OutputTape {
         self.lock().prelaunch_failure.strong_count() != 0
     }
 
+    pub(in crate::worker_client) fn ensure_prelaunch_delivered(&self) -> Result<(), String> {
+        if self.prelaunch_failure_pending() {
+            return Err("worker startup failed. Collect Console output before retrying".into());
+        }
+        Ok(())
+    }
+
     /// The caller has excluded an active evaluation from owning this output.
     pub(in crate::worker_client) fn take_prelaunch_failure(
         &self,
@@ -339,7 +346,7 @@ impl OutputTape {
         }
         let mut output = self.take();
         output.recover_to(self.clone());
-        if !output.has_prelaunch_failure() {
+        if output.prelaunch_failure.is_none() {
             return Err("previous send response delivery is still pending".into());
         }
         Ok(Some(output))

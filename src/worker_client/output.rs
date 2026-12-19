@@ -434,10 +434,6 @@ impl Response {
         self.is_error
     }
 
-    pub(super) fn has_prelaunch_failure(&self) -> bool {
-        self.prelaunch_failure.is_some()
-    }
-
     pub(crate) fn push_notice(&mut self, message: impl Into<String>) {
         self.with_builder(|builder| builder.notice(message));
     }

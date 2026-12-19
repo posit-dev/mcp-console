@@ -931,6 +931,7 @@ impl Client {
                 return Err("worker is shutting down".to_string());
             }
         }
+        self.0.output.ensure_prelaunch_delivered()?;
         lifecycle.processes.resolver = None;
         let evaluation = evaluation
             .take()
@@ -1001,14 +1002,6 @@ impl Client {
         drop(worker);
 
         let mut response = self.settle_reserved_evaluation(evaluation.take(), retired_worker)?;
-        // Retirement can inherit a failure that was still owned by the old
-        // evaluation when restart began. Do not launch or accept its payload.
-        if response.has_prelaunch_failure() {
-            return Ok(WorkerReplacement {
-                response,
-                ready: false,
-            });
-        }
 
         self.0
             .startup_permitted
@@ -1407,6 +1400,9 @@ impl Client {
         if !owns_control {
             return Err("session control is in progress".to_string());
         }
+        // Check under the same lock that publishes prelaunch failure. An
+        // outstanding MCP delivery can own the error outside the output tape.
+        self.0.output.ensure_prelaunch_delivered()?;
         let evaluation = evaluation
             .take()
             .map(|active| active.evaluation.reserve_for_restart())
