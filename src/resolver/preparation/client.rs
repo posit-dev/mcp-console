@@ -11,7 +11,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Discovery, Input, Mode, Operation, Output};
+use super::{Discovery, Input, Mode, Operation, Output, Snapshot};
 #[cfg(unix)]
 use crate::process_io::Io;
 use crate::resolver::{ResolverControl, ResolverControlOutcome, ResolverStopHandle};
@@ -236,12 +236,13 @@ impl Preparation {
                 );
         }
         command.arg("resolve").env_remove("RETICULATE_PYTHON");
-        let (preparation, _) = Self::open_with(
+        let (preparation, _) = Self::open_with::<Discovery>(
             command,
             Arc::default(),
             Input::Open {
                 mode: Mode::PythonOnly,
                 installation: None,
+                capture: false,
             },
             diagnostics,
             on_started,
@@ -269,13 +270,43 @@ impl Preparation {
 
     pub(crate) fn open_local(
         mode: Mode,
-        mut settings: crate::settings::SandboxSettings,
+        settings: crate::settings::SandboxSettings,
         no_sandbox: bool,
         python: Option<&std::ffi::OsStr>,
         installation: Option<crate::local_runtime::RInstallation>,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<(Self, Discovery), String> {
+    ) -> Result<(Self, Snapshot), String> {
+        let command = Self::local_command(settings, no_sandbox, python)?;
+        let open = Input::Open {
+            mode,
+            installation,
+            capture: true,
+        };
+        Self::open_with(command, Arc::default(), open, diagnostics, on_started)
+    }
+
+    pub(crate) fn resume_local(
+        snapshot: &Snapshot,
+        settings: crate::settings::SandboxSettings,
+        no_sandbox: bool,
+        python: Option<&std::ffi::OsStr>,
+        diagnostics: crate::process_output::Diagnostics,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let command = Self::local_command(settings, no_sandbox, python)?;
+        let open = Input::Resume {
+            context: snapshot.context.clone(),
+        };
+        Self::open_with::<()>(command, Arc::default(), open, diagnostics, on_started)
+            .map(|(preparation, ())| preparation)
+    }
+
+    fn local_command(
+        mut settings: crate::settings::SandboxSettings,
+        no_sandbox: bool,
+        python: Option<&std::ffi::OsStr>,
+    ) -> Result<std::process::Command, String> {
         let mut command = if !no_sandbox {
             // Preparation and the retained worker must agree on whether Python
             // is managed, including with an isolated resolver environment.
@@ -297,17 +328,16 @@ impl Preparation {
             command.env_remove("RETICULATE_PYTHON");
         }
         command.arg("resolve");
-        let open = Input::Open { mode, installation };
-        Self::open_with(command, Arc::default(), open, diagnostics, on_started)
+        Ok(command)
     }
 
-    fn open_with(
+    fn open_with<T: serde::de::DeserializeOwned>(
         mut command: std::process::Command,
         blocked: Arc<Mutex<Option<String>>>,
         open: Input,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<(Self, Discovery), String> {
+    ) -> Result<(Self, T), String> {
         // The trusted-warmup hint belongs to the controller, not the resolver
         // or any installation/build subprocess it starts.
         command.env_remove(crate::warmup::PREPARATION_ENVIRONMENT);
@@ -596,6 +626,10 @@ impl Preparation {
             *self.0.blocked.lock().expect("preparation session lock") = Some(error.clone());
             error
         })
+    }
+
+    pub(crate) fn request_close(&self) {
+        let _ = self.0.events.send(Event::Close);
     }
 
     pub(crate) fn close(&self) -> Result<(), String> {

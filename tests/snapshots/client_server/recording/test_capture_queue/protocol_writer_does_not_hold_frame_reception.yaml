@@ -1,13 +1,20 @@
 ---
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
 ---
-send: {}
-id: <cancelled request 1>
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
 ---
 input:
   method: notifications/cancelled
   params:
-    requestId: <cancelled request 1>
+    requestId: 1000000
 ---
 input:
   method: ping

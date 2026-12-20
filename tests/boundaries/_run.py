@@ -4,6 +4,7 @@
 #     "py-yaml12>=0.2.0",
 #     "joblib",
 #     "numpy",
+#     "ipython>=8",
 #     "anyio>=4.15.1",
 #     "mcp==2.*,>=2.3.0",
 #     "anthropic[mcp]>=1.15.0",
@@ -22,6 +23,7 @@ import pickle
 import runpy
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -30,6 +32,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, SimpleQueue
+from threading import Thread
 from traceback import TracebackException
 
 directory = Path(__file__).resolve().parent
@@ -63,6 +66,11 @@ profiles.add_argument(
     help="alias for the default smoke profile; explicit selectors keep their scope",
 )
 profiles.add_argument(
+    "--pr",
+    action="store_true",
+    help="run the pull request profile; explicit selectors keep their scope",
+)
+profiles.add_argument(
     "--full",
     action="store_true",
     help="run all functional capability-applicable cases when no selectors are supplied",
@@ -86,8 +94,8 @@ parser.add_argument(
     "-j",
     "--jobs",
     type=int,
-    default=max(2, 2 * (os.cpu_count() or 1)),
-    help="concurrent transcript cases (default: %(default)s; twice the logical CPU count, at least 2)",
+    default=min(16, 2 * (os.cpu_count() or 1)),
+    help="concurrent transcript cases (default: %(default)s; twice the logical CPU count, between 2 and 16)",
 )
 parser.add_argument("selectors", nargs="*", metavar="BOUNDARY/SUITE[::CASE]")
 
@@ -149,11 +157,6 @@ binary = Path(
     )
 ).resolve()
 boundaries = {"client_server", "server_relay", "relay_worker", "cli"}
-suite_paths = sorted(
-    path
-    for path in directory.rglob("*.py")
-    if not any(part.startswith("_") for part in path.relative_to(directory).parts)
-)
 SLOW_TEST_SECONDS = 60.0
 FREQUENT_STATUS_SECONDS = 120.0
 FREQUENT_STATUS_UNTIL_SECONDS = 600.0
@@ -574,18 +577,27 @@ def run_cases(
     next_index = 0
     stopped = False
     interrupted = False
-    # SimpleQueue.put is reentrant: SIGINT can wake the loop without
-    # interrupting submission or completion bookkeeping.
+    # A signal delivered to another thread cannot run its Python handler while
+    # main is parked in events.get(). The C-level wakeup wakes a separate reader,
+    # which forwards cancellation without interrupting main's bookkeeping.
+    signal_reader, signal_writer = socket.socketpair()
+    signal_writer.setblocking(False)
+    previous_wakeup_fd = signal.set_wakeup_fd(signal_writer.fileno())
     previous_signals = {
-        number: signal.signal(
-            number, lambda received, _frame: events.put((-received, None, None))
-        )
+        number: signal.signal(number, lambda _received, _frame: None)
         for number in (
             signal.SIGINT,
             signal.SIGTERM,
             *([signal.SIGBREAK] if os.name == "nt" else [signal.SIGHUP]),
         )
     }
+
+    def forward_signals() -> None:
+        while received := signal_reader.recv(1):
+            events.put((-received[0], None, None))
+
+    signal_thread = Thread(target=forward_signals, daemon=True)
+    signal_thread.start()
 
     def interruption(index: int) -> BaseException:
         number = signal.Signals(-index)
@@ -689,9 +701,13 @@ def run_cases(
         executor.shutdown(cancel_futures=True)
         for number, handler in previous_signals.items():
             signal.signal(number, handler)
+        signal.set_wakeup_fd(previous_wakeup_fd)
+        signal_writer.close()
+        signal_thread.join()
+        signal_reader.close()
 
     # A signal can arrive while reporting the final completion. All controllers
-    # have joined, so any remaining event was queued by our signal handler.
+    # and the signal reader have joined, so only cancellation events remain.
     while True:
         try:
             index, _, _ = events.get_nowait()
@@ -741,14 +757,20 @@ def main() -> None:
             pickle.dump(checked, output)
         return
 
-    assert suite_paths, "no transcript suites found"
-
-    suites = {suite_identifier(path): path for path in suite_paths}
-    # The global audit imports every suite and its capability probes.
-    # Keep smoke and focused runs confined to their selected suites.
-    full_selection = options.full and not options.selectors and options.locate is None
-    orphans = orphan_snapshots(suites) if full_selection else []
-    full_update = options.update and full_selection and not options.list_tests
+    suites = {
+        suite_identifier(path): path
+        for path in sorted(directory.rglob("*.py"))
+        if not any(part.startswith("_") for part in path.relative_to(directory).parts)
+    }
+    assert suites, "no transcript suites found"
+    # Only unscoped PR and full runs import every suite for the orphan audit.
+    audit = (
+        (options.pr or options.full)
+        and not options.selectors
+        and options.locate is None
+    )
+    orphans = orphan_snapshots(suites) if audit else []
+    full_update = audit and options.full and options.update and not options.list_tests
     if orphans and not full_update:
         for orphan in orphans:
             print(f"orphan snapshot: {orphan.relative_to(root)}", file=sys.stderr)
@@ -764,6 +786,13 @@ def main() -> None:
 
         if options.stress:
             selectors = STRESS
+        elif options.pr:
+            from _profiles import PR, PR_TREES
+
+            selectors = [
+                *PR,
+                *(suite for suite in suites if suite.startswith(PR_TREES)),
+            ]
         elif not options.full:
             selectors = SMOKE
     selected = selected_cases(
@@ -772,7 +801,7 @@ def main() -> None:
         report=not options.build,
         check_requirements=not options.list_tests,
     )
-    if options.full and not options.selectors:
+    if audit:
         selected = [
             (suite, case, path)
             for suite, case, path in selected
@@ -814,7 +843,8 @@ def main() -> None:
         if (suite_name, case_name) != (initialization_suite, initialization_case):
             continue
         selected.insert(0, selected.pop(index))
-        initialize_first = True
+        # Only updates write the handshake that later cases read.
+        initialize_first = options.update
         break
 
     reporter = ProgressReporter(

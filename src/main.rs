@@ -53,13 +53,17 @@ mod worker_protocol;
 mod worker_relay;
 
 fn main() -> ExitCode {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(windows)]
     if std::env::var_os("PROCESSOR_ARCHITECTURE").is_none_or(|value| value.is_empty()) {
         // Filtered MCP environments can omit this Windows runtime variable.
         // R DuckDB's native teardown can crash without it, including in the
         // preparation child. Each Console process restores its own architecture.
+        #[cfg(target_arch = "x86_64")]
+        let architecture = "AMD64";
+        #[cfg(target_arch = "aarch64")]
+        let architecture = "ARM64";
         // SAFETY: entry is single-threaded, before native runtime loading.
-        unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", "AMD64") };
+        unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", architecture) };
     }
     let cli = cli::Cli::parse();
     let mut overrides = cli.overrides;
@@ -72,9 +76,7 @@ fn main() -> ExitCode {
             worker,
             relay,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match warmup::run(
                 &overrides,
                 worker,
@@ -109,14 +111,13 @@ fn main() -> ExitCode {
                     overrides: command_overrides,
                     no_sandbox,
                     full,
+                    editable,
                     prune: _,
                     format,
                 },
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
-            match resolve_configuration(&overrides, no_sandbox, full, format) {
+            overrides.extend(command_overrides);
+            match resolve_configuration(&overrides, no_sandbox, full, editable, format) {
                 Ok(output) => {
                     println!("{output}");
                     ExitCode::SUCCESS
@@ -127,14 +128,20 @@ fn main() -> ExitCode {
         cli::Command::Serve {
             worker,
             relay,
+            control_socket,
             no_sandbox,
             writable_root,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
-            match run_server(worker, relay, no_sandbox, writable_root, &overrides) {
+            overrides.extend(command_overrides);
+            match run_server(
+                worker,
+                relay,
+                control_socket,
+                no_sandbox,
+                writable_root,
+                &overrides,
+            ) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => exit_with_error(error),
             }
@@ -165,9 +172,7 @@ fn main() -> ExitCode {
             writable_root,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match sandbox::run(
                 &command,
                 exit_with_parent,
@@ -188,10 +193,12 @@ fn resolve_configuration(
     overrides: &cli::ConfigOverrides,
     no_sandbox: bool,
     full: bool,
+    editable: bool,
     format: cli::ConfigFormat,
 ) -> Result<String, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
-    let (captured, value) = settings::read(&directory, overrides)?;
+    let (mut captured, value) = settings::read(&directory, overrides)?;
+    captured.preserve_tool_overrides = editable;
     let policy = if no_sandbox {
         captured.policy.clone()
     } else {
@@ -209,12 +216,7 @@ fn resolve_configuration(
             &directory,
             &cli::ConfigOverrides {
                 no_config: true,
-                no_global_config: false,
-                no_project_config: false,
-                config_file: None,
-                default_values: Vec::new(),
-                values: Vec::new(),
-                values_file: None,
+                ..Default::default()
             },
         )?;
         // Compare with the binary's defaults, including when the internal
@@ -238,21 +240,27 @@ fn resolve_configuration(
 fn run_server(
     worker: Option<std::path::PathBuf>,
     relay: Option<std::path::PathBuf>,
+    control_socket: Option<std::path::PathBuf>,
     no_sandbox: bool,
     writable_roots: Vec<std::path::PathBuf>,
     overrides: &cli::ConfigOverrides,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(unix))]
+    if control_socket.is_some() {
+        return Err("--control-socket is available only on Unix".into());
+    }
     let directory = std::env::current_dir()?;
     let settings::Captured {
         profile,
         network_explicit,
+        preserve_tool_overrides: _,
         tool,
+        sessions,
         startup,
         cache,
         python,
         r,
         languages,
-        source: _,
         policy,
         resolver,
         sandbox_requested,
@@ -289,12 +297,14 @@ fn run_server(
     } else {
         sandbox.configure(None, python.as_ref())?
     };
-    // Server stdio uses blocking adapters and child processes have native
-    // observers. Keep the warmup client's I/O and signal drivers out of this
-    // runtime even when Cargo features enable them for the executable.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()?;
+    // Stdio uses blocking adapters and child processes have native observers.
+    // Only the optional control socket needs this runtime's I/O driver.
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    builder.enable_time();
+    if control_socket.is_some() {
+        builder.enable_io();
+    }
+    let runtime = builder.build()?;
     let result = runtime.block_on(server::run(
         worker,
         relay,
@@ -304,6 +314,8 @@ fn run_server(
         startup,
         languages,
         tool,
+        sessions,
+        control_socket,
     ));
     // `server::run` has already finished owned runtime retirement and response settling. Tokio's
     // stdout uses a blocking task that cannot be cancelled while the client

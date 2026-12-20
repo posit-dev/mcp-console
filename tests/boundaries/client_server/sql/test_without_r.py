@@ -14,7 +14,7 @@ from yaml12 import parse_yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, SQL, requires
+from support.requirements import LINUX_SANDBOX, NATIVE_FIXTURES, POSIX, SQL, requires
 from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint
 from support.installation import installed_console
@@ -23,11 +23,13 @@ from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_python_resolution_error
+from support.python import python_script_header
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.snapshots import execution_snapshots
 from support.resolvers import expose_uv, write_python_executable
 
 UV_NAME = "uv.exe" if os.name == "nt" else "uv"
+DUCKDB_ONLY = ("-c", "python.managed.packages=[duckdb]")
 
 
 def environment(path: Path) -> dict[str, str]:
@@ -98,7 +100,7 @@ def test_retrieves_native_duckdb_results_without_pandas(
             execution,
             env,
             root,
-            arguments=("-c", "python.managed.packages=[duckdb]"),
+            arguments=DUCKDB_ONLY,
         ) as client:
             client.send(
                 sql="""CREATE SEQUENCE executions;
@@ -296,9 +298,9 @@ def test_prepares_builtin_extensions_without_downloads(
         # Use its flag because Console removes ambient UV_OFFLINE.
         write_python_executable(
             offline_uv,
+            python_script_header("-S")
             # fmt: python
-            code(f"""
-                #!{sys.executable} -S
+            + code(f"""
                 import os
                 import sys
                 from pathlib import Path
@@ -367,19 +369,27 @@ def test_managed_python_requires_home_for_default_extensions(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
                 timeout_ms=int(client.response_timeout * 1_000),
             )
             assert failure.get("isError"), failure
+            if execution is DIRECT:
+                assert last_result_text(client) == (
+                    "[DuckDB extension preparation requires an absolute HOME at server startup]"
+                ), failure
+                startup = client.send(requirements={"action": "get"})
+                assert startup["structuredContent"]["prepared"] is False, startup
+                client.request("ping")
+                return client.finish()[3:]
+
+            # The sandbox rejects the resolver configuration during discovery.
             diagnostic = (
                 "resolver.environment: preparation requires an absolute HOME or "
                 "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY; configure one when "
                 "inherit_environment is false"
-                if execution is SANDBOXED
-                else "DuckDB extension preparation requires an absolute HOME at server startup"
             )
             assert last_result_text(client) == diagnostic, failure
             assert client.send(requirements={"action": "get"}) == failure
@@ -447,7 +457,7 @@ def test_default_extension_failure_preserves_close_failure(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
@@ -475,18 +485,20 @@ def test_default_extension_failure_preserves_close_failure(
                 records = transcript[3:] + [{"stderr": errors}]
                 return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
             assert failure.get("isError"), failure
-            diagnostic = (
-                "DuckDB extension preparation requires an absolute HOME at server startup; "
-                "resolver input closed"
+            diagnostic = "DuckDB extension preparation requires an absolute HOME at server startup"
+            assert last_result_text(client) == f"[{diagnostic}]", failure
+            assert (
+                client.send(requirements={"action": "get"})["structuredContent"][
+                    "prepared"
+                ]
+                is False
             )
-            assert last_result_text(client) == diagnostic, failure
-            assert marker.exists(), ("resolver did not receive Close", diagnostic)
-            assert client.send(requirements={"action": "get"}) == failure
             client.request("ping")
             transcript, errors = client.finish_with_standard_error(
                 expected_exit_status=1
             )
-            assert errors == diagnostic + "\n", errors
+            assert marker.exists(), ("resolver did not receive Close", errors)
+            assert errors == "resolver input closed\n", errors
             records = transcript[3:] + [{"stderr": errors}]
             return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
 
@@ -523,7 +535,7 @@ def test_prepares_extension_before_first_worker_and_loads_from_cache(
         if execution == DIRECT:
             env[LOADER_VARIABLE] = str(build_interposer(root, "deny_worker_connect"))
             env["MCP_CONSOLE_TEST_DENY_WORKER_NETWORK"] = "1"
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.expect("[prepared]", requirements={"duckdb": ["fts"]})
             (extension,) = cache.glob("v*/**/fts.duckdb_extension")
             shadow.unlink()
@@ -599,7 +611,13 @@ def test_adds_extensions_to_idle_worker_without_losing_state(
         if execution == DIRECT:
             env[LOADER_VARIABLE] = str(build_interposer(root, "deny_worker_connect"))
             env["MCP_CONSOLE_TEST_DENY_WORKER_NETWORK"] = "1"
-        with sql_client(binary, execution, env) as client:
+        # The extension request repeats only a subset of the Python packages.
+        with sql_client(
+            binary,
+            execution,
+            env,
+            arguments=("-c", "python.managed.packages=[duckdb,six]"),
+        ) as client:
             client.expect(
                 "Count\n-----\n1\n",
                 sql="CREATE TABLE retained AS SELECT 42 AS value",
@@ -751,7 +769,7 @@ def test_combined_preparation_precedes_first_sql_cell(
         root = Path(directory)
         env = managed_environment(root)
         cache = extension_cache(root, execution)
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.expect(
                 "Success\n-------\n[0 rows]\n",
                 requirements={"python": ["six"], "duckdb": ["fts"]},
@@ -848,7 +866,7 @@ def test_failed_and_live_extension_changes_preserve_worker_and_selected_connecti
             binary,
             execution,
             dict(env, UV_CACHE_DIR=str(uv_cache), RUST_LOG="error"),
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             client.send(
                 requirements={
@@ -978,7 +996,7 @@ def test_live_extension_additions_require_an_idle_worker(
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = managed_environment(root)
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.send(requirements={"duckdb": ["json"]})
             client.send(
                 python="identity = object(); identity_id = id(identity); answer = input('answer> ')",
@@ -1046,7 +1064,7 @@ def test_interrupts_extension_preparation_before_worker_retirement(
         )
         try:
             with sql_client(
-                binary, execution, env, arguments=("-c", "cache=host")
+                binary, execution, env, arguments=("-c", "cache=host", *DUCKDB_ONLY)
             ) as client:
                 client.expect(
                     "Count\n-----\n1\n",
@@ -1235,6 +1253,13 @@ def test_sql_is_the_first_cell(binary: Path, execution: Execution) -> Transcript
             return client.finish()[3:]
 
 
+def _reported_worker_temporary_directory(client: McpClient) -> Path:
+    output = last_tool_text(client)
+    directory = Path(output.strip())
+    assert directory.is_absolute() and directory.is_dir(), output
+    return directory
+
+
 def _replace_paths(records: Transcript, paths: list[Path]) -> Transcript:
     for record in records:
         for content in record.get("result", {}).get("content", []):
@@ -1263,11 +1288,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
 
                     first_temporary = Path(os.environ["TMPDIR"])
                     assert "duckdb" in sys.modules
-                    assert not (first_temporary / "mcp-console-duckdb").exists()
+                    assert (first_temporary / "mcp-console-duckdb").is_dir()
                     print(first_temporary)
                     """)
             )
-            first_temporary = Path(last_tool_text(client).strip())
+            first_temporary = _reported_worker_temporary_directory(client)
             client.send(sql="CREATE TABLE state AS SELECT 41 AS value")
             client.send(
                 # fmt: python
@@ -1284,8 +1309,8 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     assert connection.execute(
                         "SELECT current_setting('python_enable_replacements')"
                     ).fetchone() == (False,)
-                    spill.mkdir(parents=True)
-                    secrets.mkdir(parents=True)
+                    spill.mkdir(exist_ok=True)
+                    secrets.mkdir(exist_ok=True)
                     (spill / "retired").touch()
                     (secrets / "retired").touch()
                     print("private DuckDB storage")
@@ -1302,11 +1327,11 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
                     from pathlib import Path
 
                     second_temporary = Path(os.environ["TMPDIR"])
-                    assert second_temporary != first_temporary
                     print(second_temporary)
                     """)
             )
-            second_temporary = Path(last_tool_text(client).strip())
+            second_temporary = _reported_worker_temporary_directory(client)
+            assert second_temporary != first_temporary
             client.send(sql="CREATE TABLE crash_state AS SELECT 42 AS value")
             client.send(python="import os; os._exit(47)")
             assert "status 47" in last_result_text(client)
@@ -1314,12 +1339,65 @@ def test_catalog_and_private_storage_follow_worker_lifetime(
             assert "Error:" in last_tool_text(client)
             assert not second_temporary.exists(), "crashed worker storage remains"
             client.send(python="import os; print(os.environ['TMPDIR'])")
-            third_temporary = Path(last_tool_text(client).strip())
+            third_temporary = _reported_worker_temporary_directory(client)
+            assert third_temporary not in {first_temporary, second_temporary}
             records = client.finish()[3:]
             assert not third_temporary.exists(), "shutdown worker storage remains"
             return _replace_paths(
                 records, [first_temporary, second_temporary, third_temporary]
             )
+
+
+@requires(LINUX_SANDBOX, SQL)
+@executions(SANDBOXED)
+def test_duckdb_storage_preserves_utf8_parent_in_c_locale(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        parent = root / "café"
+        parent.mkdir()
+        expose_uv(root)
+        env = dict(
+            environment(root), LC_ALL="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0"
+        )
+        with sql_client(
+            binary,
+            execution,
+            env,
+            root,
+            arguments=(
+                "-c",
+                "sandbox.tempdir.managed.parent=" + json.dumps(str(parent)),
+            ),
+        ) as client:
+            client.expect(
+                "DuckDB spills under the managed UTF-8 parent\n",
+                # fmt: python
+                python=code("""
+                    import os
+                    import sys
+
+                    assert sys.getfilesystemencoding() == "ascii"
+                    storage = os.environb[b"TMPDIR"] + b"/mcp-console-duckdb"
+                    connection = _console.sql_connection()
+                    spill = connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+                    assert spill.encode("utf-8") == storage + b"/spill"
+                    connection.execute("SET threads = 1")
+                    connection.execute("SET memory_limit = '16MB'")
+                    connection.execute(
+                        "CREATE TEMP TABLE spill_probe AS "
+                        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+                    )
+                    print("DuckDB spills under the managed UTF-8 parent")
+                    """),
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT 42 AS answer")
+            (storage,) = parent.glob("*/data/mcp-console-duckdb")
+            assert any(path.is_file() for path in (storage / "spill").iterdir())
+            records = client.finish()
+        assert not list(parent.iterdir())
+        return records
 
 
 @requires(POSIX, SQL)
@@ -1793,7 +1871,7 @@ def test_interrupt_preserves_sql_and_python_state(
             client.send(control="interrupt", timeout_ms=0)
             release.release()
             release = None
-            client.send()
+            client.send(session="default")
             assert "KeyboardInterrupt" in last_tool_text(client)
             client.send(
                 python="_console.sql_connection(None); print('Python remains usable')"

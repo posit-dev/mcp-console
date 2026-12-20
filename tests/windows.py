@@ -6,20 +6,18 @@ Run with `uv run --no-project tests/windows.py` after `cargo build`.
 import ctypes
 import base64
 import csv
-from concurrent.futures import CancelledError
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Queue
 import re
-import select
-import socket
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 from threading import Thread
@@ -28,12 +26,11 @@ import unittest
 import zipfile
 
 from windows_gate import Gate
-from support.checkpoints import wait_for_checkpoint, wait_for_path
-from support.events import Events
+from support.checkpoints import wait_for_path
 from support.installation import native_console
 from support.normalization import code
-from support.progress import RUNNING, without_elapsed
 from support.r import r_duckdb_snapshot_environment, r_test_environment
+from support.windows_mxc import requires_mxc
 from windows_distribution import NATIVE_SUFFIXES, inspect_artifacts
 
 from windows_cargo import WindowsCargo  # noqa: F401 -- include build acceptance
@@ -52,6 +49,24 @@ BINARY = Path(
     os.environ.get("MCP_CONSOLE_TEST_BINARY", ROOT / "target/debug/mcp-console.exe")
 )
 NATIVE_BINARY = native_console(BINARY)
+
+
+def preinstalled_r_environment() -> dict[str, str]:
+    # Keep the selected R installation when hiding interpreter and package launchers.
+    r_home = (
+        os.environ.get("R_HOME")
+        or subprocess.check_output(
+            [shutil.which("R") or "R", "RHOME"], text=True
+        ).strip()
+    )
+    environment = dict(
+        os.environ,
+        R_HOME=r_home,
+        PATH=str(Path(os.environ["SystemRoot"]) / "System32"),
+    )
+    environment.pop("RETICULATE_PYTHON", None)
+    environment.pop("RETICULATE_UV", None)
+    return environment
 
 
 class Session:
@@ -149,7 +164,11 @@ class Session:
             self.messages.put(json.loads(line))
         self.messages.put(None)
 
-    def request(self, method, params, *, close_input=False):
+    def request(
+        self, method, params, *, close_input=False, deadline: float | None = None
+    ):
+        if deadline is None:
+            deadline = time.monotonic() + self.timeout
         self.sequence += 1
         message = {
             "jsonrpc": "2.0",
@@ -162,7 +181,7 @@ class Session:
         if close_input:
             self.process.stdin.close()
         while True:
-            response = self.messages.get(timeout=self.timeout)
+            response = self.messages.get(timeout=max(0, deadline - time.monotonic()))
             if response is None:
                 recorded = []
                 try:
@@ -231,92 +250,126 @@ class Session:
             )
             assert "running;" not in json.dumps(result), result
 
-    def send(self, **arguments):
-        observe_completion = "timeout_ms" not in arguments
+    def send(self, *, response_deadline: float | None = None, **arguments):
+        if response_deadline is None:
+            response_deadline = time.monotonic() + self.timeout
+        observe_once = "timeout_ms" in arguments
+        arguments.setdefault("session", "default")
         arguments.setdefault("timeout_ms", 10000)
-        result = self.request("tools/call", {"name": "send", "arguments": arguments})
-        # Cold resolver caches can outlive one observation. Preserve tests that
-        # explicitly choose a timeout to inspect an intermediate lifecycle state.
-        if observe_completion:
-            for _ in range(18):
-                if not any(
-                    item.get("text", "")
-                    .strip()
-                    .endswith("[running; poll with an empty send]")
-                    for item in result.get("content", [])
-                ):
-                    break
-                result = self.request(
-                    "tools/call", {"name": "send", "arguments": {"timeout_ms": 10000}}
-                )
-        return result
+        result = self.request(
+            "tools/call",
+            {"name": "send", "arguments": arguments},
+            deadline=response_deadline,
+        )
+        if observe_once:
+            return result
+        return self._collect(result, arguments, response_deadline)
 
     def expect(self, expected: str, **arguments) -> dict:
-        return self._expect_output(expected, complete=True, **arguments)
-
-    def expect_running(self, expected: str, **arguments) -> dict:
-        return self._expect_output(expected, complete=False, **arguments)
-
-    def _expect_output(self, expected: str, *, complete: bool, **arguments) -> dict:
+        """Collect successful output through completion before a dependent call."""
         deadline = time.monotonic() + self.timeout
-        observations = []
+        result = self.send(**arguments, timeout_ms=0, response_deadline=deadline)
+        result = self._collect(result, arguments, deadline, expected=expected)
+        assert not result.get("isError"), result
+        assert expected in json.dumps(result, ensure_ascii=False), result
+        return result
+
+    def observe(self, expected: str, **arguments) -> dict:
+        """Observe output from a deliberately running or input-blocked cell."""
+        deadline = time.monotonic() + self.timeout
+        result = self.send(**arguments, timeout_ms=0, response_deadline=deadline)
+        return self._collect(result, arguments, deadline, observation=expected)
+
+    def _collect(
+        self,
+        result: dict,
+        arguments: dict,
+        deadline: float,
+        *,
+        expected: str | None = None,
+        observation: str | None = None,
+    ) -> dict:
+        from support.progress import without_elapsed
+
         content = []
-        arguments = {**arguments, "timeout_ms": 0}
+        running = "\n[running; poll with an empty send]"
+        waiting = "[waiting for stdin]"
+        controlled = arguments.get("control") is not None and any(
+            arguments.get(language) is not None for language in ("r", "python", "sql")
+        )
         while True:
-            remaining = deadline - time.monotonic()
-            assert remaining > 0, f"did not observe {expected!r}: {observations}"
-            previous_timeout = self.timeout
-            self.timeout = min(previous_timeout, remaining)
-            try:
-                result = self.send(**arguments)
-            except Empty as error:
-                raise AssertionError(
-                    f"did not observe {expected!r}: {observations}"
-                ) from error
-            finally:
-                self.timeout = previous_timeout
-            observations.append(result)
-            assert not result.get("isError"), observations
-            progress = ""
-            for original in result.get("content", []):
-                part = dict(original)
-                if part["type"] == "text":
-                    text = without_elapsed(part["text"])
-                    if text.endswith(RUNNING):
-                        progress = RUNNING
-                        text = text.removesuffix(RUNNING)
-                    elif text.endswith("[waiting for stdin]"):
-                        progress = "[waiting for stdin]"
-                        text = (
-                            ""
-                            if text == "\n" + progress
-                            else text.removesuffix(progress)
-                        )
-                    if not text or (text == "[done]" and content):
+            status = ""
+            for item in result.get("content", []):
+                if item["type"] == "text":
+                    text = without_elapsed(item["text"])
+                    if text.endswith(running):
+                        text = text.removesuffix(running)
+                        status = running
+                    elif text.endswith(waiting):
+                        text = text.removesuffix(waiting)
+                        status = waiting
+                        if text == "\n":
+                            text = ""
+                    if not text:
                         continue
-                    part["text"] = text
-                    if content and content[-1]["type"] == "text":
-                        content[-1] = {
-                            **content[-1],
-                            "text": content[-1]["text"] + text,
-                        }
-                        continue
-                content.append(part)
-            observed = {**result, "content": [dict(part) for part in content]}
-            if progress:
-                if observed["content"] and observed["content"][-1]["type"] == "text":
-                    observed["content"][-1]["text"] += progress
+                    item = item | {"text": text}
+                if (
+                    item == {"type": "text", "text": "[done]"}
+                    and content
+                    and not controlled
+                ):
+                    continue
+                if (
+                    item == {"type": "text", "text": "[done]"}
+                    and controlled
+                    and content
+                    and content[-1]["type"] == "text"
+                    and not content[-1]["text"].endswith("\n")
+                ):
+                    item = item | {"text": "\n[done]"}
+                if item["type"] == "text" and content and content[-1]["type"] == "text":
+                    content[-1] = content[-1] | {
+                        "text": content[-1]["text"] + item["text"]
+                    }
                 else:
-                    observed["content"].append({"type": "text", "text": progress})
-            observed_complete = not progress
-            if expected in json.dumps(observed, ensure_ascii=False) and (
-                observed_complete == complete
-            ):
-                return observed
-            assert progress, observations
+                    content.append(item)
+            observed_content = content[:]
+            if status:
+                suffix = status
+                if status == waiting and not (
+                    observed_content
+                    and observed_content[-1]["type"] == "text"
+                    and observed_content[-1]["text"].endswith("\n")
+                ):
+                    suffix = "\n" + status
+                if observed_content and observed_content[-1]["type"] == "text":
+                    observed_content[-1] = observed_content[-1] | {
+                        "text": observed_content[-1]["text"] + suffix
+                    }
+                else:
+                    observed_content.append({"type": "text", "text": suffix})
+            collected = result | {"content": observed_content}
+            reached = observation is not None and observation in json.dumps(
+                collected, ensure_ascii=False
+            )
+            continuing = not reached and (
+                status == running or (expected is not None and status == waiting)
+            )
+            if not continuing:
+                if observation is not None:
+                    assert not result.get("isError"), result
+                assert observation is None or reached, collected
+                return collected
+            assert not result.get("isError"), result
             remaining = deadline - time.monotonic()
-            assert remaining > 0, f"did not observe {expected!r}: {observations}"
-            arguments = {"timeout_ms": min(1000, max(1, int(remaining * 1000)))}
+            assert remaining > 0, (
+                f"evaluation did not reach its expected state: {collected}"
+            )
+            result = self.send(
+                session=arguments.get("session", "default"),
+                timeout_ms=min(1000, max(1, int(remaining * 1000))),
+                response_deadline=deadline,
+            )
 
     def close(self):
         self.process.stdin.close()
@@ -335,103 +388,9 @@ class Session:
             self.directory.cleanup()
 
 
-@contextmanager
-def startup_output_gate(session: Session):
-    """Hold R after output until a later public completion poll is recorded."""
-    recordings = Path(session.directory.name) / ".agents/console/sessions"
-    failures = Queue()
-
-    def completion_poll():
-        for journal in recordings.glob("*/capture/events.jsonl"):
-            events.watch_file(journal)
-            prefix_seen = False
-            collected = ""
-            for line in journal.read_bytes().splitlines(keepends=True):
-                if not line.endswith(b"\n"):
-                    continue
-                event = json.loads(line)
-                if (
-                    not prefix_seen
-                    and event["event"] == "tool_result"
-                    and "result" in event
-                ):
-                    result = event["result"]
-                    text = "".join(
-                        part.get("text", "") for part in result.get("content", [])
-                    )
-                    collected += without_elapsed(text).removesuffix(RUNNING)
-                    if "R_SMOKE 4" in collected:
-                        assert not result.get("isError"), event
-                        assert text.endswith("[running; poll with an empty send]"), (
-                            event
-                        )
-                        prefix_seen = True
-                elif prefix_seen and event["event"] == "tool_call":
-                    request = event["request"]
-                    if request["name"] == "send" and set(
-                        request.get("arguments", {})
-                    ) <= {"timeout_ms"}:
-                        return journal
-        return None
-
-    with Events() as events, socket.create_server(("127.0.0.1", 0)) as listener:
-
-        def release_after_poll():
-            try:
-                ready, _, _ = select.select(
-                    [listener, events.cancel_reader], [], [], session.timeout
-                )
-                if events.cancelled:
-                    return
-                assert listener in ready, "R did not connect to its output checkpoint"
-                connection, _ = listener.accept()
-                with connection:
-                    wait_for_checkpoint(
-                        completion_poll,
-                        "completion poll after R startup output",
-                        root=recordings,
-                        recursive=True,
-                        timeout=session.timeout,
-                        events=events,
-                    )
-                    connection.sendall(b"1")
-            except CancelledError:
-                pass
-            except BaseException as error:
-                failures.put(error)
-
-        release = Thread(target=release_after_poll, daemon=True)
-        release.start()
-        try:
-            # fmt: r
-            yield code(r"""
-                gate <- socketConnection(
-                  host = "127.0.0.1",
-                  port = PORT,
-                  blocking = TRUE,
-                  open = "r+b"
-                )
-                cat("R_SMOKE", 2 + 2, "\n")
-                flush.console()
-                stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
-                close(gate)
-                cat("R_SMOKE_COMPLETE\n")
-                """).replace("PORT", str(listener.getsockname()[1]))
-        finally:
-            events.cancel()
-            release.join(timeout=10)
-            assert not release.is_alive(), "R output checkpoint did not stop"
-            if not failures.empty():
-                error = failures.get_nowait()
-                if active_error := sys.exception():
-                    active_error.add_note(f"R output checkpoint: {error!r}")
-                else:
-                    raise error
-
-
 def exercise_input_and_interrupt(session: Session) -> None:
     """The same public, network-independent scenario for direct execution and Windows MXC."""
-    result = session.expect_running(
+    result = session.observe(
         "waiting for stdin",
         # fmt: r
         r=dedent("""
@@ -442,7 +401,7 @@ def exercise_input_and_interrupt(session: Session) -> None:
     assert "waiting for stdin" in json.dumps(result), result
     result = session.expect("Windows", stdin="Windows\n")
     assert "Windows" in json.dumps(result), result
-    result = session.expect_running(
+    result = session.observe(
         "Loop ready", r='saved <- 42; cat("Loop ready\\n"); repeat {}'
     )
     assert "running" in json.dumps(result), result
@@ -473,7 +432,7 @@ def exercise_sql_interrupt(session: Session) -> None:
             print("SQL callback ready")
             """),
     )
-    session.expect_running("waiting for stdin", sql="SELECT sql_gate() AS answer")
+    session.observe("waiting for stdin", sql="SELECT sql_gate() AS answer")
     result = session.send(control="interrupt", timeout_ms=10000)
     output = json.dumps(result)
     assert not result.get("isError") and "running;" not in output, result
@@ -645,7 +604,8 @@ class WindowsPackaging(unittest.TestCase):
                         timeout=60,
                     )
                     self.assertEqual(build.returncode, 0, build.stderr)
-                    wheel = root / f"{kind}.whl"
+                    platform = sysconfig.get_platform().replace("-", "_")
+                    wheel = root / f"{kind}-1-py3-none-{platform}.whl"
                     with zipfile.ZipFile(wheel, "w") as archive:
                         archive.write(
                             binary, f"fixture.data/data/libexec/{binary.name}"
@@ -659,6 +619,22 @@ class WindowsPackaging(unittest.TestCase):
                     if kind == "static":
                         self.assertEqual(audit.returncode, 0, audit.stderr)
                         self.assertIn("kernel32.dll", audit.stdout.lower())
+                        other = "win_arm64" if platform == "win_amd64" else "win_amd64"
+                        mislabeled = wheel.rename(
+                            root / f"static-1-py3-none-{other}.whl"
+                        )
+                        audit = subprocess.run(
+                            [
+                                sys.executable,
+                                ROOT / "tests/windows_distribution.py",
+                                mislabeled,
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        self.assertNotEqual(audit.returncode, 0)
+                        self.assertIn(f"expected {other}", audit.stderr)
                     else:
                         self.assertNotEqual(audit.returncode, 0)
                         self.assertIn(f"{kind} import VCRUNTIME140.dll", audit.stderr)
@@ -785,6 +761,78 @@ class WindowsPackaging(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "native Windows acceptance")
 class WindowsConsole(unittest.TestCase):
+    def test_collects_streamed_output_before_starting_the_next_cell(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from support.checkpoints import wait_for_checkpoint
+        from support.previews import live_recording_events
+
+        session = Session(python=sys.executable, overrides=("r.resolution=disabled",))
+        self.addCleanup(session.close)
+        session.initialize()
+        session.expect("before restart", python="print('before restart')")
+        (recording,) = (
+            Path(session.directory.name) / ".agents/console/sessions"
+        ).iterdir()
+        gate = Gate(timeout=session.timeout)
+        self.addCleanup(gate.close)
+
+        def release_after_running_result():
+            gate.accept(session.process)
+            self.assertEqual(gate.readline(), b"ready\n")
+
+            def running_result():
+                for event in live_recording_events(recording):
+                    if event["event"] != "tool_result":
+                        continue
+                    text = "".join(
+                        item.get("text", "") for item in event["result"]["content"]
+                    )
+                    if "stream prefix" in text and text.endswith(
+                        "[running; poll with an empty send]"
+                    ):
+                        return recording
+                return None
+
+            # Release only after a public running response contains the prefix.
+            # This forces two observations without depending on evaluator speed.
+            wait_for_checkpoint(
+                running_result,
+                "stream prefix was returned while the cell was gated",
+                root=recording / "capture/events.jsonl",
+                timeout=session.timeout,
+            )
+            gate.sendall(b"1")
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            released = executor.submit(release_after_running_result)
+            result = session.expect(
+                "stream prefix",
+                control="restart",
+                # fmt: python
+                python=code(f"""
+                    with open({gate.name!r}, "r+b", buffering=0) as gate:
+                        gate.write(b"ready\\n")
+                        print("stream prefix")
+                        assert gate.read(1) == b"1"
+                    print("stream suffix", end="")
+                    streamed_state = 42
+                    """),
+            )
+            released.result(timeout=session.timeout)
+        self.assertEqual(
+            result["content"],
+            [
+                {
+                    "type": "text",
+                    "text": "[worker stopped: in-memory state lost]\n"
+                    "[starting new worker]\nstream prefix\nstream suffix\n[done]",
+                }
+            ],
+        )
+        result = session.send(python="streamed_state")
+        self.assertEqual(result["content"], [{"type": "text", "text": "42\n"}])
+
     def test_completed_recording_in_inherited_acl_workspace(self):
         from support.client import McpClient
         from support.execution import DIRECT
@@ -794,10 +842,17 @@ class WindowsConsole(unittest.TestCase):
             with McpClient(
                 BINARY,
                 DIRECT.serve(
-                    "-c", "r=null", "-c", "python=" + json.dumps(sys.executable)
+                    "-c",
+                    "r.resolution=disabled",
+                    "-c",
+                    "python=" + json.dumps(sys.executable),
                 ),
                 os.environ.copy(),
                 root,
+                # An installed command is a launcher, so the server's recording
+                # is not named after this process. The case reads the recording
+                # only after the server exits.
+                recording_receipts=False,
             ) as client:
                 client.initialize_and_list_tools()
                 client.expect("42\n", python="print(42)")
@@ -1132,25 +1187,25 @@ class WindowsConsole(unittest.TestCase):
                     session.close()
 
     def test_r_without_python(self):
-        # Capture R before removing the interpreter launchers from PATH.
-        r_home = (
-            os.environ.get("R_HOME")
-            or subprocess.check_output(
-                [shutil.which("R") or "R", "RHOME"], text=True
-            ).strip()
+        environment = preinstalled_r_environment()
+        session = Session(
+            environment,
+            bare_r=True,
+            overrides=[
+                "r=" + json.dumps(str(Path(environment["R_HOME"]) / "bin/R.exe"))
+            ],
         )
-        environment = dict(
-            os.environ,
-            R_HOME=r_home,
-            PATH=str(Path(os.environ["SystemRoot"]) / "System32"),
-        )
-        environment.pop("RETICULATE_PYTHON", None)
-        session = Session(environment, bare_r=True)
         self.addCleanup(session.close)
         session.initialize()
         self.assertIn("42", json.dumps(session.send(r="answer <- 42L; answer")))
+        # A running response can precede evaluator entry; observe cell output.
         self.assertIn(
-            "running;", json.dumps(session.send(r="Sys.sleep(60)", timeout_ms=100))
+            "running;",
+            json.dumps(
+                session.observe(
+                    "R sleep entered", r='cat("R sleep entered\\n"); Sys.sleep(60)'
+                )
+            ),
         )
         self.assertNotIn(
             "running;", json.dumps(session.send(control="interrupt", timeout_ms=2000))
@@ -1240,10 +1295,14 @@ class WindowsConsole(unittest.TestCase):
                     session.send(python="import time; saved = 42")
                     if order == "python-r":
                         self.assertIn("42", json.dumps(session.send(r="42")))
+                    # Wait for execution rather than a short observation timeout.
                     self.assertIn(
                         "running;",
                         json.dumps(
-                            session.send(python="time.sleep(60)", timeout_ms=100)
+                            session.observe(
+                                "Python sleep entered",
+                                python="print('Python sleep entered'); time.sleep(60)",
+                            )
                         ),
                     )
                     result = session.send(control="interrupt", timeout_ms=2000)
@@ -1258,7 +1317,12 @@ class WindowsConsole(unittest.TestCase):
         self.assertIn("42", json.dumps(session.send(python="saved = 42; saved")))
         self.assertIn(
             "running;",
-            json.dumps(session.send(python="while True: pass", timeout_ms=100)),
+            json.dumps(
+                session.observe(
+                    "Python loop entered",
+                    python="print('Python loop entered')\nwhile True: pass",
+                )
+            ),
         )
         self.assertIn(
             "KeyboardInterrupt",
@@ -1267,7 +1331,10 @@ class WindowsConsole(unittest.TestCase):
         self.assertIn("42", json.dumps(session.send(r="42L")))
         # A failed iteration leaves an active cell: stop at the first failure.
         for _ in range(12):
-            result = session.send(r="repeat { Sys.sleep(0) }", timeout_ms=50)
+            result = session.observe(
+                "R loop entered",
+                r='cat("R loop entered\\n"); repeat { Sys.sleep(0) }',
+            )
             self.assertIn("running;", json.dumps(result))
             result = session.send(control="interrupt", timeout_ms=2000)
             self.assertNotIn("running;", json.dumps(result))
@@ -1275,10 +1342,7 @@ class WindowsConsole(unittest.TestCase):
                 {"r": "readline('R input: ')"},
                 {"python": "input('Python input: ')"},
             ):
-                result = session.send(**arguments, timeout_ms=50)
-                deadline = time.monotonic() + 10
-                while "running;" in json.dumps(result) and time.monotonic() < deadline:
-                    result = session.send(timeout_ms=1000)
+                result = session.observe("waiting for stdin", **arguments)
                 self.assertIn("waiting for stdin", json.dumps(result))
                 result = session.send(control="interrupt", timeout_ms=2000)
                 self.assertNotIn("running;", json.dumps(result))
@@ -1292,6 +1356,7 @@ class WindowsConsole(unittest.TestCase):
             RETICULATE_PYTHON=sys.executable,
         )
         environment.pop("R_HOME", None)
+        environment.pop("PROCESSOR_ARCHITECTURE", None)
         session = Session(environment)
         self.addCleanup(session.close)
         session.initialize()
@@ -1299,9 +1364,13 @@ class WindowsConsole(unittest.TestCase):
         result = session.send(
             python=dedent("""
                 import ctypes
+                import os
                 from pathlib import Path
                 import sys
+                import sysconfig
 
+                architecture = {"win-amd64": "AMD64", "win-arm64": "ARM64"}
+                assert os.environ["PROCESSOR_ARCHITECTURE"] == architecture[sysconfig.get_platform()]
                 assert ctypes.windll.kernel32.GetModuleHandleW("R.dll") == 0
                 # Console must find Python's supplied runtime without relying
                 # on a separately installed system redistributable. A Python
@@ -1328,7 +1397,7 @@ class WindowsConsole(unittest.TestCase):
         )
         self.assertIn("Python alone: 42", json.dumps(result))
         self.assertFalse(result.get("isError"), result)
-        result = session.expect_running(
+        result = session.observe(
             "waiting for stdin", python="name = input('Name: '); print(name)"
         )
         self.assertIn("waiting for stdin", json.dumps(result))
@@ -1338,7 +1407,10 @@ class WindowsConsole(unittest.TestCase):
                 session.expect("caf\u00e9", stdin="caf\u00e9\n"), ensure_ascii=False
             ),
         )
-        result = session.send(python="while True: pass", timeout_ms=100)
+        result = session.observe(
+            "Python loop entered",
+            python="print('Python loop entered')\nwhile True: pass",
+        )
         self.assertIn("running;", json.dumps(result))
         result = session.send(control="interrupt", timeout_ms=2000)
         self.assertIn("KeyboardInterrupt", json.dumps(result))
@@ -1351,6 +1423,59 @@ class WindowsConsole(unittest.TestCase):
             control="restart", python="print('fresh', 'answer' in globals())"
         )
         self.assertIn("fresh False", json.dumps(result))
+
+    @requires_mxc(BINARY)
+    def test_sandboxed_preinstalled_r_python_bridge(self):
+        session = Session(
+            preinstalled_r_environment(),
+            python=sys.executable,
+            overrides=["r.resolution=disabled"],
+            sandbox=True,
+        )
+        self.addCleanup(session.close)
+        session.initialize()
+        session.expect(
+            "41",
+            # fmt: r
+            r=code("""
+                platform <- reticulate::import("sysconfig")$get_platform()
+                stopifnot(
+                  Sys.getenv("MCP_CONSOLE_SANDBOX") == "1",
+                  identical(reticulate::py_config()$platform, platform)
+                )
+                seed <- 41L
+                print(seed)
+                """),
+        )
+        session.expect("42", python="answer = r.seed + 1; print(answer)")
+        session.expect(
+            "round trip complete",
+            r="stopifnot(py$answer == 42L); cat('round trip complete')",
+        )
+
+    def test_preinstalled_r_startup_python_bridge(self):
+        # fmt: r
+        source = code("""
+            stopifnot(!reticulate::py_available(initialize = FALSE))
+            .console$sql_connection(DBI::dbConnect(RSQLite::SQLite(), ":memory:"))
+            stopifnot(identical(reticulate::py$`__name__`, "__main__"))
+            seed <- reticulate::py_eval("40 + 1")
+            platform <- reticulate::import("sysconfig")$get_platform()
+            stopifnot(identical(reticulate::py_config()$platform, platform))
+            """)
+        startup = json.dumps({"language": "r", "code": source})
+        session = Session(
+            preinstalled_r_environment(),
+            python=sys.executable,
+            overrides=["r.resolution=disabled", f"startup={startup}"],
+        )
+        self.addCleanup(session.close)
+        session.initialize()
+        session.expect("42", python="answer = r.seed + 1; print(answer)")
+        session.expect(
+            "round trip complete",
+            r="stopifnot(py$answer == 42L); cat('round trip complete')",
+        )
 
     def test_r_initializes_before_python(self):
         session = self.session(defer_bootstrap=True)
@@ -1816,33 +1941,23 @@ class WindowsConsole(unittest.TestCase):
                 try:
                     session.initialize()
                     session.request("tools/list", {})
-                    with startup_output_gate(session) as source:
-                        result = session.expect("R_SMOKE 4", r=source)
-                        self.assertEqual(
-                            result,
-                            {
-                                "content": [
-                                    {
-                                        "type": "text",
-                                        "text": "R_SMOKE 4 \nR_SMOKE_COMPLETE\n",
-                                    }
-                                ],
-                                "isError": False,
-                            },
-                        )
-                        inspection = session.send(requirements={"action": "get"})
-                        self.assertFalse(inspection.get("isError"), inspection)
-                        self.assertTrue(inspection["structuredContent"]["prepared"])
-                        session.expect(
-                            "PYTHON_SMOKE 4",
-                            # fmt: python
-                            python=code("""
-                                import os
+                    session.expect("R_SMOKE 4", r='cat("R_SMOKE", 2 + 2, "\\n")')
+                    inspection = session.send(requirements={"action": "get"})
+                    self.assertFalse(inspection.get("isError"), inspection)
+                    self.assertTrue(inspection["structuredContent"]["prepared"])
+                    session.expect(
+                        "PYTHON_SMOKE 4",
+                        # fmt: python
+                        python=code("""
+                            import os
 
-                                assert os.environ["PROCESSOR_ARCHITECTURE"] == "AMD64"
-                                print("PYTHON_SMOKE", 2 + 2)
-                                """),
-                        )
+                            import sysconfig
+
+                            expected = {"win-amd64": "AMD64", "win-arm64": "ARM64"}
+                            assert os.environ["PROCESSOR_ARCHITECTURE"] == expected[sysconfig.get_platform()]
+                            print("PYTHON_SMOKE", 2 + 2)
+                            """),
+                    )
                     session.expect("1234567", sql="SELECT 1234567 AS sql_smoke")
                     session.expect(
                         "RESTART_SMOKE 4",
@@ -2271,6 +2386,9 @@ class WindowsConsole(unittest.TestCase):
         )
         result = session.send(r="windows_value <- 40L; windows_value + 2L")
         self.assertIn("42", json.dumps(result))
+        self.assertEqual(
+            session.send()["content"], [{"type": "text", "text": "\n[idle]"}]
+        )
         result = session.send(r="windows_value + 3L")
         self.assertIn("43", json.dumps(result))
         session.send(control="restart")
@@ -2420,7 +2538,7 @@ class WindowsConsole(unittest.TestCase):
     def test_interrupt_waiting_for_input(self):
         session = self.session()
         session.send(r="1L")
-        result = session.expect_running("waiting for stdin", r="readline('Name: ')")
+        result = session.observe("waiting for stdin", r="readline('Name: ')")
         self.assertIn("waiting for stdin", json.dumps(result))
         result = session.send(control="interrupt", timeout_ms=1000)
         self.assertNotIn("waiting for stdin", json.dumps(result))
@@ -2475,7 +2593,10 @@ class WindowsConsole(unittest.TestCase):
         self.assertTrue(
             any(item["type"] == "image" for item in result["content"]), result
         )
-        result = session.send(python="while True: pass", timeout_ms=100)
+        result = session.observe(
+            "Python loop entered",
+            python="print('Python loop entered')\nwhile True: pass",
+        )
         self.assertIn("running", json.dumps(result))
         result = session.send(control="interrupt", timeout_ms=2000)
         self.assertNotIn("running;", json.dumps(result))
@@ -2596,7 +2717,9 @@ class WindowsConsole(unittest.TestCase):
 
     def test_stdin_preserves_control_bytes(self):
         session = self.session()
-        result = session.send(r="as.integer(charToRaw(readline()))", stdin="\x1a\n")
+        result = session.expect(
+            "26", r="as.integer(charToRaw(readline()))", stdin="\x1a\n"
+        )
         self.assertIn("26", json.dumps(result))
 
     def test_input_and_interrupt(self):

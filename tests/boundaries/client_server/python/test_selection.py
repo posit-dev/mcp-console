@@ -17,7 +17,7 @@ from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
 from support.r import r_test_environment
 from support.normalization import code
-from support.resolvers import expose_uv
+from support.resolvers import environment_without_r_preparation, expose_uv
 
 
 def configure(root: Path, python: object, **settings: object) -> None:
@@ -162,21 +162,10 @@ def test_managed_selection_requires_preparation(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        programs = root / "tools"
-        programs.mkdir()
-        library = root / "r-library"
-        library.mkdir()
-        env, _ = r_test_environment()
-        # Expose Python on PATH without either preparation tool.
-        env.update(
-            PATH=os.pathsep.join(
-                (str(programs), str(Path(sys.executable).parent), os.defpath)
-            ),
-            R_LIBS=str(library),
-            R_LIBS_SITE=str(library),
-            R_LIBS_USER=str(library),
-        )
-        env.pop("RETICULATE_UV", None)
+        env = environment_without_r_preparation(root)
+        # Keep a usable interpreter on PATH without exposing any resolver tools.
+        python = virtualenv_python(venv(root))
+        env["PATH"] = os.pathsep.join((str(python.parent), env["PATH"]))
         audit = []
         for choice in ({}, {"managed": {}}, {"first_available": [{"managed": {}}]}):
             configure(root, choice, cache="host")

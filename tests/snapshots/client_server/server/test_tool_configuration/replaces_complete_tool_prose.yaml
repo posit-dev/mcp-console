@@ -13,7 +13,11 @@ result:
     tools: {}
   serverInfo:
     name: mcp-console
-    version: 0.0.6
+    title: MCP Console
+    version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
   instructions: Evaluation server.
 ---
 input:
@@ -24,6 +28,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: |-
         Evaluation tool.
 
@@ -43,6 +48,15 @@ result:
             type:
               - string
               - "null"
+          note:
+            description: Replacement for note.
+            type:
+              - string
+              - "null"
+          session:
+            description: Replacement for session.
+            type: string
+            default: default
           timeout_ms:
             description: Replacement for timeout_ms.
             type: integer
@@ -110,6 +124,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: |-
         Evaluation tool.
 
@@ -129,6 +144,15 @@ result:
             type:
               - string
               - "null"
+          note:
+            description: Replacement for note.
+            type:
+              - string
+              - "null"
+          session:
+            description: Replacement for session.
+            type: string
+            default: default
           timeout_ms:
             description: Replacement for timeout_ms.
             type: integer

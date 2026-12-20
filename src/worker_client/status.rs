@@ -24,15 +24,15 @@ impl Source {
     pub(super) fn phase(&self) -> Option<&'static str> {
         let client = self.client.upgrade()?;
         let replacing = match &self.owner {
-            Owner::Evaluation(evaluation) => match evaluation.upgrade() {
-                Some(evaluation) => evaluation.replacement_observation()?,
-                None => false,
-            },
+            Owner::Evaluation(evaluation) => evaluation
+                .upgrade()
+                .is_some_and(|evaluation| evaluation.replacement_observation()),
             _ => false,
         };
-        // Status is disposable: contention must not extend a response deadline
-        // or keep a cancelled request waiting for the operation owner.
-        let lifecycle = client.lifecycle.try_lock().ok()?;
+        // Wait for the owners instead of omitting a contended observation.
+        // See the guard invariant on `ClientInner`.
+        let active = client.operation.lock().expect("session operation lock");
+        let lifecycle = client.lifecycle.lock().expect("worker lifecycle lock");
         if !lifecycle.generation.is(&self.generation)
             || matches!(lifecycle.state, LifecycleState::ShuttingDown { .. })
         {
@@ -64,16 +64,13 @@ impl Source {
         observed.or_else(|| {
             // Retained sources can outlive a failed refresh. Observe the current
             // evaluation before falling back to lifecycle work.
-            let active = client.evaluation.try_lock().ok()?;
-            if let Some(active) = active
-                .as_ref()
+            if active
+                .cell()
                 .filter(|active| active.evaluation.admission.generation.is(&self.generation))
-                && active.evaluation.replacement_observation()?
+                .is_some_and(|active| active.evaluation.replacement_observation())
             {
-                return Some("replacement");
-            }
-            drop(active);
-            if let Some(phase) = lifecycle
+                Some("replacement")
+            } else if let Some(phase) = lifecycle
                 .processes
                 .resolver
                 .as_ref()
@@ -95,21 +92,64 @@ impl Source {
 }
 
 impl Client {
-    pub(super) fn status_generation(&self) -> Option<WorkerGeneration> {
-        Some(self.0.lifecycle.try_lock().ok()?.generation.clone())
+    /// Observe session owners without waiting for a running cell or preparation.
+    pub(crate) fn session_status(&self) -> &'static str {
+        if !self.0.startup_observation_complete.load(Ordering::Acquire) {
+            return "starting";
+        }
+        if !self.is_configured() {
+            return "stopped";
+        }
+        let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+        match lifecycle.state {
+            LifecycleState::ShuttingDown { .. } => return "stopped",
+            LifecycleState::Restarting { .. } => return "starting",
+            LifecycleState::Ready => {}
+        }
+        if lifecycle.starting()
+            || lifecycle
+                .processes
+                .resolver
+                .as_ref()
+                .is_some_and(|resolver| resolver.phase_observation().phase().is_some())
+        {
+            return "starting";
+        }
+        let generation = lifecycle.generation.clone();
+        let has_worker = lifecycle.has_worker();
+        drop(lifecycle);
+        let evaluation = self.0.operation.lock().expect("session operation lock");
+        if let Some(active) = evaluation
+            .cell()
+            .filter(|active| active.evaluation.admission.generation.is(&generation))
+        {
+            let status = active.evaluation.session_status();
+            if status != "idle" || has_worker {
+                return status;
+            }
+        }
+        if has_worker { "idle" } else { "stopped" }
     }
 
-    pub(super) fn status_source(&self, generation: Option<WorkerGeneration>) -> Option<Source> {
-        let generation = generation?;
+    pub(super) fn status_generation(&self) -> WorkerGeneration {
+        self.0
+            .lifecycle
+            .lock()
+            .expect("worker lifecycle lock")
+            .generation
+            .clone()
+    }
+
+    pub(super) fn status_source(&self, generation: WorkerGeneration) -> Option<Source> {
         let evaluation = self
             .0
-            .evaluation
-            .try_lock()
-            .ok()?
-            .as_ref()
+            .operation
+            .lock()
+            .expect("session operation lock")
+            .cell()
             .filter(|active| active.evaluation.admission.generation.is(&generation))
             .map(|active| std::sync::Arc::downgrade(&active.evaluation));
-        let lifecycle = self.0.lifecycle.try_lock().ok()?;
+        let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
         if !lifecycle.generation.is(&generation) {
             return None;
         }

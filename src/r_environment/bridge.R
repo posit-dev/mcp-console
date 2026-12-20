@@ -1,5 +1,39 @@
 base::local(
   {
+    set_library_paths <- function(paths) {
+      # Drop stale entries as .libPaths() would, before checking glob matches.
+      paths <- paths[base::dir.exists(paths)]
+      # .libPaths() expands globs. Its inputs here are already literal,
+      # normalized directories with forward slashes on Windows.
+      # Unix globs use native path bytes. Windows globs use wide characters.
+      native_bytes <- base::.Platform$OS.type == "unix"
+      quote_path <- function(path) {
+        quoted <- base::gsub(
+          r"{([\\*?\[])}",
+          r"{\\\1}",
+          path,
+          perl = TRUE,
+          useBytes = native_bytes
+        )
+        if (native_bytes) {
+          base::Encoding(quoted) <- base::Encoding(path)
+          if (
+            !base::identical(quoted, path) &&
+              !base::identical(base::Sys.glob(quoted), path)
+          ) {
+            # Some locale-specific globs match the literal spelling only.
+            if (base::identical(base::Sys.glob(path), path)) {
+              return(path)
+            }
+            base::stop("R cannot match library directory literally: ", path)
+          }
+        }
+        quoted
+      }
+      quoted <- base::vapply(paths, quote_path, "", USE.NAMES = FALSE)
+      base::.libPaths(quoted)
+    }
+
     managed <- base::Sys.getenv("MCP_CONSOLE_R_LIBRARY", unset = "")
     if (base::nzchar(managed)) {
       managed <- base::normalizePath(managed, winslash = "/", mustWork = TRUE)
@@ -16,7 +50,7 @@ base::local(
         winslash = "/",
         mustWork = TRUE
       )
-      base::.libPaths(base::c(temporary_library, base::.libPaths()))
+      set_library_paths(base::c(temporary_library, base::.libPaths()))
       base::stopifnot(base::identical(
         base::.libPaths()[[1L]],
         temporary_library
@@ -72,7 +106,7 @@ base::local(
           after = if (base::is.na(index)) 0L else index - 1L
         )
       }
-      base::.libPaths(base::c(temporary_library, paths))
+      set_library_paths(base::c(temporary_library, paths))
       if (!library %in% base::.libPaths()) {
         base::stop("resolved R library was not added to .libPaths()")
       }

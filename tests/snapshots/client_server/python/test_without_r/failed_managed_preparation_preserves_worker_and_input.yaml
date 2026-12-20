@@ -114,6 +114,18 @@ result:
 ---
 send:
   control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
 result:
   content:
     - type: text
@@ -152,6 +164,18 @@ result:
 ---
 send:
   control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
 result:
   content:
     - type: text
@@ -283,7 +307,8 @@ result:
         first use or with control: restart]
   isError: true
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text

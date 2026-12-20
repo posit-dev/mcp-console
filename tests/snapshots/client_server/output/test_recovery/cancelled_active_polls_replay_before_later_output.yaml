@@ -23,7 +23,30 @@ result:
   isError: false
 ---
 send:
+  session: default
   timeout_ms: 0
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8124
+        concat:
+          - |
+            interval 0 head
+          - repeat: x
+            count: 3952
+          - |
+
+            [output omitted: 24865 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/001/cell-002.txt]
+          - repeat: x
+            count: 3951
+          - |-
+
+            interval 0 tail
+
+            [elapsed: <elapsed>s since admission]
+            [running; poll with an empty send]
+  isError: false
 id: <cancelled request 1>
 ---
 input:
@@ -36,7 +59,30 @@ input:
 result: {}
 ---
 send:
+  session: default
   timeout_ms: 0
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8124
+        concat:
+          - |
+            interval 0 head
+          - repeat: x
+            count: 3952
+          - |
+
+            [output omitted: 24865 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/001/cell-002.txt]
+          - repeat: x
+            count: 3951
+          - |-
+
+            interval 0 tail
+
+            [elapsed: <elapsed>s since admission]
+            [running; poll with an empty send]
+  isError: false
 id: <cancelled request 2>
 ---
 input:
@@ -75,6 +121,7 @@ result:
   isError: false
 ---
 send:
+  session: default
   timeout_ms: 0
 result:
   content:
@@ -99,14 +146,16 @@ result:
             [running; poll with an empty send]
   isError: false
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text
       text: "[done]"
   isError: false
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text
