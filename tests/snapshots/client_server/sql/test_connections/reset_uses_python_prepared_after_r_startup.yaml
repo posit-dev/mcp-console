@@ -96,6 +96,43 @@ result:
   isError: false
 ---
 send:
+  r: |
+    gate <- fifo("begin-reset", open = "rb", blocking = TRUE)
+    stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
+    close(gate)
+
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  r: stopifnot(identical(.console$sql_connection(), custom))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
   r: .console$sql_connection(NULL)
 result:
   content:

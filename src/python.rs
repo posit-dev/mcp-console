@@ -159,26 +159,8 @@ fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
         // An existing R runtime can have failed native startup. Check its status
         // before Python selection enters R, even with a selected interpreter.
         InterpreterSelection::AllowDiscovery => crate::worker::r_initialized() || unselected,
-        InterpreterSelection::SelectedOnly => {
-            if unselected {
-                return Ok(false);
-            }
-            // Adopt an interpreter already started by R. Otherwise retain
-            // the launch selection even if R startup changed selection hints.
-            let running = harp::parse_eval_base(
-                r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
-            )
-            .and_then(bool::try_from)
-            .map_err(|error| error.to_string())?;
-            if !running && let Err(error) = requirements::prepare_pending_declaration() {
-                crate::worker::emit_output(
-                    crate::worker_protocol::ConsoleChannel::Diagnostic,
-                    format!("Error: {error}\n").as_bytes(),
-                );
-                return Ok(false);
-            }
-            running
-        }
+        InterpreterSelection::SelectedOnly if unselected => return Ok(false),
+        InterpreterSelection::SelectedOnly => false,
     };
     if consult_r {
         crate::worker::ensure_r()?;
@@ -292,20 +274,47 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
 }
 
 pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
-    let policy = if crate::worker::r_available() {
+    use crate::sql::ManagedStartup;
+
+    if library::runtime_configured()? {
+        return library::initialize_managed_sql();
+    }
+    // Adopt an interpreter already started by R. Otherwise retain the
+    // launch selection even if R startup changed selection hints.
+    let policy = if crate::worker::r_available()
+        && !harp::parse_eval_base(
+            r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+        )
+        .and_then(bool::try_from)
+        .map_err(|error| error.to_string())?
+    {
+        let prepared = requirements::prepare_pending_declaration();
+        if crate::worker::acknowledge_python_interrupt() {
+            return Ok(ManagedStartup::Interrupted);
+        }
+        if let Err(failure) = prepared {
+            if failure.interrupted {
+                return Ok(ManagedStartup::Interrupted);
+            }
+            crate::worker::emit_output(
+                crate::worker_protocol::ConsoleChannel::Diagnostic,
+                format!("Error: {}\n", failure.message).as_bytes(),
+            );
+            return Ok(ManagedStartup::Unavailable);
+        }
         InterpreterSelection::SelectedOnly
     } else {
         InterpreterSelection::AllowDiscovery
     };
     if !initialize(policy)? {
-        if library::take_setup_interrupt()? {
-            return Ok(crate::sql::ManagedStartup::Interrupted);
+        if library::take_setup_interrupt()? || crate::worker::acknowledge_python_interrupt() {
+            return Ok(ManagedStartup::Interrupted);
         }
         library::display_setup_exception()?;
-        return Ok(crate::sql::ManagedStartup::Unavailable);
+        return Ok(ManagedStartup::Unavailable);
     }
     if !library::runtime_configured()? {
-        return Ok(crate::sql::ManagedStartup::Unavailable);
+        return Ok(ManagedStartup::Unavailable);
     }
     library::initialize_managed_sql()
 }

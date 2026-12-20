@@ -580,7 +580,7 @@ impl WorkerCallbacks {
         request: crate::worker_protocol::PythonResolveRequest,
         duckdb_extensions: Option<std::collections::BTreeSet<String>>,
         deliberate: Option<crate::worker_protocol::PythonRequirementManifest>,
-    ) -> Result<PythonCandidate, String> {
+    ) -> Result<PythonCandidate, crate::worker_protocol::PythonResolutionFailure> {
         self.client.resolve_runtime_python(
             self.generation.clone(),
             request,

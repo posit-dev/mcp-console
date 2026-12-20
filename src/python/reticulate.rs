@@ -284,8 +284,8 @@ pub extern "C-unwind" fn mcp_console_finish_python_initialization() -> harp::Res
 pub extern "C-unwind" fn mcp_console_resolve_python(request: SEXP) -> harp::Result<SEXP> {
     let request = String::try_from(harp::object::RObject::view(request))?;
     let request = serde_json::from_str(&request).map_err(|error| harp::anyhow!("{error}"))?;
-    let candidate =
-        crate::worker::resolve_python(request).map_err(|error| harp::anyhow!("{error}"))?;
+    let candidate = crate::worker::resolve_python(request)
+        .map_err(|error| harp::anyhow!("{}", error.message))?;
     let python = candidate.selected.embedding.python.clone();
     super::requirements::resolved(candidate);
     Ok(harp::object::RObject::from(python).sexp)

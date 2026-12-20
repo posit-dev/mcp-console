@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unicodedata
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -27,7 +27,11 @@ from support.r import (
     r_test_environment,
     use_standard_r_library,
 )
-from support.resolvers import bare_runtime_environment, preseeded_duckdb_python
+from support.resolvers import (
+    bare_runtime_environment,
+    checkpoint_uv_environment,
+    preseeded_duckdb_python,
+)
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
@@ -171,6 +175,8 @@ def test_reset_uses_python_prepared_after_r_startup(
         root = Path(directory)
         env, _ = r_test_environment()
         library = installed_r_library(env, "RSQLite", "reticulate")
+        resolver, started, release = checkpoint_uv_environment(root, "six")
+        env.update(resolver)
         r_without_duckdb(root, env)
         env.update(
             R_LIBS=str(library),
@@ -185,28 +191,34 @@ def test_reset_uses_python_prepared_after_r_startup(
         config = configure(root, "r", startup)
         args = execution.serve(
             "-c",
+            "cache=host",
+            "-c",
             'languages=["r","sql"]',
             "-c",
             "r.resolution=disabled",
             "-c",
             "python.managed.packages=[]",
         )
-        with McpClient(binary, args, env, root) as client:
+        with (
+            closing(started),
+            closing(release),
+            McpClient(binary, args, env, root) as client,
+        ):
             client.transcript.append(captured_configuration(config))
             client.initialize_and_list_tools()
             client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
             client.expect("[prepared]", requirements={"python": ["duckdb"]})
             hook = root / "sitecustomize.py"
             hook.write_text('input("Python startup> ")\n')
+            # fmt: r
+            reset = code(r"""
+                tryCatch(
+                  .console$sql_connection(NULL),
+                  interrupt = function(condition) cat("R interrupted\n")
+                )
+                """)
             client.expect(
-                '[input requested: "Python startup> "]\n[waiting for stdin]',
-                # fmt: r
-                r=code(r"""
-                    tryCatch(
-                      .console$sql_connection(NULL),
-                      interrupt = function(condition) cat("R interrupted\n")
-                    )
-                    """),
+                '[input requested: "Python startup> "]\n[waiting for stdin]', r=reset
             )
             hook.unlink()
             client.expect("R interrupted\n", control="interrupt")
@@ -215,6 +227,19 @@ def test_reset_uses_python_prepared_after_r_startup(
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.send(control="restart")
             client.expect(r='py_require("six")')
+            # Collect the admission response before preparation changes its phase.
+            with closing(FifoCheckpoint.create(root / "begin-reset")) as begin:
+                # fmt: r
+                wait = code("""
+                    gate <- fifo("begin-reset", open = "rb", blocking = TRUE)
+                    stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
+                    close(gate)
+                    """)
+                client.send(r=wait + "\n" + reset, timeout_ms=0)
+                begin.release()
+                started.wait("deferred py_require preparation", client=client)
+            client.expect("R interrupted\n", control="interrupt")
+            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.expect(

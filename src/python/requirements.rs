@@ -197,7 +197,8 @@ impl Requirements {
 
 use super::NativePython;
 use crate::worker_protocol::{
-    NativePythonActivation, PythonImportResolution, PythonRequirementManifest, PythonResolveRequest,
+    NativePythonActivation, PythonImportResolution, PythonRequirementManifest,
+    PythonResolutionFailure, PythonResolveRequest,
 };
 
 pub(crate) enum ActivationOutcome {
@@ -228,7 +229,7 @@ pub(super) fn prepare(packages: Vec<String>) -> Result<super::PreparationOutcome
 fn resolve_declaration(
     requirements: PythonRequirementManifest,
     initialized: bool,
-) -> Result<NativePythonActivation, String> {
+) -> Result<NativePythonActivation, PythonResolutionFailure> {
     crate::worker::resolve_python(PythonResolveRequest {
         requirements: requirements.clone(),
         retained_requirements: requirements,
@@ -240,7 +241,7 @@ fn resolve_declaration(
 
 // py_require() can change the declaration before the first native use of
 // Python. Resolve only that change, without repeating interpreter discovery.
-pub(super) fn prepare_pending_declaration() -> Result<(), String> {
+pub(super) fn prepare_pending_declaration() -> Result<(), PythonResolutionFailure> {
     if let Some(manifest) = r::declaration()? {
         let manifest = manifest.normalized();
         if retained_manifest().as_ref() != Some(&manifest) {
@@ -256,7 +257,11 @@ fn prepare_packages(packages: Vec<String>) -> Result<super::PreparationOutcome, 
     let live = super::library::initialized_selection()?.is_some();
     let candidate = match resolve_declaration(requirements.normalized(), live) {
         Ok(candidate) => candidate,
-        Err(message) => return Ok(super::PreparationOutcome::Rejected { message }),
+        Err(failure) => {
+            return Ok(super::PreparationOutcome::Rejected {
+                message: failure.message,
+            });
+        }
     };
     if live && let Err(error) = validate_selected(&candidate.selected) {
         return Ok(super::PreparationOutcome::Rejected {
@@ -353,7 +358,8 @@ pub(crate) fn initialize(
             explicit_declaration: true,
             initialized: false,
             import_resolution: None,
-        })?;
+        })
+        .map_err(|failure| failure.message)?;
         if candidate.selected != *selected {
             return Err(
                 "Python startup renewal changed the selected environment; restart required".into(),
@@ -532,7 +538,7 @@ pub(crate) fn resolve_import(resolution: PythonImportResolution) -> Result<Strin
     };
     let candidate = match crate::worker::resolve_python(request) {
         Ok(candidate) => candidate,
-        Err(error) => return Ok(failed(error)),
+        Err(error) => return Ok(failed(error.message)),
     };
     if candidate.requirements != requirements {
         return Err("native Python resolver returned an unexpected declaration".into());

@@ -35,8 +35,8 @@ impl From<RelayCommand> for Operation {
             RelayCommand::PythonResolved { python, native } => {
                 ServerMessage::PythonResolved { python, native }
             }
-            RelayCommand::PythonResolutionFailed { message } => {
-                ServerMessage::PythonResolutionFailed { message }
+            RelayCommand::PythonResolutionFailed(failure) => {
+                ServerMessage::PythonResolutionFailed(failure)
             }
             RelayCommand::PythonVersionResolved { version } => {
                 ServerMessage::PythonVersionResolved { version }
