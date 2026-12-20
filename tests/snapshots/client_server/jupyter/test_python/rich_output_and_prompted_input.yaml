@@ -57,6 +57,16 @@ result:
   isError: false
 ---
 send:
+  code: >-
+    display({"image/png": "%%%", "text/plain": "fallback"}, raw=True)
+result:
+  content:
+    - type: text
+      text: |
+        fallback
+  isError: false
+---
+send:
   code: name
 result:
   content:

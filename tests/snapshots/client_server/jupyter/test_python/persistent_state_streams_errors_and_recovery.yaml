@@ -41,18 +41,6 @@ result:
   isError: false
 ---
 send:
-  code: |-
-    answer = 40
-    answer + 2
-  note: default cell
-result:
-  content:
-    - type: text
-      text: |
-        42
-  isError: false
----
-send:
   session: other
   code: |-
     answer = 7
@@ -71,6 +59,27 @@ result:
   content:
     - type: text
       text: "[done]"
+  isError: false
+---
+send: {}
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  code: |-
+    answer = 40
+    answer + 2
+  note: default cell
+result:
+  content:
+    - type: text
+      text: |
+        42
   isError: false
 ---
 send:

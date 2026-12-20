@@ -447,6 +447,16 @@ impl ConsoleServer {
             }
             observed.insert(name, (runtime, response));
         }
+        // The default kernel launches lazily. Preserve an ordinary idle
+        // response when alone and never discard pending output or errors.
+        if self.languages.kernel
+            && observed.len() > 1
+            && let Some((runtime, response)) = observed.get_mut("default")
+            && runtime.worker.session_status() == "stopped"
+            && response.discard_empty_idle()
+        {
+            observed.remove("default");
+        }
         let responses = observed
             .into_iter()
             .map(|(name, (runtime, response))| {

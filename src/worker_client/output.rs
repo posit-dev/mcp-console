@@ -165,6 +165,19 @@ impl Response {
         !self.is_empty() || self.is_error
     }
 
+    pub(crate) fn discard_empty_idle(&mut self) -> bool {
+        let empty = !self.is_error
+            && matches!(self.terminal, Some(TerminalState::Idle))
+            && matches!(self.preview.render_recorded().0.as_slice(),
+                [Content::Text(text)] if text == "\n[idle]");
+        if empty {
+            // Dropping an unacknowledged poll would replay this synthetic
+            // status as output before the first cell.
+            self.settle_delivery();
+        }
+        empty
+    }
+
     pub(crate) fn is_empty_stopped(&mut self) -> bool {
         !self.is_error
             && matches!(self.terminal, Some(TerminalState::Stopped))

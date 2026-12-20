@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
+import binascii
 import json
 import os
 import re
@@ -208,15 +210,24 @@ class Adapter:
         # MCP has no HTML/widget display surface. Prefer one supported image;
         # otherwise preserve the kernel's plain-text representation.
         for mime in ("image/png", "image/jpeg", "image/gif", "image/webp"):
-            if mime in data:
+            if isinstance(data.get(mime), str):
                 value = "".join(data[mime].split())
                 # Ark publishes unpadded base64. Console's private image
                 # protocol requires standard padding; retain its validation.
                 value += "=" * (-len(value) % 4)
-                await self.emit("image", data=value, mime_type=mime)
+                # A malformed MIME representation must not retire the worker.
+                try:
+                    image = base64.b64decode(value, validate=True)
+                except (ValueError, binascii.Error):
+                    continue
+                await self.emit(
+                    "image",
+                    data=base64.b64encode(image).decode("ascii"),
+                    mime_type=mime,
+                )
                 return
         text = data.get("text/plain")
-        if text is not None:
+        if isinstance(text, str):
             await self.emit(
                 "console_output", data=text + ("" if text.endswith("\n") else "\n")
             )
@@ -400,11 +411,13 @@ class Adapter:
             f"python{sys.version_info.major}.{sys.version_info.minor}",
         }:
             command[0] = sys.executable
-        if self.options.namespace_ipykernel and "-m" in command:
-            module = command.index("-m")
-            if command[module + 1 : module + 2] == ["ipykernel_launcher"]:
-                # Preserve interpreter options such as -Xfrozen_modules=off in
-                # the published installer. Other modules keep their own launch.
+        # Only the published Python module forms are ours to adapt. A
+        # wrapper can use the same -m pair as its own application arguments.
+        if self.options.namespace_ipykernel and re.fullmatch(
+            r"python(?:[0-9]+(?:\.[0-9]+)?)?", Path(command[0]).name
+        ):
+            module = 2 if command[1:2] == ["-Xfrozen_modules=off"] else 1
+            if command[module : module + 2] == ["-m", "ipykernel_launcher"]:
                 command[module : module + 2] = ["-c", self.options.namespace_ipykernel]
         environment = os.environ.copy()
         environment.update(

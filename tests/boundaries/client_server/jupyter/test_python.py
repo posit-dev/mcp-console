@@ -76,9 +76,11 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
             "exclude_newer": None,
         }, state
         assert state["runtime_requirements"] == {"r": [], "python": []}, state
-        client.expect("42\n", code="answer = 40\nanswer + 2", note="default cell")
         client.expect("7\n", session="other", code="answer = 7\nanswer")
         client.expect("[done]", session="other", note="other note")
+        client.send()
+        assert last_tool_text(client) == "\n[idle]", last_tool_text(client)
+        client.expect("42\n", code="answer = 40\nanswer + 2", note="default cell")
         client.expect("40\n", code="answer")
         large_source = "# " + "x" * (100 * 1024) + "\nanswer + 2"
         client.expect("42\n", code=large_source)
@@ -113,7 +115,7 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
         client.expect("42\n", code="answer + 2")
         transcript = client.finish()
         (recording,) = (workspace / ".agents/console/sessions").iterdir()
-        quarto, other = [
+        other, quarto = [
             p.read_text(encoding="utf-8")
             for p in sorted((recording / "sessions").glob("*.qmd"))
         ]
@@ -208,6 +210,10 @@ def test_rich_output_and_prompted_input(binary: Path) -> Transcript:
         )
         client.send(control="interrupt", timeout_ms=0)
         client.expect("hello Ada\n", stdin="Ada\n")
+        client.expect(
+            "fallback\n",
+            code='display({"image/png": "%%%", "text/plain": "fallback"}, raw=True)',
+        )
         client.expect("'Ada'\n", code="name")
         return client.finish()
 

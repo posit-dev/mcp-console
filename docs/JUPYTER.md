@@ -173,7 +173,7 @@ It also increases the number of externally selected components; it does not curr
 | Rich output | PNG, JPEG, GIF, and WebP are forwarded. Otherwise the kernel's `text/plain` representation is used. HTML, SVG, PDF, JavaScript, widgets, comms, debugger/UI integrations, and shell payloads are not implemented. Displays without a supported representation produce an omission notice. |
 | Display updates | `update_display_data` appends a marked update; `clear_output` adds a notice and retains earlier output. Previously delivered MCP content cannot be replaced. There is no persistent notebook display-ID model. |
 | Input | Jupyter `input_request` receives one newline-terminated UTF-8 reply. Partial lines wait; extra lines remain queued. Direct kernel reads from OS stdin see EOF. Password prompts use the same recorded stdin interface; it is not a secret-input channel. |
-| Interrupt | The adapter uses the kernelspec's signal or control-message interrupt mode. Kernel and native-library behavior determine responsiveness. |
+| Interrupt | Interruption is cooperative. A kernel can ignore a signal during source transfer or before execution starts. The cell may still run. Use restart to retire the kernel. |
 | Ordering | Completion waits for the matching shell reply and IOPub idle, independent of their arrival order. Late output remains visible, but output from background work may arrive after a cell or during another cell; Jupyter does not supply a universal cross-channel chronology. |
 | Output volume | Console's response and recording limits still apply after translation. The adapter bounds its event queue by count, but Jupyter messages, ZeroMQ queues, MIME bundles, and queued stdin have additional allocations. This is not an end-to-end bounded-memory guarantee. |
 | Platforms | Native ark and ipykernel were tested on macOS arm64 and Linux x86_64, including the default read-only sandbox. Native Windows is unavailable. Other kernels require their own validation. |
@@ -212,6 +212,7 @@ The standard `python -m ipykernel_launcher` kernelspec receives a Console-owned 
 Published libzmq 4.3.5 enumerates interfaces when binding a numeric TCP address and aborts when the sandbox denies its `AF_NETLINK` socket.
 The bootstrap uses pyzmq's socket subclass hook to bind to the namespace's interfaces without that enumeration.
 It runs only after native namespace isolation is selected; it is never used with host networking or `--no-sandbox`.
+Console recognizes the plain Python module invocation and the installer’s `-Xfrozen_modules=off` form.
 Custom kernel launchers keep their original command and may need their own compatibility handling.
 The published Jupyter client's interface-discovery warning is retained.
 
