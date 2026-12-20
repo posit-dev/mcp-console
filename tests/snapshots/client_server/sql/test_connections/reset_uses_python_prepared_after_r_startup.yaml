@@ -44,3 +44,49 @@ result:
         ------
         42
   isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false
+---
+send:
+  r: py_require("six")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: .console$sql_connection(NULL)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT 42::INTEGER AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  r: stopifnot(reticulate::py_eval("__import__('six').__name__") == "six")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

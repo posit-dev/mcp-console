@@ -140,7 +140,7 @@ def test_reset_uses_python_prepared_after_r_startup(
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env, _ = r_test_environment()
-        library = installed_r_library(env, "RSQLite")
+        library = installed_r_library(env, "RSQLite", "reticulate")
         r_without_duckdb(root, env)
         env.update(R_LIBS=str(library), MCP_CONSOLE_LANGUAGES="r,sql")
         # fmt: r
@@ -164,6 +164,13 @@ def test_reset_uses_python_prepared_after_r_startup(
             client.expect("[prepared]", requirements={"python": ["duckdb"]})
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.send(control="restart")
+            client.expect(r='py_require("six")')
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.expect(
+                r="""stopifnot(reticulate::py_eval("__import__('six').__name__") == "six")"""
+            )
             return client.finish()
 
 

@@ -160,13 +160,15 @@ fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
             if unselected {
                 return Ok(false);
             }
-            // SQL can use a prepared environment or the launch selection without
-            // discovery. Adopt CPython if native R startup already initialized it.
-            harp::parse_eval_base(
-                r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
-            )
-            .and_then(bool::try_from)
-            .map_err(|error| error.to_string())?
+            // Managed selection must account for pending py_require() calls
+            // before publishing the environment. For an explicit interpreter,
+            // consult R only to adopt CPython started by native R startup.
+            adapter().is_some_and(|adapter| adapter.managed)
+                || harp::parse_eval_base(
+                    r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+                )
+                .and_then(bool::try_from)
+                .map_err(|error| error.to_string())?
         }
     };
     if consult_r {
