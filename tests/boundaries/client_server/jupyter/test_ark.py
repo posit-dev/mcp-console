@@ -19,7 +19,10 @@ from support.suites import run_this_suite
 def test_persistent_r_errors_and_plot_output(binary: Path) -> Transcript:
     from PIL import Image
 
-    with jupyter_client(binary, "ark") as (client, _):
+    with jupyter_client(binary, "ark") as (client, workspace):
+        (workspace / "jupyter_client.py").write_text(
+            "raise ImportError('workspace module')", encoding="utf-8"
+        )
         client.expect("[1] 42\n", code="answer <- 40; answer + 2")
         wait_for_evaluation_output(
             client,

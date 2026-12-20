@@ -115,6 +115,15 @@ result:
               - "null"
 ---
 send:
+  requirements: ~
+  control: restart
+result:
+  content:
+    - type: text
+      text: "`requirements` is hidden by `tool.parameters`"
+  isError: true
+---
+send:
   code: must not start the unused kernel
 result:
   content:

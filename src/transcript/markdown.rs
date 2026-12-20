@@ -498,8 +498,8 @@ title: MCP Console session
                 push_quarto_note(&mut document, note);
             }
             for source in &entry.sources {
-                if source.language == "text" {
-                    push_fence(&mut document, source.language, &source.contents);
+                if self.metadata.jupyter_kernel.is_some() || source.language == "text" {
+                    push_fence(&mut document, "text", &source.contents);
                     continue;
                 }
                 push_quarto_fence(

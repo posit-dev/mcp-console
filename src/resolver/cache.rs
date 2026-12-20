@@ -96,8 +96,9 @@ pub(crate) fn configure(
         if let Value::Object(values) = values {
             // Preserve malformed native values for the runner's validation.
             for (name, path) in &environment {
-                // The adapter provides a disposable default for plots.
-                if kernel.is_some() && name == "MPLCONFIGDIR" {
+                // Jupyter uses preinstalled user packages and supplies its
+                // own disposable default for plots.
+                if kernel.is_some() && matches!(name.as_str(), "MPLCONFIGDIR" | "PYTHONUSERBASE") {
                     continue;
                 }
                 if values.get(name).is_none_or(Value::is_string) {

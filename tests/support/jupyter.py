@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from support.client import McpClient
-from support.execution import DIRECT, Execution
+from support.execution import DIRECT, SANDBOXED, Execution
 from support.records import Transcript
 
 
@@ -78,6 +78,10 @@ def jupyter_client(
             IPYTHONDIR=str(root / "ipython"),
             JUPYTER_RUNTIME_DIR=str(root / "jupyter-runtime"),
         )
+        if execution == SANDBOXED:
+            environment.pop("RETICULATE_PYTHON", None)
+            environment.pop("MPLCONFIGDIR", None)
+            environment["PYTHONUSERBASE"] = str(workspace / "user-site")
         if kernel == "ipykernel":
             # Match the published installer's default: permit debugging stdlib
             # modules instead of triggering debugpy's frozen-module warning.

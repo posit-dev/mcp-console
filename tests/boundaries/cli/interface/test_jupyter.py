@@ -106,6 +106,10 @@ def test_jupyter_hides_code(binary: Path) -> Transcript:
         (tool,) = client.transcript[-1]["result"]["tools"]
         assert "requirements" not in tool["inputSchema"]["properties"]
         assert "code" not in tool["inputSchema"]["properties"]
+        result = client.send(requirements=None, control="restart")
+        assert result["isError"] and result["content"] == [
+            {"type": "text", "text": "`requirements` is hidden by `tool.parameters`"}
+        ], result
         result = client.send(code="must not start the unused kernel")
         assert result["isError"], result
         assert result["content"] == [

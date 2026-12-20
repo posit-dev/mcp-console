@@ -40,6 +40,7 @@ def test_ipc_kernel_with_explicit_socket_permissions(
                 import tempfile
                 from pathlib import Path
 
+                assert Path(os.environ["PYTHONUSERBASE"]).resolve() == Path.cwd() / "user-site"
                 assert Path(os.environ["MPLCONFIGDIR"]).is_relative_to(tempfile.gettempdir())
                 6 * 7
                 """),
@@ -127,7 +128,7 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
         assert "\nir:\n" not in quarto and "ir render" not in quarto, quarto
         assert "```text\nanswer = 40\nanswer + 2\n```" in quarto, quarto
         assert large_source in quarto, quarto
-        assert "```{code}" not in quarto, quarto
+        assert "```{" not in quarto and "```text\nSELECT 1\n```" in quarto, quarto
         transcript.append(
             {
                 "recording": "Generic kernel source is retained in plain text Quarto fences."

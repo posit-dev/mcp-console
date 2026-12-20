@@ -148,12 +148,6 @@ impl ConsoleServer {
             .expect("send schema must have object properties");
         profile.configure_fields(properties);
         tool.configure_schema(&mut schema)?;
-        if languages.kernel && !tool.enabled("requirements.action") {
-            schema["properties"]
-                .as_object_mut()
-                .expect("send properties")
-                .shift_remove("requirements");
-        }
         send.attr.input_schema = Arc::new(schema);
         Ok((router, instructions))
     }

@@ -12,6 +12,7 @@ send:
     import tempfile
     from pathlib import Path
 
+    assert Path(os.environ["PYTHONUSERBASE"]).resolve() == Path.cwd() / "user-site"
     assert Path(os.environ["MPLCONFIGDIR"]).is_relative_to(tempfile.gettempdir())
     6 * 7
 result:

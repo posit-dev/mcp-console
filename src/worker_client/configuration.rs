@@ -110,6 +110,9 @@ impl ClientConfiguration {
     ) -> Result<Self, String> {
         let transport = selection.launch(no_sandbox, &mut sandbox_settings)?;
         let mut arguments: Vec<OsString> = vec![
+            // Keep workspace modules out of adapter imports. The kernel
+            // starts separately with the kernelspec's own import policy.
+            "-P".into(),
             "-u".into(),
             "-c".into(),
             include_str!("../jupyter/worker.py").into(),
