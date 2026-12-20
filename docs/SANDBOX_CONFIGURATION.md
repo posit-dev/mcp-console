@@ -1,7 +1,7 @@
-# Sandbox permissions
+# Sandbox configuration
 
 Use this reference to choose which files code can read or change, which network connections it can make, and where it can write temporary files.
-For an introduction to the trust model, read [Sandbox and trust](SANDBOX.md).
+For an overview of what sandboxed code can access, read [Sandbox and capabilities](SANDBOX.md).
 For command-line examples, see [Run commands in a sandbox](SANDBOX_COMMAND.md).
 [Configuration files](CONFIGURATION.md) explains where to put these settings and how files and command-line overrides combine.
 
@@ -112,6 +112,9 @@ Platform behavior matters.
 macOS and Linux can grant individual files.
 macOS can grant creation at absent paths; Linux skips absent write roots until a later launch.
 Linux cannot reliably reopen a narrower read beneath a broader denied mount.
+On Windows, a read-only exception inside a writable directory remains inaccessible for the duration of the launch if the path was absent at setup.
+This requires MXC support for denying access to a path.
+The next launch checks whether the path now exists and can be granted read-only access.
 Create intended writable directories first.
 Console does not grant extra paths or switch backends to make an unsupported policy work.
 
@@ -235,11 +238,43 @@ Limited mode therefore does not restrict every granted channel to GET/HEAD/OPTIO
 
 ```yaml
 sandbox:
-  profile: workspace
-  tempdir: managed
+  tempdir:
+    managed:
+      parent: /absolute/path/to/pa-temp
 ```
 
 `sandbox.tempdir` and `resolver.sandbox.tempdir` select automatic temporary-storage grants.
+With the configuration above, each sandbox launch gets a fresh writable directory under `pa-temp`.
+The parent must already exist and be writable by the account running Console.
+The sandbox grants the workload write access to the new child directory.
+Other filesystem grants still apply.
+Ensure untrusted accounts cannot rename or replace the parent or any of its ancestor directories.
+On Unix, choose a parent owned by a trusted account.
+If untrusted accounts can write there, set the sticky bit, as on `/tmp`, so they cannot rename or delete the runner's directories.
+On macOS and Windows, the runner's directories and their contents can inherit access control entries from the parent.
+Ensure those entries limit access to accounts you trust with the workload's files.
+Plain `tempdir: managed` uses the runner's system temporary directory as the parent.
+
+Set `resolver.sandbox.tempdir` separately to choose a parent for package preparation.
+Keep that parent outside directories the worker can write to, including a writable workspace.
+Otherwise a worker running as the same user can modify the resolver's temporary files during package preparation.
+See the [package preparation trust boundary](PACKAGE_CONFIGURATION.md#trust-boundary).
+
+For R workers and R package preparation, choose a parent whose full path contains no whitespace.
+R 4.3 and later require this on Unix.
+On Windows, R can also use a path containing whitespace if Windows supplies a whitespace-free short name for it.
+On Unix, a non-ASCII parent path in a non-UTF-8 locale can prevent R worker startup or managed plot capture.
+Use an ASCII-only path or run the worker in an installed UTF-8 locale, for example with `-c environment.LC_ALL=en_US.UTF-8`.
+R's native environment files, including `.Renviron`, can change its temporary-directory selection.
+An invalid effective path can terminate the worker during native R initialization.
+Correct the setting or startup file and restart the session; changing Console configuration requires relaunching Console.
+Native initialization cannot resume in the same worker, and replacement discards its R and Python state.
+
+For managed R plots, keep `%` out of the full parent path because R treats it as part of the PNG filename template.
+
+For managed DuckDB connections on Unix, choose a parent whose full path contains no literal backslashes (`\`).
+DuckDB can interpret them as path separators when opening spill files.
+
 The [permission field reference](CONFIGURATION.md#sandbox-settings) compares `managed`, `read_write`, and `read_only` storage.
 
 ### Host temporary directories
@@ -260,6 +295,7 @@ R needs a writable temporary directory and can fail to initialize in that mode.
 `serve` and ordinary `sandbox` use the same policy and defaults.
 `--no-sandbox` uses normal runtime temporary-directory selection without general-purpose managed storage or temporary-environment redirection.
 Console guarantees temporary-storage cleanup only with an active sandbox and `tempdir: managed`; the native runner retires that storage after the workload exits.
+Managed DuckDB connections keep spill files and persistent secrets under the runner's directory even if a startup file or cell changes `TMPDIR`.
 In other modes, Console adds no temporary-directory cleanup guarantees.
 R runs its normal best-effort shutdown, including its session `Rtmp` cleanup.
 On Unix that cleanup uses `rm` from the workload's `PATH` and can leave files when that command is unavailable or a subtree is not writable.
@@ -373,11 +409,11 @@ See [Cache selection](PACKAGE_CONFIGURATION.md#cache-locations) for clearing inh
 
 ## Platform support {#native-capabilities}
 
-| Platform | Important limits                                                                                                                                                             |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS    | Seatbelt enforcement and managed proxy supported. Console rejects `tcp_udp`.                                                                                                 |
-| Linux    | Bubblewrap enforcement; managed bridge is TCP-only. Nonempty Unix-socket path lists and `tcp_udp` are rejected. Socket allow-all is supported, but is not path-specific.     |
-| Windows  | Windows x64 requires MXC for workers and preparation. TCP proxies resolve local binding to true under `auto`; explicit false is rejected. UDP and Unix sockets are rejected. |
+| Platform | Important limits                                                                                                                                                         |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS    | Seatbelt enforcement and managed proxy supported. Console rejects `tcp_udp`.                                                                                             |
+| Linux    | Bubblewrap enforcement; managed bridge is TCP-only. Nonempty Unix-socket path lists and `tcp_udp` are rejected. Socket allow-all is supported, but is not path-specific. |
+| Windows  | Windows requires MXC for workers and preparation. TCP proxies resolve local binding to true under `auto`; explicit false is rejected. UDP and Unix sockets are rejected. |
 
 A common schema does not imply equal native capabilities.
 Console rejects unsupported explicit requests rather than silently ignoring them.

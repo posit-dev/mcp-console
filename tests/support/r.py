@@ -27,31 +27,34 @@ UTF8_LOCALE = (
 )
 
 
+def _selected_rscript(environment: dict[str, str]) -> Path:
+    name = "Rscript.exe" if os.name == "nt" else "Rscript"
+    return Path(environment["R_HOME"]) / "bin" / name
+
+
 def r_test_environment() -> tuple[dict[str, str], Path]:
     environment = os.environ.copy()
     # Keep personal startup code out of isolated fixture libraries.
     for name in ("R_ENVIRON", "R_ENVIRON_USER", "R_PROFILE", "R_PROFILE_USER"):
         environment[name] = os.devnull
-    if r_home := environment.get("R_HOME"):
-        home = Path(r_home)
-    else:
+    if not environment.get("R_HOME"):
         output = subprocess.run(
             [shutil.which("R") or "R", "RHOME"],
             check=True,
             capture_output=True,
             text=True,
         )
-        home = Path(output.stdout.strip())
-        environment["R_HOME"] = str(home)
-    return environment, home / "bin" / ("Rscript.exe" if os.name == "nt" else "Rscript")
+        environment["R_HOME"] = output.stdout.strip()
+    return environment, _selected_rscript(environment)
 
 
 def r_duckdb_snapshot_environment() -> dict[str, str]:
     """Use DuckDB 1.5.6 for exact diagnostics and its native interrupt fixture."""
     environment, _ = r_test_environment()
     # A dated repository retains binaries as well as source packages. Pin only
-    # these version-sensitive fixtures; semantic SQL tests still use current R
-    # packages. DuckDB 2.0's Arrow interrupt limitation is tracked in docs/TODO.md.
+    # these version-sensitive fixtures; other SQL cases use current R packages
+    # unless they document a driver regression. DuckDB 2.0's Arrow interrupt
+    # limitation is tracked in docs/TODO.md.
     # Before advancing the pin, verify complete diagnostics and interrupt
     # completion in shared and Windows SQL cases. Their explicit version checks
     # must fail before cancellation if this fixture loses its selected driver.
@@ -59,15 +62,47 @@ def r_duckdb_snapshot_environment() -> dict[str, str]:
     return environment
 
 
+def installed_r_library(environment: dict[str, str], *packages: str) -> Path:
+    """Prepare real packages to supply as an installed R library to a worker."""
+    requirements = []
+    for package in packages:
+        requirements.extend(("--with", package))
+    library = Path(
+        subprocess.check_output(
+            [
+                shutil.which("ir"),
+                "run",
+                "--rscript",
+                _selected_rscript(environment),
+                "--isolated",
+                *requirements,
+                "-e",
+                "cat(.libPaths()[1L])",
+            ],
+            env=environment,
+            text=True,
+        )
+    )
+    assert all((library / package).is_dir() for package in packages)
+    return library
+
+
+def r_duckdb_view_environment() -> dict[str, str]:
+    """Use DuckDB 2.0.0 for views that resolve R data frames."""
+    environment, _ = r_test_environment()
+    # DuckDB 2.0.1 rebinds views during execution after its R lookup environment
+    # has been cleared. Keep testing live rebinding with the last working driver.
+    # A dated repository retains binaries; remove this pin after docs/TODO.md
+    # RT-7 is resolved and the case passes with the current driver.
+    environment["IR_EXCLUDE_NEWER"] = "2026-11-19"
+    return environment
+
+
 def install_r_startup(
     directory: Path, environment: dict[str, str], source: str
 ) -> Path:
     """Install the shared interactive startup package with a case-specific script."""
-    rscript = (
-        Path(environment["R_HOME"])
-        / "bin"
-        / ("Rscript.exe" if os.name == "nt" else "Rscript")
-    )
+    rscript = _selected_rscript(environment)
     libraries = subprocess.check_output(
         [rscript, "--vanilla", "-e", "writeLines(.libPaths())"],
         env=environment,
@@ -138,15 +173,43 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
     return selected
 
 
+def isolate_system_reticulate(environment: dict[str, str], library: Path) -> None:
+    """Keep the installation library from bootstrapping uv in bare R cases."""
+    home = environment.get("R_HOME")
+    if not home and (r := shutil.which("R", path=environment["PATH"])):
+        home = subprocess.check_output([r, "RHOME"], env=environment, text=True).strip()
+    if not home or not (Path(home) / "library/reticulate").is_dir():
+        return
+
+    # R always adds .Library even with R_LIBS, R_LIBS_USER and R_LIBS_SITE
+    # redirected. Keep the selected R and only its standard packages.
+    library.mkdir(exist_ok=True)
+    environment["R_HOME"] = home
+    if os.name == "nt":
+        # Rterm derives its home from its executable. Copy the installation
+        # without reticulate so Rscript and embedded R see the same library
+        # without requiring symlink privileges.
+        selected = shutil.copytree(
+            home,
+            library / "R",
+            ignore=lambda path, names: (
+                {"reticulate"} if Path(path) == Path(home) / "library" else ()
+            ),
+        )
+        environment.update(R_HOME=str(selected), RHOME=str(selected))
+        return
+    selected = isolated_r_home(library, environment)
+    packages = selected / "library"
+    packages.unlink()
+    packages.mkdir()
+    for desc in (Path(home) / "library").glob("*/DESCRIPTION"):
+        if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
+            (packages / desc.parent.name).symlink_to(desc.parent)
+
+
 def reference_r_error(environment: dict[str, str], source: str) -> str:
     result = subprocess.run(
-        [
-            Path(environment["R_HOME"])
-            / "bin"
-            / ("Rscript.exe" if os.name == "nt" else "Rscript"),
-            "--vanilla",
-            "-",
-        ],
+        [_selected_rscript(environment), "--vanilla", "-"],
         input=source,
         env=environment,
         stdout=subprocess.PIPE,

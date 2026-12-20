@@ -48,7 +48,7 @@ See [R startup behavior](RUNTIME_CONFIGURATION.md#native-r-startup) for profiles
 
 | Setting                  | Accepted values and defaults                                                                                                                                                                                           |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python`                 | An existing executable/virtual-environment path, a mapping, or `null`. Omission honors launch-time `RETICULATE_PYTHON` when set, otherwise selects managed Python. An empty mapping explicitly selects managed Python. |
+| `python`                 | An existing executable or virtual environment, a mapping, or `null`. An empty mapping explicitly selects managed Python. See [default Python selection policy](RUNTIME_CONFIGURATION.md#python-environment-selection). |
 | `python.existing`        | A nonempty path to an existing CPython executable or standard virtual environment. Use its installed packages; accept no managed settings alongside it.                                                                |
 | `python.managed`         | A mapping with `version`, `packages`, and `resolution`. These fields may instead appear directly under `python`.                                                                                                       |
 | `python.version`         | A quoted version or constraint, such as `"3.13"` or `">=3.12,<3.14"`. Omission adds no constraint; CPython older than 3.10 is excluded.                                                                                |
@@ -102,7 +102,8 @@ Neither policy hides readable host secrets by default.
 | `sandbox.filesystem.read_only`               | List of paths permitting reads without writes. Default within a supplied filesystem mapping: `[]`.                                                                                                                                      |
 | `sandbox.filesystem.read_write`              | List of paths permitting reads, creation, edits, and deletion. Default within a supplied filesystem mapping: `[]`.                                                                                                                      |
 | `sandbox.filesystem.deny`                    | List of paths denying reads and writes. Default within a supplied filesystem mapping: `[]`.                                                                                                                                             |
-| `sandbox.tempdir`                            | `managed` (default): private writable storage removed after cleanup. `read_write`: grants writes to existing host temporary directories. `read_only`: no automatic temporary write grants.                                              |
+| `sandbox.tempdir`                            | `managed` (default) or `{managed: {parent: PATH}}` for private writable storage removed after cleanup. `read_write` grants writes to existing host temporary directories. `read_only` omits automatic temporary write grants.           |
+| `sandbox.tempdir.managed.parent`             | Existing directory, absolute after `~` expansion. Plain `managed` uses the runner's system temporary directory. See [temporary directory permissions](SANDBOX_CONFIGURATION.md#temporary-storage).                                      |
 | `sandbox.network`                            | `true` / `enabled` for direct networking; `false` / `restricted` for restricted networking without a proxy; a hostname pattern or sequence of patterns for a managed proxy; or a mapping below. `null` omits this field from its layer. |
 | `sandbox.network.proxy`                      | Required mapping when network is a mapping; selects the managed proxy.                                                                                                                                                                  |
 | `sandbox.network.proxy.mode`                 | `full` (default) or `limited`. Limited permits plain HTTP GET, HEAD, and OPTIONS, with no HTTPS CONNECT or SOCKS.                                                                                                                       |
@@ -135,7 +136,7 @@ sandbox:
   network: [api.example.com]
 ```
 
-See [Sandbox permissions](SANDBOX_CONFIGURATION.md) for enforcement, platform limits, and examples.
+See [Sandbox configuration](SANDBOX_CONFIGURATION.md) for enforcement, platform limits, and examples.
 Use the CLI's `--no-sandbox` or R's `ConsoleConfig(sandbox = FALSE)` for host execution; YAML `sandbox: false` does not disable enforcement.
 
 ### Environment, preparation, and caches {#environment-and-caches}
@@ -189,7 +190,7 @@ See [cache resets](PACKAGE_CONFIGURATION.md#cache-retention) and [saving recordi
 
 | Setting                              | Accepted values and defaults                                                                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Default: all three. Changes tool visibility and accepted source fields, not runtime availability or permissions. |
+| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Defaults to all three. See [tool fields and R-only startup](TOOL_CONFIGURATION.md#model-visible-languages).      |
 | `tool`                               | Mapping of `description`, `instructions`, and `parameters`.                                                                                                               |
 | `tool.description`                   | String replacing the complete `send` description, or `null` for generated text.                                                                                           |
 | `tool.instructions`                  | String replacing server initialization instructions, or `null` for generated text.                                                                                        |
@@ -255,7 +256,7 @@ mcp-console config init --global
 ```
 
 Both commands create a [starter file](#generated-configuration) with commented examples.
-The starter uses `sandbox.profile: workspace`, which allows ordinary project writes; see [Sandbox permissions](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
+The starter uses `sandbox.profile: workspace`, which allows ordinary project writes; see [Sandbox configuration](SANDBOX_CONFIGURATION.md#profiles-and-temporary-storage).
 See [Initialization options](CLI.md#initialize-configuration) to preview the file, choose another project directory, or customize the starter.
 
 ## Inspect the combined settings {#inspect-and-edit-resolved-configuration}
@@ -494,7 +495,7 @@ The R configuration guide covers constructors, property edits, precedence, and l
 ## Paths
 
 Relative paths use the launch directory, including paths written in a global file.
-A leading `~` expands to the launching user's home in interpreter selectors, `cache.directory`, sandbox and resolver filesystem paths, supported Unix-socket paths, configuration filenames, and `--writable-root`.
+A leading `~` expands to the launching user's home in interpreter selectors, `cache.directory`, sandbox and resolver filesystem paths, managed tempdir parents, supported Unix-socket paths, configuration filenames, and `--writable-root`.
 `MCP_CONSOLE_HOME` also accepts a leading `~`.
 
 Expansion uses a nonempty, absolute `HOME` from the launch environment.

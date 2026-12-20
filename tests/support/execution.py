@@ -45,6 +45,10 @@ SANDBOXED = Execution("sandbox", (WORKER, SANDBOX))
 # its native acceptance suite owns sandbox coverage.
 RUNTIME = DIRECT if os.name == "nt" else SANDBOXED
 
+# A custom worker starts only on demand. Discovery and note-only calls can
+# exercise the real server without starting runtime discovery or preparation.
+PROTOCOL_ONLY = DIRECT.serve("--worker", "unused-worker")
+
 
 def executions(*modes: Execution) -> Callable[[Case], Case]:
     assert modes and len({mode.name for mode in modes}) == len(modes)

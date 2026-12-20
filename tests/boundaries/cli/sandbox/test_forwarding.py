@@ -52,13 +52,13 @@ def test_omits_absent_proxy_and_native_lifecycle_defaults(binary: Path) -> Trans
             assert result.returncode == 0 and result.stdout == result.stderr == "", (
                 result
             )
-            payloads = [json.loads(line) for line in capture.read_text().splitlines()]
-            for payload in payloads:
-                assert "proxy" not in payload, payload
-                assert "cleanup_timeout_ms" not in payload["lifecycle"], payload
-            assert payloads[-1]["lifecycle"] == {
+            # A standalone request starts exactly one sandboxed program.
+            payload = json.loads(capture.read_text())
+            assert "proxy" not in payload, payload
+            assert "cleanup_timeout_ms" not in payload["lifecycle"], payload
+            assert payload["lifecycle"] == {
                 "private_tmp": {"environment": ["TMPDIR"]}
-            }, payloads
+            }, payload
             capture.unlink()
             transcript.append(
                 {"case": name, "proxy_omitted": True, "native_cleanup_default": True}
@@ -116,18 +116,14 @@ def test_augments_both_restricted_representations(binary: Path) -> Transcript:
                 )
                 assert result.returncode == 0 and result.stderr == "", result
                 assert result.stdout == "host read\n", result
-                payloads = [
-                    json.loads(line) for line in capture.read_text().splitlines()
-                ]
-                assert len(payloads) == 2, payloads
-                for payload in payloads:
-                    assert payload["filesystem"]["kind"] == "restricted", payload
-                    assert payload["filesystem"]["entries"][0] == {
-                        "path": {"type": "special", "value": {"kind": "root"}},
-                        "access": "read",
-                    }, payload
-                    if sys.platform == "darwin":
-                        assert payload["macos_seatbelt_profile_extension"], payload
+                payload = json.loads(capture.read_text())
+                assert payload["filesystem"]["kind"] == "restricted", payload
+                assert payload["filesystem"]["entries"][0] == {
+                    "path": {"type": "special", "value": {"kind": "root"}},
+                    "access": "read",
+                }, payload
+                if sys.platform == "darwin":
+                    assert payload["macos_seatbelt_profile_extension"], payload
                 if writable:
                     assert (output / "result").read_text() == "CLI grant"
                     (output / "result").unlink()
@@ -177,20 +173,16 @@ def test_preserves_application_marker_in_target_environment(binary: Path) -> Tra
                 )
                 assert result.returncode == 0 and result.stderr == "", result
                 assert result.stdout == "1\n", result
-                payloads = [
-                    json.loads(line) for line in capture.read_text().splitlines()
-                ]
-                assert len(payloads) == 2, payloads
+                payload = json.loads(capture.read_text())
                 expected = dict(target or {})
                 if inherit:
                     expected.pop("MCP_CONSOLE_SANDBOX", None)
                 else:
                     expected["MCP_CONSOLE_SANDBOX"] = "1"
-                for payload in payloads:
-                    if inherit and target is None:
-                        assert "environment" not in payload, payload
-                    else:
-                        assert payload["environment"] == expected, payload
+                if inherit and target is None:
+                    assert "environment" not in payload, payload
+                else:
+                    assert payload["environment"] == expected, payload
                 capture.unlink()
                 transcript.append({"settings": settings, "stdout": result.stdout})
     return transcript

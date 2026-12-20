@@ -101,4 +101,4 @@ Package requirements are included in the session's [recordings](RECORDING.md), a
 
 <span id="custom-workers"></span>
 
-Continue with [Sandbox and trust](SANDBOX.md) to understand what the session and package preparation can access.
+Continue with [Sandbox and capabilities](SANDBOX.md) to understand what the session and package preparation can access.

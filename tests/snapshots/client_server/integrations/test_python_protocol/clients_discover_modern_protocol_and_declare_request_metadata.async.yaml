@@ -1,0 +1,10 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.modern-custom.direct.yaml
+---
+send:
+  note: modern client
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

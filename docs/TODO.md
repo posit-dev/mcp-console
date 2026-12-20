@@ -33,6 +33,16 @@ Recurring release checks belong in [Release](../RELEASE.md).
   Exercise this through Console's SQL API and verify interruption and retained connection state before advancing the DuckDB fixture pin in [shared R support](../tests/support/r.py).
   Those tests pin DuckDB 1.5.6; production package selection is independent of that fixture.
 
+- [ ] **RT-6 — Bound the remaining waits on the recording writer.**
+  Shutdown finalization and the integrator's `recording` request wait for the [recording writer](../src/transcript.rs) without a limit, so a filesystem call that never returns keeps the process alive after MCP input closes.
+  Before adding a deadline, decide what abandoned finalization leaves behind (writable files, no `recording_ended` event, incomplete projections) and how Console reports it.
+
+- [ ] **RT-7 — Restore current DuckDB coverage for views over R data frames.**
+  [DuckDB R 2.0.1 loses its R lookup environment](https://github.com/duckdb/duckdb-r/issues/3089) when a view is rebound during execution.
+  The `resolves_r_bindings` case uses a dated DuckDB 2.0.0 environment from [shared R support](../tests/support/r.py), also prewarmed in CI.
+  Remove the dated environment helper and its prewarm when a fixed driver passes the case, including live rebinding and SQL table precedence.
+  Update the [runtime reference](RUNTIME_REFERENCE.md#sql-and-duckdb) when a fixed driver is available.
+
 ## Sandbox and platforms
 
 - [ ] **SP-1 — Verify the macOS policy exceptions against their callers.**

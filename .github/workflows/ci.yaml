@@ -5,30 +5,59 @@ on:
   push:
     branches:
       - main
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Each main commit must finish CI even while later commits arrive.
-  # New revisions of the same PR still replace its older CI run.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: true
+  # Only revisions of the same PR supersede each other. A full run may
+  # share a commit with the push check required for publishing a release.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  CHECK_PROFILE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--full' || '--pr' }}
   CARGO_TERM_COLOR: always
-  # Preserve compiler state for debug, test, and release builds across revisions.
-  CARGO_INCREMENTAL: "1"
+  # Reuse compiled dependencies. Incremental state for this checkout would
+  # enlarge the cache just to be discarded on the next restore.
+  CARGO_INCREMENTAL: "0"
   # Manual version used by GitHub Actions cache keys and restore prefixes.
   # Bump for build inputs outside the hashed files, such as workflow build
   # flags or native dependency setup. Cargo and Maturin do not read this value.
-  CI_BUILD_CACHE_VERSION: "4"
+  CI_BUILD_CACHE_VERSION: "5"
   IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: "604800"
   # The Python inventory determines defaults recorded in transcript snapshots.
   UV_VERSION: "0.13.1"
 
 jobs:
+  nightly:
+    name: Check nightly coverage
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+    outputs:
+      covered: ${{ steps.previous.outputs.covered }}
+    steps:
+      - name: Look for a successful nightly on this commit this week
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Match the Monday cache refresh. A rolling window would let
+          # successful skips postpone the next dependency check indefinitely.
+          monday=$(date -u -d "$(( $(date -u +%u) - 1 )) days ago" +%F)
+          covered=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs" \
+            -f event=schedule -f status=success -f head_sha="$GITHUB_SHA" \
+            -f created=">=$monday" --jq '.total_count > 0')
+          echo "covered=$covered" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: nightly
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.nightly.outputs.covered == 'false') }}
     name: Windows local execution
     runs-on: windows-latest
     env:
@@ -105,32 +134,48 @@ jobs:
           # A regenerated/evicted archive must not leave an exact build hit
           # paired with different source mtimes on every subsequent run.
           "archive-sha256=$((Get-FileHash "$env:RUNNER_TEMP/sandbox-source.tar" -Algorithm SHA256).Hash.ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-      - name: Restore Windows build and dependency caches
+      # Restoring the expanded uv cache can take longer than a cold build.
+      # Keep compiled dependencies and let uv populate the job's scratch cache.
+      - name: Restore Windows debug dependencies
         uses: actions/cache/restore@v6
-        id: cache
+        id: debug-cache
         with:
           path: |
             target/CACHEDIR.TAG
             target/debug
-            target/release
-            ${{ runner.temp }}/console-windows-cache
-          key: windows-v2-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
+          key: windows-debug-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
           restore-keys: |
-            windows-v2-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
+            windows-debug-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
-        # Retain dependency builds, but compile Console from this checkout.
+        # On a miss let Cargo create target/CACHEDIR.TAG before staging.
         run: scripts/with-checkout.cmd cargo clean --package mcp-console --target-dir target
+      # Only full runs build a wheel. A focused push can populate the shared
+      # debug cache first, so release dependencies need their own key.
+      - name: Restore Windows release dependencies
+        if: env.CHECK_PROFILE == '--full'
+        uses: actions/cache/restore@v6
+        id: release-cache
+        with:
+          path: target/release
+          key: windows-release-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/**') }}
+          restore-keys: |
+            windows-release-v1-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-r-${{ steps.r.outputs.installed-r-version }}-
+      - name: Discard restored Console release artifacts
+        if: steps.release-cache.outputs.cache-matched-key != ''
+        run: scripts/with-checkout.cmd cargo clean --package mcp-console --release --target-dir target
+      # Cache archives and Git objects. Let Cargo unpack them locally to
+      # avoid restoring thousands of individual files on Windows.
       - name: Restore Windows Cargo downloads
         id: cargo-downloads
         uses: actions/cache/restore@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-downloads-v1-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.sandbox-runner-source/codex-rs/Cargo.lock') }}
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-v2-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', '.sandbox-runner-source/codex-rs/Cargo.lock') }}
           restore-keys: |
-            cargo-downloads-v1-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-
+            cargo-downloads-v2-${{ steps.epoch.outputs.week }}-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Windows runtime packages
         run: |
           # Keep the transcript interpreter available alongside development and rejection fixtures.
@@ -154,7 +199,20 @@ jobs:
           }
           uv tool dir --bin >> $env:GITHUB_PATH
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Install Windows R bridge dependencies
+        if: env.CHECK_PROFILE == '--pr'
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          cache-version: windows-bridge-v1-${{ steps.epoch.outputs.week }}
+          dependencies: "NA"
+          install-quarto: false
+          upgrade: "FALSE"
+          packages: |
+            any::processx
+            any::reticulate
+            any::RSQLite
       - name: Install Windows R bridge and package dependencies
+        if: env.CHECK_PROFILE == '--full'
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           working-directory: r
@@ -162,6 +220,7 @@ jobs:
           upgrade: "FALSE"
           packages: |
             deps::.
+            any::RSQLite
       - name: Inventory Windows development prerequisites
         run: |
           scripts/preflight.cmd --json
@@ -172,9 +231,11 @@ jobs:
           path: |
             wheel-data/data
             target/sandbox-runner-build.json
-          # Exact artifacts only: pin, pinned toolchain, target, OS and recipe.
-          key: sandbox-runner-v3-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml', 'sandbox-runner.json', 'scripts/stage-sandbox-runner', 'scripts/stage-sandbox-runner.cmd', 'scripts/checkout_workflow.py', 'scripts/checkout_windows.py', 'build.rs') }}
+          # The nested sandbox build inherits Console's Cargo config.
+          # Checkout helpers manage locks. Console's build.rs validates every hit.
+          key: sandbox-runner-v3-${{ steps.epoch.outputs.week }}-${{ steps.epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-x86_64-pc-windows-msvc-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml', 'sandbox-runner.json', '.cargo/config.toml', 'scripts/stage-sandbox-runner', 'scripts/stage-sandbox-runner.cmd') }}
       - name: Restore native Windows sandbox build intermediates
+        if: env.CHECK_PROFILE == '--full' || steps.sandbox-cache.outputs.cache-hit != 'true'
         id: sandbox-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -187,7 +248,7 @@ jobs:
       - name: Stage native Windows sandbox
         if: >-
           steps.sandbox-cache.outputs.cache-hit != 'true' ||
-          steps.sandbox-build-cache.outputs.cache-hit != 'true'
+          (env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true')
         run: scripts/stage-sandbox-runner.cmd --target x86_64-pc-windows-msvc
       - name: Validate native Windows sandbox artifacts
         run: |
@@ -212,18 +273,18 @@ jobs:
             target/sandbox-runner-build.json
           key: ${{ steps.sandbox-cache.outputs.cache-primary-key }}
       - name: Save native Windows sandbox build intermediates
-        if: steps.sandbox-build-cache.outputs.cache-hit != 'true'
+        if: env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .sandbox-runner-source/codex-rs/target
           key: ${{ steps.sandbox-build-cache.outputs.cache-primary-key }}
       - name: Save Windows Cargo downloads
-        if: steps.cargo-downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
           key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
       - name: Probe MXC and run Windows sandbox contracts
         run: scripts/with-checkout.cmd python tests/windows_mxc.py -v
@@ -232,12 +293,27 @@ jobs:
           $rHome = & (Get-Command Rscript.exe).Source --vanilla -e 'cat(R.home())'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "R_HOME=$rHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-      - name: Run native Windows development and installation checks
-        run: |
-          scripts/check.cmd --full
+      - name: Run native Windows checks
+        id: windows-checks
+        run: scripts/check.cmd ${{ env.CHECK_PROFILE }}
+      - name: Upload Windows check timings
+        if: ${{ !cancelled() && steps.windows-checks.outcome != 'skipped' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-metrics-windows
+          # The outer log combines native acceptance and shared transcripts.
+          # Include just their run records and per-case measurements.
+          path: |
+            .dev-workflow/runs/*/result.json
+            .dev-workflow/runs/*/case-timings.jsonl
+          include-hidden-files: true
+          retention-days: 14
       - name: Run stress regressions
+        if: env.CHECK_PROFILE == '--full'
         run: scripts/test.cmd --stress --jobs 6
       - name: Check R package on Windows
+        if: env.CHECK_PROFILE == '--full'
         env:
           MCP_CONSOLE_TEST_BINARY: ${{ github.workspace }}/target/release/mcp-console.exe
           _R_CHECK_TESTS_NLINES_: "0"
@@ -247,20 +323,24 @@ jobs:
           $package = Get-Item mcp.console_*.tar.gz
           scripts/with-checkout.cmd R CMD check --no-manual $package.FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Save Windows caches
-        if: >-
-          github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit !=
-          'true'
+      - name: Save Windows debug dependencies
+        if: github.ref == 'refs/heads/main' && steps.debug-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
             target/CACHEDIR.TAG
             target/debug
-            target/release
-            ${{ runner.temp }}/console-windows-cache
-          key: ${{ steps.cache.outputs.cache-primary-key }}
+          key: ${{ steps.debug-cache.outputs.cache-primary-key }}
+      - name: Save Windows release dependencies
+        if: env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' && steps.release-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: target/release
+          key: ${{ steps.release-cache.outputs.cache-primary-key }}
 
   check:
+    needs: nightly
+    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.nightly.outputs.covered == 'false') }}
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     env:
@@ -270,6 +350,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-24.04]
+        include:
+          - os: ubuntu-24.04
+            ppm_distribution: noble
 
     steps:
       - name: Check out repository
@@ -332,9 +415,9 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           cache-local-path: ${{ runner.temp }}/mcp-console-cache
-          cache-suffix: runtime-v2-${{ steps.cache-epoch.outputs.value }}
-          prune-cache: false
-          save-cache: true
+          cache-suffix: runtime-v3-${{ steps.cache-epoch.outputs.value }}
+          prune-cache: true
+          save-cache: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install tools
         id: tools
@@ -363,7 +446,9 @@ jobs:
           use-public-rspm: false
 
       - name: Configure binary R repositories
-        run: sudo "$(command -v Rscript)" --vanilla scripts/configure-ci-r.R
+        run: >-
+          sudo env CI_PPM_DISTRIBUTION="${{ matrix.ppm_distribution || 'manylinux_2_28' }}"
+          "$(command -v Rscript)" --vanilla scripts/configure-ci-r.R
 
       # The managed R environment can build data.table from source. Its NLS
       # code needs libintl.h in R's /opt/R/<arch> build prefix.
@@ -396,7 +481,9 @@ jobs:
           printf 'Dir::Cache::archives "%s";\nAPT::Install-Recommends "false";\n' \
             "$RUNNER_TEMP/apt-archives" | sudo tee /etc/apt/apt.conf.d/99-ci-archives
           sudo apt-get update
-          sudo apt-get install -y --no-upgrade build-essential pkg-config libcurl4-openssl-dev libcap-dev
+          sudo apt-get install -y --no-upgrade \
+            build-essential pkg-config libcurl4-openssl-dev libcap-dev \
+            libharfbuzz-dev libfribidi-dev libjpeg-dev libpng-dev libtiff-dev libwebp-dev
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: Configure R cache paths
@@ -405,18 +492,22 @@ jobs:
           printf 'RENV_PATHS_CACHE=%s\n' "$RUNNER_TEMP/mcp-console-r-cache/renv" >> "$GITHUB_ENV"
 
       - name: Restore R environments
+        # On macOS the multi-gigabyte archive takes longer to restore than
+        # preparing the focused environments from binary packages.
+        if: runner.os == 'Linux'
         id: ir-cache
         uses: actions/cache/restore@v6
         with:
-          # v6 resolves against the configured binary repositories; older
-          # resolution markers must not keep source builds or the old mirror.
+          # ir can reuse a resolution without consulting the repository again.
+          # Both keys must distinguish the Linux binary distribution.
           path: ${{ runner.temp }}/mcp-console-r-cache
           key: >-
-            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-${{ hashFiles('scripts/configure-ci-r.R', 'src/worker_client.rs', 'src/resolver/managed_r.rs', 'tests/boundaries/client_server/requirements/test_r_automatic.py', 'tests/boundaries/client_server/requirements/test_r.py') }}
+            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-${{ hashFiles('scripts/configure-ci-r.R', 'src/worker_client.rs', 'src/resolver/managed_r.rs', 'tests/boundaries/client_server/requirements/test_r_automatic.py', 'tests/boundaries/client_server/requirements/test_r.py') }}
           restore-keys: |
-            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-
+            ir-v6-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || runner.os }}-${{ runner.arch }}-r-${{ steps.setup-r.outputs.installed-r-version }}-${{ steps.tools.outputs.ir_version }}-
 
       - name: Validate restored R library links
+        if: steps.ir-cache.outputs.cache-matched-key != ''
         run: python3 scripts/prune-r-cache "$RUNNER_TEMP/mcp-console-r-cache"
 
       - name: Restore Cargo downloads
@@ -451,8 +542,11 @@ jobs:
 
       - name: Discard restored Console build artifacts
         # Cached fingerprints can be newer than this checkout's changed sources.
-        # Retain dependency builds, but compile Console from this checkout.
+        # On a miss let Cargo create target/CACHEDIR.TAG before staging.
         run: scripts/with-checkout cargo clean --package mcp-console --target-dir target
+      - name: Discard restored Console release artifacts
+        if: steps.rust-cache.outputs.cache-matched-key != ''
+        run: scripts/with-checkout cargo clean --package mcp-console --release --target-dir target
 
       - name: Restore private sandbox runner
         id: sandbox-cache
@@ -466,6 +560,7 @@ jobs:
             sandbox-runner-v3-${{ steps.cache-epoch.outputs.value }}-${{ steps.cache-epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-recipe-${{ env.CI_BUILD_CACHE_VERSION }}-${{ hashFiles('sandbox-runner.json', 'scripts/stage-sandbox-runner') }}
 
       - name: Restore private sandbox build data
+        if: env.CHECK_PROFILE == '--full' || steps.sandbox-cache.outputs.cache-hit != 'true'
         id: sandbox-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -480,10 +575,10 @@ jobs:
             sandbox-build-v${{ env.CI_BUILD_CACHE_VERSION }}-${{ steps.cache-epoch.outputs.value }}-${{ steps.cache-epoch.outputs.image }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.sandbox-runner-source/codex-rs/rust-toolchain.toml') }}-
 
       - name: Stage private sandbox runner
-        # Rebuild on either miss so source-install checks retain a warm workspace.
+        # Only source-install checks need intermediates after an exact artifact hit.
         if: >-
           steps.sandbox-cache.outputs.cache-hit != 'true' ||
-          steps.sandbox-build-cache.outputs.cache-hit != 'true'
+          (env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true')
         run: scripts/stage-sandbox-runner .sandbox-runner-source
 
       # Save each completed build before any tests run.
@@ -497,7 +592,7 @@ jobs:
           key: ${{ steps.sandbox-cache.outputs.cache-primary-key }}
 
       - name: Save private sandbox build data
-        if: steps.sandbox-build-cache.outputs.cache-hit != 'true'
+        if: env.CHECK_PROFILE == '--full' && steps.sandbox-build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: .sandbox-runner-source/codex-rs/target
@@ -555,7 +650,7 @@ jobs:
           key: ${{ steps.release-cache.outputs.cache-primary-key }}
 
       - name: Save Cargo downloads
-        if: steps.cargo-downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.cargo-downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -564,7 +659,7 @@ jobs:
           key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
 
       - name: Save Rust build data
-        if: steps.rust-cache.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -578,9 +673,11 @@ jobs:
       - name: Run core checks
         env:
           GITHUB_PAT: ${{ github.token }}
-        run: scripts/check-core --full
+        # Exercise the tooling suite on Linux for every change.
+        run: scripts/check-core ${{ runner.os == 'Linux' && '--full' || env.CHECK_PROFILE }}
 
       - name: Smoke-test Python package
+        if: env.CHECK_PROFILE == '--full'
         env:
           GITHUB_PAT: ${{ github.token }}
           UV_TOOL_DIR: ${{ runner.temp }}/mcp-console-tool
@@ -600,18 +697,20 @@ jobs:
             --without-r
 
       - name: Install R package dependencies
+        if: env.CHECK_PROFILE == '--full'
         uses: r-lib/actions/setup-r-dependencies@v2
         env:
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
         with:
           cache: always
-          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}
+          cache-version: r-package-v2-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           working-directory: r
           upgrade: "FALSE"
           packages: |
             deps::.
 
       - name: Check R package
+        if: env.CHECK_PROFILE == '--full'
         env:
           MCP_CONSOLE_TEST_BINARY: ${{ github.workspace }}/target/release/mcp-console
           R_LIBS_USER: ${{ runner.temp }}/mcp-console-r-package
@@ -625,12 +724,13 @@ jobs:
         uses: r-lib/actions/setup-r-dependencies@v2
         with:
           cache: always
-          cache-version: transcripts-v3-${{ steps.cache-epoch.outputs.value }}
+          cache-version: transcripts-v3-${{ env.CHECK_PROFILE }}-${{ steps.cache-epoch.outputs.value }}-${{ matrix.ppm_distribution || 'cran' }}
           install-quarto: false
           upgrade: "FALSE"
           dependencies: "NA"
+          # Only the full profile exercises devtools::load_all().
+          extra-packages: ${{ env.CHECK_PROFILE == '--full' && 'any::devtools' || '' }}
           packages: |
-            any::devtools
             any::processx
             any::reticulate
 
@@ -664,15 +764,19 @@ jobs:
           printf '%s\n' "$RUNNER_TEMP/quarto/bin" >> "$GITHUB_PATH"
           rm "$archive" "$checksums"
 
-      - name: Prewarm R test environments
+      - name: Prewarm transcript environments
         env:
           GITHUB_PAT: ${{ github.token }}
           IR_NO_LOCAL_SOURCES: "1"
-          IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: ${{ github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true' && '0' || '604800' }}
+          IR_LATEST_RESOLUTION_MAX_AGE_SECONDS: ${{ env.CHECK_PROFILE == '--full' && github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true' && '0' || '604800' }}
         run: |
           prewarm_r() {
             ir run \
               --with tidyverse \
+              --with dplyr \
+              --with dbplyr \
+              --with yyjsonr \
+              --with ggplot2 \
               --with reticulate \
               --with DBI \
               --with duckdb \
@@ -686,12 +790,31 @@ jobs:
               "$@" \
               -e 'sessionInfo(package = c("tidyverse", "reticulate", "DBI", "duckdb", "nanoarrow", "jsonlite", "pillar", "tibble", "utf8"))'
           }
-          # shellcheck disable=SC2016 # The dollar sign belongs to R, not the shell.
-          prewarm_r -e 'cat("MCP_CONSOLE_TEST_SSH_R_LIBS=", paste(.libPaths(), collapse = .Platform$path.sep), "\n", sep = "", file = Sys.getenv("GITHUB_ENV"), append = TRUE)'
+          # Use the test binary and the installed ir for both cache policies.
+          # The wheel smoke test deliberately hides ir from PATH.
+          (
+            cd "$(mktemp -d)"
+            export MCP_CONSOLE_HOME="$PWD/console-home"
+            export R_ENVIRON=/dev/null R_ENVIRON_USER=/dev/null
+            export R_PROFILE=/dev/null R_PROFILE_USER=/dev/null
+            "$GITHUB_WORKSPACE/target/release/mcp-console" warmup --no-config
+            "$GITHUB_WORKSPACE/target/release/mcp-console" warmup --no-config --no-sandbox
+          )
           prewarm_r --with praise
           prewarm_r --with praise --with zeallot
           # Build optional Ragnar dependencies before the bounded sandbox case.
           prewarm_r --with ragnar
+
+          # Only the full matrix uses the dated DuckDB environments.
+          if [[ "$CHECK_PROFILE" == --pr ]]; then
+            exit 0
+          fi
+
+          # Match the R-backed view fixture until DuckDB's rebinding fix (RT-7).
+          view_snapshot_date="$(PYTHONPATH=tests python3 -c 'from support.r import r_duckdb_view_environment; print(r_duckdb_view_environment()["IR_EXCLUDE_NEWER"])')"
+          IR_EXCLUDE_NEWER="$view_snapshot_date" prewarm_r \
+            --rscript "$(command -v Rscript)" \
+            -e 'stopifnot(packageVersion("duckdb") == "2.0.0")'
 
           # Match the four dated SQL fixtures, including their RSQLite addition.
           sql_snapshot_date="$(PYTHONPATH=tests python3 -c 'from support.r import r_duckdb_snapshot_environment; print(r_duckdb_snapshot_environment()["IR_EXCLUDE_NEWER"])')"
@@ -724,6 +847,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/transcript-metrics"
           {
             printf 'Revision: %s\n' "$(git rev-parse HEAD)"
+            printf 'Profile: %s\n' "$CHECK_PROFILE"
             printf 'Transcript workers: 6\n'
             printf 'Runner: %s / %s / %s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$ImageVersion"
             python3 -c 'import os; print(f"Logical CPUs: {os.cpu_count()}")'
@@ -735,9 +859,10 @@ jobs:
           esac
           /usr/bin/time "${time_args[@]}" \
             -o "$RUNNER_TEMP/transcript-metrics/resource-usage.txt" \
-            uv run --script tests/boundaries/_run.py --full --jobs 6
+            uv run --script tests/boundaries/_run.py "$CHECK_PROFILE" --jobs 6
 
       - name: Run stress regressions
+        if: env.CHECK_PROFILE == '--full'
         run: uv run --script tests/boundaries/_run.py --stress --jobs 6
 
       - name: Summarize transcript measurements
@@ -762,6 +887,7 @@ jobs:
           retention-days: 14
 
       - name: Check uv source installations
+        if: env.CHECK_PROFILE == '--full'
         env:
           # Run last: these checks replace and hide the shared target directory.
           MCP_CONSOLE_SANDBOX_SOURCE: ${{ github.workspace }}/.sandbox-runner-source
@@ -771,9 +897,11 @@ jobs:
         run: python3 tests/install.py
 
       - name: Save R environments
+        # A focused push omits the dated SQL environments. Only the full
+        # matrix can populate the complete cache for this key.
         if: >-
-          github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit !=
-          'true'
+          runner.os == 'Linux' && env.CHECK_PROFILE == '--full' &&
+          github.ref == 'refs/heads/main' && steps.ir-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/mcp-console-r-cache

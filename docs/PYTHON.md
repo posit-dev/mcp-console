@@ -25,6 +25,8 @@ with MCPConsole() as console:
 Keep the connection open to retain state.
 Closing it ends all its sessions; reconnecting starts with a fresh default session.
 
+The official Python MCP SDK handles [protocol selection and request metadata](API.md#protocol-compatibility), preferring MCP 2026-07-28 while retaining compatibility with older servers.
+
 Use [AsyncMCPConsole](https://posit-dev.github.io/mcp-console/python/reference/asyncmcpconsole/) with `async with` and `await` for asynchronous code.
 Enter and close an async connection in the same task.
 The [API reference](https://posit-dev.github.io/mcp-console/python/reference/) documents launch commands, working directories, environment options, and exact signatures.
@@ -72,6 +74,7 @@ Your application still owns its model client, chat or agent, and any function-ca
 Registering Console tools does not choose a model.
 
 The adapters preserve successful text and image results in the framework's native format; their API pages describe error handling.
+Chatlas returns successful calls as a `ContentToolResult`, with text-only output in `.value` and the server's result metadata in `.extra`; requirements inspection returns a string.
 Use the plural adapters so the model receives every discovered tool and its actual schema.
 Inferring a schema from `console.send` annotations loses configured fields.
 Recreate adapters after reconnecting.
@@ -89,9 +92,25 @@ by_name = {tool.definition["name"]: tool for tool in tools}
 Use `console.tools` to inspect all discovered definitions or `console.get_tool(name)` for one definition.
 Discovery happens when the connection opens and does not require a tool named `send`; `send()` calls that particular tool directly.
 
+## Deploy a Shiny app on Posit Connect
+
+[Console Chat](../console-chat-demo/README.md) uses Shiny for Python and chatlas to explore flights from New York City.
+Try **Which airlines have the longest delays?**, then ask for a plot using the same data.
+Each visitor gets a separate conversation and a Console process that keeps R, Python and SQL state across questions.
+
+1. Check that the Connect host supports [Console's Linux sandbox](LINUX_COMPATIBILITY.md#host-and-container-setup) and has both Python 3.13 and R.
+2. Follow the [app's publishing instructions](../console-chat-demo/README.md#deploy-on-posit-connect) to generate the Parquet files from the `nycflights13` R package and publish the app with `requirements.txt` and `renv.lock`.
+   The Python wheel includes Console and its sandbox companion.
+   Connect supplies `R_HOME` and `R_LIBS` for the R installation and its packages.
+3. Configure the session directory, private paths and model credentials before sharing the app.
+   Test a question and a follow-up on Connect.
+   The first question starts Console.
+
+For Shiny in R, see [Build a Shiny app with ellmer](SHINY.md#deploy-on-posit-connect).
+
 ## Work with the session
 
-The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox permissions](SANDBOX.md), and [recordings and reports](RECORDING.md).
+The shared guides explain [sessions and languages](BUILTIN_RUNTIME.md), [packages and environments](REQUIREMENTS.md), [sandbox capabilities](SANDBOX.md), and [recordings and reports](RECORDING.md).
 These describe the same workbench your agent uses from Python.
 
 <span id="results-and-lifetime"></span> <span id="interrupt-a-wait-or-stop-execution"></span>

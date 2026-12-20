@@ -350,9 +350,18 @@ def test_resource_directory_replacement_is_rejected(
         )
         assert count == 1, "R launcher must declare R_DOC_DIR"
         launcher.write_text(source)
+        # This checks resource identity across restarts. A fresh R home would
+        # also force a new package resolution for every execution.
         with McpClient(
             binary,
-            execution.serve("-c", "cache=host", "-c", "r.executable=./R/bin/R"),
+            execution.serve(
+                "-c",
+                "cache=host",
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                "r.executable=./R/bin/R",
+            ),
             environment,
             root,
         ) as client:
@@ -449,10 +458,17 @@ def test_selected_r_home_preserves_trailing_whitespace(
             )
         )
         environment.update(R_HOME=str(installed), RHOME=str(installed))
+        # Test the selected path itself. R CMD config cannot build packages
+        # under this deliberately spaced home.
         with McpClient(
             binary,
             execution.serve(
-                "-c", "cache=host", "-c", "r.executable=" + json.dumps(str(launcher))
+                "-c",
+                "cache=host",
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                "r.executable=" + json.dumps(str(launcher)),
             ),
             environment,
             root,

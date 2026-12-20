@@ -41,6 +41,18 @@ Use an existing environment when you want to manage its packages yourself, or ma
 
 The [Python field reference](CONFIGURATION.md#python-environment-selection) lists selection forms and defaults.
 
+By default, Console uses the existing Python interpreter named by `RETICULATE_PYTHON` at launch or prepares managed Python.
+With `languages: [r]` and no Python selection, Console skips Python preparation, even when `uv` is on `PATH`.
+Python startup code (`startup.language: python`) still requests Python.
+R package preparation can still use `uv` to run `ir`.
+
+To use managed Python through reticulate while exposing only R to the model, set `python` to an empty mapping.
+
+```yaml
+languages: [r]
+python: {}
+```
+
 ### Use an existing environment
 
 ```yaml
@@ -155,6 +167,11 @@ Console attaches its bridges and managed graphics after native startup, so start
 A profile diagnostic that R survives does not make the session unusable.
 If R fails initialization or is interrupted, fix the startup file externally and explicitly restart; ordinary calls do not retry initialization.
 Edits to `.Rprofile` take effect on runtime restart because R reads the file again, even though YAML configuration remains captured for the server connection.
+
+On Windows ARM64, reticulate 1.47.0 reports R's architecture as `Unknown` during native R startup and rejects even an explicitly selected ARM64 Python interpreter.
+Move calls that initialize Python from `.Rprofile` or `.First()` into your first R cell.
+If a default package initializes Python when loaded, remove it from R's default packages and load it in that cell.
+A [Console R startup block](#session-startup-source) that selects a SQL connection can also run these calls.
 
 ## Select a SQL connection at startup {#session-startup-source}
 

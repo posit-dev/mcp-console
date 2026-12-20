@@ -20,6 +20,7 @@ Console and its `cc`-built native dependencies use the static MSVC runtime selec
 
 Use Python 3.14 to match CI.
 Full coverage needs R/Python, PATH uv/ir, repository access, prepared packages, and an MXC-capable host.
+The R-first bridge test runs with package resolution disabled and needs `reticulate` and `RSQLite` in the selected R installation's library paths.
 Acceptance probes MXC through a real public sandbox launch.
 Only the native unavailable-runtime diagnostic permits skipping execution cases; installation, policy, and workload failures remain failures.
 Hosts without MXC still test configuration, bundle integrity, explicit host execution, and fail-closed startup.
@@ -35,6 +36,7 @@ scripts/test.cmd WindowsPreparation
 scripts/test.cmd client_server/python/test_runtime
 scripts/format.cmd
 scripts/check.cmd
+scripts/check.cmd --pr
 scripts/check.cmd --full
 Remove-Item Env:MCP_CONSOLE_TEST_REQUIRE_MXC
 ```
@@ -48,7 +50,9 @@ Enforcement cases must observe actual denied filesystem/network effects.
 Proxy environment variables alone are not evidence of enforcement.
 Fresh install paths and firewall-rule checks prevent previous authorization from masking setup dependencies.
 
-The ordinary gate runs native acceptance; `--full` adds applicable shared cases, tooling, wheel, and source-install checks.
+The ordinary gate runs native acceptance.
+`--pr` adds selected shared transcripts.
+`--full` runs all applicable shared cases, tooling, wheel, and source-install checks.
 See [Development](DEVELOPMENT.md#validation-ladder) and [Boundary tests](../tests/boundaries/README.md) for selection and snapshot rules.
 CI runs `tests/windows_mxc.py` before the substantive suite on the same host.
 

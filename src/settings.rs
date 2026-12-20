@@ -257,7 +257,6 @@ pub(crate) struct Captured {
     pub python: Option<PythonChoice>,
     pub r: Option<R>,
     pub languages: Option<crate::cell::Languages>,
-    pub source: Option<String>,
     pub policy: SandboxSettings,
     pub resolver: SandboxSettings,
     pub sandbox_requested: bool,
@@ -348,7 +347,6 @@ fn capture(
     value: Option<Value>,
     name: String,
 ) -> Result<(Captured, Value), String> {
-    let configured = value.is_some();
     let mut value = value.unwrap_or_else(|| serde_json::json!({}));
     let mut project: Project =
         serde_path_to_error::deserialize(value.clone()).map_err(|error| {
@@ -494,7 +492,6 @@ fn capture(
             retention: project.retention,
             languages,
             python,
-            source: configured.then_some(name),
             policy,
             resolver,
             sandbox_requested,

@@ -2,3 +2,11 @@
 aside {
   overflow-wrap: anywhere;
 }
+
+/* The fixed navbar needs its own scroll area when a menu exceeds the viewport. */
+@media (max-width: 991.98px) {
+  .navbar:has(.navbar-collapse.show) {
+    max-height: 100dvh;
+    overflow-y: auto;
+  }
+}

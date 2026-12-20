@@ -70,19 +70,22 @@ impl WorkerEventDispatcher {
         interrupts: super::platform::InterruptRequests,
         shutdown_started: super::platform::LocalShutdownObservation,
     ) -> Self {
-        let thread = thread::spawn(move || {
-            dispatch_worker_events(
-                events,
-                operation,
-                commands,
-                output,
-                callbacks,
-                startup,
-                ready_commit,
-                interrupts,
-                shutdown_started,
-            )
-        });
+        let thread = thread::Builder::new()
+            .name("worker events".to_string())
+            .spawn(move || {
+                dispatch_worker_events(
+                    events,
+                    operation,
+                    commands,
+                    output,
+                    callbacks,
+                    startup,
+                    ready_commit,
+                    interrupts,
+                    shutdown_started,
+                )
+            })
+            .expect("spawn worker event dispatcher");
         Self { thread }
     }
 
@@ -179,15 +182,8 @@ fn dispatch_worker_events(
                         worker_acquired = true;
                         let retained = callbacks.client.inspect_requirements();
                         output.worker_started(pid, &retained["requirements"]);
-                        if let Some(active) = callbacks
-                            .client
-                            .0
-                            .evaluation
-                            .lock()
-                            .map_err(|_| "evaluation lock poisoned")?
-                            .as_ref()
-                        {
-                            active.evaluation.associate_waiting_session();
+                        if let Some(active) = callbacks.client.operation()?.cell() {
+                            active.associate_if_prepared();
                         }
                         Ok(())
                     }

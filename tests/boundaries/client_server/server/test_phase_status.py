@@ -50,7 +50,7 @@ from support.suites import run_this_suite
 
 
 @requires(NATIVE_FIXTURES, POSIX)
-def test_completed_early_cell_keeps_prelaunch_phase(binary: Path) -> Transcript:
+def test_invalid_early_cell_keeps_prelaunch_phase(binary: Path) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
         root = Path(temporary).resolve()
         python, site = isolated_python(root)
@@ -112,8 +112,8 @@ def test_completed_early_cell_keeps_prelaunch_phase(binary: Path) -> Transcript:
         )
         assert phase_progress(last_result_text(client)) == "dependency preparation"
         probe_release.release()
-        # Prelaunch rejects the R cell before starting the Python-only worker.
-        # Its completed evaluation remains installed until its result is claimed.
+        # The invalid R cell stays admitted while the default worker starts.
+        # Inspection must still report the phase of that worker.
         started.wait("default transport is waiting before ready")
         client.send(requirements={"action": "get"}, timeout_ms=0)
         assert last_result_text(client) == "\n[phase: startup]\n[worker starting]"

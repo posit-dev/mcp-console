@@ -56,7 +56,6 @@ It does rerun R's native startup files.
 | `R_HOME`            | Selects an R installation directory unless public `r` selection overrides it. Presence, including empty/invalid values, can cause a selection error instead of Python-only fallback.                                                                                                |
 | `RETICULATE_PYTHON` | Launch-time existing-Python selection, also recognized without R. Empty, absent, and literal `managed` are not explicit selections. Public `python` configuration wins.                                                                                                             |
 | `RETICULATE_UV`     | uv selection for R/reticulate-backed Python preparation. R-free preparation ignores it and uses PATH uv.                                                                                                                                                                            |
-| `SystemRoot`        | Windows supervisor preflight uses it to locate `System32/cmd.exe`.                                                                                                                                                                                                                  |
 
 Use [interpreter selection](RUNTIME_CONFIGURATION.md#python-environment-selection) for projects rather than depending on ambient activation.
 In particular, `VIRTUAL_ENV` selects Python only through the configured `active_venv` choice; `UV_PYTHON` is not a substitute for `python:`.
@@ -181,7 +180,7 @@ Managed R preparation also supplies `IR_NO_LOCAL_SOURCES=1` and a package-subpro
 | `XDG_CONFIG_HOME`                     | Participates in Linux Matplotlib config lookup, not Console YAML discovery.                                                                                          |
 | `LD_LIBRARY_PATH`                     | Adjusted for selected R/Python libraries on Linux.                                                                                                                   |
 | `LD_PRELOAD`, `DYLD_INSERT_LIBRARIES` | Removed when launching the native sandbox runner; this is not a blanket guarantee for direct execution.                                                              |
-| `PROCESSOR_ARCHITECTURE`              | On Windows x64, absent/empty values default to `AMD64` before runtime loading; supplied nonempty values remain.                                                      |
+| `PROCESSOR_ARCHITECTURE`              | On Windows, Console sets an absent or empty value to its native architecture (`AMD64` or `ARM64`) before loading runtimes.                                           |
 
 Private plotting/cache initialization still occurs with `cache: host` when `sandbox.tempdir: managed` is selected.
 Other tempdir modes and `--no-sandbox` retain normal library cache selection after the configuration/cache assignments above.

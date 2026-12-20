@@ -17,7 +17,8 @@ pub(super) struct Adapter {
 
 pub(super) enum Selection {
     Selected(Box<NativePython>),
-    Unavailable,
+    AdapterUnavailable,
+    NoInterpreter,
     Incomplete,
 }
 
@@ -85,8 +86,15 @@ impl Adapter {
 
     pub(super) fn ensure_initialized(&self) -> Result<bool, String> {
         if !self.completed.get() {
-            let Selection::Selected(selected) = self.select(false)? else {
-                return Ok(false);
+            let selected = match self.select("select_for_bridge")? {
+                Selection::Selected(selected) => selected,
+                Selection::AdapterUnavailable => {
+                    return Err(
+                        "installed reticulate lacks the hooks required for this R/Python bridge"
+                            .into(),
+                    );
+                }
+                Selection::Incomplete | Selection::NoInterpreter => return Ok(false),
             };
             if let Err(error) = super::initialize_selected(&selected) {
                 self.cancel_selection()?;
@@ -106,23 +114,29 @@ impl Adapter {
         Ok(self.completed.get())
     }
 
-    pub(super) fn select(&self, optional: bool) -> Result<Selection, String> {
-        // Discovery and serialization share the existing R interrupt boundary.
-        let source = if optional {
+    pub(super) fn select_for_python(&self, optional: bool) -> Result<Selection, String> {
+        self.select(if optional {
             "select_optional"
         } else {
             "select"
-        };
+        })
+    }
+
+    fn select(&self, source: &str) -> Result<Selection, String> {
+        // Discovery and serialization share the existing R interrupt boundary.
         let Some(selected) = self.bridge.evaluate_completed_string(source)? else {
             return Ok(Selection::Incomplete);
         };
+        if selected == "adapter_unavailable" {
+            return Ok(Selection::AdapterUnavailable);
+        }
         if selected.is_empty() {
             return Ok(Selection::Incomplete);
         }
         serde_json::from_str::<Option<NativePython>>(&selected)
             .map(|selected| match selected {
                 Some(selected) => Selection::Selected(Box::new(selected)),
-                None => Selection::Unavailable,
+                None => Selection::NoInterpreter,
             })
             .map_err(|error| format!("invalid selected Python configuration: {error}"))
     }

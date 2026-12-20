@@ -57,7 +57,15 @@ Restart or failure settles that request against its original worker connection.
 ## Startup and runtime ownership
 
 The server captures configuration once.
-New logical sessions use that captured configuration and connection authority, with independent startup, preparation, requirements, and worker owners.
+The connection retains the first successful built-in runtime discovery, including interpreter inspections and the resolver's initial bootstrap choices.
+An overlapping start can finish its own discovery with a different result.
+Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices.
+The [startup cache](../src/worker_client/environment/startup.rs) belongs to that discovery and matches the normalized declaration, including which defaults are optional.
+Overlapping attempts run independently.
+The cache retains package selections and interpreter metadata from the first attempt that prepared the full declaration.
+Errors and skipped defaults stay local to the session.
+Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
+Each session owns its startup, failure delivery, cancellation, requirements, and worker.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
 
@@ -77,7 +85,9 @@ Early code can reserve the ordinary evaluation slot, but there is no cell queue 
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
 
-Initial discovery or preparation failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+Initial discovery failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+After discovery succeeds, each session can retry its startup packages on a later cell.
+Until preparation succeeds, the configured declaration is available for inspection but cannot satisfy an unchanged requirements request.
 Once configured startup or native R initialization may have run, another attempt requires explicit restart.
 A later successful stage cannot erase earlier missing cleanup evidence.
 
@@ -109,7 +119,10 @@ Automatic recovery can reuse a generation, so connection identity also fences fo
 A cell has one admission owner before a worker exists.
 It records pending, dispatched, or withheld source separately from worker entry.
 Terminal worker receipts or generation failure settle execution; observation deadlines and output delivery do not.
-An unclaimed result retains the ordinary cell slot.
+An admitted cell owns its startup result, even if the worker never receives its code.
+If eager startup fails before a cell is admitted, the session holds the error in the same operation slot.
+Delivery releases the slot and cancellation returns the response to its owner.
+Admission never depends on the contents of an output interval.
 The [send reference](API.md#operations) owns combined control-and-cell ordering.
 
 Restart prepares changed requirements before retiring the worker.
@@ -174,14 +187,17 @@ Logical names, generation IDs, and recording worker numbers have different purpo
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 A source admission is not evidence that the worker entered the cell.
 
-The bounded capture queue keeps journal I/O off worker dispatch and retirement.
-Raw file handles have separate ownership from journal state.
+The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
+Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.
+Four waits on the writer remain, each bounded at 5 seconds: creating an output file, pacing a producer of output text or images behind a large backlog, pacing request intake behind queued request operations, and assembling a reply whose omission notice names retained files.
+Output pacing blocks the producer's thread, which can hold the session's output state, and intake pacing delays every later request, including cancellation, so both continue only while the writer makes progress.
 Markdown and QMD are projections; neither is an interpreter checkpoint.
 Reported capture failures disable recording without stopping computation; projection failures can leave the journal and raw files usable.
-The [recording reference](RECORDING_REFERENCE.md) owns retention limits and file layout.
+The [recording reference](RECORDING_REFERENCE.md#recording-failures) owns retention limits, file layout, and the visible effects of a slow writer.
 
-Finalization waits for capture and result writers after worker retirement and transport settlement.
-An indefinitely blocked filesystem operation can therefore keep the process alive; fail-open error handling cannot cancel that OS operation.
+Finalization waits for the writer after worker retirement and transport settlement.
+The integrator's `recording` request also waits for the writer so that its reply covers the request.
+Neither wait is bounded: an indefinitely blocked filesystem operation can keep the process alive at shutdown because fail-open error handling cannot cancel that OS operation ([RT-6](TODO.md)).
 Local capture algorithms and identity rules belong in [transcript.rs](../src/transcript.rs) and its modules.
 
 ## Policy extensions and compatibility

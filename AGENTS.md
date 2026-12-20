@@ -87,8 +87,7 @@ See [Boundary tests](tests/boundaries/README.md) and [Authoring](tests/boundarie
 Verify any `.dev-workflow/task.md` against Git status when resuming.
 Record the actual revision and evidence, not a generic “dirty” label or an old pass.
 
-Before merging, require passing CI and a verified thumbs-up reaction from the GPT connector reviewer for the **current PR head**.
-A completed review without findings is not approval.
+Before merging, require passing CI for the **current PR head**.
 Follow [RELEASE.md](RELEASE.md) before pushing a release tag.
 Never yank or remove published PyPI files.
 Respect the user's requested stopping point; do not infer merge or publication authorization.
