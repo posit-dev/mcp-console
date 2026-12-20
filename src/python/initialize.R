@@ -22,15 +22,6 @@ base::local(
         )
     }
 
-    replace_binding <- function(name, value) {
-      was_locked <- bindingIsLocked(name, namespace)
-      if (was_locked) {
-        unlockBinding(name, namespace)
-      }
-      assign(name, value, envir = namespace)
-      if (was_locked) lockBinding(name, namespace)
-    }
-
     select_python <- function(
       required_module = NULL,
       use_environment = NULL,
@@ -337,8 +328,15 @@ base::local(
 
     install_python_initializer <- function(...) {
       candidate <- asNamespace("reticulate")
-      # Both installers replace namespace bindings. Check their targets before
-      # changing any of them, including when native startup loaded reticulate.
+      replace_binding <- function(name, value) {
+        if (bindingIsLocked(name, candidate)) {
+          unlockBinding(name, candidate)
+          on.exit(lockBinding(name, candidate))
+        }
+        assign(name, value, envir = candidate)
+      }
+      # Check both installers' targets before installing either adapter,
+      # including when native startup loaded reticulate.
       hooks <- c(
         "py",
         "initialize_python",
@@ -355,9 +353,31 @@ base::local(
           "py_reqs_transition"
         )
       }
-      if (
-        !all(hooks %in% names(candidate)) || !bindingIsActive("py", candidate)
-      ) {
+      bindings <- names(candidate)
+      if (!all(hooks %in% bindings) || !bindingIsActive("py", candidate)) {
+        # An incompatible reticulate must not start its own interpreter.
+        if ("ensure_python_initialized" %in% bindings) {
+          replace_binding("ensure_python_initialized", function(...) {
+            stop(
+              "installed reticulate lacks the hooks required for this R/Python bridge",
+              call. = FALSE
+            )
+          })
+        }
+        # Older reticulate would accept declarations into a private manifest
+        # without consulting the managed resolver or its resolution policy.
+        if (!is.na(state$managed) && "py_require" %in% bindings) {
+          original_py_require <- candidate$py_require
+          replace_binding("py_require", function(...) {
+            if (nargs() == 0L) {
+              return(original_py_require())
+            }
+            stop(
+              "installed reticulate lacks the hooks required for managed Python declarations",
+              call. = FALSE
+            )
+          })
+        }
         return(invisible())
       }
       if (!is.na(state$managed)) {

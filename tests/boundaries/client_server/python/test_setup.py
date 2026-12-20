@@ -238,7 +238,7 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
             )
             client.transcript.append(captured_configuration(config))
             client.initialize_and_list_tools()
-            client.expect("42\n", python="7 * 6")
+            client.expect(python="answer = 7 * 6")
             client.expect(
                 "[1] 42\n",
                 # fmt: r
@@ -248,11 +248,32 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                     retained
                     """),
             )
+            client.expect(
+                '[1] "installed reticulate lacks the hooks required for managed Python declarations"\n',
+                # fmt: r
+                r=code("""
+                    before <- py_require()
+                    failure <- tryCatch(reticulate::py_require("six"), error = conditionMessage)
+                    stopifnot(identical(py_require(), before))
+                    failure
+                    """),
+            )
             client.expect(None, python="r.retained")
             assert "installed reticulate lacks the hooks required" in last_result_text(
                 client
             )
+            client.expect(
+                '[1] "installed reticulate lacks the hooks required for this R/Python bridge"\n',
+                # fmt: r
+                r=code("""
+                    options(reticulate.python.beforeInitialized = function() {
+                      stop("unexpected independent Python initialization")
+                    })
+                    tryCatch(py_eval("6 * 7"), error = conditionMessage)
+                    """),
+            )
             client.expect("[1] 42\n", r="retained")
+            client.expect("42\n", python="answer")
             return client.finish()
 
 
