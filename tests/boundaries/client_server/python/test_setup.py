@@ -217,7 +217,7 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
             env | {"IR_EXCLUDE_NEWER": "2026-08-31"}, "duckdb", "reticulate"
         )
         profile = root / ".Rprofile"
-        profile.write_text('invisible(loadNamespace("reticulate"))\n')
+        profile.write_text("startup_require <- reticulate::py_require\n")
         env.update(R_LIBS=str(library), R_PROFILE_USER=str(profile))
         config = configure(
             root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
@@ -233,7 +233,7 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
         ) as client:
             client.transcript.append(
                 {
-                    "fixture": "The R startup profile loads reticulate 1.46.0 before Console initializes managed Python."
+                    "fixture": "The R profile saves py_require from reticulate 1.46.0 as startup_require."
                 }
             )
             client.transcript.append(captured_configuration(config))
@@ -254,7 +254,13 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                 r=code("""
                     before <- py_require()
                     failure <- tryCatch(reticulate::py_require("six"), error = conditionMessage)
-                    stopifnot(identical(py_require(), before))
+                    stopifnot(
+                      identical(
+                        tryCatch(startup_require("six"), error = conditionMessage),
+                        failure
+                      ),
+                      identical(py_require(), before)
+                    )
                     failure
                     """),
             )
@@ -269,7 +275,13 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                     options(reticulate.python.beforeInitialized = function() {
                       stop("unexpected independent Python initialization")
                     })
-                    tryCatch(py_eval("6 * 7"), error = conditionMessage)
+                    suppressPackageStartupMessages(library(reticulate))
+                    failure <- tryCatch(py_eval("6 * 7"), error = conditionMessage)
+                    stopifnot(
+                      identical(tryCatch(py$answer <- 43L, error = conditionMessage), failure),
+                      identical(tryCatch(reticulate::py$answer, error = conditionMessage), failure)
+                    )
+                    failure
                     """),
             )
             client.expect("[1] 42\n", r="retained")

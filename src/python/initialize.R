@@ -333,7 +333,11 @@ base::local(
           unlockBinding(name, candidate)
           on.exit(lockBinding(name, candidate))
         }
-        assign(name, value, envir = candidate)
+        if (bindingIsActive(name, candidate)) {
+          makeActiveBinding(name, value, candidate)
+        } else {
+          assign(name, value, envir = candidate)
+        }
       }
       # Check both installers' targets before installing either adapter,
       # including when native startup loaded reticulate.
@@ -355,28 +359,42 @@ base::local(
       }
       bindings <- names(candidate)
       if (!all(hooks %in% bindings) || !bindingIsActive("py", candidate)) {
-        # An incompatible reticulate must not start its own interpreter.
-        if ("ensure_python_initialized" %in% bindings) {
-          replace_binding("ensure_python_initialized", function(...) {
-            stop(
-              "installed reticulate lacks the hooks required for this R/Python bridge",
-              call. = FALSE
-            )
-          })
+        unavailable <- function(...) {
+          stop(
+            "installed reticulate lacks the hooks required for this R/Python bridge",
+            call. = FALSE
+          )
         }
-        # Older reticulate would accept declarations into a private manifest
-        # without consulting the managed resolver or its resolution policy.
+        if ("ensure_python_initialized" %in% bindings) {
+          replace_binding("ensure_python_initialized", unavailable)
+        }
+        # library() reads py to check for conflicts. Reject attribute access
+        # instead of returning NULL, which lets py$name <- value create an R list.
+        if ("py" %in% bindings && bindingIsActive("py", candidate)) {
+          proxy <- structure(list(), class = "mcp_console_unavailable_py")
+          for (op in c("$", "$<-", "[[", "[[<-")) {
+            registerS3method(op, class(proxy), unavailable, envir = baseenv())
+          }
+          replace_binding("py", function() proxy)
+        }
+        # Native startup may already have imported py_require. Keep its
+        # manifest readable but reject writes from every copy of the function.
         if (!is.na(state$managed) && "py_require" %in% bindings) {
-          original_py_require <- candidate$py_require
-          replace_binding("py_require", function(...) {
-            if (nargs() == 0L) {
-              return(original_py_require())
-            }
-            stop(
-              "installed reticulate lacks the hooks required for managed Python declarations",
-              call. = FALSE
-            )
-          })
+          requirements <- candidate$py_require()
+          rm(list = "python_requirements", envir = candidate$.globals)
+          makeActiveBinding(
+            "python_requirements",
+            function(value) {
+              if (missing(value)) {
+                return(requirements)
+              }
+              stop(
+                "installed reticulate lacks the hooks required for managed Python declarations",
+                call. = FALSE
+              )
+            },
+            candidate$.globals
+          )
         }
         return(invisible())
       }
@@ -446,33 +464,22 @@ base::local(
       })
       original_py <- activeBindingFunction("py", namespace)
       lazy_main <- NULL
-      was_locked <- bindingIsLocked("py", namespace)
-      if (was_locked) {
-        unlockBinding("py", namespace)
-      }
-      makeActiveBinding(
-        "py",
-        function() {
-          if (!is.null(globals$py_config)) {
-            namespace$ensure_python_initialized()
-            return(original_py())
-          }
-          # Initialization hooks retain reticulate's previous NULL behavior.
-          if (initializing) {
-            return(NULL)
-          }
-          # Package conflict checks read active bindings. A delayed module
-          # attaches only on attribute access, through reticulate's own proxy.
-          if (is.null(lazy_main)) {
-            lazy_main <<- namespace$import_main(delay_load = TRUE)
-          }
-          lazy_main
-        },
-        namespace
-      )
-      if (was_locked) {
-        lockBinding("py", namespace)
-      }
+      replace_binding("py", function() {
+        if (!is.null(globals$py_config)) {
+          namespace$ensure_python_initialized()
+          return(original_py())
+        }
+        # Initialization hooks retain reticulate's previous NULL behavior.
+        if (initializing) {
+          return(NULL)
+        }
+        # Package conflict checks read active bindings. A delayed module
+        # attaches only on attribute access, through reticulate's own proxy.
+        if (is.null(lazy_main)) {
+          lazy_main <<- namespace$import_main(delay_load = TRUE)
+        }
+        lazy_main
+      })
       original_use_python <- get("use_python", envir = namespace)
       replace_binding("use_python", function(python, required = NULL) {
         running <- .Call("mcp_console_running_python")

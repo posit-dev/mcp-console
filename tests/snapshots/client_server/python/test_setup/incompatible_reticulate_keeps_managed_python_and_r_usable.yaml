@@ -1,7 +1,7 @@
 ---
 fixture: >-
-  The R startup profile loads reticulate 1.46.0 before Console initializes
-  managed Python.
+  The R profile saves py_require from reticulate 1.46.0 as
+  startup_require.
 ---
 config:
   startup:
@@ -34,7 +34,13 @@ send:
   r: |
     before <- py_require()
     failure <- tryCatch(reticulate::py_require("six"), error = conditionMessage)
-    stopifnot(identical(py_require(), before))
+    stopifnot(
+      identical(
+        tryCatch(startup_require("six"), error = conditionMessage),
+        failure
+      ),
+      identical(py_require(), before)
+    )
     failure
 result:
   content:
@@ -60,7 +66,13 @@ send:
     options(reticulate.python.beforeInitialized = function() {
       stop("unexpected independent Python initialization")
     })
-    tryCatch(py_eval("6 * 7"), error = conditionMessage)
+    suppressPackageStartupMessages(library(reticulate))
+    failure <- tryCatch(py_eval("6 * 7"), error = conditionMessage)
+    stopifnot(
+      identical(tryCatch(py$answer <- 43L, error = conditionMessage), failure),
+      identical(tryCatch(reticulate::py$answer, error = conditionMessage), failure)
+    )
+    failure
 result:
   content:
     - type: text
