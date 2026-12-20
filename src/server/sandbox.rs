@@ -29,6 +29,8 @@ pub(crate) struct Configuration {
     pub resolver: SandboxSettings,
     pub cache: Option<crate::settings::Cache>,
     pub retention: crate::retention::Settings,
+    // The shared initializer retains the configured sandbox (explicit or
+    // inherited) and its lease across failed preparation and session retries.
     pub cache_lease: Option<std::sync::Arc<std::fs::File>>,
     pub writable_roots: Vec<PathBuf>,
     pub directory: PathBuf,

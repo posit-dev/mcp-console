@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
+use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ struct TranscriptState {
     r_available: bool,
     startup_requirements: crate::worker_client::Declaration,
     metadata_known: bool,
-    retention: crate::retention::Settings,
+    recordings_days: Option<NonZeroU32>,
     storage: Arc<CaptureStorage>,
     active: Option<ActiveTranscript>,
     failure: Option<String>,
@@ -163,7 +164,7 @@ struct ActiveTranscript {
     sequence: u64,
     call_sessions: BTreeMap<u64, CallAssociation>,
     finished: bool,
-    retention: crate::retention::Settings,
+    recordings_days: Option<NonZeroU32>,
     retention_lease: Option<crate::retention::recordings::Lease>,
 }
 #[derive(Default)]
@@ -267,7 +268,6 @@ impl Transcript {
             false,
             true,
             crate::worker_client::Declaration::default(),
-            crate::retention::Settings::default(),
         )
     }
     pub(crate) fn configured(
@@ -276,7 +276,6 @@ impl Transcript {
         python_preparation: bool,
         r_available: bool,
         startup_requirements: crate::worker_client::Declaration,
-        retention: crate::retention::Settings,
     ) -> Self {
         let storage = Arc::new(CaptureStorage::default());
         Self(
@@ -289,7 +288,7 @@ impl Transcript {
                 r_available,
                 startup_requirements,
                 metadata_known: true,
-                retention,
+                recordings_days: None,
                 storage: storage.clone(),
                 active: None,
                 failure: None,
@@ -312,17 +311,14 @@ impl Transcript {
     }
     pub(crate) fn pending(
         working_directory: std::io::Result<PathBuf>,
-        retention: crate::retention::Settings,
+        recordings_days: Option<NonZeroU32>,
     ) -> Self {
-        let value = Self::configured(
-            working_directory,
-            false,
-            false,
-            false,
-            Default::default(),
-            retention,
-        );
-        value.0.lock().expect("transcript lock").metadata_known = false;
+        let value = Self::configured(working_directory, false, false, false, Default::default());
+        {
+            let mut state = value.0.lock().expect("transcript lock");
+            state.metadata_known = false;
+            state.recordings_days = recordings_days;
+        }
         value
     }
     pub(crate) fn configure(&self, configured: Self) {
@@ -670,7 +666,7 @@ impl ActiveTranscript {
             sequence: 0,
             call_sessions: BTreeMap::new(),
             finished: false,
-            retention: configuration.retention,
+            recordings_days: configuration.recordings_days,
             retention_lease: None,
         };
         transcript.append(
@@ -760,7 +756,7 @@ impl ActiveTranscript {
         self.retention_lease
             .as_mut()
             .expect("published recording lease")
-            .published(sessions, self.retention.recordings_days);
+            .published(sessions, self.recordings_days);
         Ok(())
     }
     fn append(&mut self, event: Event<'_>, at: DateTime<Utc>) -> Result<(), String> {
