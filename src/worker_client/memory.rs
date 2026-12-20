@@ -34,13 +34,15 @@ impl MemoryMonitor {
     pub(super) fn start(root_pid: u32, on_limit: impl FnOnce(String) + Send + 'static) -> Self {
         let (cancellation, cancelled) = mpsc::channel();
         let thread = thread::spawn(move || {
-            #[cfg(not(target_os = "macos"))]
-            let mut system = System::new();
             loop {
                 match cancelled.recv_timeout(CHECK_INTERVAL) {
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
                 }
+                // A Windows process record can retain an unavailable handle.
+                // Start each sample fresh so a transient failure can recover.
+                #[cfg(not(target_os = "macos"))]
+                let mut system = System::new();
                 #[cfg(not(target_os = "macos"))]
                 let total = {
                     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
@@ -82,6 +84,13 @@ impl MemoryMonitor {
                                         .parent()
                                         .filter(|parent| {
                                             system.process(*parent).is_some_and(|creator| {
+                                                #[cfg(windows)]
+                                                if creator.start_time() == process.start_time() {
+                                                    return matches!(
+                                                        (creation_time(parent.as_u32()), creation_time(pid.as_u32())),
+                                                        (Some(parent), Some(child)) if parent <= child
+                                                    );
+                                                }
                                                 creator.start_time() <= process.start_time()
                                             })
                                         })
@@ -160,4 +169,26 @@ impl Drop for MemoryMonitor {
     fn drop(&mut self) {
         let _ = self.cancel_and_join();
     }
+}
+
+// sysinfo reports whole seconds. Resolve ties at FILETIME precision.
+#[cfg(windows)]
+fn creation_time(pid: u32) -> Option<u64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetProcessTimes};
+
+    let handle = crate::windows::process_handle(pid).ok()?;
+    let [mut creation, mut exit, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the owned process handle remains open and each output is distinct.
+    let ok = unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut creation,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    (ok != 0)
+        .then_some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
 }
