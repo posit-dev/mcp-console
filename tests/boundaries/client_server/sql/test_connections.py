@@ -105,10 +105,21 @@ def test_reset_opens_python_duckdb_after_custom_startup(
         r_without_duckdb(root, env)
         # fmt: python
         startup = code("""
+            import duckdb
             import sqlite3
 
             custom = sqlite3.connect(":memory:")
             _console.sql_connection(custom)
+            connect = duckdb.connect
+
+
+            def interrupt_first_open(*args, **kwargs):
+                duckdb.connect = connect
+                input("Opening DuckDB> ")
+                return connect(*args, **kwargs)
+
+
+            duckdb.connect = interrupt_first_open
             """)
         config = configure(root, "python", startup)
         args = execution.serve(
@@ -117,16 +128,35 @@ def test_reset_opens_python_duckdb_after_custom_startup(
         with McpClient(binary, args, env, root) as client:
             client.transcript.append(captured_configuration(config))
             client.initialize_and_list_tools()
+            opening = '[input requested: "Opening DuckDB> "]\n[waiting for stdin]'
             client.expect(
+                opening,
                 # fmt: python
                 python=code("""
                     assert _console.sql_connection() is custom
                     _console.sql_connection(None)
-                    assert _console.sql_connection() is not custom
-                    """)
+                    try:
+                        _console.sql_connection()
+                    except KeyboardInterrupt:
+                        print("Python interrupted")
+                    """),
             )
+            client.expect("Python interrupted\n", control="interrupt")
+            client.expect(python="assert _console.sql_connection() is not custom")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.send(control="restart")
+            client.expect(
+                opening,
+                # fmt: r
+                r=code(r"""
+                    tryCatch(
+                      .console$sql_connection(NULL),
+                      interrupt = function(condition) cat("R interrupted\n")
+                    )
+                    """),
+            )
+            client.expect("R interrupted\n", control="interrupt")
+            client.expect(python="assert _console.sql_connection() is custom")
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             return client.finish()

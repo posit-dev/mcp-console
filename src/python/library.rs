@@ -823,12 +823,12 @@ pub(super) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, Str
             let function = api.function(c"_mcp_console_sql", c"initialize_managed_connection")?;
             let result = (api.call_no_args)(function);
             if result.is_null() {
-                let interrupted =
-                    (api.err_exception_matches)(api.keyboard_interrupt as *mut PyObject) != 0;
-                api.display_pending_exception();
-                if interrupted {
+                if (api.err_exception_matches)(api.keyboard_interrupt as *mut PyObject) != 0 {
+                    // The requesting runtime delivers the interrupt to its caller.
+                    (api.err_clear)();
                     return Ok(ManagedStartup::Interrupted);
                 }
+                api.display_pending_exception();
                 return Err(python_function_error(
                     c"_mcp_console_sql",
                     c"initialize_managed_connection",

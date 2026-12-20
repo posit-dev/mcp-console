@@ -290,7 +290,12 @@ unsafe extern "C" fn close_r_sql_result(_: *mut PyObject, _: *mut PyObject) -> *
 
 unsafe extern "C" fn resolve_sql_default(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
     callback(|services| {
-        services.without_gil(crate::sql::resolve_default)?;
+        if services.without_gil(crate::sql::resolve_default)?
+            == crate::sql::ManagedStartup::Interrupted
+        {
+            unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };
+            return Ok(std::ptr::null_mut());
+        }
         Ok(services.none())
     })
 }

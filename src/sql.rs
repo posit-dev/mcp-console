@@ -76,15 +76,12 @@ fn initialize_default() -> Result<ManagedStartup, String> {
     outcome
 }
 
-pub(crate) fn resolve_default() -> Result<(), String> {
-    if DEFAULT_PENDING.get() && initialize_default()? == ManagedStartup::Interrupted {
-        return Err("SQL initialization interrupted".into());
+pub(crate) fn resolve_default() -> Result<ManagedStartup, String> {
+    if DEFAULT_PENDING.get() {
+        initialize_default()
+    } else {
+        Ok(ManagedStartup::Ready)
     }
-    Ok(())
-}
-
-fn needs_default_before_python() -> Result<bool, String> {
-    Ok(DEFAULT_PENDING.get() && crate::python::sql_unselected_before_python()?)
 }
 
 /// Worker-facing SQL runtime router.
@@ -136,7 +133,10 @@ impl Bridge {
             );
             return Ok(());
         }
-        if needs_default_before_python()? && initialize_default()? == ManagedStartup::Interrupted {
+        if DEFAULT_PENDING.get()
+            && crate::python::sql_unselected_before_python()?
+            && initialize_default()? == ManagedStartup::Interrupted
+        {
             crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
                 "KeyboardInterrupt",
                 "",

@@ -139,7 +139,7 @@ def sql_connection(connection: object = _UNSET) -> object:
 
 
 def has_selected_connection() -> bool:
-    return _connection is not None or (not _r_selected and _python_default())
+    return _connection is not None or (_native_enabled and not _r_selected)
 
 
 def use_r(*, explicit: bool = True):

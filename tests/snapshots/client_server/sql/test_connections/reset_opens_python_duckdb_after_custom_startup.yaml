@@ -3,10 +3,21 @@ config:
   startup:
     language: python
     code: |
+      import duckdb
       import sqlite3
 
       custom = sqlite3.connect(":memory:")
       _console.sql_connection(custom)
+      connect = duckdb.connect
+
+
+      def interrupt_first_open(*args, **kwargs):
+          duckdb.connect = connect
+          input("Opening DuckDB> ")
+          return connect(*args, **kwargs)
+
+
+      duckdb.connect = interrupt_first_open
 ---
 !same-as python-only MCP initialization for this execution mode
 ---
@@ -14,7 +25,29 @@ send:
   python: |
     assert _console.sql_connection() is custom
     _console.sql_connection(None)
-    assert _console.sql_connection() is not custom
+    try:
+        _console.sql_connection()
+    except KeyboardInterrupt:
+        print("Python interrupted")
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "Opening DuckDB> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        Python interrupted
+  isError: false
+---
+send:
+  python: assert _console.sql_connection() is not custom
 result:
   content:
     - type: text
@@ -41,6 +74,37 @@ result:
         [worker stopped: in-memory state lost]
         [starting new worker]
         [idle]
+  isError: false
+---
+send:
+  r: |
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "Opening DuckDB> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  python: assert _console.sql_connection() is custom
+result:
+  content:
+    - type: text
+      text: "[done]"
   isError: false
 ---
 send:

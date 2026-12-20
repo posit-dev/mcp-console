@@ -113,9 +113,17 @@ base::local(
       selected_connection
     }
 
+    python_connection <- function(reset) {
+      selected <- .Call("mcp_console_sql_python_connection", reset)
+      if (is.null(selected)) {
+        stop(structure(list(), class = c("interrupt", "condition")))
+      }
+      selected
+    }
+
     sql_connection <- function(connection) {
       if (missing(connection)) {
-        if (.Call("mcp_console_sql_has_python_connection")) {
+        if (python_connection(reset = FALSE)) {
           stop(paste(
             "The active SQL connection belongs to Python;",
             "use _console.sql_connection() in Python"
@@ -127,7 +135,7 @@ base::local(
         return(ensure_connection())
       }
       if (is.null(connection)) {
-        if (.Call("mcp_console_sql_restore_python_default")) {
+        if (python_connection(reset = TRUE)) {
           selected_connection <<- NULL
           return(invisible(NULL))
         }

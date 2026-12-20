@@ -27,24 +27,45 @@ pub extern "C-unwind" fn mcp_console_sql_use_r() -> harp::Result<SEXP> {
     unsafe { Ok(libr::R_NilValue) }
 }
 
-#[allow(clippy::result_large_err)]
-#[harp::register]
-pub extern "C-unwind" fn mcp_console_sql_has_python_connection() -> harp::Result<SEXP> {
-    if super::needs_default_before_python().map_err(|error| harp::anyhow!("{error}"))? {
-        super::resolve_default().map_err(|error| harp::anyhow!("{error}"))?;
+// Opening a provider can run user code and wait for input. Keep the caller's
+// interrupt context during setup, protecting just the R conversions.
+#[ctor::ctor(unsafe)]
+fn register_python_connection() {
+    type CallMethod = unsafe extern "C-unwind" fn() -> *mut libc::c_void;
+    // SAFETY: R calls this on its owning thread with one protected argument.
+    unsafe {
+        harp::routines::add(libr::R_CallMethodDef {
+            name: c"mcp_console_sql_python_connection".as_ptr(),
+            fun: Some(std::mem::transmute::<*const (), CallMethod>(
+                python_connection as *const (),
+            )),
+            numArgs: 1,
+        });
     }
-    let selected =
-        crate::python::has_selected_sql_connection().map_err(|error| harp::anyhow!("{error}"))?;
-    Ok(harp::object::RObject::from(selected).sexp)
 }
 
-#[allow(clippy::result_large_err)]
-#[harp::register]
-pub extern "C-unwind" fn mcp_console_sql_restore_python_default() -> harp::Result<SEXP> {
-    super::resolve_default().map_err(|error| harp::anyhow!("{error}"))?;
-    let restored =
-        crate::python::restore_python_sql_default().map_err(|error| harp::anyhow!("{error}"))?;
-    Ok(harp::object::RObject::from(restored).sexp)
+extern "C-unwind" fn python_connection(reset: SEXP) -> SEXP {
+    use harp::object::RObject;
+    harp::exec::r_unwrap(|| -> Result<SEXP, String> {
+        let reset = harp::exec::r_sandbox(|| bool::try_from(RObject::view(reset)))
+            .flatten()
+            .map_err(|error| error.to_string())?;
+        if super::DEFAULT_PENDING.get() {
+            let use_default = reset
+                || (!crate::python::r_sql_connection_selected()?
+                    && !crate::python::has_selected_sql_connection()?);
+            if use_default && super::initialize_default()? == super::ManagedStartup::Interrupted {
+                // Signal the R condition only after the Rust frames have returned.
+                return Ok(unsafe { libr::R_NilValue });
+            }
+        }
+        let selected = if reset {
+            crate::python::restore_python_sql_default()?
+        } else {
+            crate::python::has_selected_sql_connection()?
+        };
+        harp::exec::r_sandbox(|| RObject::from(selected).sexp).map_err(|error| error.to_string())
+    })
 }
 
 #[allow(clippy::result_large_err)]
