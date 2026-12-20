@@ -208,7 +208,7 @@ impl ClientConfiguration {
                 })
                 .transpose()?;
             let (preparation, snapshot) = Preparation::open_local(
-                if skip_python { Mode::R } else { Mode::Auto },
+                if skip_python { Mode::ROnly } else { Mode::Auto },
                 resolver_settings.clone(),
                 no_sandbox,
                 configured_python.as_deref(),

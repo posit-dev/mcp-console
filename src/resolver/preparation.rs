@@ -111,6 +111,7 @@ pub(crate) enum Operation {
 pub(crate) enum Mode {
     #[default]
     R,
+    ROnly,
     PythonOnly,
     Custom,
     Auto,

@@ -52,11 +52,14 @@ impl Context {
             mode
         };
         let configured_python = std::env::var_os("RETICULATE_PYTHON");
-        let managed_python = !configured_python
-            .as_deref()
-            .is_some_and(|python| !python.is_empty() && python != OsStr::new("managed"));
+        // An R-only session can still use uv to run ir, but it does not need
+        // uv to prepare Python if that bootstrap fails.
+        let managed_python = !matches!(mode, Mode::ROnly)
+            && configured_python
+                .as_deref()
+                .is_none_or(|python| python.is_empty() || python == OsStr::new("managed"));
         let configured_python = configured_python.and_then(|python| python.into_string().ok());
-        if !matches!(mode, Mode::R) {
+        if !matches!(mode, Mode::R | Mode::ROnly) {
             let python =
                 resolver::ManagedPythonResolverConfiguration::capture().without_r_bootstrap();
             let has_uv = python.has_uv();
