@@ -961,6 +961,17 @@ def _mcp_console_configure_module_defaults(
 _mcp_console.configure_module_defaults = _mcp_console_configure_module_defaults
 
 
+def _mcp_console_take_setup_interrupt(_state=_mcp_console.__dict__) -> bool:
+    # The requesting runtime will signal the condition to its own caller.
+    if isinstance(_state.get("setup_error"), KeyboardInterrupt):
+        del _state["setup_error"]
+        return True
+    return False
+
+
+_mcp_console.take_setup_interrupt = _mcp_console_take_setup_interrupt
+
+
 def _mcp_console_conversion_metadata(
     _sys=_sys,
     _os=_os,

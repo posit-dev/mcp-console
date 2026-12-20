@@ -27,6 +27,37 @@ result:
   isError: false
 ---
 send:
+  r: |
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "Python startup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  r: stopifnot(identical(.console$sql_connection(), custom))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
   r: .console$sql_connection(NULL)
 result:
   content:

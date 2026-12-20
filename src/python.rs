@@ -140,7 +140,11 @@ enum InterpreterSelection {
 }
 
 pub(crate) fn ensure_initialized() -> Result<bool, String> {
-    initialize(InterpreterSelection::AllowDiscovery)
+    let ready = initialize(InterpreterSelection::AllowDiscovery)?;
+    if !ready {
+        library::display_setup_exception()?;
+    }
+    Ok(ready)
 }
 
 fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
@@ -293,11 +297,17 @@ pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, Str
     } else {
         InterpreterSelection::AllowDiscovery
     };
-    if initialize(policy)? && library::runtime_configured()? {
-        library::initialize_managed_sql()
-    } else {
-        Ok(crate::sql::ManagedStartup::Unavailable)
+    if !initialize(policy)? {
+        if library::take_setup_interrupt()? {
+            return Ok(crate::sql::ManagedStartup::Interrupted);
+        }
+        library::display_setup_exception()?;
+        return Ok(crate::sql::ManagedStartup::Unavailable);
     }
+    if !library::runtime_configured()? {
+        return Ok(crate::sql::ManagedStartup::Unavailable);
+    }
+    library::initialize_managed_sql()
 }
 
 pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {

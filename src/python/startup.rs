@@ -147,7 +147,9 @@ pub(super) fn initialize_native(
     let selected = &configuration.embedding;
     super::library::initialize(configuration, reticulate_python)?;
     let result = setup_runtime(Path::new(&selected.libpython), managed);
-    if !matches!(result, Ok(true)) {
+    // An incomplete setup retains its exception for the requesting runtime.
+    // Infrastructure failures still have to report it before returning.
+    if result.is_err() {
         super::library::display_setup_exception()?;
     }
     let finished = finish_initialization();

@@ -172,7 +172,11 @@ def test_reset_uses_python_prepared_after_r_startup(
         env, _ = r_test_environment()
         library = installed_r_library(env, "RSQLite", "reticulate")
         r_without_duckdb(root, env)
-        env.update(R_LIBS=str(library), MCP_CONSOLE_LANGUAGES="r,sql")
+        env.update(
+            R_LIBS=str(library),
+            MCP_CONSOLE_LANGUAGES="r,sql",
+            RETICULATE_PYTHONPATH=str(root),
+        )
         # fmt: r
         startup = code("""
             custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
@@ -192,6 +196,21 @@ def test_reset_uses_python_prepared_after_r_startup(
             client.initialize_and_list_tools()
             client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
             client.expect("[prepared]", requirements={"python": ["duckdb"]})
+            hook = root / "sitecustomize.py"
+            hook.write_text('input("Python startup> ")\n')
+            client.expect(
+                '[input requested: "Python startup> "]\n[waiting for stdin]',
+                # fmt: r
+                r=code(r"""
+                    tryCatch(
+                      .console$sql_connection(NULL),
+                      interrupt = function(condition) cat("R interrupted\n")
+                    )
+                    """),
+            )
+            hook.unlink()
+            client.expect("R interrupted\n", control="interrupt")
+            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.send(control="restart")

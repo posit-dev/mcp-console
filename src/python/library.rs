@@ -596,19 +596,29 @@ pub(super) fn configure_native_child_environment(
     })
 }
 
-pub(super) fn display_setup_exception() -> Result<(), String> {
-    let api = {
-        let slot = PYTHON_LIBRARY
-            .lock()
-            .map_err(|_| "Python shared library state is unavailable")?;
-        let library = slot.as_ref().ok_or("Python shared library is not loaded")?;
-        // Retained setup exceptions arise after the private runtime is installed.
-        if !library.setup.evaluator {
-            return Ok(());
-        }
-        library.api
+fn setup_api() -> Result<Option<PythonApi>, String> {
+    let slot = PYTHON_LIBRARY
+        .lock()
+        .map_err(|_| "Python shared library state is unavailable")?;
+    // Selection can fail before the interpreter or evaluator is installed.
+    Ok(slot
+        .as_ref()
+        .filter(|library| library.setup.evaluator)
+        .map(|library| library.api))
+}
+
+pub(super) fn take_setup_interrupt() -> Result<bool, String> {
+    let Some(api) = setup_api()? else {
+        return Ok(false);
     };
-    api.with_gil(|api| api.call_unit(c"_mcp_console", c"display_activation_exception"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console", c"take_setup_interrupt"))
+}
+
+pub(super) fn display_setup_exception() -> Result<(), String> {
+    if let Some(api) = setup_api()? {
+        api.with_gil(|api| api.call_unit(c"_mcp_console", c"display_activation_exception"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn display_activation_exception() -> Result<(), String> {
@@ -811,7 +821,7 @@ pub(super) fn r_sql_connection_selected() -> Result<bool, String> {
         // Only an explicit R selection excludes a deferred default.
         return Ok(PENDING_R_SQL.get());
     };
-    api.with_gil(|api| api.call_sql_bool(c"r_connection_selected"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"r_connection_selected"))
 }
 
 pub(super) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
@@ -853,21 +863,21 @@ pub(super) fn take_sql_restore_request() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"take_managed_restore_request"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"take_managed_restore_request"))
 }
 
 pub(super) fn has_selected_sql_connection() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"has_selected_connection"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"has_selected_connection"))
 }
 
 pub(super) fn restore_python_sql_default() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"restore_python_default"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"restore_python_default"))
 }
 
 fn installed_sql_api() -> Result<Option<PythonApi>, String> {
@@ -1261,14 +1271,14 @@ impl PythonApi {
         }
     }
 
-    fn call_sql_bool(&self, name: &CStr) -> Result<bool, String> {
+    fn call_bool(&self, module: &CStr, name: &CStr) -> Result<bool, String> {
         // SAFETY: The GIL is held for the private Python call and reference release.
         unsafe {
-            let function = self.function(c"_mcp_console_sql", name)?;
+            let function = self.function(module, name)?;
             let result = (self.call_no_args)(function);
             if result.is_null() {
                 self.display_pending_exception();
-                return Err(python_function_error(c"_mcp_console_sql", name));
+                return Err(python_function_error(module, name));
             }
             let requested = (self.long_as_long)(result);
             (self.dec_ref)(result);
@@ -1276,7 +1286,8 @@ impl PythonApi {
                 0 => Ok(false),
                 1 => Ok(true),
                 _ => Err(format!(
-                    "Python SQL `{}` returned an invalid boolean",
+                    "Python `{}.{}` returned an invalid boolean",
+                    module.to_string_lossy(),
                     name.to_string_lossy()
                 )),
             }
