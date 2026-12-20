@@ -1346,6 +1346,15 @@ impl WorkerShutdownHandle {
         self.operation.is_bootstrapping()
     }
 
+    pub(super) fn take_memory_failure(&self) -> Option<String> {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .memory_failure
+            .take()
+    }
+
     pub(super) fn memory_failure(&self) -> Option<String> {
         self.retirement
             .state

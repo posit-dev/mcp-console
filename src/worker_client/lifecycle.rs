@@ -366,6 +366,7 @@ struct RestartContext {
 
 /// Reserves lifecycle admission for one inline-control `send` call.
 pub(super) struct ControlledSendAdmission {
+    memory_retirements: usize,
     client: Client,
     token: Arc<()>,
     generation: WorkerGeneration,
@@ -373,6 +374,14 @@ pub(super) struct ControlledSendAdmission {
 }
 
 impl ControlledSendAdmission {
+    // An interrupt follows its original connection across response delivery.
+    // Explicit restart instead admits work in a new generation.
+    pub(super) fn memory_retirements(&self, generation: &WorkerGeneration) -> Option<usize> {
+        self.generation
+            .is(generation)
+            .then_some(self.memory_retirements)
+    }
+
     pub(super) fn generation(&self) -> WorkerGeneration {
         self.generation.clone()
     }
@@ -798,7 +807,7 @@ impl Client {
                     .processes
                     .worker
                     .as_ref()
-                    .and_then(|worker| worker.memory_failure())
+                    .and_then(|worker| worker.take_memory_failure())
             {
                 self.0.output.push_failure(SendFailure::from(message));
             }
@@ -1021,7 +1030,7 @@ impl Client {
         // If restart acquired the idle worker first, it owns delivery too.
         #[cfg(any(unix, windows))]
         if retired_worker
-            && let Some(error) = retiring_worker.and_then(|handle| handle.memory_failure())
+            && let Some(error) = retiring_worker.and_then(|handle| handle.take_memory_failure())
         {
             self.0.output.push_failure(SendFailure::from(error));
         }
@@ -1272,6 +1281,7 @@ impl Client {
         let token = Arc::new(());
         lifecycle.controlled_send = Some(token.clone());
         Ok(ControlledSendAdmission {
+            memory_retirements: self.0.memory_retirements.load(Ordering::Acquire),
             client: self.clone(),
             token,
             generation: lifecycle.generation.clone(),

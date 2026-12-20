@@ -296,10 +296,29 @@ impl Client {
         if replace_default {
             // Resolve the complete candidate first: failed preparation must
             // preserve the prewarmed worker and committed declaration.
-            match self
-                .stop_failed_worker(&mut worker, generation)
-                .map_err(|failure| failure.message)?
+            #[cfg(any(unix, windows))]
+            let launch = match &*worker {
+                WorkerState::Running(running) => running.shutdown_handle(),
+                _ => unreachable!("prewarmed worker must be running"),
+            };
+            let retirement = self.stop_failed_worker(&mut worker, generation);
+            #[cfg(any(unix, windows))]
+            if !matches!(retirement, Ok(FailedWorkerStop::RestartOwnsWorker))
+                && let Some(message) = launch.take_memory_failure()
             {
+                let failure = super::super::output::SendFailure::from(message.clone());
+                let failure = match retirement {
+                    Ok(FailedWorkerStop::Stopped(outcome)) => failure.worker_outcome(outcome),
+                    Err(error) => error.attach_to(failure),
+                    Ok(FailedWorkerStop::RestartOwnsWorker) => unreachable!(),
+                };
+                self.0.output.push_failure(failure.worker_stopped());
+                return Ok(PrepareResult::WorkerStopped {
+                    response: self.0.output.take(),
+                    message,
+                });
+            }
+            match retirement.map_err(|failure| failure.message)? {
                 FailedWorkerStop::Stopped(_) => *worker = WorkerState::Initial,
                 FailedWorkerStop::RestartOwnsWorker => {
                     return Err(preparation_cancelled(includes_r));

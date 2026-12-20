@@ -101,7 +101,9 @@ impl Client {
         }
         active.ensure_startup_delivered()?;
         self.ensure_evaluation_admission(&generation, control)?;
-        let memory_retirements = self.0.memory_retirements.load(Ordering::Acquire);
+        let memory_retirements = control
+            .and_then(|owner| owner.memory_retirements(&generation))
+            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         let startup = self.reserve_worker_startup(&generation)?;
         // Serialize retry cancellation with publishing its accepted cell.
         // Its preparation has already committed and is not rolled back here.
@@ -254,12 +256,10 @@ impl Client {
         generation: WorkerGeneration,
         control: Option<&ControlledSendAdmission>,
     ) -> Result<(), SendFailure> {
-        self.write_idle_stdin_for(
-            stdin,
-            generation,
-            control,
-            self.0.memory_retirements.load(Ordering::Acquire),
-        )
+        let memory_retirements = control
+            .and_then(|owner| owner.memory_retirements(&generation))
+            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
+        self.write_idle_stdin_for(stdin, generation, control, memory_retirements)
     }
 
     fn write_idle_stdin_for(
@@ -392,7 +392,18 @@ impl Client {
             Ok(lifecycle::FailedWorkerStop::Stopped(outcome)) => {
                 failure = failure.worker_outcome(outcome);
             }
-            Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => return Err(failure),
+            Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => {
+                // Restart waits for this lock. If the evaluation retains the
+                // diagnostic across restart, it owns the only delivery.
+                #[cfg(any(unix, windows))]
+                if failure.should_survive_restart()
+                    && let WorkerState::Running(running) = worker
+                    && let Some(message) = running.shutdown_handle().take_memory_failure()
+                {
+                    failure.message = message;
+                }
+                return Err(failure);
+            }
             Err(stop_error) => {
                 return Err(stop_error.attach_to(failure));
             }
