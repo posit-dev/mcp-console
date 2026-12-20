@@ -458,54 +458,64 @@ def test_restart_repairs_missing_selected_python(
 
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
-def test_named_code_retries_missing_selected_python(
+def test_discovery_failure_and_retry_are_session_local(
     binary: Path, execution: Execution
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         python = root / "selected-python"
-        python.symlink_to(sys.executable)
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
         with McpClient(binary, execution.serve(), environment, root) as client:
             client.initialize_and_list_tools()
-            client.expect(python="default_value = 42")
-            python.unlink()
-            failure = client.send(session="alpha", python="rejected_cell = True")
+            failure = client.send(session="default", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
+            for name in ("alpha", "beta"):
+                assert (
+                    client.send(session=name, python="rejected_cell = True") == failure
+                )
+
             python.symlink_to(sys.executable)
+            client.expect(
+                "42\n", session="gamma", python="private = 42; print(private)"
+            )
+            assert (
+                client.send(session="default", python="rejected_cell = True") == failure
+            )
             assert client.send(session="alpha") == failure
             assert client.send(session="alpha", stdin="rejected input\n") == failure
+
+            # Later starts reuse gamma's successful Python-only selection.
+            launcher = root / "R"
+            launcher.write_text("#!/bin/sh\nexit 17\n")
+            launcher.chmod(0o755)
             client.expect(
                 '[input requested: "retry> "]\naccepted input\n',
                 session="alpha",
                 # fmt: python
                 python=code("""
-                    assert "rejected_cell" not in globals()
-                    answer = input("retry> ")
-                    print(answer)
+                    assert "rejected_cell" not in globals() and "private" not in globals()
+                    print(input("retry> "))
                     """),
                 stdin="accepted input\n",
             )
-            client.expect("42\n", python="default_value")
-            python.unlink()
-            failure = client.send(session="beta", python="rejected_cell = True")
-            assert failure.get("isError"), failure
-            assert "selected Python executable is not an absolute file" in str(failure)
-            python.symlink_to(sys.executable)
             client.expect(
-                "\n[stopped]",
-                session="beta",
+                "[runtime discovery retried]\n42\n[done]",
+                session="default",
                 control="restart",
+                python="assert 'rejected_cell' not in globals(); 6 * 7",
             )
+            client.expect("\n[stopped]", session="beta", control="restart")
             client.expect("\n[stopped]", session="beta")
+            client.expect("42\n", session="gamma", python="private")
             assert client.send(timeout_ms=0) == {
                 "content": [
                     {
                         "type": "text",
                         "text": '[session: "alpha"; status: idle]\n\n[idle]\n'
-                        '[session: "default"; status: idle]\n\n[idle]',
+                        '[session: "default"; status: idle]\n\n[idle]\n'
+                        '[session: "gamma"; status: idle]\n\n[idle]',
                     }
                 ],
                 "isError": False,

@@ -178,16 +178,28 @@ The [recording reference](RECORDING_REFERENCE.md) explains session association, 
 ### Server readiness
 
 MCP initialization, tool discovery, and ping do not wait for runtime preparation.
-A valid early cell can be accepted while the shared startup continues.
+Later sessions on the same connection reuse the first successful runtime discovery.
+For example, if Console started without R, installing R takes effect on a new connection.
+Sessions with matching startup requirements can also reuse packages and DuckDB extensions that finished preparing successfully.
+Overlapping starts can discover runtimes and prepare packages independently.
+If preparation fails or skips a default, another session can try again.
+Later changes to a session's requirements stay local to that session.
+A valid early cell can be accepted while its session starts.
 Its observation deadline includes startup; timeout does not cancel it or create another worker.
 
 An empty poll or requirements inspection can return `[worker starting]`.
-Standalone requirements wait for shared startup and preparation, including initial discovery, without a `timeout_ms` deadline.
+Standalone requirements wait for the session's startup and preparation, including initial discovery, without a `timeout_ms` deadline.
 Once transport is ready, `[idle]` does not necessarily mean every interpreter startup hook has finished.
 
-After initial runtime discovery or preparation fails, fix the reported problem.
+If runtime discovery fails, only the affected session retains the error.
+Fix the reported problem before retrying.
 The default session requires an explicit restart; a named session retries on its next code call or an explicit restart.
 Polls and input alone retain the failure until discovery succeeds.
+If package preparation fails after discovery succeeds, a later cell can retry preparation in that session.
+Requirements inspection shows the configured declaration and `prepared: false` without consuming the initial preparation error.
+If an admitted cell owns the error, poll that cell before submitting another cell or changing requirements.
+Otherwise the next cell, input, poll, requirements change, or control reports the pending error before accepting new work.
+A restart that collects either error does not start a replacement or run bundled code.
 Rejected code and input are not replayed.
 If configured session startup code or native R initialization may already have run, an explicit restart is required before another attempt.
 
@@ -471,7 +483,8 @@ Downloads, builds, and cache writes can remain after failed preparation; accepte
 
 The [configured package policies](CONFIGURATION.md#dependency-resolution-policies) apply independently to R and managed Python.
 Explicit requests include MCP `add` / `set` changes and managed Python declarations through `reticulate::py_require()`.
-Unchanged declarations remain no-ops; under `fixed`, `reset` can retry skipped startup defaults.
+Repeating an already-prepared declaration is a no-op.
+Under `fixed`, `reset` can retry skipped startup defaults.
 
 A mixed request is checked as a whole before preparation.
 `set` cannot omit a locked language to clear it, and `reset` or restart cannot unlock a policy.

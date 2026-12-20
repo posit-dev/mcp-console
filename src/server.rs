@@ -108,6 +108,7 @@ impl ConsoleServer {
             .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
+        let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
             input_closed,
             runtime,
@@ -133,14 +134,18 @@ impl ConsoleServer {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
                         sandbox.policy,
-                        python.clone(),
-                        r.clone(),
+                        crate::worker_client::BuiltinSettings {
+                            python: python.clone(),
+                            r: r.clone(),
+                            startup: startup.clone(),
+                            languages: visibility,
+                        },
                         sandbox.resolver,
+                        &discovery,
                         diagnostics,
                         started,
                     )?
                 };
-                let configuration = configuration.with_startup(startup.clone());
                 let transcript = crate::transcript::Transcript::configured(
                     recording_directory
                         .as_ref()
@@ -341,16 +346,6 @@ impl ConsoleServer {
                     )
                     .await);
                 }
-            }
-            if let Some(response) = runtime.worker.take_prelaunch_failure()? {
-                return Ok(response_to_tool_result(
-                    response,
-                    &call,
-                    &runtime.transcript,
-                    &self.deliveries,
-                    &delivery,
-                )
-                .await);
             }
             let snapshot = runtime.worker.inspect_requirements();
             let json = serde_json::to_string_pretty(&snapshot).expect("requirements JSON");

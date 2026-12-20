@@ -12,8 +12,8 @@ from boundaries.client_server.requirements.test_actions import inspect
 from boundaries.client_server.requirements.test_r_automatic import fixture_r_libraries
 from support.assertions import last_result_text, last_tool_text
 from support.client import McpClient
-from support.execution import DIRECT, Execution, executions
-from support.normalization import normalize_python_resolution_error
+from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.normalization import code, normalize_python_resolution_error
 from support.records import Transcript
 from support.requirements import POSIX, R, SQL, command, requires
 from support.resolvers import (
@@ -23,7 +23,7 @@ from support.resolvers import (
     recording_ir_environment,
     recording_uv_environment,
 )
-from support.r import r_test_environment
+from support.r import installed_r_library, r_test_environment
 from boundaries.client_server.sql.test_catalog import extension_failure_environment
 
 
@@ -339,6 +339,29 @@ def test_reset_restores_extensions_after_python_duckdb_default_recovers(
             ], accepted
             assert accepted["requirements"]["duckdb"] == [], accepted
 
+            # A first explicit set can match the configured defaults even
+            # though preparation omitted DuckDB from the accepted declaration.
+            first = client.send(
+                session="fresh",
+                requirements={
+                    "action": "set",
+                    "python": [*accepted["requirements"]["python"], "duckdb"],
+                    "duckdb": ["icu", "json", "sqlite"],
+                },
+                python="should_not_run = True",
+            )
+            assert first["isError"] and "python.managed.resolution=fixed" in str(
+                first
+            ), first
+            first["content"][0]["text"] = normalize_python_resolution_error(
+                last_result_text(client)
+            )
+            client.expect(
+                "False\n",
+                session="fresh",
+                python="print('should_not_run' in globals())",
+            )
+
             for action in ("add", "set"):
                 result = client.send(
                     control="restart",
@@ -433,6 +456,47 @@ def test_failed_r_runtime_preparation_keeps_python_and_installed_r_usable(
             result = client.send(session="mre", requirements={"duckdb": ["sqlite"]})
             assert result.get("isError") and "restart" in last_result_text(client), (
                 result
+            )
+            return client.finish()
+
+
+@requires(POSIX, R, SQL, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_installed_r_fallback_uses_the_captured_duckdb_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(root, fail_requirement="nanoarrow")
+        env["R_LIBS"] = str(installed_r_library(env, "duckdb"))
+        env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = str(root / "extensions")
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "cache=host", "-c", f"python={json.dumps(sys.executable)}"
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                None,
+                session="fallback",
+                # fmt: r
+                r=code(r"""
+                    directory <- DBI::dbGetQuery(
+                      .console$sql_connection(),
+                      "SELECT current_setting('extension_directory') AS path"
+                    )$path
+                    identical(directory, file.path(getwd(), "extensions"))
+                    """),
+            )
+            result = last_tool_text(client)
+            assert "Using installed R libraries" in result, result
+            assert result.endswith("[1] TRUE\n"), result
+            denied = client.send(session="fallback", requirements={"duckdb": ["fts"]})
+            assert denied.get("isError") and "restart" in last_result_text(client), (
+                denied
             )
             return client.finish()
 
@@ -549,6 +613,10 @@ def test_configured_r_default_stays_required(
             assert result.get("isError"), result
             assert "synthetic `ir` failure for tidyverse" in last_result_text(client)
             assert "skipping default" not in last_result_text(client)
+            reset = client.send(requirements={"action": "reset"})
+            assert reset["isError"] and "synthetic `ir` failure for tidyverse" in str(
+                reset
+            ), reset
             return client.finish()
 
 
@@ -590,8 +658,7 @@ def test_configured_python_default_stays_required(
                 text
             )
             result["content"][0]["text"] = normalize_python_resolution_error(text)
-            transcript, _ = client.finish_with_standard_error(expected_exit_status=1)
-            return transcript
+            return client.finish()
 
 
 @requires(POSIX, R, command("ir"), command("uv"))

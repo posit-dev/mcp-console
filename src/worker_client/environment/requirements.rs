@@ -26,6 +26,17 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
+    fn into_declaration(self) -> super::Declaration {
+        super::Declaration {
+            r: self.r,
+            python: self.python,
+            duckdb: self.duckdb,
+            python_version: self.python_version,
+            exclude_newer: self.exclude_newer.flatten(),
+        }
+        .normalized()
+    }
+
     pub(in crate::worker_client) fn validate(&self) -> Result<(), String> {
         if self.action == RequirementsAction::Add
             && self.duckdb.is_empty()
@@ -133,12 +144,9 @@ impl RequirementDelta {
         if !python.is_empty() {
             ensure_managed_python_available(environment)?;
         }
-        let pending = match &environment.r_resolver {
-            super::super::RResolver::Pending(setup) => Some(setup),
-            _ => None,
-        };
+        let pending = environment.pending_packages().is_some();
         let startup = environment.startup_declaration();
-        let r_defaults = if pending.is_some() && environment.startup.r.is_none() {
+        let r_defaults = if pending && environment.startup.r.is_none() {
             startup
                 .r
                 .into_iter()
@@ -147,8 +155,7 @@ impl RequirementDelta {
         } else {
             Vec::new()
         };
-        let python_defaults = if pending.is_some() && environment.startup.python.packages.is_none()
-        {
+        let python_defaults = if pending && environment.startup.python.packages.is_none() {
             startup
                 .python
                 .into_iter()
@@ -157,7 +164,7 @@ impl RequirementDelta {
         } else {
             Vec::new()
         };
-        let duckdb_defaults = if pending.is_some() {
+        let duckdb_defaults = if pending {
             startup
                 .duckdb
                 .iter()
@@ -167,7 +174,7 @@ impl RequirementDelta {
         } else {
             Vec::new()
         };
-        if pending.is_some() {
+        if pending {
             duckdb.extend(startup.duckdb);
         }
 
@@ -194,7 +201,7 @@ impl RequirementDelta {
         let restart_required = candidate.python_version != current_python.python_version
             || candidate.exclude_newer != current_python.exclude_newer;
         let python_candidate = (candidate != current_python
-            || (pending.is_some() && environment.manages_python()))
+            || (pending && environment.manages_python()))
         .then_some(candidate);
         if restart_required {
             ensure_managed_python_available(environment)?;
@@ -219,29 +226,21 @@ impl RequirementDelta {
 
     fn replacement(environment: &Environment, requirements: Requirements) -> Result<Self, String> {
         let current = environment.declaration();
-        let candidate = if requirements.action == RequirementsAction::Reset {
+        let action = requirements.action;
+        let candidate = if action == RequirementsAction::Reset {
             environment.startup_declaration()
         } else {
-            super::inspection::Declaration {
-                r: requirements.r,
-                python: requirements.python,
-                duckdb: requirements.duckdb,
-                python_version: requirements.python_version,
-                exclude_newer: requirements.exclude_newer.flatten(),
-            }
-            .normalized()
+            requirements.into_declaration()
         };
         let pending = matches!(environment.r_resolver, super::super::RResolver::Pending(_));
-        // A pending declaration describes startup intent. An explicit set must
-        // prepare its requirements even when they equal those startup defaults.
-        let materialize =
-            candidate != current || (pending && requirements.action == RequirementsAction::Set);
+        // A pending R environment still needs its first resolution even when
+        // the replacement matches the configured startup declaration.
+        let changed = pending || candidate != current;
         let python = candidate.python_manifest();
         let manages_python = environment.manages_python();
         if python != current.python_manifest() && !manages_python {
             ensure_managed_python_available(environment)?;
         }
-        let action = requirements.action;
         let defaults = if action == RequirementsAction::Reset {
             candidate.clone()
         } else {
@@ -249,14 +248,14 @@ impl RequirementDelta {
         };
         let delta = Self {
             restart_required: true,
-            duckdb_changed: materialize && (candidate.duckdb != current.duckdb || pending),
+            duckdb_changed: changed && (candidate.duckdb != current.duckdb || pending),
             duckdb_extensions: candidate.duckdb.into_iter().collect(),
             python_additions: Default::default(),
-            python_candidate: (materialize
+            python_candidate: (changed
                 && manages_python
                 && (pending || python != current.python_manifest()))
             .then_some(python),
-            r_changed: materialize
+            r_changed: changed
                 && (pending
                     || candidate.r != current.r
                     || (environment.custom_worker && environment.r.is_none())),

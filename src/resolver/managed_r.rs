@@ -13,7 +13,7 @@ const MINIMUM_IR_VERSION: semver::Version = semver::Version::new(0, 4, 0);
 const PAK_SUBPROCESS_STARTUP_TIMEOUT_MILLISECONDS: &str = "60000";
 const UV_UNAVAILABLE_STATUSES: &[i32] = &[42, 43, 44];
 
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct IrCommand {
     program: OsString,
     display_program: OsString,
@@ -75,9 +75,10 @@ impl IrCommand {
 }
 
 /// Captures the chosen bootstrap without invoking installation or version checks.
-#[derive(Clone)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ManagedRBootstrap {
     ir: Option<IrCommand>,
+    #[serde(with = "crate::local_runtime::native_path")]
     rscript: PathBuf,
 }
 
@@ -89,15 +90,15 @@ impl ManagedRBootstrap {
     pub(crate) fn prepare(
         &self,
         python: &mut super::ManagedPythonResolverConfiguration,
+        resolver: &ResolverProcess,
         on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<ManagedRResolverConfiguration, String> {
-        let resolver = ResolverProcess::new();
         let mut on_started = Some(on_started);
         let ir = match &self.ir {
             Some(ir) => ir.clone(),
             None => {
                 let uv = resolve_uv_with_rscript(
-                    &resolver,
+                    resolver,
                     &mut on_started,
                     &self.rscript,
                     python,
@@ -108,7 +109,7 @@ impl ManagedRBootstrap {
                 IrCommand::through_uv(uv)
             }
         };
-        validate_ir_version(&resolver, &mut on_started, &ir)?;
+        validate_ir_version(resolver, &mut on_started, &ir)?;
         Ok(ManagedRResolverConfiguration {
             ir,
             rscript: self.rscript.clone(),
@@ -179,11 +180,11 @@ pub(crate) fn resolve_r(
 pub(crate) fn resolve_r_with(
     configuration: &ManagedRResolverConfiguration,
     requirements: Vec<String>,
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<ManagedR, String> {
-    let resolver = ResolverProcess::new();
     let mut on_started = Some(on_started);
-    resolve_r_with_process(configuration, requirements, &resolver, &mut on_started)
+    resolve_r_with_process(configuration, requirements, resolver, &mut on_started)
 }
 
 fn discover_r_resolver_with(

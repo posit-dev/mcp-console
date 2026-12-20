@@ -26,6 +26,7 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from support.ci import step_command
 from support.normalization import code
 from support.python import python_script_header
 
@@ -147,6 +148,12 @@ def write_readelf_fixture(commands: Path) -> None:
                 print(" (NEEDED) Shared library: [libcap.so.2]")
     """,
     )
+
+
+def symbol_check_modes(policy: str) -> tuple[bool, ...]:
+    # Inspect every symbol normally and repeat the release tag and its stricter
+    # aliases with --release. Test tag rejections separately from ELF inspection.
+    return (False, True) if policy.partition(".")[0] == "manylinux_2_28" else (False,)
 
 
 class ReleaseFixture(unittest.TestCase):
@@ -1570,26 +1577,28 @@ class ReleaseScriptTests(ReleaseFixture):
                         self.assertIn(diagnostic, result.stderr)
                         self.assertIn(member, result.stderr)
 
-    def test_release_rejects_ubuntu_22_04_wheels(self) -> None:
+    def test_release_requires_all_tags_within_the_manylinux_floor(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             environment, _, _ = self.smoke_environment(directory)
             for arch in ("x86_64", "aarch64"):
-                with self.subTest(arch=arch):
-                    wheel = (
-                        directory
-                        / f"mcp_console-0.0.2-py3-none-manylinux_2_35_{arch}.whl"
-                    )
-                    self.write_wheel(wheel)
-                    result = self.run_script(
-                        "inspect-wheel",
-                        str(wheel),
-                        "--release",
-                        cwd=directory,
-                        env=environment,
-                    )
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
-                    self.assertIn("glibc 2.28 release floor", result.stderr)
+                for platform in (
+                    f"linux_{arch}",
+                    f"manylinux_2_35_{arch}",
+                    f"manylinux_2_39_{arch}.manylinux2014_{arch}",
+                ):
+                    with self.subTest(platform=platform):
+                        wheel = directory / f"mcp_console-0.0.2-py3-none-{platform}.whl"
+                        self.write_wheel(wheel, glibc="2.17")
+                        result = self.run_script(
+                            "inspect-wheel",
+                            str(wheel),
+                            "--release",
+                            cwd=directory,
+                            env=environment,
+                        )
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("glibc 2.28 release floor", result.stderr)
 
     def test_inspect_wheel_rejects_false_or_inconsistent_tags(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -1675,7 +1684,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                     versions=symbols,
                                 ),
                             )
-                        for release in (False, True):
+                        for release in symbol_check_modes(policy):
                             with self.subTest(
                                 platform=platform, symbols=symbols, release=release
                             ):
@@ -1686,19 +1695,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                     cwd=directory,
                                     env=environment,
                                 )
-                                if release and policy.startswith(
-                                    (
-                                        "manylinux_2_31",
-                                        "manylinux_2_34",
-                                        "manylinux_2_35",
-                                        "manylinux_2_39",
-                                    )
-                                ):
-                                    self.assertNotEqual(
-                                        result.returncode, 0, result.stdout
-                                    )
-                                    self.assertIn("release floor", result.stderr)
-                                elif rejected:
+                                if rejected:
                                     self.assertNotEqual(
                                         result.returncode, 0, result.stdout
                                     )
@@ -1753,7 +1750,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                 versions=["GLIBC_2.17", f"GLIBC_{number}"],
                             ),
                         )
-                    for release in (False, True):
+                    for release in symbol_check_modes(policy):
                         with self.subTest(
                             platform=platform, number=number, release=release
                         ):
@@ -1767,10 +1764,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                 cwd=directory,
                                 env=environment,
                             )
-                            if release and policy != "manylinux_2_28":
-                                self.assertNotEqual(result.returncode, 0, result.stdout)
-                                self.assertIn("release floor", result.stderr)
-                            elif not permitted:
+                            if not permitted:
                                 self.assertNotEqual(result.returncode, 0, result.stdout)
                                 self.assertIn(f"GLIBC_{number}", result.stderr)
                                 self.assertIn(member, result.stderr)
@@ -1841,7 +1835,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                 )
                             },
                         )
-                        for release in (False, True):
+                        for release in symbol_check_modes(policy):
                             with self.subTest(
                                 platform=platform, number=number, release=release
                             ):
@@ -1855,10 +1849,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                     cwd=directory,
                                     env=environment,
                                 )
-                                if release and policy == "manylinux_2_34":
-                                    self.assertNotEqual(result.returncode, 0)
-                                    self.assertIn("release floor", result.stderr)
-                                elif number not in permitted:
+                                if number not in permitted:
                                     self.assertNotEqual(
                                         result.returncode, 0, result.stdout
                                     )
@@ -1930,16 +1921,7 @@ class ReleaseScriptTests(ReleaseFixture):
                                 )
                             },
                         )
-                        for release in (False, True):
-                            if release and policy.startswith(
-                                (
-                                    "manylinux_2_31",
-                                    "manylinux_2_34",
-                                    "manylinux_2_35",
-                                    "manylinux_2_39",
-                                )
-                            ):
-                                continue
+                        for release in symbol_check_modes(policy):
                             with self.subTest(
                                 platform=platform, number=number, release=release
                             ):
@@ -3556,11 +3538,9 @@ class PortableReleaseTests(ReleaseFixture):
     @unittest.skipUnless(os.name == "nt", "Native Windows CI archive restoration")
     def test_windows_source_cache_preserves_git_symlink_checkout(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text(encoding="utf-8")
-        step = workflow.split(
-            "      - name: Prepare native Windows sandbox source archive\n", 1
-        )[1].split("      - name:", 1)[0]
-        lines = step.split("        run: |\n", 1)[1].splitlines()
-        program = "\n".join(line[10:] for line in lines)
+        program = step_command(
+            workflow, "Prepare native Windows sandbox source archive"
+        )
         with tempfile.TemporaryDirectory(prefix="source cache ") as temporary:
             root = Path(temporary)
             source = root / ".sandbox-runner-source"

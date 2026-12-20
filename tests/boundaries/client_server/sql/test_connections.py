@@ -21,9 +21,9 @@ from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import (
-    isolate_r_library,
     r_duckdb_snapshot_environment,
     r_test_environment,
+    use_standard_r_library,
 )
 from support.resolvers import bare_runtime_environment, preseeded_duckdb_python
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
@@ -32,7 +32,7 @@ from support.suites import run_this_suite
 
 
 def r_without_duckdb(root: Path, env: dict[str, str]) -> None:
-    isolate_r_library(root, env, exclude={"duckdb", "reticulate"})
+    use_standard_r_library(root, env)
     env.update(R_LIBS="NULL", R_LIBS_USER="NULL", R_LIBS_SITE="NULL")
 
 

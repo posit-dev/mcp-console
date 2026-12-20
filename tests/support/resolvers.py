@@ -13,7 +13,7 @@ from support.execution import SANDBOXED, Execution
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.processes import ProcessIdentity, child_process_identities
-from support.r import isolate_r_library, r_test_environment
+from support.r import isolate_system_reticulate, r_test_environment
 from support.requirements import R
 from support.python import virtualenv_python
 
@@ -468,14 +468,14 @@ def bare_runtime_environment(
     environment.pop("RETICULATE_PYTHON", None)
     for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
         environment[name] = str(library)
+    isolate_system_reticulate(environment, library)
     return environment
 
 
 def environment_without_r_preparation(directory: Path) -> dict[str, str]:
     """Remove resolver executables and the installed reticulate bootstrap."""
-    if os.name == "posix" and R.available:
+    if R.available:
         environment, _ = r_test_environment()
-        isolate_r_library(directory, environment, exclude={"reticulate"})
     else:
         environment = os.environ.copy()
     library = directory / "empty-library"

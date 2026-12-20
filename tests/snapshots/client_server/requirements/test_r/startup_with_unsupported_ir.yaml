@@ -1,27 +1,9 @@
 ---
-mode: explicit
-send:
-  session: old-ir
-  python: 1 + 1
-result:
-  content:
-    - type: text
-      text: >-
-        [R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0]
-  isError: true
+r.resolution: implicit
+ir_version: 0.3.0
 ---
-mode: fixed
-send:
-  session: old-ir
-  python: 1 + 1
-result:
-  content:
-    - type: text
-      text: >-
-        [R package resolution requires `ir` 0.4.0 or later; found `ir` 0.3.0]
-  isError: true
+!same-as python-only MCP initialization for this execution mode
 ---
-mode: implicit
 send:
   session: old-ir
   python: 1 + 1

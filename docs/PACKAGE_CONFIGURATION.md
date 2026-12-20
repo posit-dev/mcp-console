@@ -36,7 +36,8 @@ If a session cannot prepare the R packages for its bridge and SQL adapters at st
 Python can still run with its selected interpreter.
 R features that need a package use the version installed there.
 Console records only the packages and extensions it prepared.
-An installation warmup reports a failure if it cannot prepare the managed R library.
+A warmup that selects an R package resolver fails if the resolver cannot prepare the managed R library.
+With the default `implicit` policy and no resolver available, `R: OK` confirms that the installed R passed the runtime check.
 An explicit package or DuckDB extension request must succeed before its cell runs.
 If the worker started with installed R libraries, restart with a managed R library before preparing DuckDB extensions.
 Extensions built into the selected DuckDB need no download.

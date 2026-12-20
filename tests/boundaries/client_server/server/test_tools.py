@@ -138,7 +138,9 @@ def test_initializes_and_lists_tools(
         "configured-r-sql.yaml": {"languages": ("r", "sql")},
         "r-only.yaml": {"bootstrap_languages": "r"},
     }
-    if execution == SANDBOXED:
+    if execution == DIRECT:
+        variants["modern-custom.yaml"] = {**variants["modern.yaml"], "custom": True}
+    else:
         variants.update(
             {
                 "client-sandbox.yaml": {"sandbox_profile": "inherit_codex"},

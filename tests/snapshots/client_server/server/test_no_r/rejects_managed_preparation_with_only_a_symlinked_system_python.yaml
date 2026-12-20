@@ -7,11 +7,6 @@ result:
   content:
     - type: text
       text: >-
-        managed Python version resolution failed: uv did not report a supported
-        CPython interpreter
+        [managed Python version resolution failed: uv did not report a supported
+        CPython interpreter]
   isError: true
----
-exit_status: 1
-stderr: >
-  managed Python version resolution failed: uv did not report a supported
-  CPython interpreter

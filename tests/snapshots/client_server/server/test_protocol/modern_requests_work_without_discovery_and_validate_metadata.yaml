@@ -24,27 +24,19 @@ result:
     - name: send
       title: Run code
       description: >-
-        Persistent R, Python, and SQL REPL for calculations, data exploration
-        and analysis, database queries, debugging, simulations, and plots. Reuse
-        objects across calls to inspect results, test hypotheses, and compare
-        approaches.
+        Persistent custom-worker R, Python, and SQL REPL. Reuse objects across
+        calls to inspect results, test hypotheses, and compare approaches.
 
 
-        Send one complete `r`, `python`, or `sql` cell per call. Results display
-        automatically; supported plots return as images.
+        Send one complete `r`, `python`, or `sql` cell per call.
 
 
-        Choose whichever language makes each step easiest to express, even when
-        earlier steps used another language. Switch between R, Python, and SQL
-        cells, reusing results through the language bridges, or use reticulate
-        within an R cell to combine R expressions with Python objects and
-        function calls. For example, read a specialized format with a Python
-        library, then continue with an R data frame to transform or summarize
-        the data, fit a statistical model, or make a plot.
-
-
-        DuckDB can query CSV, Parquet, JSON/JSONL file globs, and databases via
-        extensions.
+        Language fields describe the configured interface; evaluation, display,
+        SQL, and sharing depend on the worker. Console does not supply built-in
+        runtime packages, import hooks, or a default SQL connection. Managed
+        requirements need compatible worker callbacks; Python requirements are
+        unavailable. Switch languages when useful, using the worker's
+        capabilities.
 
 
         Run one cell at a time per session; collect its result before more code.
@@ -71,89 +63,19 @@ result:
         type: object
         properties:
           r:
-            description: >-
-              Evaluate one complete R cell in persistent global state. Visible
-              top-level expressions autoprint; leave the primary result last. Load
-              CRAN packages normally through `library()`, `require()`,
-              `requireNamespace()`, `loadNamespace()`, `::`, or `:::`; managed
-              sessions prepare missing packages on first use. Avoid availability
-              probes or `install.packages()`. `?pkg::topic` and `help.search()` print
-              installed help; `vignette()` prints rendered HTML text or labeled
-              UTF-8/ASCII source for other formats. Capture long documentation with
-              `text <- capture.output(print(?pkg::topic))`, then print line ranges
-              with `writeLines()`. Access Python globals through `py$name`.
-              `.console$sql_connection()` returns the active native DBI connection for
-              DBI/dplyr, or errors if another runtime owns SQL. Select a user-owned
-              DBI connection for SQL cells with `.console$sql_connection(connection)`;
-              restore managed DuckDB with `.console$sql_connection(NULL)`. Never
-              disconnect the managed connection; restore it before disconnecting a
-              selection. After R-owned SQL, `.console$sql_last_result(n = 100)`
-              returns a data frame of up to n successive rows, including the original
-              preview first, without re-executing SQL; omit n to materialize all
-              remaining rows. Column types and precision follow the database driver.
-              Cleanup is automatic on exhaustion, replacement, or retrieval failure.
-              Default-device plots return as PNGs and finalize at cell end, including
-              after errors; draw each plot in one cell. Explicit devices are not
-              captured. Set persistent dimensions in inches and DPI with
-              `options(console.plot.width_in = ..., console.plot.height_in = ...,
-              console.plot.dpi = ...)`. For a reusable R script, include imports, data
-              inputs, and `#| packages:`/`#| r-version:` metadata for `ir run
-              script.R`, which starts without live Console objects.
+            description: Evaluate one complete R cell in the custom worker.
             type:
               - string
               - "null"
           python:
-            description: >-
-              Evaluate one complete Python cell in persistent `__main__` state. The
-              final visible expression autoprints; leave the primary result last.
-              Declare dependencies with `requirements.python` before importing them;
-              preparation can accompany the cell. Import names may differ from
-              distribution names. Access R globals and call functions through
-              `r.name`. Select a user-owned DB-API connection for SQL cells with
-              `_console.sql_connection(connection)`; restore managed DuckDB with
-              `_console.sql_connection(None)`. After Python-owned SQL, `data =
-              _console.sql_last_result(n=100)` retrieves up to n successive native
-              rows, including the original preview first, without re-executing SQL;
-              omit n to materialize all remaining rows. It returns a dictionary with
-              `rows` and ordered `columns`, without requiring pandas. Optional
-              `pandas.DataFrame(data["rows"], columns=data["columns"])` conversion
-              follows pandas' type rules. Cleanup is automatic on exhaustion,
-              replacement, or retrieval failure; connections stay open. For R-owned
-              DuckDB, bind Python frames to an R name through `r` before querying.
-              `_console.sql_connection()` returns the active native Python connection,
-              or errors if SQL uses R; on Python-owned DuckDB, register frames with
-              `_console.sql_connection().register(name, frame)` (globals are not
-              scanned). `matplotlib.pyplot.show()` returns open figures as PNGs
-              immediately and closes them. At cell end, even after errors, remaining
-              open figures return as PNGs and close; `show()` is optional. Closing an
-              unshown figure suppresses capture. R plots through `r` follow the R plot
-              rules.
+            description: Evaluate one complete Python cell in the custom worker.
             type:
               - string
               - "null"
           sql:
             description: >-
-              Evaluate one complete SQL cell through the active connection. Managed
-              DuckDB keeps a persistent catalog. Results are bounded table previews
-              that abbreviate long text cells; query focused subsets or aggregates.
-              Retrieve data without replay through `.console$sql_last_result(n = 100)`
-              or `_console.sql_last_result(n=100)` in the connection's owning
-              language. Each call consumes successive rows, starting with the original
-              preview; omit n to materialize all remaining rows. Cleanup is automatic
-              on exhaustion, another SQL cell, connection selection, or a retrieval
-              error or interrupt. A partially consumed result can hold database
-              resources and locks. Before direct connection use, finish retrieval or
-              select that connection again to discard unread rows. Transfer retrieved
-              data using the existing language bridge. The selected driver supplies
-              its own SQL dialect and types. With R-owned managed DuckDB, query R data
-              frames by name; DuckDB tables/views take precedence. Use DBI from an R
-              cell for commands requiring the statement interface. Managed
-              conveniences/extensions apply only to DuckDB. Read JSON/JSONL file globs
-              as tables, including nested fields, with `read_json('data/*.json*')`.
-              Read SQLite with `ATTACH 'path' AS name (TYPE sqlite, READ_ONLY)`. With
-              a sandbox, attach existing DuckDB databases outside writable paths using
-              `ATTACH 'path' AS name (READ_ONLY)`. Use `SHOW TABLES`, `DESCRIBE`,
-              `SUMMARIZE`, or `EXPLAIN`; CLI dot commands are not supported.
+              Evaluate one complete SQL cell; the custom worker supplies the
+              connection, dialect, and display.
             type:
               - string
               - "null"
@@ -240,8 +162,9 @@ result:
                   add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
                   set replaces the whole declaration without defaults; omitted lists/constraints are empty,
                   even with only action supplied. reset restores startup defaults and rejects payload fields.
-                  Changed set/reset with a live worker require control="restart"; unchanged declarations are
-                  no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+                  Changed set/reset with a live worker require control="restart". Repeating a prepared
+                  declaration is a no-op. An initial set prepares its entries even when they match startup
+                  defaults. set accepts the complete accumulated manifest without add's per-list limit.
                 type: string
                 enum:
                   - get
@@ -273,20 +196,21 @@ result:
                   minLength: 1
                   maxLength: 64
               r:
-                description: |-
-                  Single-line ir package references, e.g. data.table or sf, including supported remote
-                  references; local sources and NUL/line breaks are rejected. Automatic R loads accept plain
-                  package names only; use this field for explicit references or preparation before use.
+                description: >-
+                  Single-line ir package references for dependency preparation, e.g. DBI
+                  or duckdb, including supported remote references; local sources and
+                  NUL/line breaks are rejected.
                 type: array
                 items:
                   type: string
                   minLength: 1
               python:
-                description: |-
-                  Named PEP 508 registry requirements with versions, extras, or markers, e.g. polars>=1 or
-                  requests[socks]. Paths, URLs, editable requirements, direct references, and local sources
-                  are rejected. Bare or explicitly selected Python environments and custom workers disable
-                  managed Python requirements.
+                description: >-
+                  Named PEP 508 registry requirements for dependency preparation, e.g.
+                  duckdb>=1, with versions, extras, or markers. Paths, URLs, editable
+                  requirements, direct references, and local sources are rejected. Bare or
+                  user-selected environments and custom workers disable managed registry
+                  requirements.
                 type: array
                 items:
                   type: string

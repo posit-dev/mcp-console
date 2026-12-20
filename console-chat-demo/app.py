@@ -1,0 +1,694 @@
+"""A session-scoped Shiny interface to Console and chatlas."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import io
+import json
+import logging
+import os
+import re
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+
+import duckdb
+import sqlglot
+from chatlas import ContentToolRequest, ContentToolResult
+from chatlas.types import ContentImageInline
+from runtime import DATA, MODEL, TABLES, Catalog
+from runtime import Session as AnalysisSession
+from shiny import App, Inputs, Outputs, Session, reactive, render, req, ui
+from shinychat.types import ToolResultDisplay
+from yaml12 import format_yaml
+
+HERE = Path(__file__).resolve().parent
+LANGUAGES = {"r": "R", "python": "Python", "sql": "SQL"}
+LOG = logging.getLogger(__name__)
+
+
+def sql_tokens(code: str) -> list[bytes]:
+    """Keep DuckDB's spelling of literals, operators and comments."""
+    source = code.encode()
+    tokens = duckdb.tokenize(code)
+    result = []
+    for index, (start, kind) in enumerate(tokens):
+        end = tokens[index + 1][0] if index + 1 < len(tokens) else len(source)
+        token = source[start:end].rstrip()
+        if kind in (duckdb.token_type.keyword, duckdb.token_type.identifier):
+            token = token.lower()
+        result.append(token)
+    return result
+
+
+async def formatted(language: str, code: str) -> str:
+    """Code in the formatter's style, or unchanged when it does not parse."""
+    if language == "sql":
+        try:
+            pretty = ";\n\n".join(
+                sqlglot.transpile(code, read="duckdb", write="duckdb", pretty=True)
+            )
+        except (sqlglot.ParseError, sqlglot.TokenError):
+            return code
+        # SQLGlot can rewrite DuckDB syntax, e.g. IN [0, NULL] to IN (0, NULL).
+        return pretty if sql_tokens(pretty) == sql_tokens(code) else code
+    command = {
+        "r": ["air", "format", "--no-configuration", "--stdin-file-path", "cell.R"],
+        "python": ["ruff", "format", "--isolated", "--stdin-filename", "cell.py", "-"],
+    }[language]
+    # The formatters ship in this environment's bin directory.
+    process = await asyncio.create_subprocess_exec(
+        str(Path(sys.executable).parent / command[0]),
+        *command[1:],
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    stdout, _ = await process.communicate(code.encode())
+    return stdout.decode().rstrip("\n") if process.returncode == 0 else code
+
+
+def fenced(language: str, code: str) -> str:
+    longest = max((len(run) for run in re.findall(r"`+", code)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}{language}\n{code}\n{fence}"
+
+
+async def cell(arguments: dict) -> str:
+    """Markdown for a send call's note and code, as written and formatted.
+
+    The Format code switch chooses a version with CSS, so it also applies to
+    earlier messages without re-rendering them.
+    """
+    note = arguments.get("note")
+    parts = [note] if isinstance(note, str) and note else []
+    for language, label in LANGUAGES.items():
+        code = arguments.get(language)
+        if isinstance(code, str) and code:
+            pretty = await formatted(language, code)
+            versions = (
+                [("code-written", code), ("code-formatted", pretty)]
+                if pretty != code
+                else [("", code)]
+            )
+            parts += [
+                f'<div class="code-cell {kind}" data-language="{label}">\n\n'
+                f"{fenced(language, text)}\n\n</div>"
+                for kind, text in versions
+            ]
+    # Options such as a named session or a timeout explain how the code ran.
+    options = {
+        key: value
+        for key, value in arguments.items()
+        if key not in (*LANGUAGES, "note") and value is not None
+    }
+    if options:
+        parts.append(fenced("yaml", format_yaml(options, width=None)))
+    return "".join(f"\n\n{part}\n\n" for part in parts)
+
+
+def console_output(result: ContentToolResult) -> ContentToolResult:
+    """Let ShinyChat render the ordered result without changing chat history."""
+    args = result.arguments if isinstance(result.arguments, dict) else {}
+    language = next(
+        (label for key, label in LANGUAGES.items() if isinstance(args.get(key), str)),
+        "Console",
+    )
+    value = result.value
+    display = ToolResultDisplay(
+        title=f"{language} output",
+        show_request=False,
+        open=isinstance(value, (ContentImageInline, list)),
+    )
+    # ShinyChat treats text alongside images as Markdown. Keep printed
+    # tables and captions literal, just as in a text-only result.
+    if isinstance(value, list):
+        value = [fenced("text", x) if isinstance(x, str) else x for x in value]
+    extra = {**(result.extra or {}), "display": display}
+    return result.model_copy(update={"value": value, "extra": extra})
+
+
+def create_app(
+    root: Path,
+    private_paths: tuple[Path, ...] = (),
+    offer_dynamic: bool = True,
+) -> App:
+    """Create one web server; each browser gets its own Console and chat.
+
+    `offer_dynamic` shows the checkbox that lets a session prepare packages.
+    """
+    root = root.resolve()
+    private_paths = tuple(path.resolve(strict=True) for path in private_paths)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    catalog_files = tempfile.TemporaryDirectory(prefix="catalog-", dir=root)
+    catalog = Catalog(Path(catalog_files.name) / "tables.duckdb")
+    # Small previews are shared by all viewers; full tables stay in Parquet.
+    originals = {}
+    for table in TABLES:
+        [(total,)] = catalog.connection.execute(
+            f"SELECT count(*) FROM {table}"
+        ).fetchall()
+        originals[table] = {
+            "title": table,
+            "rows": total,
+            "query": f"FROM {table}",
+            "data": catalog.connection.execute(f"FROM {table} LIMIT 1000").df(),
+        }
+    choices = {
+        name: f"{name} · {item['rows']:,} rows" for name, item in originals.items()
+    }
+    suggestions = [
+        (
+            "SQL",
+            "Which airlines have the longest delays?",
+            (
+                "Which carriers have the worst departure delays from each New York "
+                "airport? Use SQL, and account for how many flights each carrier operates."
+            ),
+        ),
+        (
+            "R",
+            "How do delays change through the year?",
+            (
+                "Use R and ggplot2 to plot the average departure delay for each day "
+                "of 2013. Explain the seasonal pattern and the worst days."
+            ),
+        ),
+        (
+            "Python",
+            "Can weather help predict a delay?",
+            (
+                "Join flights to weather in SQL, then use Python to model how "
+                "visibility, precipitation and wind relate to departure delays. "
+                "Explain the limits."
+            ),
+        ),
+    ]
+    greeting = ui.TagList(
+        ui.h2("Explore New York flights"),
+        ui.p(
+            "Ask a question or choose an example. The agent runs R, Python and SQL "
+            "in MCP Console and can reuse results across languages."
+        ),
+        ui.tags.ul(
+            *[
+                ui.tags.li(
+                    ui.tags.button(
+                        ui.span(language, class_="badge text-bg-secondary"),
+                        ui.strong(question, class_="d-block"),
+                        type="button",
+                        class_="suggestion submit",
+                        **{"data-suggestion": prompt, "data-runtime": language},
+                    )
+                )
+                for language, question, prompt in suggestions
+            ]
+        ),
+    )
+    app_ui = ui.page_fillable(
+        ui.tags.style("""
+            body:has(#formatted_code:checked) .code-written,
+            body:not(:has(#formatted_code:checked)) .code-formatted { display: none; }
+            .card:has(#inspection [data-value="about"].active) .bslib-full-screen-enter { display: none; }
+        """),
+        ui.layout_columns(
+            ui.card(
+                ui.card_header(
+                    ui.h1("Console Chat", class_="h5 mb-0"),
+                    ui.output_text("connection_status", inline=True),
+                    ui.toolbar(
+                        ui.toolbar_input_button(
+                            "stop",
+                            "Stop",
+                            disabled=True,
+                            tooltip="Stop the current work and discard this runtime and agent session",
+                        ),
+                        ui.toolbar_input_button("reset", "New session"),
+                        ui.output_ui("export", inline=True),
+                    ),
+                    class_="flex-wrap gap-2",
+                ),
+                ui.chat_ui(
+                    "chat",
+                    greeting=greeting,
+                    toolbar_input=ui.toolbar(
+                        ui.input_switch(
+                            "formatted_code",
+                            ui.span(
+                                "Format code",
+                                title="Format the display without changing the executed code.",
+                            ),
+                            value=True,
+                            width="auto",
+                        ),
+                        ui.input_checkbox(
+                            "dynamic",
+                            ui.span(
+                                "Allow package installs",
+                                title="Applies to the next session. Package setup can take minutes.",
+                            ),
+                            width="auto",
+                        )
+                        if offer_dynamic
+                        else None,
+                        align="left",
+                        gap="1rem",
+                    ),
+                    footer=ui.output_text("session_info"),
+                    placeholder="Ask a question about the flights…",
+                    height="100%",
+                    width="100%",
+                    show_history=False,
+                    allow_attachments=False,
+                    enable_cancel=False,
+                ),
+                class_="chat-card",
+            ),
+            ui.navset_card_tab(
+                ui.nav_panel(
+                    "About the demo",
+                    ui.h2("New York flights, 2013", class_="h4"),
+                    ui.p(
+                        "The agent's runtime has access to five read-only Parquet files "
+                        "from nycflights13: 336,776 scheduled flights from Newark, JFK "
+                        "and LaGuardia in 2013, plus weather, aircraft, airports and airlines."
+                    ),
+                    ui.tags.table(
+                        ui.tags.caption("Five Parquet files, one table per file"),
+                        ui.tags.thead(
+                            ui.tags.tr(
+                                ui.tags.th("Table"),
+                                ui.tags.th("Rows", class_="text-end"),
+                            )
+                        ),
+                        ui.tags.tbody(
+                            *[
+                                ui.tags.tr(
+                                    ui.tags.td(name),
+                                    ui.tags.td(f"{item['rows']:,}", class_="text-end"),
+                                )
+                                for name, item in originals.items()
+                            ]
+                        ),
+                        class_="table table-sm caption-top",
+                    ),
+                    ui.p(
+                        "The runtime exposes these files as table views. The agent can "
+                        "join, filter and summarize them on demand. Sessions share the files "
+                        "instead of loading a full copy into memory for each visitor. "
+                        "Query results and objects the agent creates still use memory."
+                    ),
+                    ui.h3("The agent's workspace", class_="h5"),
+                    ui.tags.ul(
+                        ui.tags.li(
+                            "The agent can run R, Python and SQL in one persistent workspace, "
+                            "reuse earlier results and pass objects between languages."
+                        ),
+                        ui.tags.li(
+                            "Each visitor gets a separate agent and sandboxed runtime. "
+                            "Several people can work at once on one app server."
+                        ),
+                        ui.tags.li(
+                            "The agent can use installed packages and temporary files. "
+                            "The sandbox restricts file writes and networking."
+                        ),
+                        ui.tags.li(
+                            "Each session has its own temporary directory. Other visitors "
+                            "using the same service account may be able to read those files."
+                        ),
+                    ),
+                    ui.p(
+                        "The agent's code, output and plots appear in the chat. It can also "
+                        "present selected rows or summaries in Table views. Download the "
+                        "analysis as a Quarto report when you finish."
+                    ),
+                    value="about",
+                ),
+                ui.nav_panel(
+                    "Table views",
+                    ui.p("Ask the agent to show a subset or summary here."),
+                    ui.input_select(
+                        "table_view", "View", choices=choices, selected="flights"
+                    ),
+                    ui.output_ui("data_header"),
+                    ui.output_data_frame("data_preview"),
+                    ui.output_ui("data_caption"),
+                    value="tables",
+                ),
+                id="inspection",
+                selected="about",
+                full_screen=True,
+                footer=ui.card_footer(
+                    "Questions, requested data and tool output are sent to the model provider. "
+                    "Your session ends when you disconnect or choose New session.",
+                    class_="pe-5",
+                ),
+            ),
+            col_widths={"md": (7, 5)},
+            row_heights={"xs": ("90vh", "auto"), "md": (1,)},
+        ),
+        title="Console Chat",
+    )
+
+    def server(input: Inputs, output: Outputs, session: Session) -> None:
+        chat = ui.Chat("chat", history=False)
+        status = reactive.value("Ready")
+        identity = reactive.value("Your session starts with your first question")
+        # The latest recorded report outlives a stopped session until the next
+        # New session, like the messages it accompanies.
+        reports = reactive.value({})
+        # Keep the bounded previews returned by show_data, not full tables.
+        views = reactive.value({})
+        backend = None
+        active: asyncio.Task | None = None
+        maintenance: asyncio.Task | None = None
+        failed = False
+        ending = False
+
+        def finished(task: asyncio.Task) -> None:
+            nonlocal active
+            if active is task:
+                active = None
+
+        async def reply(prompt: str):
+            nonlocal backend, active, failed
+            if ending or maintenance is not None:
+                yield "The session is closing. Please wait before sending another question."
+                return
+            if failed:
+                yield "Start a new session to continue after this error."
+                return
+            if active is not None:
+                yield "Wait for the current analysis to finish before sending another question."
+                return
+            active = asyncio.current_task()
+            # Stop can cancel ShinyChat while it delivers a yielded chunk.
+            # The consumer task can finish before this generator is closed.
+            active.add_done_callback(finished)
+            try:
+                if backend is None:
+                    status.set("Starting")
+                    with reactive.isolate():
+                        dynamic = offer_dynamic and input.dynamic()
+                    backend = AnalysisSession(root, catalog, dynamic, private_paths)
+                    await backend.start()
+                    packages = "dynamic packages" if dynamic else "prepared packages"
+                    identity.set(
+                        f"{MODEL} · {packages}",
+                    )
+                status.set("Working")
+                start = len(backend.chat.get_turns())
+                async with contextlib.aclosing(backend.stream(prompt)) as stream:
+                    async for chunk in stream:
+                        if not isinstance(
+                            chunk, (ContentToolRequest, ContentToolResult)
+                        ):
+                            yield chunk
+                            continue
+                        if chunk.name == "suggest_next":
+                            # Keep assistant messages on either side of the
+                            # hidden tool in separate Markdown paragraphs.
+                            if isinstance(chunk, ContentToolResult):
+                                yield "\n\n"
+                            continue
+                        if isinstance(chunk, ContentToolRequest):
+                            # Show the submitted code itself; the result card
+                            # below holds the output.
+                            # Chatlas can return argument errors to the model.
+                            # Only format source that was actually supplied.
+                            args = chunk.arguments
+                            if isinstance(args, dict):
+                                if chunk.name == "show_data":
+                                    args = {"sql": args.get("query")}
+                                async with backend.turn_timeout():
+                                    display = await cell(args)
+                                if display:
+                                    yield display
+                        elif chunk.name == "show_data":
+                            if chunk.error is None:
+                                with reactive.isolate():
+                                    shown = chunk.extra
+                                    key = "query:" + shown["title"]
+                                    saved = {**views.get(), key: shown}
+                                    views.set(saved)
+                                    ui.update_select(
+                                        "table_view",
+                                        choices={
+                                            **choices,
+                                            **{k: v["title"] for k, v in saved.items()},
+                                        },
+                                        selected=key,
+                                    )
+                                    ui.update_navset("inspection", selected="tables")
+                                # The panel's query runs outside Console, so the
+                                # report keeps it as prose rather than a chunk.
+                                async with backend.turn_timeout():
+                                    await backend.send(
+                                        note=f"**Shown in Table views:** {chunk.extra['title']}\n\n"
+                                        + fenced("sql", chunk.extra["query"])
+                                    )
+                            chunk.extra = {
+                                "display": ToolResultDisplay(
+                                    title="Shown in Table views"
+                                    if chunk.error is None
+                                    else "Table query failed",
+                                    show_request=False,
+                                )
+                            }
+                            yield chunk
+                        else:
+                            yield console_output(chunk)
+                # Keep distinct assistant messages in separate Markdown paragraphs.
+                answer = "\n\n".join(
+                    turn.text.strip()
+                    for turn in backend.chat.get_turns()[start:]
+                    if turn.role == "assistant" and turn.text.strip()
+                )
+                try:
+                    reports.set(await backend.reports(answer))
+                except (TimeoutError, OSError):
+                    LOG.exception("Could not collect the recorded report")
+                    reports.set({})
+                    yield "\n\nThe recording is incomplete. This report is unavailable."
+                for kind, language, question in backend.suggestions:
+                    label = {
+                        "visualize": "Visualize",
+                        "investigate": "Investigate",
+                        "method": "Model",
+                    }[kind]
+                    next_prompt = f"Use {language} as the main language. {question}"
+                    if kind == "visualize":
+                        next_prompt += f"\n\nInclude a plot drawn in {language}."
+                    yield ui.tags.button(
+                        ui.strong(label),
+                        ui.span(
+                            language,
+                            class_="next-language badge text-bg-secondary ms-1",
+                            title="Preferred language",
+                        ),
+                        ui.br(),
+                        question,
+                        type="button",
+                        class_="suggestion submit next-question btn btn-light w-100 text-start mt-2",
+                        **{
+                            "data-suggestion": next_prompt,
+                            "data-runtime": language,
+                            "data-kind": kind,
+                        },
+                    )
+                status.set("Ready")
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                LOG.exception("Analysis session failed")
+                failed = True
+                status.set("Error")
+                if backend is not None:
+                    await backend.close()
+                    backend = None
+                yield f"The analysis could not complete ({type(error).__name__}). Start a new session to retry."
+
+        @chat.on_user_submit
+        async def submit(prompt: str) -> None:
+            # Shiny consumes this iterator in an ExtendedTask so startup and
+            # model/tool calls do not block other interactions or clients.
+            await chat.append_message_stream(reply(prompt))
+
+        async def retire(clear: bool, disconnected: bool = False) -> None:
+            nonlocal backend, failed, maintenance
+            try:
+                task = active
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+                if backend is not None:
+                    await backend.close()
+                    backend = None
+                failed = False
+                if not disconnected:
+                    if clear:
+                        await chat.clear_messages(greeting=False)
+                        reports.set({})
+                        views.set({})
+                        ui.update_select(
+                            "table_view", choices=choices, selected="flights"
+                        )
+                        ui.update_navset("inspection", selected="about")
+                    else:
+                        message = (
+                            "Stopped. This runtime and agent conversation were discarded. "
+                            "Your next question starts a fresh session; the earlier messages remain here for reference."
+                        )
+                        await chat.append_message(message)
+                    identity.set("A new session starts with your next question")
+                    status.set("Ready")
+            except Exception:
+                failed = True
+                LOG.exception("Could not close analysis session")
+                if not disconnected:
+                    status.set("Error")
+                    await chat.append_message(
+                        "Could not close the session. Try New session again."
+                    )
+                else:
+                    raise
+            finally:
+                maintenance = None
+
+        @reactive.effect
+        @reactive.event(input.stop)
+        def stop() -> None:
+            nonlocal maintenance
+            if maintenance is None:
+                status.set("Stopping")
+                maintenance = asyncio.create_task(retire(clear=False))
+
+        @reactive.effect
+        @reactive.event(input.reset)
+        def reset() -> None:
+            nonlocal maintenance
+            if maintenance is None:
+                status.set("Starting")
+                maintenance = asyncio.create_task(retire(clear=True))
+
+        async def cleanup() -> None:
+            nonlocal ending
+            ending = True
+            if maintenance is not None:
+                await maintenance
+            await retire(clear=False, disconnected=True)
+
+        session.on_ended(cleanup)
+
+        @reactive.effect
+        def controls() -> None:
+            current = status.get()
+            ui.update_toolbar_input_button(
+                "stop", disabled=current not in ("Starting", "Working")
+            )
+            ui.update_toolbar_input_button("reset", disabled=current == "Stopping")
+
+        @render.text
+        def connection_status() -> str:
+            return status.get()
+
+        @render.text
+        def session_info() -> str:
+            return identity.get()
+
+        @reactive.calc
+        def selected_view():
+            key = input.table_view()
+            if key in originals:
+                return originals[key]
+            saved = views.get()
+            req(key in saved)  # The select input settles after New session clears it.
+            return saved[key]
+
+        @render.ui
+        def data_header():
+            shown = selected_view()
+            return ui.div(
+                ui.h2(shown["title"], class_="h4"),
+                ui.tags.details(
+                    ui.tags.summary("View SQL query"),
+                    ui.pre(ui.code(shown["query"], class_="language-sql")),
+                ),
+            )
+
+        @render.data_frame
+        def data_preview():
+            shown = selected_view()
+            return render.DataGrid(
+                shown["data"], width="100%", filters=True, summary=True
+            )
+
+        @render.ui
+        def data_caption():
+            shown = selected_view()
+            displayed, total = len(shown["data"]), shown["rows"]
+            text = (
+                f"{total:,} rows"
+                if displayed == total
+                else f"First {displayed:,} of {total:,} rows"
+            )
+            return ui.p(
+                text
+                + ". Table filters apply to this preview; ask the agent to filter the full dataset.",
+                class_="data-caption",
+            )
+
+        @reactive.calc
+        def downloadable():
+            return reports.get() if status.get() in ("Ready", "Error") else {}
+
+        @render.ui
+        def export():
+            if not downloadable():
+                return None
+            return ui.download_button(
+                "download_analysis",
+                "Download last completed report"
+                if status.get() == "Error"
+                else "Download report",
+                class_="btn-sm",
+                title="Download a zip containing a Quarto (.qmd) report and its Parquet data",
+            )
+
+        @render.download_button(
+            filename="console-chat-analysis.zip", media_type="application/zip"
+        )
+        def download_analysis():
+            snapshot = req(downloadable())
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name, report in snapshot.items():
+                    archive.writestr(f"console-chat-analysis/{name}", report)
+                for table in TABLES:
+                    archive.write(
+                        DATA / f"{table}.parquet",
+                        f"console-chat-analysis/nycflights13/{table}.parquet",
+                        compress_type=zipfile.ZIP_STORED,
+                    )
+            yield buffer.getvalue()
+
+    app = App(app_ui, server)
+
+    @app.on_shutdown
+    def cleanup_catalog() -> None:
+        catalog.connection.close()
+        catalog_files.cleanup()
+
+    return app
+
+
+app = create_app(
+    root=Path(os.environ.get("DEMO_SESSION_DIR", HERE / ".runtime" / "server")),
+    private_paths=tuple(
+        Path(x) for x in json.loads(os.environ.get("DEMO_PRIVATE_PATHS", "[]"))
+    ),
+    offer_dynamic=os.environ.get("DEMO_DYNAMIC_PACKAGES", "1") == "1",
+)

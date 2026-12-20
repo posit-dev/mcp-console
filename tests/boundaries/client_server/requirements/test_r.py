@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -23,7 +24,7 @@ from support.checkpoints import checkpoint_evidence
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_process_diagnostic
 from support.r import r_test_environment
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.snapshots import platform_snapshots
 from support.resolvers import (
     checkpoint_uv_environment,
@@ -72,9 +73,89 @@ def unsupported_ir_environment(workspace: Path) -> tuple[dict[str, str], Path]:
 
 
 @requires(POSIX, R)
+@executions(DIRECT, SANDBOXED)
+def test_optional_r_resolver_cannot_start(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        resolver = workspace / "ir"
+        resolver.touch(mode=0o644)
+        environment, _ = r_test_environment()
+        environment["PATH"] = os.pathsep.join((str(workspace), environment["PATH"]))
+        with McpClient(
+            binary,
+            execution.serve("-c", "r.packages=[]", "-c", f"python={sys.executable}"),
+            environment,
+            workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(session="no-exec", python="6 * 7")
+            message = last_result_text(client)
+            assert not result.get("isError") and message.splitlines()[-1] == "42", (
+                result
+            )
+            assert (
+                "Using installed R libraries" in message
+                and "Permission denied" in message
+            ), result
+            client.expect("[1] 42\n", session="no-exec", r="6 * 7")
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
 @executions(DIRECT)
-def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Transcript:
-    records = []
+def test_r_preparation_without_a_temporary_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary).resolve()
+        missing = workspace / "missing"
+        environment, _ = r_test_environment()
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "r.packages=[]",
+                "-c",
+                f"python={sys.executable}",
+                "-c",
+                f"resolver.environment.TMPDIR={missing}",
+            ),
+            environment,
+            workspace,
+        ) as client:
+            client.transcript.append(
+                {"fixture": "The resolver's TMPDIR does not exist."}
+            )
+            client.initialize_and_list_tools()
+            initial = client.expect(None, session="mre", python="1 + 1")
+            message = last_result_text(client)
+            assert "Using installed R libraries" in message and message.endswith(
+                "2\n"
+            ), message
+            required = client.send(
+                session="mre", requirements={"r": ["jsonlite"]}, python="ran = True"
+            )
+            assert required.get("isError"), required
+            for result in (initial, required):
+                output = result["content"][0]
+                output["text"], paths = re.subn(
+                    re.escape(str(missing)) + r"/[\w-]+",
+                    "<temporary path>",
+                    output["text"],
+                )
+                assert paths == 1, output
+            client.expect("False\n", session="mre", python="'ran' in globals()")
+            return client.finish()
+
+
+@requires(POSIX, R)
+@executions(DIRECT)
+def test_startup_with_unsupported_ir(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, Transcript] = {}
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
         environment, run_marker = unsupported_ir_environment(workspace)
@@ -92,6 +173,7 @@ def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Tran
                 environment,
                 workspace,
             ) as client:
+                client.transcript.append({"r.resolution": mode, "ir_version": "0.3.0"})
                 client.initialize_and_list_tools()
                 result = client.send(session="old-ir", python="1 + 1")
                 message = last_result_text(client)
@@ -105,8 +187,14 @@ def test_startup_with_unsupported_ir(binary: Path, execution: Execution) -> Tran
                     ), result
                 else:
                     assert result.get("isError"), result
-                records.append({"mode": mode, **client.transcript[-1]})
-    return records
+                transcripts[mode] = client.finish()
+    return TranscriptWithCompanions(
+        transcripts.pop("implicit"),
+        {
+            f"{mode}.yaml": McpTranscript(records)
+            for mode, records in transcripts.items()
+        },
+    )
 
 
 @requires(POSIX)
@@ -662,7 +750,6 @@ def test_evaluates_with_default_managed_r(
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
         environment, record = recording_ir_environment(workspace)
-        environment["MCP_CONSOLE_LANGUAGES"] = "r"
         ambient_library = workspace / "ambient-library"
         ambient_library.mkdir()
         environment["R_LIBS"] = os.pathsep.join(
@@ -671,7 +758,7 @@ def test_evaluates_with_default_managed_r(
 
         client = McpClient(
             binary,
-            execution.serve("-c", "cache=host"),
+            execution.serve("-c", "cache=host", "-c", "languages=[r]"),
             environment,
             current_directory=workspace,
         )
@@ -718,6 +805,8 @@ def test_evaluates_with_default_managed_r(
             """)
         client.expect(None, r=r)
         assert last_result_text(client) == "[1] 42\n", client.transcript[-1]
+        inventory = client.send(requirements={"action": "get"})
+        assert inventory["structuredContent"]["requirements"]["python"] == []
         # Repository labels vary by mirror. Check the default package references
         # passed to ir, including the registry release of reticulate.
         runs = ir_run_records(record)

@@ -2,6 +2,7 @@
 
 The `mcp.console` package adds Console's persistent R, Python, and SQL workbench to an ellmer chat.
 The client runs in your R session; the agent's analysis runs in Console.
+For a complete Shiny app and instructions for deploying it to Posit Connect, see [Build a Shiny app with ellmer](SHINY.md).
 
 ## Add Console to a chat
 
