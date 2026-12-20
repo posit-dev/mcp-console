@@ -310,7 +310,10 @@ S7::method(as.list, RetentionConfig) <- function(x, ...) {
 #'   and `tempdir`, or `FALSE` for host execution. Profiles are `"read_only"`
 #'   (the default), `"workspace"` (project writes with metadata protection),
 #'   and `"inherit_codex"` (client permissions). Filesystem entries are
-#'   `read_only`, `read_write`, and `deny` path vectors. Temporary storage is
+#'   `read_only`, `read_write`, and `deny` path vectors. The optional
+#'   `read_only_if_exists` and `deny_if_exists` vectors apply the corresponding
+#'   rules only to paths present when Console selects the policy. Missing paths
+#'   keep their parent permissions even if created later. Temporary storage is
 #'   `"managed"` (the default), `"read_write"`, or `"read_only"`.
 #'   Set `tempdir = list(managed = list(parent = "/path/to/temp"))` to choose
 #'   a parent for workers' private temporary directories. The path must be

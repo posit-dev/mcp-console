@@ -7,7 +7,9 @@ test_that("sandbox mappings use the same shape as config.yaml", {
     filesystem = list(
       read_only = c("./data", "./.claude"),
       read_write = ".",
-      deny = "./secrets"
+      deny = "./secrets",
+      read_only_if_exists = c(".git", ".agents"),
+      deny_if_exists = ".env"
     ),
     network = list(
       proxy = list(
@@ -25,7 +27,9 @@ test_that("sandbox mappings use the same shape as config.yaml", {
     filesystem = list(
       read_only = list("./data", "./.claude"),
       read_write = list("."),
-      deny = list("./secrets")
+      deny = list("./secrets"),
+      read_only_if_exists = list(".git", ".agents"),
+      deny_if_exists = list(".env")
     ),
     network = list(
       proxy = list(
@@ -111,6 +115,17 @@ test_that("omitted mappings and explicit empty arrays stay distinct", {
       sandbox = list(filesystem = list(read_write = character()))
     )),
     '{"sandbox":{"filesystem":{"read_write":[]}}}'
+  )
+  expect_identical(
+    policy_json(ConsoleConfig(
+      sandbox = list(
+        filesystem = list(
+          read_only_if_exists = character(),
+          deny_if_exists = character()
+        )
+      )
+    )),
+    '{"sandbox":{"filesystem":{"read_only_if_exists":[],"deny_if_exists":[]}}}'
   )
   expect_identical(
     policy_json(ConsoleConfig(sandbox = list(network = list()))),
