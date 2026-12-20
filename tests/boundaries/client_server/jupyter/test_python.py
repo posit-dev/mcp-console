@@ -140,6 +140,26 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
 
 
 @requires(JUPYTER)
+def test_failed_kernel_info(binary: Path) -> Transcript:
+    with jupyter_client(binary, kernel_fixture="jupyter_failed_info.py") as (
+        client,
+        workspace,
+    ):
+        client.transcript[0]["scenario"] = (
+            "Kernel information failure withholds the first cell."
+        )
+        client.transcript[0]["fixture"] += (
+            " The live IPythonKernel returns a kernel_info_reply with error status."
+        )
+        result = client.send(code='open("unexpected", "w").close()')
+        assert (
+            result["isError"] and "failed handshake" in result["content"][0]["text"]
+        ), result
+        assert not (workspace / "unexpected").exists()
+        return normalize_jupyter_paths(normalize_recording(client.finish(), workspace))
+
+
+@requires(JUPYTER)
 def test_delayed_kernel_info_replies_survive_retries(binary: Path) -> Transcript:
     with jupyter_client(binary, kernel_fixture="jupyter_delayed_info.py") as (
         client,

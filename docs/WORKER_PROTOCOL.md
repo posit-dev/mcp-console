@@ -123,10 +123,11 @@ Closure and direct-child exit do not prove native cleanup.
 The [Jupyter adapter](JUPYTER.md) maps a public `code` cell to `evaluate` with `language: "kernel"` and forwards its source to the selected kernel.
 Dependency changes are rejected by the server before dispatch; the adapter implements no preparation callbacks.
 
-`ready` follows Jupyter's kernel and IOPub readiness handshake.
+`ready` follows a successful kernel-information reply, matching IOPub idle status, and stdin connection.
 The first matching `busy` status or input request produces `cell_started`.
 The input request can arrive first because stdin and IOPub use separate channels.
 Both its shell `execute_reply` and IOPub `idle` status must arrive before `completed`, so a shell reply cannot discard pending IOPub results.
+The adapter also waits for matching control replies to all message-mode interrupts for that execution before allowing the next cell.
 Kernel language errors remain diagnostic output followed by completion.
 Jupyter input requests consume newline-terminated strings from the generation's queued stdin; direct kernel-process stdin is unavailable.
 

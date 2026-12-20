@@ -1,0 +1,16 @@
+---
+scenario: Kernel information failure withholds the first cell.
+fixture: >-
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport. The live IPythonKernel returns a kernel_info_reply with error
+  status.
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
+---
+send:
+  code: open("unexpected", "w").close()
+result:
+  content:
+    - type: text
+      text: "  + Exception Group Traceback (most recent call last):\n  |   File \"<string>\", line 581, in <module>\n  |     main()\n  |     ~~~~^^\n  |   File \"<string>\", line 577, in main\n  |     asyncio.run(Adapter(options).run())\n  |     ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"<python-stdlib>/asyncio/runners.py\", line 196, in run\n  |     return runner.run(main)\n  |            ~~~~~~~~~~^^^^^^\n  |   File \"<python-stdlib>/asyncio/runners.py\", line 119, in run\n  |     return self._loop.run_until_complete(task)\n  |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  |   File \"<python-stdlib>/asyncio/base_events.py\", line 726, in run_until_complete\n  |     return future.result()\n  |            ~~~~~~~~~~~~~^^\n  |   File \"<string>\", line 567, in run\n  |     raise outcome\n  |   File \"<string>\", line 559, in run\n  |     task.result()\n  |     ~~~~~~~~~~~^^\n  |   File \"<string>\", line 484, in serve\n  |     async with asyncio.TaskGroup() as group:\n  |                ~~~~~~~~~~~~~~~~~^^\n  |   File \"<python-stdlib>/asyncio/taskgroups.py\", line 71, in __aexit__\n  |     return await self._aexit(et, exc)\n  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"<python-stdlib>/asyncio/taskgroups.py\", line 173, in _aexit\n  |     raise BaseExceptionGroup(\n  |     ...<2 lines>...\n  |     ) from None\n  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n  +-+---------------- 1 ----------------\n    | Traceback (most recent call last):\n    |   File \"<string>\", line 486, in serve\n    |     await self.wait_ready(self.client)\n    |   File \"<string>\", line 201, in wait_ready\n    |     raise RuntimeError(error_text(message[\"content\"]))\n    | RuntimeError: StartupError: failed handshake\n    | \n    +------------------------------------\n[worker sideband read failed: worker sideband closed]\n[worker exited with status 1]"
+  isError: true

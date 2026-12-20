@@ -490,7 +490,7 @@ impl Client {
                 builtin: environment
                     .as_ref()
                     .is_some_and(|environment| !environment.custom_worker),
-                languages: self.0.languages,
+                languages: self.0.languages.filter(|languages| !languages.kernel),
                 local_runtime: environment
                     .as_ref()
                     .and_then(|environment| environment.local_runtime.as_ref()),

@@ -23,6 +23,20 @@ def test_persistent_r_errors_and_plot_output(binary: Path) -> Transcript:
         (workspace / "jupyter_client.py").write_text(
             "raise ImportError('workspace module')", encoding="utf-8"
         )
+        client.expect(
+            '[input requested: ""]\n[1] "first"\n', code="readline()", stdin="first\n"
+        )
+        wait_for_evaluation_output(
+            client,
+            '[input requested: "next: "]\n[waiting for stdin]',
+            "Ark prompt",
+            completion_timeout_seconds=30,
+            code='readline("next: ")',
+        )
+        client.expect("\n", control="interrupt")
+        client.expect(
+            '[input requested: ""]\n[1] "second"\n', code="readline()", stdin="second\n"
+        )
         client.expect("[1] 42\n", code="answer <- 40; answer + 2")
         wait_for_evaluation_output(
             client,

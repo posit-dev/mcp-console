@@ -141,7 +141,7 @@ class Adapter:
             self.interrupted.clear()
             if not self.kernel_ready:
                 raise RuntimeError("Jupyter startup interrupted")
-            await self.events.put(("interrupt", None))
+            await self.events.put(("interrupt", self.current))
 
     async def watch_child(self) -> None:
         assert self.child is not None
@@ -160,13 +160,15 @@ class Adapter:
             sys.stderr.write(error_text(content))
             sys.stderr.flush()
 
-    async def wait_ready(self, client: AsyncKernelClient) -> dict:
+    async def wait_ready(self, client: AsyncKernelClient) -> None:
+        import zmq
+
         # A live child can take time to bind its heartbeat socket. Its process
-        # observer owns death detection; readiness requires both Jupyter channels.
+        # observer owns death detection independently of channel readiness.
         # Retry because PUB/SUB can drop messages before subscription, retaining
         # each request's progress: a late reply must not become stale on retry.
         pending: set[str] = set()
-        replies: dict[str, dict] = {}
+        replies: set[str] = set()
         idle: set[str] = set()
         receivers = {
             self.pending_read(client, "shell"): "shell",
@@ -195,7 +197,9 @@ class Adapter:
                         self.startup_output(message)
                     if request in pending:
                         if channel == "shell" and kind == "kernel_info_reply":
-                            replies[request] = message["content"]
+                            if message["content"].get("status") == "error":
+                                raise RuntimeError(error_text(message["content"]))
+                            replies.add(request)
                         elif (
                             channel == "iopub"
                             and kind == "status"
@@ -203,8 +207,11 @@ class Adapter:
                         ):
                             idle.add(request)
                     receivers[self.pending_read(client, channel)] = channel
-                for request in replies.keys() & idle:
-                    return replies[request]
+                if replies & idle:
+                    # Stdin is an independent DEALER. IMMEDIATE makes it
+                    # writable only once its connection has completed.
+                    await client.stdin_channel.socket.poll(flags=zmq.POLLOUT)
+                    return
 
     async def display(self, data: dict) -> None:
         # MCP has no HTML/widget display surface. Prefer one supported image;
@@ -291,6 +298,7 @@ class Adapter:
 
     async def dispatch(self) -> None:
         assert self.client is not None and self.child is not None
+        interrupts: set[str] = set()
         while True:
             channel, message = await self.events.get()
             if channel == "command":
@@ -301,10 +309,16 @@ class Adapter:
             elif channel == "interrupt":
                 # A kernel can ignore SIGINT. Keep its prompt live until a
                 # reply, a replacement prompt, or execution completion.
-                if self.child.returncode is None:
+                if (
+                    message is not None
+                    and message is self.current
+                    and self.child.returncode is None
+                ):
                     if self.interrupt_mode == "message":
-                        await self.send_message(
-                            self.client, "control", "interrupt_request"
+                        interrupts.add(
+                            await self.send_message(
+                                self.client, "control", "interrupt_request"
+                            )
                         )
                     else:
                         self.child.send_signal(signal.SIGINT)
@@ -316,7 +330,9 @@ class Adapter:
                     if self.current and self.current.request_id == parent
                     else None
                 )
-                if channel == "iopub":
+                if channel == "control" and kind == "interrupt_reply":
+                    interrupts.discard(parent)
+                elif channel == "iopub":
                     if kind == "stream":
                         await self.emit(
                             "console_diagnostic"
@@ -356,7 +372,13 @@ class Adapter:
                     self.input_pending = True
                     await self.emit("input_requested", prompt=content["prompt"])
                     await self.input_reply()
-            if self.current and self.current.idle and self.current.reply is not None:
+            # A late control request must not reach a successor execution.
+            if (
+                not interrupts
+                and self.current
+                and self.current.idle
+                and self.current.reply is not None
+            ):
                 assert self.started, "kernel completed before reporting cell entry"
                 await self.cancel_input()
                 reply = self.current.reply
@@ -440,6 +462,7 @@ class Adapter:
         # KernelManager's launcher unconditionally detaches POSIX sessions. Keep
         # this child in Console's process tree and own its wait/termination here.
         context = zmq.asyncio.Context()
+        context.setsockopt(zmq.IMMEDIATE, 1)
         launch = asyncio.create_task(
             asyncio.create_subprocess_exec(
                 *command, stdin=asyncio.subprocess.DEVNULL, env=environment
@@ -463,7 +486,7 @@ class Adapter:
                 await self.wait_ready(self.client)
                 self.kernel_ready = True
                 await self.emit("ready")
-                for channel in ("shell", "iopub", "stdin"):
+                for channel in ("shell", "iopub", "stdin", "control"):
                     group.create_task(self.read_channel(self.client, channel))
                 group.create_task(self.dispatch())
         finally:

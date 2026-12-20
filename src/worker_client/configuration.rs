@@ -45,7 +45,7 @@ pub(crate) struct ClientConfiguration {
     pub(super) python_only: bool,
     pub(super) python_preparation: bool,
     pub(super) resolver_preparation: Mutex<Option<crate::resolver::preparation::Preparation>>,
-    /// Local built-in workers retain the controller selection across generations.
+    /// Captured source languages for built-in and Jupyter sessions.
     pub(super) languages: Option<crate::cell::Languages>,
     /// A default worker may be replaced without discarding user runtime state.
     pub(super) unused_default: AtomicBool,
@@ -116,8 +116,7 @@ impl ClientConfiguration {
             "-u".into(),
             "-c".into(),
             include_str!("../jupyter/worker.py").into(),
-            "--kernel".into(),
-            selection.kernel.clone().into(),
+            format!("--kernel={}", selection.kernel).into(),
             "--transport".into(),
             transport.name().into(),
         ];
@@ -145,7 +144,7 @@ impl ClientConfiguration {
         {
             arguments.push("--private-runtime".into());
         }
-        Ok(Self::with_arguments(
+        let mut configuration = Self::with_arguments(
             selection.python.clone(),
             arguments,
             None,
@@ -163,7 +162,9 @@ impl ClientConfiguration {
                 started_with_installed_r: false,
             },
             Default::default(),
-        ))
+        );
+        configuration.languages = Some(selection.languages());
+        Ok(configuration)
     }
 
     pub(crate) fn builtin(

@@ -139,10 +139,14 @@ Console owns the adapter; the adapter owns and reaps its direct kernel child.
 It keeps the child in the existing process group instead of using `KernelManager`'s detached-session launcher.
 Normal shutdown requests kernel shutdown, then terminates or kills an unresponsive child within the relay's retirement budget.
 Kernel death wakes an idle or evaluating adapter and fails that worker; restart creates a fresh kernel and fresh connection credentials.
-Readiness requires a matching kernel-information reply and IOPub status within 30 seconds; a missing heartbeat during startup does not imply process death.
+Within 30 seconds the adapter must receive a successful kernel-information reply and the corresponding IOPub idle status, and connect the stdin channel.
+An explicit kernel-information error fails startup before pending source runs.
+A missing heartbeat during startup does not imply process death.
 Replies and idle messages remain correlated across readiness retries, so a delayed channel does not invalidate an earlier request.
 Readiness forwards received startup text and errors through process stdout/stderr before announcing the worker ready.
 Messages published before subscription and startup rich displays are not guaranteed to be captured.
+Message-mode kernels must acknowledge each interrupt on the control channel before Console can complete the cell.
+If the acknowledgment never arrives, restart the session.
 An accepted interruption during initial startup retires the acquired child and discards the pending source before evaluation.
 A restart already in progress can reject a second control request.
 In that case, code submitted with the restart can still run.

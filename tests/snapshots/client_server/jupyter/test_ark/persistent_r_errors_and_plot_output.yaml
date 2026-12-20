@@ -7,6 +7,48 @@ fixture: >-
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
 ---
 send:
+  code: readline()
+  stdin: |
+    first
+result:
+  content:
+    - type: text
+      text: |
+        [input requested: ""]
+        [1] "first"
+  isError: false
+---
+send:
+  code: "readline(\"next: \")"
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "next: "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: "\n"
+  isError: false
+---
+send:
+  code: readline()
+  stdin: |
+    second
+result:
+  content:
+    - type: text
+      text: |
+        [input requested: ""]
+        [1] "second"
+  isError: false
+---
+send:
   code: answer <- 40; answer + 2
 result:
   content:

@@ -68,7 +68,7 @@ def jupyter_client(
         root = Path(directory)
         workspace = root / "workspace"
         workspace.mkdir()
-        name = f"console-{kernel}"
+        name = "-console-ark" if kernel == "ark" else f"console-{kernel}"
         specification = root / "jupyter" / "kernels" / name
         specification.mkdir(parents=True)
         environment = dict(os.environ)
@@ -147,8 +147,7 @@ def jupyter_client(
             binary,
             execution.serve(
                 "--no-config",
-                "--jupyter-kernel",
-                name,
+                f"--jupyter-kernel={name}",
                 "--jupyter-python",
                 str(python),
                 "--jupyter-transport",
