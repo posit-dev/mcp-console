@@ -1,10 +1,10 @@
 ---
 scenario: The memory guard stops an idle worker before the next client call.
 fixture: >-
-  A custom worker executes Python. Native host observations report 1024
-  MiB of RAM and host-controlled resident memory in one selected process.
-  The failing sample is 950 MiB; the idle case first verifies that 900 MiB
-  survives. No large allocation is made.
+  A custom worker executes Python. Native host observations report 1024 MiB of
+  RAM and host-controlled resident memory in one selected process. The failing
+  sample is 950 MiB. No large allocation is made. The first two samples report
+  900 MiB.
 ---
 !same-as custom MCP initialization for this execution mode
 ---

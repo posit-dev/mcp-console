@@ -3,12 +3,13 @@
 import os
 import sys
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.assertions import last_tool_text
+from support.assertions import last_tool_text, last_result_text
 from support.allocations import AllocationProfile
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient
@@ -16,7 +17,13 @@ from support.events import Events
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
-from support.processes import host_process_id, process_exists, stop_process_id
+from support.processes import (
+    capture_process_identity,
+    host_process_id,
+    process_exists,
+    kill_processes,
+    live_processes,
+)
 from support.progress import without_elapsed
 from support.records import Transcript
 from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, requires
@@ -30,7 +37,10 @@ MEMORY_BANNER = (
 )
 
 
-def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcript:
+def memory_case(
+    binary: Path, execution: Execution, *, active: bool, named: bool = False
+) -> Transcript:
+    session = {"session": "alpha"} if named else {}
     fixtures = Path(__file__).resolve().parents[3] / "fixtures"
     with tempfile.TemporaryDirectory() as directory, Events() as events:
         root = Path(directory)
@@ -41,7 +51,7 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
             "MCP_CONSOLE_TEST_MEMORY_ROOT": directory,
             LOADER_VARIABLE: str(build_interposer(root, "worker_memory")),
         }
-        descendants: list[int] = []
+        identities = []
         try:
             writable_root = (
                 ("--writable-root", directory) if execution == SANDBOXED else ()
@@ -51,7 +61,13 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                 closing(AllocationProfile(root)) as allocations,
                 McpClient(
                     binary,
-                    execution.serve("--worker", str(fixtures / "zod"), *writable_root),
+                    execution.serve(
+                        "--worker",
+                        str(fixtures / "zod"),
+                        "-c",
+                        "sessions.max=2",
+                        *writable_root,
+                    ),
                     {
                         **environment,
                         **allocations.environment,
@@ -72,13 +88,20 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                             "A custom worker executes Python. Native host observations report "
                             "1024 MiB of RAM and host-controlled resident memory in "
                             + ("17 children. " if active else "one selected process. ")
-                            + "The failing sample is 950 MiB; the idle case "
-                            "first verifies that 900 MiB survives. No large allocation is made."
+                            + "The failing sample is 950 MiB. No large allocation is made."
+                            + (
+                                " A second named session must start before the error is collected."
+                                if named
+                                else ""
+                                if active
+                                else " The first two samples report 900 MiB."
+                            )
                         ),
                     }
                 )
                 client.initialize_and_list_tools()
                 client.send(
+                    **session,
                     # fmt: python
                     python=code("""
                         import os
@@ -96,7 +119,7 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                 )
                 client.transcript[-1]["result"]["content"][0]["text"] = "<worker pid>\n"
                 targets = [(worker, 950)]
-                if not active:
+                if not active and not named:
                     allocations.start()
                     (root / "target").write_text(f"{worker} 900", encoding="utf-8")
                     sampled.wait(
@@ -133,6 +156,7 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                         host_process_id(int(pid), client.process.pid)
                         for pid in last_tool_text(client).split()
                     ]
+                    identities = [capture_process_identity(pid) for pid in descendants]
                     assert len(set(descendants)) == 17, descendants
                     # All 17 children are needed: any 16 total at most 896 MiB,
                     # below 90% of 1024 MiB regardless of enumeration order.
@@ -163,6 +187,26 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                     "memory guard did not stop the worker without a client poll"
                 )
                 assert client.process.poll() is None, "memory guard stopped the server"
+                if named:
+                    # Only admission of beta proves that alpha released its slot.
+                    start = len(client.transcript)
+                    deadline = client.response_deadline()
+                    while True:
+                        result = client.send(session="beta", python="print(42)")
+                        if not result["isError"]:
+                            break
+                        assert (
+                            "session limit reached (sessions.max = 2)"
+                            in last_result_text(client)
+                        ), result
+                        assert time.monotonic() < deadline, result
+                    assert last_tool_text(client) == "42\n"
+                    del client.transcript[start:-1]
+                    result = client.send(session="alpha", control="restart")
+                    assert result["isError"] and MEMORY_BANNER in last_result_text(
+                        client
+                    ), result
+                    return client.finish()
                 result = client.send()
                 expected = (
                     f"{MEMORY_BANNER}\n"
@@ -183,11 +227,11 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                 assert not process_exists(worker), (
                     "memory guard left the old worker alive"
                 )
-                survivors = [pid for pid in descendants if process_exists(pid)]
+                survivors = live_processes(identities)
                 assert not survivors, (
                     f"memory guard left the worker's children alive: {survivors}"
                 )
-                descendants.clear()
+                identities.clear()
                 client.send(
                     # fmt: python
                     python=code("""
@@ -202,8 +246,7 @@ def memory_case(binary: Path, execution: Execution, *, active: bool) -> Transcri
                 )
                 return client.finish()
         finally:
-            for descendant in descendants:
-                stop_process_id(descendant)
+            kill_processes(identities)
 
 
 @requires(NATIVE_FIXTURES, PROCESS_EVENTS)
@@ -220,6 +263,14 @@ def test_stops_idle_worker_and_retains_reason(
     binary: Path, execution: Execution
 ) -> Transcript:
     return memory_case(binary, execution, active=False)
+
+
+@requires(NATIVE_FIXTURES, PROCESS_EVENTS)
+@executions(DIRECT)
+def test_idle_limit_releases_named_capacity_before_poll(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return memory_case(binary, execution, active=False, named=True)
 
 
 if __name__ == "__main__":

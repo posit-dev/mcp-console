@@ -371,10 +371,25 @@ fn dispatch_worker_events(
             WorkerEvent::MemoryLimit(error) => {
                 // The command transport must remain open for immediate
                 // relay-owned termination. This is a session policy failure.
+                callbacks.client.fail_priority(&commands, &error);
                 if !retiring {
                     candidates.clear();
-                    fail_dispatch(&operation, &mut startup, &interrupts, error);
+                    fail_dispatch(&operation, &mut startup, &interrupts, error.clone());
                     semantic_failure = true;
+                    // The evaluator owns the worker lock during a cell. If it
+                    // retires this launch first, the idle task becomes a no-op.
+                    // Neither the dispatcher nor the monitor may join itself.
+                    let callbacks = callbacks.clone();
+                    let commands = commands.clone();
+                    thread::spawn(move || {
+                        let client = callbacks.client;
+                        let mut worker = client.0.worker.lock().expect("worker lock");
+                        if let super::WorkerState::Running(running) = &*worker
+                            && running.shutdown_handle().owns_commands(&commands)
+                        {
+                            client.retire_idle_failure(&mut worker, &callbacks.generation, error);
+                        }
+                    });
                 }
             }
             WorkerEvent::TransportFailure(error) => {

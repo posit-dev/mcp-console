@@ -133,6 +133,7 @@ struct GenerationRetirement {
 
 #[derive(Default)]
 struct RetirementState {
+    memory_failure: Option<String>,
     budgets: Option<(Instant, Instant)>,
     requesting: bool,
     requested: Option<(RelayRetirementAllowance, Result<(), String>)>,
@@ -901,6 +902,9 @@ impl Worker {
     }
 
     pub(super) fn write_stdin(&self, stdin: String) -> Result<(), String> {
+        if let Some(error) = self.shutdown_handle().memory_failure() {
+            return Err(error);
+        }
         self.stdin.send(stdin)
     }
 
@@ -1342,18 +1346,34 @@ impl WorkerShutdownHandle {
         self.operation.is_bootstrapping()
     }
 
+    pub(super) fn memory_failure(&self) -> Option<String> {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .memory_failure
+            .clone()
+    }
+
     fn stop_for_memory(&self, message: String) {
         let deadline = Instant::now();
         // Reserve immediate termination before failure wakes a replacement or
         // restart. They must share this deadline and the existing cleanup owner.
-        self.reserve_shutdown(deadline, relay_retirement_deadline(deadline));
+        {
+            let mut state = self
+                .retirement
+                .state
+                .lock()
+                .expect("generation retirement lock");
+            if state.budgets.is_some() {
+                return;
+            }
+            state.budgets = Some((deadline, relay_retirement_deadline(deadline)));
+            state.memory_failure = Some(message.clone());
+        }
         // Startup has its own waiter; preserve the same reason in its ordered
         // event stream before shutdown can produce transport/exit diagnostics.
-        let _ = self
-            .commands
-            .events
-            .send(WorkerEvent::MemoryLimit(message.clone()));
-        self.operation.fail(message);
+        let _ = self.commands.events.send(WorkerEvent::MemoryLimit(message));
         self.request_shutdown(deadline, relay_retirement_deadline(deadline));
     }
 

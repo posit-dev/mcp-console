@@ -1000,6 +1000,13 @@ impl Client {
             *worker = WorkerState::Stopped;
         }
         let retired_worker = matches!(retirement, WorkerRetirement::Stopped { .. });
+        // If restart acquired the idle worker first, it owns delivery too.
+        #[cfg(any(unix, windows))]
+        if retired_worker
+            && let Some(error) = retiring_worker.and_then(|handle| handle.memory_failure())
+        {
+            self.0.output.push_failure(SendFailure::from(error));
+        }
         if let WorkerRetirement::Stopped {
             outcome: Some(outcome),
             failed: true,

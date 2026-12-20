@@ -1,12 +1,11 @@
 ---
 scenario: >-
-  The memory guard stops an active worker whose children together exceed
-  the limit.
+  The memory guard stops an active worker whose children together exceed the
+  limit.
 fixture: >-
-  A custom worker executes Python. Native host observations report 1024
-  MiB of RAM and host-controlled resident memory in 17 children. The
-  failing sample is 950 MiB; the idle case first verifies that 900 MiB
-  survives. No large allocation is made.
+  A custom worker executes Python. Native host observations report 1024 MiB of
+  RAM and host-controlled resident memory in 17 children. The failing sample is
+  950 MiB. No large allocation is made.
 ---
 !same-as custom MCP initialization for this execution mode
 ---
