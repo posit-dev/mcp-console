@@ -113,9 +113,14 @@ If [native R startup](RUNTIME_CONFIGURATION.md#native-r-startup) initializes Pyt
 R remains usable.
 To run Python cells, remove the call that initializes Python from R startup and restart the session.
 
-With an incompatible version, the bridge reports an error on attribute or item access through `r` or `py` and on calls to `py_import()`, `py_eval()`, or `py_run_string()`.
+With an incompatible version, calls to `py_import()`, `py_eval()`, and `py_run_string()` report a bridge error.
+Accessing attributes or items through `r`, Console's `py` proxy, or `reticulate::py` reports the same error.
+
+Console installs these checks after native R startup, so they also apply to later imports of `py`.
+If R attaches reticulate or a package imports `py` during startup, those earlier bindings can retain reticulate's original behavior.
+For example, with reticulate 1.46 and managed Python, reading `py$answer` through an earlier binding can return `NULL` even when `answer` exists in Python.
+
 For managed Python, `py_require()`, when available, shows the requirements Console accepted but cannot change them.
-These checks apply after native R startup.
 If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting-and-replacing-requirements) by sending `{"requirements":{"action":"get"}}`.
 
 ## SQL and DuckDB
