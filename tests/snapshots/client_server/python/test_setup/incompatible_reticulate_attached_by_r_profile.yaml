@@ -1,0 +1,44 @@
+---
+fixture: The R profile initializes reticulate 1.46.0 with py_config().
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: answer = 42
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: |
+    stopifnot(
+      getNamespaceVersion("reticulate") == "1.46.0",
+      reticulate::py_available(initialize = FALSE)
+    )
+    failure <- tryCatch(py_eval("answer"), error = conditionMessage)
+    stopifnot(
+      identical(tryCatch(py_import("math"), error = conditionMessage), failure),
+      identical(
+        tryCatch(py_run_string("answer = 1"), error = conditionMessage),
+        failure
+      )
+    )
+    failure
+result:
+  content:
+    - type: text
+      text: >
+        [1] "installed reticulate lacks the hooks required for this R/Python
+        bridge"
+  isError: false
+---
+send:
+  python: answer
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

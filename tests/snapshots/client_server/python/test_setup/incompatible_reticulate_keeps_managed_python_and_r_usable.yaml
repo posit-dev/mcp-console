@@ -32,7 +32,10 @@ result:
 ---
 send:
   r: |
+    Sys.setenv(RETICULATE_UV = "missing-worker-uv")
     before <- py_require()
+    printed <- capture.output(suppressMessages(print(before)))
+    stopifnot(length(printed) > 0L)
     failure <- tryCatch(reticulate::py_require("six"), error = conditionMessage)
     stopifnot(
       identical(

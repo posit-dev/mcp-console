@@ -358,15 +358,26 @@ base::local(
         )
       }
       bindings <- names(candidate)
-      if (!all(hooks %in% bindings) || !bindingIsActive("py", candidate)) {
+      compatible <- all(hooks %in% bindings) && bindingIsActive("py", candidate)
+      if (!is.na(state$managed)) {
+        state$install_managed_python(replace_binding, compatible)
+      }
+      if (!compatible) {
         unavailable <- function(...) {
           stop(
             "installed reticulate lacks the hooks required for this R/Python bridge",
             call. = FALSE
           )
         }
-        if ("ensure_python_initialized" %in% bindings) {
-          replace_binding("ensure_python_initialized", unavailable)
+        # After a native startup profile initializes Python, the evaluation
+        # helpers enter their native implementations without checking again.
+        calls <- c(
+          "ensure_python_initialized",
+          "py_eval_impl",
+          "py_run_string_impl"
+        )
+        for (name in intersect(calls, bindings)) {
+          replace_binding(name, unavailable)
         }
         # library() reads py to check for conflicts. Reject attribute access
         # instead of returning NULL, which lets py$name <- value create an R list.
@@ -377,29 +388,7 @@ base::local(
           }
           replace_binding("py", function() proxy)
         }
-        # Native startup may already have imported py_require. Keep its
-        # manifest readable but reject writes from every copy of the function.
-        if (!is.na(state$managed) && "py_require" %in% bindings) {
-          requirements <- candidate$py_require()
-          rm(list = "python_requirements", envir = candidate$.globals)
-          makeActiveBinding(
-            "python_requirements",
-            function(value) {
-              if (missing(value)) {
-                return(requirements)
-              }
-              stop(
-                "installed reticulate lacks the hooks required for managed Python declarations",
-                call. = FALSE
-              )
-            },
-            candidate$.globals
-          )
-        }
         return(invisible())
-      }
-      if (!is.na(state$managed)) {
-        state$install_managed_python()
       }
       namespace <<- candidate
       globals <<- get(".globals", envir = namespace)

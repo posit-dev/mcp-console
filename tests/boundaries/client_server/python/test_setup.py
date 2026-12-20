@@ -204,6 +204,19 @@ def test_unloadable_reticulate_preserves_r_and_selected_python(
             return client.finish()
 
 
+def reticulate_146_environment(
+    root: Path, startup: str, *packages: str
+) -> dict[str, str]:
+    env, _ = r_test_environment()
+    # This snapshot has reticulate 1.46, before the managed requirements hook.
+    library = installed_r_library(
+        env | {"IR_EXCLUDE_NEWER": "2026-08-31"}, *packages, "reticulate"
+    )
+    profile = root / ".Rprofile"
+    profile.write_text(startup)
+    return env | {"R_LIBS": str(library), "R_PROFILE_USER": str(profile)}
+
+
 @requires(R, SQL, command("ir"), command("uv"))
 @executions(DIRECT, SANDBOXED)
 def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
@@ -211,14 +224,9 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        env, _ = r_test_environment()
-        # This snapshot has reticulate 1.46, before the managed requirements hook.
-        library = installed_r_library(
-            env | {"IR_EXCLUDE_NEWER": "2026-08-31"}, "duckdb", "reticulate"
+        env = reticulate_146_environment(
+            root, "startup_require <- reticulate::py_require\n", "duckdb"
         )
-        profile = root / ".Rprofile"
-        profile.write_text("startup_require <- reticulate::py_require\n")
-        env.update(R_LIBS=str(library), R_PROFILE_USER=str(profile))
         config = configure(
             root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
         )
@@ -252,7 +260,10 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                 '[1] "installed reticulate lacks the hooks required for managed Python declarations"\n',
                 # fmt: r
                 r=code("""
+                    Sys.setenv(RETICULATE_UV = "missing-worker-uv")
                     before <- py_require()
+                    printed <- capture.output(suppressMessages(print(before)))
+                    stopifnot(length(printed) > 0L)
                     failure <- tryCatch(reticulate::py_require("six"), error = conditionMessage)
                     stopifnot(
                       identical(
@@ -285,6 +296,53 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                     """),
             )
             client.expect("[1] 42\n", r="retained")
+            client.expect("42\n", python="answer")
+            return client.finish()
+
+
+@requires(R, command("ir"), command("uv"))
+@executions(DIRECT, SANDBOXED)
+def test_incompatible_reticulate_attached_by_r_profile(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env = reticulate_146_environment(root, "invisible(reticulate::py_config())\n")
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "r.resolution=disabled", "-c", "python.managed.packages=[numpy]"
+            ),
+            env,
+            root,
+            use_r_startup_files=True,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The R profile initializes reticulate 1.46.0 with py_config()."
+                }
+            )
+            client.initialize_and_list_tools()
+            client.expect(python="answer = 42")
+            client.expect(
+                '[1] "installed reticulate lacks the hooks required for this R/Python bridge"\n',
+                # fmt: r
+                r=code("""
+                    stopifnot(
+                      getNamespaceVersion("reticulate") == "1.46.0",
+                      reticulate::py_available(initialize = FALSE)
+                    )
+                    failure <- tryCatch(py_eval("answer"), error = conditionMessage)
+                    stopifnot(
+                      identical(tryCatch(py_import("math"), error = conditionMessage), failure),
+                      identical(
+                        tryCatch(py_run_string("answer = 1"), error = conditionMessage),
+                        failure
+                      )
+                    )
+                    failure
+                    """),
+            )
             client.expect("42\n", python="answer")
             return client.finish()
 
