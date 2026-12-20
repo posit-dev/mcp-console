@@ -21,7 +21,11 @@ from support.checkpoints import FifoCheckpoint
 from support.processes import host_process_id, process_exists, stop_process_id
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
-from support.normalization import code, normalize_python_resolution_error
+from support.normalization import (
+    code,
+    normalize_python_resolution_error,
+    normalize_python_traceback_paths,
+)
 from support.native import build_interposer
 from support.python import runtime_source_line, virtualenv_python
 from support.records import Transcript
@@ -297,6 +301,8 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
             )
             client.expect("[1] 42\n", r="retained")
             client.expect("42\n", python="answer")
+            client.expect("[prepared]", requirements={"python": ["six"]})
+            client.expect('[1] "six"\n', r="py_require()$packages")
             return client.finish()
 
 
@@ -311,7 +317,14 @@ def test_incompatible_reticulate_attached_by_r_profile(
         with McpClient(
             binary,
             execution.serve(
-                "-c", "r.resolution=disabled", "-c", "python.managed.packages=[numpy]"
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                "python.managed.packages=[numpy]",
+                "-c",
+                'python.managed.version="3.13"',
+                "-c",
+                "python.managed.resolution=fixed",
             ),
             env,
             root,
@@ -332,6 +345,7 @@ def test_incompatible_reticulate_attached_by_r_profile(
                       getNamespaceVersion("reticulate") == "1.46.0",
                       reticulate::py_available(initialize = FALSE)
                     )
+                    retained <- 7L
                     failure <- tryCatch(py_eval("answer"), error = conditionMessage)
                     stopifnot(
                       identical(tryCatch(py_import("math"), error = conditionMessage), failure),
@@ -343,6 +357,27 @@ def test_incompatible_reticulate_attached_by_r_profile(
                     failure
                     """),
             )
+            client.expect(
+                # fmt: r
+                r=code("""
+                    declaration <- py_require()
+                    printed <- capture.output(suppressMessages(print(declaration)))
+                    stopifnot(
+                      identical(declaration$python_version, "3.13"),
+                      any(grepl("3.13", printed, fixed = TRUE))
+                    )
+                    """),
+            )
+            for python in ("r.retained = 9", 'r["retained <- 17"]'):
+                client.expect(None, python=python)
+                error = last_result_text(client)
+                assert error.endswith(
+                    "RuntimeError: installed reticulate lacks the hooks required for this R/Python bridge\n"
+                ), error
+                client.transcript[-1]["result"]["content"][0]["text"] = (
+                    normalize_python_traceback_paths(error)
+                )
+            client.expect("[1] 7\n", r="retained")
             client.expect("42\n", python="answer")
             return client.finish()
 

@@ -110,7 +110,7 @@ The [`send` reference](API.md#python-declarations-from-r) owns acceptance, live 
 Ordinary Python does not need to attach reticulate, and R can run without Python.
 If R cannot load reticulate or the installed version lacks the hooks Console uses for interoperability, Python cells can still use the selected interpreter.
 With an incompatible version, attribute access through `r` or `py` and calls to `py_import()`, `py_eval()`, or `py_run_string()` fail with a bridge error.
-For managed Python, `py_require()` can still show reticulate's R-side declarations, but attempts to change them fail.
+For managed Python, `py_require()` still shows the requirements Console accepted, but attempts to change them from R fail.
 These checks apply after [native R startup](RUNTIME_CONFIGURATION.md#native-r-startup).
 
 ## SQL and DuckDB

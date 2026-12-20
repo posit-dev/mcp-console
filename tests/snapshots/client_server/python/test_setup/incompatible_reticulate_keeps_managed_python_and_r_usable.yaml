@@ -101,3 +101,22 @@ result:
       text: |
         42
   isError: false
+---
+send:
+  requirements:
+    python:
+      - six
+result:
+  content:
+    - type: text
+      text: "[prepared]"
+  isError: false
+---
+send:
+  r: py_require()$packages
+result:
+  content:
+    - type: text
+      text: |
+        [1] "six"
+  isError: false

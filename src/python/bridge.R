@@ -115,6 +115,44 @@ base::local(
       config
     }
 
+    # Read-only adapters have no transition callbacks. Project the current
+    # accepted requirements on each read, including subsequent MCP additions.
+    project_retained_requirements <- function(requirements) {
+      managed <- .Call("mcp_console_python_retained_manifest")
+      seed <- jsonlite::fromJSON(managed)
+      packages <- unlist(seed$packages, use.names = FALSE)
+      python_version <- unlist(seed$python_version, use.names = FALSE)
+      if (!length(python_version)) {
+        python_version <- NULL
+      }
+      changed <- !identical(
+        manifest(
+          requirements$packages,
+          requirements$python_version,
+          requirements$exclude_newer
+        ),
+        manifest(packages, python_version, seed$exclude_newer)
+      )
+      if (changed) {
+        requirements$packages <- packages
+        requirements$python_version <- python_version
+        requirements$exclude_newer <- seed$exclude_newer
+        requirements$history <- c(
+          requirements$history,
+          list(list(
+            requested_from = "mcp-console",
+            env_is_package = FALSE,
+            packages = packages,
+            python_version = python_version,
+            exclude_newer = seed$exclude_newer,
+            exclude_newer_supplied = !is.null(seed$exclude_newer),
+            action = "set"
+          ))
+        )
+      }
+      requirements
+    }
+
     install_managed_python <- function(replace_binding, compatible) {
       namespace <- asNamespace("reticulate")
       bindings <- names(namespace)
@@ -152,7 +190,7 @@ base::local(
             "python_requirements",
             function(value) {
               if (missing(value)) {
-                return(requirements)
+                return(project_retained_requirements(requirements))
               }
               read_only()
             },
@@ -162,7 +200,6 @@ base::local(
         return(invisible())
       }
 
-      managed <- .Call("mcp_console_python_retained_manifest")
       current_requirements <- function() {
         reticulate:::py_reqs_get()
       }
@@ -191,40 +228,8 @@ base::local(
           )
         )
       }
-      seed <- jsonlite::fromJSON(managed)
-      packages <- unlist(seed$packages, use.names = FALSE)
-      python_version <- unlist(seed$python_version, use.names = FALSE)
-      if (!length(python_version)) {
-        python_version <- NULL
-      }
       globals <- get(".globals", envir = namespace)
-      requirements <- reticulate:::py_reqs_get()
-      changed <- !identical(
-        manifest(
-          requirements$packages,
-          requirements$python_version,
-          requirements$exclude_newer
-        ),
-        manifest(packages, python_version, seed$exclude_newer)
-      )
-      if (changed) {
-        requirements$packages <- packages
-        requirements$python_version <- python_version
-        requirements$exclude_newer <- seed$exclude_newer
-        requirements$history <- c(
-          requirements$history,
-          list(list(
-            requested_from = "mcp-console",
-            env_is_package = FALSE,
-            packages = packages,
-            python_version = python_version,
-            exclude_newer = seed$exclude_newer,
-            exclude_newer_supplied = !is.null(seed$exclude_newer),
-            action = "set"
-          ))
-        )
-        globals$python_requirements <- requirements
-      }
+      requirements <- project_retained_requirements(current_requirements())
       stopifnot(
         !bindingIsActive("python_requirements", globals),
         !bindingIsLocked("python_requirements", globals)

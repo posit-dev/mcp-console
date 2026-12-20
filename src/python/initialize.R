@@ -363,14 +363,12 @@ base::local(
         state$install_managed_python(replace_binding, compatible)
       }
       if (!compatible) {
+        bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
         unavailable <- function(...) {
-          stop(
-            "installed reticulate lacks the hooks required for this R/Python bridge",
-            call. = FALSE
-          )
+          stop(bridge_error, call. = FALSE)
         }
-        # After a native startup profile initializes Python, the evaluation
-        # helpers enter their native implementations without checking again.
+        # Native startup can initialize Python before these hooks run. The
+        # evaluation helpers then skip the initialization check.
         calls <- c(
           "ensure_python_initialized",
           "py_eval_impl",
@@ -378,6 +376,14 @@ base::local(
         )
         for (name in intersect(calls, bindings)) {
           replace_binding(name, unavailable)
+        }
+        # Even a saved r proxy resolves its environment before evaluating or
+        # assigning. Return a Python error directly through reticulate's callback
+        # restart. Converting an R condition would reenter the disabled bridge.
+        if ("py_resolve_envir" %in% bindings) {
+          replace_binding("py_resolve_envir", function() {
+            invokeRestart("raise_py_exception", bridge_error)
+          })
         }
         # library() reads py to check for conflicts. Reject attribute access
         # instead of returning NULL, which lets py$name <- value create an R list.
