@@ -601,6 +601,7 @@ def _mcp_console_display_result(
     _AttributeError=_builtins.AttributeError,
     _callable=_builtins.callable,
     _isinstance=_builtins.isinstance,
+    _issubclass=_builtins.issubclass,
     _type=_builtins.type,
     _bytes=_builtins.bytes,
     _TypeError=_builtins.TypeError,
@@ -610,13 +611,15 @@ def _mcp_console_display_result(
     displayhook = _sys.displayhook
     if value is None or displayhook is not _default_displayhook:
         return displayhook(value)
-    # Bind explicit methods without asking lazy proxies such as r to resolve
-    # a missing attribute. A class can expose its instances' unbound method.
+    # Skip classes before binding any descriptors. Inspect the real type so
+    # lazy proxies need not produce __class__ or resolve missing attributes.
+    if _issubclass(_type(value), _type):
+        return displayhook(value)
     try:
         represent = _getattribute(value, "_repr_png_")
     except _AttributeError:
-        return displayhook(value)
-    if not _callable(represent) or _isinstance(value, _type):
+        represent = None
+    if not _callable(represent):
         return displayhook(value)
 
     # Match displayhook's recursion prevention and last-successful-result update.

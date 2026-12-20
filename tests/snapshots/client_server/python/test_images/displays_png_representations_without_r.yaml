@@ -136,8 +136,18 @@ result:
 ---
 send:
   python: |
-    class Record(dict):
+    class RecordType(type):
+        @property
+        def _repr_png_(cls):
+            raise AssertionError("must not probe classes for PNG")
+
+
+    class Record(dict, metaclass=RecordType):
         __getattr__ = dict.__getitem__
+
+        def __repr__(self):
+            assert sys.exc_info()[0] is None
+            return super().__repr__()
 
 
     Record(answer=42)
@@ -146,6 +156,15 @@ result:
     - type: text
       text: |
         {'answer': 42}
+  isError: false
+---
+send:
+  python: Record
+result:
+  content:
+    - type: text
+      text: |
+        <class '__main__.Record'>
   isError: false
 ---
 send:
@@ -165,7 +184,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<mcp-console:python:e11>", line 4, in _repr_png_
+          File "<mcp-console:python:e12>", line 4, in _repr_png_
         ValueError: PNG rendering failed
   isError: false
 ---

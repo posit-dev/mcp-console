@@ -146,13 +146,24 @@ def test_displays_png_representations_without_r(
             "{'answer': 42}\n",
             # fmt: python
             python=code("""
-                class Record(dict):
+                class RecordType(type):
+                    @property
+                    def _repr_png_(cls):
+                        raise AssertionError("must not probe classes for PNG")
+
+
+                class Record(dict, metaclass=RecordType):
                     __getattr__ = dict.__getitem__
+
+                    def __repr__(self):
+                        assert sys.exc_info()[0] is None
+                        return super().__repr__()
 
 
                 Record(answer=42)
                 """),
         )
+        client.expect("<class '__main__.Record'>\n", python="Record")
         client.send(
             # fmt: python
             python=code("""
