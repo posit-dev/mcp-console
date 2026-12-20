@@ -126,6 +126,7 @@ struct RelayTasks {
 /// One operation for this launch, shared by lifecycle, startup and failure
 /// consumers. Reserving it never blocks on a callback, child or task join.
 struct GenerationRetirement {
+    memory_retirements: Arc<std::sync::atomic::AtomicUsize>,
     output: super::OutputTape,
     state: Mutex<RetirementState>,
     changed: Condvar,
@@ -397,6 +398,7 @@ impl WorkerRuntime {
             child,
             commands: commands.clone(),
             retirement: Arc::new(GenerationRetirement {
+                memory_retirements: callbacks.client.0.memory_retirements.clone(),
                 output,
                 state: Mutex::new(RetirementState {
                     tasks: Some(Box::new(RelayTasks {
@@ -960,6 +962,10 @@ impl Worker {
         self.ready_commit
             .finish(ReadyCommitOutcome::Failed(message.clone()));
         let retirement = self.shutdown_after_failure();
+        let message = self
+            .shutdown_handle()
+            .take_memory_failure()
+            .unwrap_or(message);
         match retirement {
             Ok(outcome) => SendFailure::from(message).worker_outcome(outcome),
             Err(error) => error.attach_to(SendFailure::from(message)),
@@ -1569,6 +1575,13 @@ impl WorkerShutdownHandle {
             .state
             .lock()
             .expect("generation retirement lock");
+        // All launch paths, including failed startup, join this operation.
+        // Invalidate work admitted before the lost launch retired exactly once.
+        if state.memory_failure.is_some() {
+            self.retirement
+                .memory_retirements
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         state.result = Some(result.clone());
         state.finishing = false;
         self.retirement.changed.notify_all();

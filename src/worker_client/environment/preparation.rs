@@ -46,12 +46,18 @@ impl Client {
         let _operation = self.admit_operation()?;
         let generation = self.admit()?;
         let preparation = self.admit_preparation()?;
-        self.prepare_admitted(
+        let mut result = self.prepare_admitted(
             requirements,
             &generation,
             &preparation,
             PreparationIntent::Standalone,
-        )
+        )?;
+        // Retain the MCP output cut even if the caller disconnects before
+        // this blocking task returns. Integrator preparation recovers separately.
+        if let PrepareResult::WorkerStopped { response, .. } = &mut result {
+            response.recover_to(self.0.output.clone());
+        }
+        Ok(result)
     }
 
     pub(in crate::worker_client) fn prepare_admitted(
@@ -303,14 +309,19 @@ impl Client {
             };
             let retirement = self.stop_failed_worker(&mut worker, generation);
             #[cfg(any(unix, windows))]
-            if !matches!(retirement, Ok(FailedWorkerStop::RestartOwnsWorker))
+            if matches!(*worker, WorkerState::Stopped)
                 && let Some(message) = launch.take_memory_failure()
             {
                 let failure = super::super::output::SendFailure::from(message.clone());
                 let failure = match retirement {
                     Ok(FailedWorkerStop::Stopped(outcome)) => failure.worker_outcome(outcome),
                     Err(error) => error.attach_to(failure),
-                    Ok(FailedWorkerStop::RestartOwnsWorker) => unreachable!(),
+                    Ok(FailedWorkerStop::RestartOwnsWorker) => {
+                        // Restart joined our retirement and will collect this
+                        // launch's output before starting its replacement.
+                        self.0.output.push_failure(failure);
+                        return Err(preparation_cancelled(includes_r));
+                    }
                 };
                 self.0.output.push_failure(failure.worker_stopped());
                 return Ok(PrepareResult::WorkerStopped {

@@ -142,7 +142,7 @@ enum SessionKind {
 struct ClientInner {
     session_kind: SessionKind,
     // Invalidates pending input and cells even if the lost worker registered after admission.
-    memory_retirements: AtomicUsize,
+    memory_retirements: Arc<AtomicUsize>,
     configuration: OnceLock<ClientConfiguration>,
     startup: Mutex<tokio::sync::watch::Sender<Option<Result<(), String>>>>,
     /// Identity of connection startup, including the interval before admission.
@@ -363,7 +363,7 @@ impl Client {
             startup: Mutex::new(startup),
             startup_generation,
             startup_observation_complete: AtomicBool::new(false),
-            memory_retirements: AtomicUsize::new(0),
+            memory_retirements: Arc::new(AtomicUsize::new(0)),
             operation: Mutex::new(SessionOperation::Idle),
             priority: Mutex::new(None),
             admission_changed: Arc::new(tokio::sync::Notify::new()),

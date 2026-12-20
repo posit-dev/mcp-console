@@ -62,6 +62,9 @@ impl Client {
         control_prelude: &mut Option<Response>,
         initial_requirements: Option<Requirements>,
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), String> {
+        let memory_retirements = control
+            .and_then(|owner| owner.memory_retirements(&generation))
+            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         self.start_evaluation_owned(
             cell,
             stdin,
@@ -71,6 +74,7 @@ impl Client {
             control,
             control_prelude,
             initial_requirements,
+            memory_retirements,
             evaluation::Origin::Mcp,
             None,
         )
@@ -88,6 +92,7 @@ impl Client {
         control: Option<&ControlledSendAdmission>,
         control_prelude: &mut Option<Response>,
         initial_requirements: Option<Requirements>,
+        memory_retirements: usize,
         origin: evaluation::Origin,
         observation: Option<super::integrator::IntegratorObservation>,
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), EvaluationStartError> {
@@ -101,9 +106,6 @@ impl Client {
         }
         active.ensure_startup_delivered()?;
         self.ensure_evaluation_admission(&generation, control)?;
-        let memory_retirements = control
-            .and_then(|owner| owner.memory_retirements(&generation))
-            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         let startup = self.reserve_worker_startup(&generation)?;
         // Serialize retry cancellation with publishing its accepted cell.
         // Its preparation has already committed and is not rolled back here.

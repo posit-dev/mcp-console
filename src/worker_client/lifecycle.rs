@@ -1505,10 +1505,6 @@ impl Client {
         drop(lifecycle);
         let requested = processes.request_shutdown(deadline);
         let retirement = worker.stop_failed();
-        #[cfg(any(unix, windows))]
-        if memory_failure.is_some() {
-            self.0.memory_retirements.fetch_add(1, Ordering::Release);
-        }
         let mut lifecycle = self.0.lifecycle.lock().map_err(|_| {
             WorkerRetirementFailure::from("worker lifecycle lock poisoned".to_string())
         })?;
