@@ -10,10 +10,17 @@ const MARKER: &str = ".retention";
 
 const SIGNATURE: &[u8] = b"mcp-console recording\n";
 
-pub(crate) struct Lease(File);
+pub(crate) struct Lease {
+    file: File,
+    cleanup: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
 
 impl Lease {
-    pub(crate) fn new(directory: &Path) -> io::Result<Self> {
+    pub(crate) fn new(
+        directory: &Path,
+        sessions: std::path::PathBuf,
+        days: Option<NonZeroU32>,
+    ) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -24,20 +31,43 @@ impl Lease {
         let mut file = options.open(directory.join(MARKER))?;
         file.lock()?;
         file.write_all(SIGNATURE)?;
-        Ok(Self(file))
+        // Keep recursive I/O off the bounded recording queue. Finalization
+        // joins this one scan so shutdown cannot abandon normal cleanup.
+        let cleanup = days.and_then(|days| {
+            match std::thread::Builder::new().spawn(move || prune(&sessions, days)) {
+                Ok(handle) => Some(handle),
+                Err(error) => {
+                    report_error(error);
+                    None
+                }
+            }
+        });
+        Ok(Self { file, cleanup })
     }
 
     pub(crate) fn finish(self) -> io::Result<()> {
         // Producers and file finalization have settled before the lease expires.
         // An abrupt process exit instead retains the publication timestamp.
-        self.0.set_modified(SystemTime::now())
+        let result = self.file.set_modified(SystemTime::now());
+        if let Some(cleanup) = self.cleanup
+            && let Err(error) = cleanup
+                .join()
+                .unwrap_or_else(|_| Err(io::Error::other("cleanup thread panicked")))
+        {
+            report_error(error);
+        }
+        result
     }
 }
 
-pub(crate) fn prune(sessions: &Path, days: Option<NonZeroU32>) -> io::Result<()> {
-    let Some(days) = days else {
-        return Ok(());
-    };
+fn report_error(error: io::Error) {
+    let _ = writeln!(
+        io::stderr().lock(),
+        "mcp-console: recording cleanup failed: {error}"
+    );
+}
+
+fn prune(sessions: &Path, days: NonZeroU32) -> io::Result<()> {
     let age = Duration::from_secs(u64::from(days.get()) * 24 * 60 * 60);
     let mut first_error = None;
     for entry in std::fs::read_dir(sessions)? {
@@ -128,5 +158,18 @@ fn remove_recording(directory: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     clear_readonly(directory)?;
-    std::fs::remove_dir_all(directory)
+    // Keep the marker until deletion succeeds so the next scan can retry.
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_name() == MARKER {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        } else {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    std::fs::remove_file(directory.join(MARKER))?;
+    std::fs::remove_dir(directory)
 }

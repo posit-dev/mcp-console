@@ -728,20 +728,16 @@ impl ActiveTranscript {
         }
         create_private_directory(&sessions, true)
             .map_err(|e| format!("failed to create {}: {e}", sessions.display()))?;
-        if let Err(error) =
-            crate::retention::recordings::prune(&sessions, self.retention.recordings_days)
-        {
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "mcp-console: recording cleanup failed: {error}"
-            );
-        }
         create_private_directory(&directory, false)
             .map_err(|e| format!("failed to create {}: {e}", directory.display()))?;
         // Retain ownership even if relocating or publishing capture later fails.
         self.retention_lease = Some(
-            crate::retention::recordings::Lease::new(&directory)
-                .map_err(|e| format!("failed to protect recording {}: {e}", directory.display()))?,
+            crate::retention::recordings::Lease::new(
+                &directory,
+                sessions,
+                self.retention.recordings_days,
+            )
+            .map_err(|e| format!("failed to protect recording {}: {e}", directory.display()))?,
         );
         self.writer.flush().map_err(|e| e.to_string())?;
         self.storage.relocate(&directory)?;

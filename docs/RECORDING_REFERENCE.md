@@ -11,6 +11,8 @@ Console does not create a project `.agents` directory just to select project sto
 When publishing a new recording, Console prunes inactive recordings in that same `sessions` directory after 14 days by default.
 [`retention.recordings_days`](CONFIGURATION.md#environment-and-caches) changes the age limit; `null` disables pruning.
 Age starts at recording finalization; abruptly terminated recordings use their publication time.
+Cleanup runs alongside recording and completes at shutdown.
+Use local storage that supports exclusive locks on read-only files. Cleanup can fail on network filesystems with different locking semantics.
 Active recordings are preserved even when older than the limit.
 
 Create a `.keep` file inside a recording directory to preserve it, or copy the recording outside Console's session storage.

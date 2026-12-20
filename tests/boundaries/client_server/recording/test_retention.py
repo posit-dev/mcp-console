@@ -78,16 +78,16 @@ def test_prunes_expired_recordings_and_preserves_active_saved_and_legacy(
             age(live, 15)
             aged_mtime = (live / ".retention").stat().st_mtime
             with recording_client(binary, root) as (cleaner, recent):
-                assert not expired.exists()
-                assert (unrelated / ".retention").read_bytes() == b"unrelated"
-                assert saved.is_dir()
-                assert live.is_dir()
-                assert recent.is_dir()
-                assert (legacy / "notes.txt").read_text(
-                    encoding="utf-8"
-                ) == "User-managed notes."
-                active.expect(note="Recording survives another process's cleanup.")
+                pass
+            assert not expired.exists()
+            assert (unrelated / ".retention").read_bytes() == b"unrelated"
+            assert saved.is_dir()
+            assert live.is_dir()
             assert recent.is_dir()
+            assert (legacy / "notes.txt").read_text(
+                encoding="utf-8"
+            ) == "User-managed notes."
+            active.expect(note="Recording survives another process's cleanup.")
         assert (live / ".retention").stat().st_mtime > aged_mtime
     return TranscriptWithCompanions(
         cleaner.transcript
@@ -123,8 +123,9 @@ def test_configures_recording_retention_and_disables_cleanup(
             cleaner,
             _,
         ):
-            assert not old.exists()
-            assert disabled.is_dir()
+            pass
+        assert not old.exists()
+        assert disabled.is_dir()
     return TranscriptWithCompanions(
         cleaner.transcript
         + [{"retention_days": 2, "null": "cleanup disabled", "recent": "preserved"}],
@@ -153,9 +154,10 @@ def test_cleanup_does_not_follow_recording_or_capture_symlinks(
         (expired / "user-link").symlink_to(external, target_is_directory=True)
         age(expired, 15)
         with recording_client(binary, root) as (cleaner, _):
-            assert not expired.exists()
-            assert linked.is_symlink()
-            assert (external / "transcript.md").is_file()
+            pass
+        assert not expired.exists()
+        assert linked.is_symlink()
+        assert (external / "transcript.md").is_file()
     return TranscriptWithCompanions(
         cleaner.transcript
         + [
