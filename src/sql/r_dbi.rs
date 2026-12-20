@@ -1,3 +1,4 @@
+use super::ManagedStartup;
 use crate::r_bridge::EvaluationOutcome;
 
 const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
@@ -14,12 +15,6 @@ pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<
 }
 
 pub(super) struct Backend(crate::r_bridge::Bridge);
-
-pub(super) enum ManagedStartup {
-    Ready,
-    Unavailable,
-    Interrupted,
-}
 
 impl Backend {
     pub(super) fn initialize_source(&self, source: &str) -> Result<bool, String> {

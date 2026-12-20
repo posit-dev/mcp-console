@@ -126,12 +126,13 @@ If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting
 ## SQL and DuckDB
 
 Managed SQL uses one in-memory DuckDB connection and persistent catalog.
-The default session warms up SQL in the background while the client can already discover tools and submit a cell.
+Without [startup source](RUNTIME_CONFIGURATION.md#session-startup-source), the default session warms up SQL in the background while the client can already discover tools and submit a cell.
 Named sessions warm up when their worker starts.
 Console first tries to open R DuckDB through DBI.
 When the worker starts with installed R libraries and R DuckDB cannot open, Console tries DuckDB already installed in the selected Python environment.
 An existing Python selected by configuration or by `RETICULATE_PYTHON` at launch can provide SQL even when Python cells are disabled.
-The runtime that opens the default keeps its catalog for the session.
+If startup selects a custom connection or warmup is interrupted, Console opens the default on first use.
+The runtime that opens the default keeps its catalog for the worker's lifetime.
 A worker that starts with a managed R library keeps R as its default SQL provider because `requirements.duckdb` prepares extensions for that engine.
 A Python fallback connection can use extensions available to its own DuckDB installation.
 A query error is reported by that runtime.

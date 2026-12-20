@@ -27,6 +27,9 @@ pub(crate) fn managed_duckdb_directory() -> Result<Option<String>, String> {
 
 thread_local! {
     static R_BACKEND: std::cell::OnceCell<std::rc::Rc<r_dbi::Backend>> = const { std::cell::OnceCell::new() };
+    // Only workers launched with installed R libraries have a choice of
+    // default. Startup source can defer that choice until the first reset.
+    static DEFAULT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn close_r_result() -> Result<(), String> {
@@ -44,54 +47,81 @@ pub(crate) fn attach_r() -> Result<(), String> {
         .map_err(|_| "R SQL backend already attached".to_string())
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum ManagedStartup {
+    Ready,
+    Unavailable,
+    Interrupted,
+}
+
+fn r_backend() -> Result<std::rc::Rc<r_dbi::Backend>, String> {
+    crate::worker::ensure_r()?;
+    R_BACKEND
+        .with(|slot| slot.get().cloned())
+        .ok_or("R SQL backend is unavailable".into())
+}
+
+// Setup can reenter the native helpers. Claim the choice before entering
+// either interpreter and keep it pending until a catalog actually opens.
+fn initialize_default() -> Result<ManagedStartup, String> {
+    if !crate::worker::r_available() {
+        return crate::python::initialize_managed_sql();
+    }
+    let pending = DEFAULT_PENDING.replace(false);
+    let mut outcome = r_backend()?.initialize_managed()?;
+    if pending && outcome == ManagedStartup::Unavailable {
+        outcome = crate::python::initialize_managed_sql()?;
+    }
+    DEFAULT_PENDING.set(pending && outcome != ManagedStartup::Ready);
+    Ok(outcome)
+}
+
+pub(crate) fn resolve_default() -> Result<(), String> {
+    if DEFAULT_PENDING.get() && initialize_default()? == ManagedStartup::Interrupted {
+        return Err("SQL initialization interrupted".into());
+    }
+    Ok(())
+}
+
+fn needs_default() -> Result<bool, String> {
+    Ok(DEFAULT_PENDING.get()
+        && !crate::python::has_selected_sql_connection()?
+        && !crate::python::r_sql_connection_selected()?)
+}
+
 /// Worker-facing SQL runtime router.
 ///
 /// R DBI connections stay in embedded R, while Python DB-API connections stay
 /// in CPython. Rust chooses the active provider for each SQL cell without
 /// converting connection objects or result rows between the runtimes.
 pub(crate) struct Bridge {
-    managed_r: bool,
     startup_failure: Option<String>,
 }
 
 impl Bridge {
     pub(crate) fn initialize(&self) -> Result<(), String> {
-        if crate::worker::r_available() {
-            match self.r_backend()?.initialize_managed()? {
-                r_dbi::ManagedStartup::Ready => return Ok(()),
-                r_dbi::ManagedStartup::Interrupted => {
-                    crate::worker::record_bootstrap_interrupt();
-                    return Ok(());
-                }
-                // A prepared R library owns the session's extension installs.
-                // Switching that catalog to another engine could strand them.
-                r_dbi::ManagedStartup::Unavailable if self.managed_r => return Ok(()),
-                r_dbi::ManagedStartup::Unavailable => {}
-            }
+        if initialize_default()? == ManagedStartup::Interrupted {
+            crate::worker::record_bootstrap_interrupt();
         }
-        crate::python::initialize_managed_sql()
+        Ok(())
     }
 
     pub(crate) fn initialize_r_source(&self, source: &str) -> Result<bool, String> {
-        self.r_backend()?.initialize_source(source)
+        r_backend()?.initialize_source(source)
     }
 
     pub(crate) fn new() -> Self {
+        // A prepared R library owns its catalog's extension installs.
+        DEFAULT_PENDING.set(
+            crate::worker::r_available() && std::env::var_os("MCP_CONSOLE_R_LIBRARY").is_none(),
+        );
         Self {
-            managed_r: std::env::var_os("MCP_CONSOLE_R_LIBRARY").is_some(),
             startup_failure: None,
         }
     }
 
     pub(crate) fn withhold_startup(&mut self, message: Option<String>) {
         self.startup_failure = message;
-    }
-
-    fn r_backend(&self) -> Result<std::rc::Rc<r_dbi::Backend>, String> {
-        crate::worker::ensure_r()?;
-        R_BACKEND
-            .with(|slot| slot.get().cloned())
-            .ok_or("R SQL backend is unavailable".into())
     }
 
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
@@ -108,10 +138,17 @@ impl Bridge {
             );
             return Ok(());
         }
+        if needs_default()? && initialize_default()? == ManagedStartup::Interrupted {
+            crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
+                "KeyboardInterrupt",
+                "",
+            ));
+            return Ok(());
+        }
         match py_dbapi::dispatch(source)? {
             py_dbapi::Provider::Handled => Ok(()),
             provider @ (py_dbapi::Provider::Managed | py_dbapi::Provider::R) => {
-                let r_dbi = self.r_backend()?;
+                let r_dbi = r_backend()?;
                 if matches!(provider, py_dbapi::Provider::Managed) {
                     r_dbi.restore_managed()?;
                 }

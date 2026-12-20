@@ -254,7 +254,7 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
     library::r_sql_connection_selected()
 }
 
-pub(crate) fn initialize_managed_sql() -> Result<(), String> {
+pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
     let ready = if crate::worker::r_available() && !library::runtime_configured()? {
         // The R provider failed to open. Only try the Python environment
         // selected before worker launch. Bare R needs no Python discovery.
@@ -262,7 +262,7 @@ pub(crate) fn initialize_managed_sql() -> Result<(), String> {
             .get()
             .ok_or("Python capability is not configured")?;
         let Some(python) = &selection.python else {
-            return Ok(());
+            return Ok(crate::sql::ManagedStartup::Unavailable);
         };
         // Native R startup may already have initialized CPython. Adopt it
         // through the existing selection path before touching libpython.
@@ -282,7 +282,7 @@ pub(crate) fn initialize_managed_sql() -> Result<(), String> {
     if ready && library::runtime_configured()? {
         library::initialize_managed_sql()
     } else {
-        Ok(())
+        Ok(crate::sql::ManagedStartup::Unavailable)
     }
 }
 

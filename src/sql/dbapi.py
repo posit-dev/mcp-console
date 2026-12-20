@@ -114,7 +114,7 @@ def sql_connection(connection: object = _UNSET) -> object:
 
     if connection is _UNSET:
         if _connection is None:
-            if not _native_enabled or _r_selected:
+            if _r_selected or not _python_default():
                 raise RuntimeError(
                     "The active SQL connection belongs to R; use .console$sql_connection() in R"
                 )
@@ -432,31 +432,31 @@ def _ensure_managed_connection():
     return _managed_connection
 
 
-def initialize_managed_connection() -> None:
+def initialize_managed_connection() -> bool:
     try:
         import importlib.metadata
         import importlib.util
 
-        specification = importlib.util.find_spec("duckdb")
-        if specification is None or not specification.submodule_search_locations:
-            return
+        spec = importlib.util.find_spec("duckdb")
+        if spec is None or not spec.submodule_search_locations:
+            return False
         try:
             distribution = importlib.metadata.distribution("duckdb")
         except importlib.metadata.PackageNotFoundError:
-            return
+            return False
         path = _os.path.realpath(distribution.locate_file("duckdb"))
         # A workspace package can shadow an installed optional provider. Bootstrap
         # must not execute that candidate or enter managed missing-import resolution.
-        if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
-            path
-        ]:
-            return
+        if list(map(_os.path.realpath, spec.submodule_search_locations)) != [path]:
+            return False
         _runtime.without_automatic_resolution(_ensure_managed_connection)
         enable_native()
+        return True
     except KeyboardInterrupt:
         raise
     except BaseException:
         _traceback.print_exc()
+        return False
 
 
 def _select_native_connection():
@@ -503,6 +503,12 @@ def initialize_connection(source: str) -> int:
 
 def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
+
+
+def _python_default() -> bool:
+    if not _native_enabled:
+        _services.resolve_sql_default()
+    return _native_enabled
 
 
 def restore_python_default() -> bool:
