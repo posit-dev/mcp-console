@@ -54,6 +54,7 @@ PR = (
     "client_server/requirements/test_python_automatic_lifecycle::interrupts_automatic_python_resolver_and_preserves_worker",
     "client_server/requirements/test_python_automatic_lifecycle::interrupts_no_r_automatic_python_resolver_and_preserves_worker",
     "client_server/python/test_bridge",
+    "client_server/python/test_images",
     "client_server/python/test_selection",
     "client_server/python/test_startup",
     "client_server/python/test_lifecycle",

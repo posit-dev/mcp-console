@@ -286,7 +286,7 @@ Explicit user devices are neither closed nor captured.
 Native R startup happens before the managed device attaches, so its plots use R's native device.
 
 Python displays a final-expression object as a PNG when its `_repr_png_()` method returns PNG bytes.
-For example, return a Pillow image directly:
+For example, a Pillow image can be the last expression in a cell.
 
 ```python
 from PIL import Image
@@ -297,6 +297,7 @@ Image.open("table.png")
 No matplotlib figure is needed for this display.
 Assignment stays quiet, and successful image display updates `builtins._` to the displayed object.
 If `_repr_png_()` returns `None`, the object uses ordinary text display.
+Classes and objects that supply the method only through `__getattr__` keep their ordinary text display.
 Other return types and errors raised by the method produce a normal cell traceback.
 A custom `sys.displayhook` takes precedence over PNG display.
 

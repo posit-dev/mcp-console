@@ -597,9 +597,11 @@ def _mcp_console_display_result(
     _sys=_sys,
     _default_displayhook=_sys.__displayhook__,
     _builtins=_builtins,
-    _getattr=_builtins.getattr,
+    _getattribute=_builtins.object.__getattribute__,
+    _AttributeError=_builtins.AttributeError,
     _callable=_builtins.callable,
     _isinstance=_builtins.isinstance,
+    _type=_builtins.type,
     _bytes=_builtins.bytes,
     _TypeError=_builtins.TypeError,
     _base64=_base64,
@@ -608,8 +610,13 @@ def _mcp_console_display_result(
     displayhook = _sys.displayhook
     if value is None or displayhook is not _default_displayhook:
         return displayhook(value)
-    represent = _getattr(value, "_repr_png_", None)
-    if not _callable(represent):
+    # Bind explicit methods without asking lazy proxies such as r to resolve
+    # a missing attribute. A class can expose its instances' unbound method.
+    try:
+        represent = _getattribute(value, "_repr_png_")
+    except _AttributeError:
+        return displayhook(value)
+    if not _callable(represent) or _isinstance(value, _type):
         return displayhook(value)
 
     # Match displayhook's recursion prevention and last-successful-result update.

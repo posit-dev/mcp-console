@@ -24,7 +24,7 @@ response:
       - type: text
         text: |
           Traceback (most recent call last):
-            File "<string>", line 636, in _mcp_console_eval_cell
+            File "<string>", line 675, in _mcp_console_eval_cell
             File "<integrator>", line 11, in <module>
           ValueError: original failure
 
@@ -32,7 +32,7 @@ response:
 
           Traceback (most recent call last):
             File "<string>", line 60, in eval_priority
-            File "<string>", line 642, in _mcp_console_eval_cell
+            File "<string>", line 681, in _mcp_console_eval_cell
             File "<string>", line 506, in _mcp_console_print_exception
             File "<integrator>", line 7, in write
           SystemExit: escaped exit

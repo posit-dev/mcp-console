@@ -126,6 +126,29 @@ result:
   isError: false
 ---
 send:
+  python: type(picture)
+result:
+  content:
+    - type: text
+      text: |
+        <class 'PIL.Image.Image'>
+  isError: false
+---
+send:
+  python: |
+    class Record(dict):
+        __getattr__ = dict.__getitem__
+
+
+    Record(answer=42)
+result:
+  content:
+    - type: text
+      text: |
+        {'answer': 42}
+  isError: false
+---
+send:
   python: |
     class Broken:
         def _repr_png_(self):
@@ -142,7 +165,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<mcp-console:python:e9>", line 4, in _repr_png_
+          File "<mcp-console:python:e11>", line 4, in _repr_png_
         ValueError: PNG rendering failed
   isError: false
 ---

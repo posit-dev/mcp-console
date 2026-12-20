@@ -20,7 +20,7 @@ from support.checkpoints import wait_for_worker_file
 from support.client import McpClient
 from support.execution import RUNTIME, Execution, executions
 from support.normalization import code
-from support.python import virtualenv_python
+from support.python import isolated_python
 from support.records import Transcript
 from support.requirements import R, command, requires
 from support.suites import run_this_suite
@@ -32,15 +32,11 @@ def image_client(
 ) -> Iterator[tuple[McpClient, Path]]:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        selected = root / "selected"
+        python, _ = isolated_python(root)
+        # reticulate checks its default NumPy requirement when it attaches.
+        packages = ["pillow", "numpy"] if with_r else ["pillow"]
         subprocess.run(
-            [sys.executable, "-m", "venv", "--without-pip", str(selected)],
-            check=True,
-            capture_output=True,
-        )
-        python = virtualenv_python(selected)
-        subprocess.run(
-            ["uv", "pip", "install", "--python", str(python), "pillow"],
+            ["uv", "pip", "install", "--python", python, *packages],
             check=True,
             capture_output=True,
         )
@@ -143,6 +139,18 @@ def test_displays_png_representations_without_r(
 
 
                 TextOnly()
+                """),
+        )
+        client.expect("<class 'PIL.Image.Image'>\n", python="type(picture)")
+        client.expect(
+            "{'answer': 42}\n",
+            # fmt: python
+            python=code("""
+                class Record(dict):
+                    __getattr__ = dict.__getitem__
+
+
+                Record(answer=42)
                 """),
         )
         client.send(

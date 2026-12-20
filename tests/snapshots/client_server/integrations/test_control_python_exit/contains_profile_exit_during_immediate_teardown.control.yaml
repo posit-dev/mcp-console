@@ -24,7 +24,7 @@ response:
         text: |
           Traceback (most recent call last):
             File "<string>", line 60, in eval_priority
-            File "<string>", line 645, in _mcp_console_eval_cell
+            File "<string>", line 684, in _mcp_console_eval_cell
             File "<integrator>", line 7, in exit_on_return
           SystemExit: escaped exit
     isError: false
