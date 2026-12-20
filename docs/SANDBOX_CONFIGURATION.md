@@ -136,10 +136,16 @@ sandbox:
 ```
 
 Console checks these paths once when it selects the sandbox policy.
-Existing paths receive the usual `read_only` or `deny` rules, including protection for Git metadata referenced by an existing read-only `.git` file.
+All worker sessions on a connection share that selection, including when the client profile falls back to a local profile.
+Each preparation sandbox checks its own lists at launch.
+Existing paths receive the usual `read_only` or `deny` rules.
 Missing paths keep their parent permissions.
 In this example, sandboxed code can create a missing `.git` or read and change a `.env` file that the host creates later.
 Configuration export preserves both lists so the next launch checks the paths again.
+
+On Linux and macOS, making an existing `.git` file read-only also protects the Git directory it points to.
+On Windows, include that directory in `read_only_if_exists` if it lies under a write grant.
+The `workspace` profile protects referenced Git metadata on all three platforms.
 
 These lists leave other rules and inherited permissions in effect.
 Keep the `workspace` profile or use ordinary `read_only` or `deny` entries to prevent creation of missing paths.
