@@ -70,19 +70,19 @@ def test_resets_only_expired_managed_dependencies(
             assert marker.is_file()
             transcript = client.finish()
         # Filesystem timestamps model elapsed time without timing-dependent waits.
-        aged = int(time.time()) - 3 * 24 * 60 * 60
-        os.utime(marker, (aged, aged))
-        for name, days, host in (
-            ("unexpired", 14, False),
-            ("disabled", None, False),
-            ("host", 1, True),
+        for name, days, host, age in (
+            ("unexpired", 14, False, 3),
+            ("disabled", None, False, 15),
+            ("host", 1, True, 3),
         ):
+            aged = int(time.time()) - age * 86_400
+            os.utime(marker, (aged, aged))
             with launch(binary, root, days=days, host=host) as client:
                 client.initialize_and_list_tools()
                 client.expect("ready\n", python="print('ready')")
-                assert sentinel.exists(), name
-                assert marker.stat().st_mtime == aged
                 companions[f"{name}.yaml"] = McpTranscript(client.finish())
+            assert sentinel.exists(), name
+            assert marker.stat().st_mtime == aged
         with launch(binary, root, days=1) as client:
             client.initialize_and_list_tools()
             client.expect("fresh\n", python="print('fresh')")

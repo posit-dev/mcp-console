@@ -113,12 +113,14 @@ def test_configures_recording_retention_and_disables_cleanup(
         root = Path(temporary)
         with recording_client(binary, root) as (old_client, old):
             pass
-        age(old, 3)
+        age(old, 15)
         with recording_client(binary, root, "retention.recordings_days=null") as (
             disabled_client,
             disabled,
         ):
-            assert old.is_dir()
+            pass
+        assert old.is_dir()
+        age(old, 3)
         with recording_client(binary, root, "retention.recordings_days=2") as (
             cleaner,
             _,

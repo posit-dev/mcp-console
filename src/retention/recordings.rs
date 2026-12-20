@@ -25,8 +25,9 @@ impl Lease {
             options.mode(0o600);
         }
         let mut file = options.open(directory.join(MARKER))?;
-        file.lock()?;
         file.write_all(SIGNATURE)?;
+        // Windows enforces file locks against ordinary reads of live recordings.
+        file.lock_shared()?;
         Ok(Self {
             file,
             cleanup: None,
