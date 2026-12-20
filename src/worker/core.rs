@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::cell::Language;
-use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+use crate::worker_protocol::{
+    ConsoleChannel, PythonResolutionFailure, ServerMessage, WorkerMessage,
+};
 
 pub(crate) use super::activity::observe_stdin_shutdown;
 // Preserve the existing native probe entry point without exposing readiness
@@ -177,7 +179,7 @@ pub(crate) fn publish_plot(image: Result<String, String>) {
 
 pub(crate) fn resolve_python(
     request: crate::worker_protocol::PythonResolveRequest,
-) -> Result<crate::worker_protocol::NativePythonActivation, String> {
+) -> Result<crate::worker_protocol::NativePythonActivation, PythonResolutionFailure> {
     if super::priority::active() {
         return Err("prepare Python dependencies before priority execution".into());
     }
@@ -188,7 +190,8 @@ pub(crate) fn resolve_python(
     if native.selected.embedding.python != python {
         return Err(infrastructure_failure(
             "native Python resolver returned mismatched executables".into(),
-        ));
+        )
+        .into());
     }
     Ok(*native)
 }
@@ -200,7 +203,7 @@ fn resolve_python_candidate(
         String,
         Option<Box<crate::worker_protocol::NativePythonActivation>>,
     ),
-    String,
+    PythonResolutionFailure,
 > {
     send_worker_message(&WorkerMessage::ResolvePython { request })?;
     match receive_resolver_message().map_err(infrastructure_failure)? {
@@ -208,7 +211,7 @@ fn resolve_python_candidate(
             crate::python::link_matplotlib_caches();
             Ok((python, native))
         }
-        ServerMessage::PythonResolutionFailed { message } => Err(message),
+        ServerMessage::PythonResolutionFailed(failure) => return Err(failure),
         ServerMessage::RResolved { .. } | ServerMessage::RResolutionFailed { .. } => {
             Err(infrastructure_failure(
                 "worker received an R environment response while resolving Python".to_string(),
@@ -234,6 +237,7 @@ fn resolve_python_candidate(
             "worker received R preparation while resolving Python".to_string(),
         )),
     }
+    .map_err(Into::into)
 }
 
 pub(crate) fn publish_python_activation(
@@ -279,7 +283,7 @@ pub(crate) fn resolve_r(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::PythonResolved { .. }
-        | ServerMessage::PythonResolutionFailed { .. }
+        | ServerMessage::PythonResolutionFailed(_)
         | ServerMessage::PythonVersionResolved { .. }
         | ServerMessage::PythonVersionResolutionFailed { .. } => Err(infrastructure_failure(
             "worker received a Python resolver response while resolving R".to_string(),
@@ -333,7 +337,7 @@ pub(crate) fn resolve_python_version(
                     .to_string(),
             ))
         }
-        ServerMessage::PythonResolved { .. } | ServerMessage::PythonResolutionFailed { .. } => {
+        ServerMessage::PythonResolved { .. } | ServerMessage::PythonResolutionFailed(_) => {
             Err(infrastructure_failure(
                 "worker received a Python environment response while resolving a Python version"
                     .to_string(),

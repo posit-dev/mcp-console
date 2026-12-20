@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::Language;
 use crate::worker_protocol::{
-    NativePythonActivation, PythonRequirementManifest, PythonResolveRequest,
-    PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage, deserialize_payload_free,
+    NativePythonActivation, PythonRequirementManifest, PythonResolutionFailure,
+    PythonResolveRequest, PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage,
+    deserialize_payload_free,
 };
 
 pub(crate) const PARTIAL_COMMAND_EOF: &str = "relay stdin closed midway through a frame";
@@ -45,9 +46,7 @@ pub(crate) enum RelayCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native: Option<Box<NativePythonActivation>>,
     },
-    PythonResolutionFailed {
-        message: String,
-    },
+    PythonResolutionFailed(PythonResolutionFailure),
     PythonVersionResolved {
         version: String,
     },

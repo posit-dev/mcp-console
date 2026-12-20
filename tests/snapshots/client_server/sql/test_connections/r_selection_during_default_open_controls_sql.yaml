@@ -1,0 +1,56 @@
+---
+config:
+  startup:
+    language: r
+    code: |
+      custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+      .console$sql_connection(custom)
+      selected <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+      suppressMessages(trace(
+        "dbConnect",
+        where = asNamespace("DBI"),
+        print = FALSE,
+        tracer = function() {
+          .console$sql_connection(selected)
+          stop("R open failed")
+        }
+      ))
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: .console$sql_connection(NULL)
+result:
+  content:
+    - type: text
+      text: |
+        Error: R open failed
+  isError: false
+---
+send:
+  r: >-
+    suppressMessages(invisible(untrace("dbConnect", where =
+    asNamespace("DBI"))))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: CREATE TABLE chosen AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: >-
+    stopifnot(DBI::dbGetQuery(selected, "SELECT answer FROM chosen")$answer
+    == 42)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

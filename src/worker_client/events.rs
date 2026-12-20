@@ -689,7 +689,7 @@ fn handle_semantic_event(
                     });
                     RelayCommand::PythonResolved { python, native }
                 }
-                Err(message) => RelayCommand::PythonResolutionFailed { message },
+                Err(failure) => RelayCommand::PythonResolutionFailed(failure),
             };
             commands.send(response)
         }

@@ -74,6 +74,7 @@ relay:
 ---
 server:
   kind: python_resolution_failed
+  interrupted: false
   message: Python requirements are unavailable with a custom worker
 ---
 relay:

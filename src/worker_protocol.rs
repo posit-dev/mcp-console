@@ -28,6 +28,28 @@ pub(crate) enum RResolutionFailureKind {
 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PythonResolutionFailure {
+    pub(crate) interrupted: bool,
+    pub(crate) message: String,
+}
+
+impl From<String> for PythonResolutionFailure {
+    fn from(message: String) -> Self {
+        Self {
+            interrupted: false,
+            message,
+        }
+    }
+}
+
+impl From<&str> for PythonResolutionFailure {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ServerMessage {
     EvaluatePriority {
@@ -59,9 +81,7 @@ pub(crate) enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         native: Option<Box<NativePythonActivation>>,
     },
-    PythonResolutionFailed {
-        message: String,
-    },
+    PythonResolutionFailed(PythonResolutionFailure),
     PythonVersionResolved {
         version: String,
     },

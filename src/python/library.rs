@@ -596,19 +596,29 @@ pub(super) fn configure_native_child_environment(
     })
 }
 
-pub(super) fn display_setup_exception() -> Result<(), String> {
-    let api = {
-        let slot = PYTHON_LIBRARY
-            .lock()
-            .map_err(|_| "Python shared library state is unavailable")?;
-        let library = slot.as_ref().ok_or("Python shared library is not loaded")?;
-        // Retained setup exceptions arise after the private runtime is installed.
-        if !library.setup.evaluator {
-            return Ok(());
-        }
-        library.api
+fn setup_api() -> Result<Option<PythonApi>, String> {
+    let slot = PYTHON_LIBRARY
+        .lock()
+        .map_err(|_| "Python shared library state is unavailable")?;
+    // Selection can fail before the interpreter or evaluator is installed.
+    Ok(slot
+        .as_ref()
+        .filter(|library| library.setup.evaluator)
+        .map(|library| library.api))
+}
+
+pub(super) fn take_setup_interrupt() -> Result<bool, String> {
+    let Some(api) = setup_api()? else {
+        return Ok(false);
     };
-    api.with_gil(|api| api.call_unit(c"_mcp_console", c"display_activation_exception"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console", c"take_setup_interrupt"))
+}
+
+pub(super) fn display_setup_exception() -> Result<(), String> {
+    if let Some(api) = setup_api()? {
+        api.with_gil(|api| api.call_unit(c"_mcp_console", c"display_activation_exception"))?;
+    }
+    Ok(())
 }
 
 pub(super) fn display_activation_exception() -> Result<(), String> {
@@ -761,6 +771,12 @@ fn evaluate_function(source: &str, filename: &str, mode: EvaluationMode) -> Resu
     })
 }
 
+// Once installed, the adapter owns the selection and resolves the default
+// inside the same exception boundary as the SQL cell.
+pub(crate) fn sql_unselected_before_python() -> Result<bool, String> {
+    Ok(!PENDING_R_SQL.get() && installed_sql_api()?.is_none())
+}
+
 pub(super) fn dispatch_sql(source: &str) -> Result<super::SqlProvider, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(super::SqlProvider::R);
@@ -802,51 +818,39 @@ pub(super) fn use_r_sql() -> Result<(), String> {
 
 pub(super) fn r_sql_connection_selected() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
-        // SQL dispatch also defaults to R until the Python adapter is installed.
-        // Inspecting selection must not initialize Python or consume a reset.
-        return Ok(true);
+        // Only an explicit R selection excludes a deferred default.
+        return Ok(PENDING_R_SQL.get());
     };
-    api.with_gil(|api| unsafe {
-        let function = api.function(c"_mcp_console_sql", c"r_connection_selected")?;
-        let result = (api.call_no_args)(function);
-        if result.is_null() {
-            api.display_pending_exception();
-            return Err(python_function_error(
-                c"_mcp_console_sql",
-                c"r_connection_selected",
-            ));
-        }
-        let selected = (api.long_as_long)(result);
-        (api.dec_ref)(result);
-        match selected {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err("Python SQL selection returned an invalid value".into()),
-        }
-    })
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"r_connection_selected"))
 }
 
-pub(super) fn initialize_managed_sql() -> Result<(), String> {
+pub(super) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
+    use crate::sql::ManagedStartup;
+
     api()?.with_gil(|api| {
         // The GIL covers the call, exception inspection, and reference release.
         unsafe {
             let function = api.function(c"_mcp_console_sql", c"initialize_managed_connection")?;
             let result = (api.call_no_args)(function);
             if result.is_null() {
-                let interrupted =
-                    (api.err_exception_matches)(api.keyboard_interrupt as *mut PyObject) != 0;
-                api.display_pending_exception();
-                if interrupted {
-                    crate::worker::record_bootstrap_interrupt();
-                    return Ok(());
+                if (api.err_exception_matches)(api.keyboard_interrupt as *mut PyObject) != 0 {
+                    // The requesting runtime delivers the interrupt to its caller.
+                    (api.err_clear)();
+                    return Ok(ManagedStartup::Interrupted);
                 }
+                api.display_pending_exception();
                 return Err(python_function_error(
                     c"_mcp_console_sql",
                     c"initialize_managed_connection",
                 ));
             }
+            let ready = (api.long_as_long)(result);
             (api.dec_ref)(result);
-            Ok(())
+            match ready {
+                1 => Ok(ManagedStartup::Ready),
+                0 => Ok(ManagedStartup::Unavailable),
+                _ => Err("SQL DB-API returned an invalid initialization result".into()),
+            }
         }
     })
 }
@@ -859,14 +863,21 @@ pub(super) fn take_sql_restore_request() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"take_managed_restore_request"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"take_managed_restore_request"))
 }
 
 pub(super) fn has_selected_sql_connection() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"has_selected_connection"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"has_selected_connection"))
+}
+
+pub(super) fn restore_python_sql_default() -> Result<bool, String> {
+    let Some(api) = installed_sql_api()? else {
+        return Ok(false);
+    };
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"restore_python_default"))
 }
 
 fn installed_sql_api() -> Result<Option<PythonApi>, String> {
@@ -1234,13 +1245,18 @@ impl PythonApi {
                 (self.call_function_obj_args)(function, argument, std::ptr::null_mut::<PyObject>());
             (self.dec_ref)(argument);
             if result.is_null() {
-                // Database errors are normally caught by the Python adapter.
-                // Escaping exceptions such as KeyboardInterrupt remain ordinary
-                // console output and must not fall through to an R provider.
-                crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
-                    "SQLError",
-                    "SQL evaluation failed",
-                ));
+                // Provider setup and dispatch hooks can be interrupted outside
+                // the Python evaluator. Preserve the type before displaying it.
+                use crate::worker_protocol::ExecutionError;
+                let error = if (self.err_exception_matches)(
+                    self.keyboard_interrupt as *mut PyObject,
+                ) != 0
+                {
+                    ExecutionError::new("KeyboardInterrupt", "")
+                } else {
+                    ExecutionError::new("SQLError", "SQL evaluation failed")
+                };
+                crate::worker::record_execution_error(error);
                 self.display_pending_exception();
                 return Ok(super::SqlProvider::Handled);
             }
@@ -1260,14 +1276,14 @@ impl PythonApi {
         }
     }
 
-    fn call_sql_bool(&self, name: &CStr) -> Result<bool, String> {
+    fn call_bool(&self, module: &CStr, name: &CStr) -> Result<bool, String> {
         // SAFETY: The GIL is held for the private Python call and reference release.
         unsafe {
-            let function = self.function(c"_mcp_console_sql", name)?;
+            let function = self.function(module, name)?;
             let result = (self.call_no_args)(function);
             if result.is_null() {
                 self.display_pending_exception();
-                return Err(python_function_error(c"_mcp_console_sql", name));
+                return Err(python_function_error(module, name));
             }
             let requested = (self.long_as_long)(result);
             (self.dec_ref)(result);
@@ -1275,7 +1291,8 @@ impl PythonApi {
                 0 => Ok(false),
                 1 => Ok(true),
                 _ => Err(format!(
-                    "Python SQL `{}` returned an invalid boolean",
+                    "Python `{}.{}` returned an invalid boolean",
+                    module.to_string_lossy(),
                     name.to_string_lossy()
                 )),
             }

@@ -1,0 +1,22 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: identical(Sys.getenv("RETICULATE_PYTHON"), "changed-in-profile")
+result:
+  content:
+    - type: text
+      text: |
+        [1] TRUE
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false

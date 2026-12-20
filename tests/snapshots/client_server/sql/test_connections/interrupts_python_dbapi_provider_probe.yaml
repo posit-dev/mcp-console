@@ -1,4 +1,12 @@
 ---
+config:
+  startup:
+    language: python
+    code: |
+      import sqlite3
+
+      _console.sql_connection(sqlite3.connect(":memory:"))
+---
 !same-as MCP initialization for this execution mode
 ---
 send:
@@ -115,7 +123,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 366, in dispatch
+          File "<string>", line 371, in dispatch
           File "<mcp-console:python:e1>", line 45, in pause_provider_probe
         KeyboardInterrupt
   isError: false

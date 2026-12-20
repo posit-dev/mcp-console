@@ -1,0 +1,68 @@
+---
+!same-as configured-r-sql MCP initialization for this execution mode
+---
+send:
+  sql: CREATE TABLE withheld AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL setup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        KeyboardInterrupt
+  isError: false
+---
+send:
+  sql: CREATE TABLE withheld AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL setup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        KeyboardInterrupt
+  isError: false
+---
+send:
+  sql: CREATE TABLE withheld AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<string>", line 459, in initialize_managed_connection
+          File "<string>", line 802, in _mcp_console_without_automatic_resolution
+          File "<string>", line 427, in _ensure_managed_connection
+          File "<SQL open checkpoint>", line 8, in fail_once
+        RuntimeError: first open failed
+        Error: Could not open DuckDB in R or Python
+  isError: false
+---
+send:
+  sql: >-
+    SELECT count(*) AS n FROM information_schema.tables WHERE table_name =
+    'withheld'
+result:
+  content:
+    - type: text
+      text: |
+        n
+        -
+        0
+  isError: false

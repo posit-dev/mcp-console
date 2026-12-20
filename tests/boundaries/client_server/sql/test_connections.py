@@ -8,22 +8,577 @@ import sys
 import tempfile
 import unicodedata
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.progress import without_elapsed
-from support.requirements import NATIVE_FIXTURES, POSIX, R, SQL, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, R, SQL, command, requires
 from support.assertions import last_tool_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient, stop_client
+from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
-from support.r import r_duckdb_snapshot_environment, r_test_environment
+from support.r import (
+    installed_r_library,
+    r_duckdb_snapshot_environment,
+    r_test_environment,
+    use_standard_r_library,
+)
+from support.resolvers import (
+    bare_runtime_environment,
+    checkpoint_uv_environment,
+    preseeded_duckdb_python,
+)
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
+from boundaries.client_server.integrations.test_control import wait_for_pending_text
+from boundaries.client_server.sql.test_startup import captured_configuration, configure
+
+
+def r_without_duckdb(root: Path, env: dict[str, str]) -> None:
+    use_standard_r_library(root, env)
+    env.update(R_LIBS="NULL", R_LIBS_USER="NULL", R_LIBS_SITE="NULL")
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_uses_installed_python_duckdb_when_r_lacks_duckdb(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(
+                {
+                    "scenario": "R is available without DuckDB. Python has DuckDB installed.",
+                    "fixture": "The selected R installation omits duckdb and R package preparation is disabled.",
+                }
+            )
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] 2\n",
+                r="stopifnot(!nzchar(system.file(package = 'duckdb'))); 1 + 1",
+            )
+            client.send(sql="CREATE TABLE fallback_catalog AS SELECT 42 AS answer")
+            assert "Error" not in last_tool_text(client), client.transcript[-1]
+            client.expect(
+                # fmt: python
+                python=code("""
+                    import sqlite3
+
+                    managed = _console.sql_connection()
+                    assert managed.execute("SELECT answer FROM fallback_catalog").fetchone() == (42,)
+                    custom = sqlite3.connect(":memory:")
+                    _console.sql_connection(custom)
+                    """)
+            )
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("True\n", python="_console.sql_connection() is managed")
+            client.expect(
+                # fmt: python
+                python=code("""
+                    _console.sql_connection(custom)
+                    _console.sql_connection(None)
+                    assert _console.sql_connection() is managed
+                    """)
+            )
+            client.send(sql="SELECT answer FROM fallback_catalog")
+            assert "42" in last_tool_text(client), client.transcript[-1]
+            client.expect("[(42,)]\n", python="_console.sql_last_result()['rows']")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_reset_opens_python_duckdb_after_custom_startup(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        endpoint = root / "control.sock"
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        # fmt: python
+        startup = code("""
+            import duckdb
+            import sqlite3
+
+            custom = sqlite3.connect(":memory:")
+            _console.sql_connection(custom)
+            connect = duckdb.connect
+
+
+            def interrupt_first_open(*args, **kwargs):
+                duckdb.connect = connect
+                input("Opening DuckDB> ")
+                return connect(*args, **kwargs)
+
+
+            duckdb.connect = interrupt_first_open
+            """)
+        config = configure(root, "python", startup)
+        args = execution.serve(
+            "--control-socket",
+            str(endpoint),
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python=provider/bin/python",
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            opening = '[input requested: "Opening DuckDB> "]\n[waiting for stdin]'
+            client.expect(
+                opening,
+                # fmt: python
+                python=code("""
+                    assert _console.sql_connection() is custom
+                    _console.sql_connection(None)
+                    try:
+                        _console.sql_connection()
+                    except KeyboardInterrupt:
+                        print("Python interrupted")
+                    """),
+            )
+            client.expect("Python interrupted\n", control="interrupt")
+            client.expect(python="assert _console.sql_connection() is not custom")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.send(control="restart")
+            client.expect(opening, r=".console$sql_connection(NULL)")
+            client.expect(
+                "Error: SQL connection setup interrupted\n", control="interrupt"
+            )
+            client.expect(python="assert _console.sql_connection() is custom")
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.send(control="restart")
+            client.expect(python="_console.sql_connection(None)")
+            with (
+                ControlClient(endpoint) as evaluator,
+                ControlClient(endpoint) as control,
+            ):
+                pending = evaluator.start(
+                    op="evaluate",
+                    language="sql",
+                    code="SELECT 41",
+                    busy="wait",
+                    wait_ms=30000,
+                )
+                wait_for_pending_text(endpoint, "Opening DuckDB> ")
+                evaluation = control.request(op="status")["result"]["evaluation"]
+                accepted = control.request(
+                    op="interrupt", evaluation_id=evaluation["id"]
+                )
+                assert accepted["result"] == {"accepted": True}, accepted
+                result = evaluator.receive(pending)["result"]
+                assert result["execution_error"]["ename"] == "KeyboardInterrupt", result
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": evaluator.transcript}
+            )
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_r_selection_during_default_open_controls_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        env["R_LIBS"] = str(installed_r_library(env, "RSQLite", "duckdb"))
+        # fmt: r
+        startup = code("""
+            custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            .console$sql_connection(custom)
+            selected <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            suppressMessages(trace(
+              "dbConnect",
+              where = asNamespace("DBI"),
+              print = FALSE,
+              tracer = function() {
+                .console$sql_connection(selected)
+                stop("R open failed")
+              }
+            ))
+            """)
+        config = configure(root, "r", startup)
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect("Error: R open failed\n", r=".console$sql_connection(NULL)")
+            client.expect(
+                r='suppressMessages(invisible(untrace("dbConnect", where = asNamespace("DBI"))))'
+            )
+            client.expect(sql="CREATE TABLE chosen AS SELECT 42 AS answer")
+            client.expect(
+                r='stopifnot(DBI::dbGetQuery(selected, "SELECT answer FROM chosen")$answer == 42)'
+            )
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_selection_during_default_open_controls_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        # fmt: python
+        startup = code("""
+            import duckdb
+            import sqlite3
+
+            _console.sql_connection(sqlite3.connect(":memory:"))
+            selected = sqlite3.connect(":memory:")
+            selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
+            connect = duckdb.connect
+
+
+            def choose_sqlite(*args, **kwargs):
+                _console.sql_connection(selected)
+                return connect(*args, **kwargs)
+
+
+            duckdb.connect = choose_sqlite
+            """)
+        config = configure(root, "python", startup)
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(python="_console.sql_connection(None)")
+            client.expect("answer\n------\n42\n", sql="SELECT * FROM chosen")
+            client.send(control="restart")
+            client.expect(python="_console.sql_connection(None)")
+            client.expect(python="assert _console.sql_connection() is selected")
+            client.send(control="restart")
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect(python="assert _console.sql_connection() is selected")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_failed_sql_setup_withholds_the_statement(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        env.update(RETICULATE_PYTHONPATH=str(root), MCP_CONSOLE_LANGUAGES="r,sql")
+        hook = root / "sitecustomize.py"
+        hook.write_text('input("SQL setup> ")\n')
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python=provider/bin/python",
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.initialize_and_list_tools()
+            statement = "CREATE TABLE withheld AS SELECT 42 AS answer"
+            # First bootstrap, then a retry inside the submitted SQL cell.
+            for _ in range(2):
+                client.expect(
+                    '[input requested: "SQL setup> "]\n[waiting for stdin]',
+                    sql=statement,
+                )
+                client.expect("KeyboardInterrupt\n", control="interrupt")
+            # fmt: python
+            failure = code("""
+                import duckdb
+
+                connect = duckdb.connect
+
+
+                def fail_once(*args, **kwargs):
+                    duckdb.connect = connect
+                    raise RuntimeError("first open failed")
+
+
+                duckdb.connect = fail_once
+                """)
+            hook.write_text(
+                f"exec(compile({json.dumps(failure)}, '<SQL open checkpoint>', 'exec'))"
+            )
+            client.expect(None, sql=statement)
+            assert "RuntimeError: first open failed" in last_tool_text(client)
+            client.expect(
+                "n\n-\n0\n",
+                sql="SELECT count(*) AS n FROM information_schema.tables WHERE table_name = 'withheld'",
+            )
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_reset_uses_python_prepared_after_r_startup(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory)
+        endpoint = root / "control.sock"
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "RSQLite", "reticulate")
+        resolver, started, release = checkpoint_uv_environment(root, "six")
+        env.update(resolver)
+        r_without_duckdb(root, env)
+        env.update(
+            R_LIBS=str(library),
+            MCP_CONSOLE_LANGUAGES="r,sql",
+            RETICULATE_PYTHONPATH=str(root),
+        )
+        # fmt: r
+        startup = code("""
+            custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            .console$sql_connection(custom)
+            """)
+        config = configure(root, "r", startup)
+        args = execution.serve(
+            "--control-socket",
+            str(endpoint),
+            "-c",
+            "cache=host",
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python.managed.packages=[]",
+        )
+        with (
+            closing(started),
+            closing(release),
+            McpClient(binary, args, env, root) as client,
+        ):
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
+            client.expect("[prepared]", requirements={"python": ["duckdb"]})
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.send(control="restart")
+            client.expect(r='py_require("six")')
+            # fmt: r
+            reset = code(r"""
+                tryCatch(
+                  .console$sql_connection(NULL),
+                  interrupt = function(condition) cat("R interrupted\n")
+                )
+                """)
+            # Collect the admission response before preparation changes its phase.
+            with closing(FifoCheckpoint.create(root / "begin-reset")) as begin:
+                # fmt: r
+                wait = code("""
+                    gate <- fifo("begin-reset", open = "rb", blocking = TRUE)
+                    stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
+                    close(gate)
+                    """)
+                for phase in ("preparation", "renewal"):
+                    if phase == "renewal":
+                        # Interrupt startup after resolution. The next reset must
+                        # renew the unpublished declaration for the running Python.
+                        hook = root / "sitecustomize.py"
+                        hook.write_text('input("Python startup> ")\n')
+                        client.expect(
+                            '[input requested: "Python startup> "]\n[waiting for stdin]',
+                            r=reset,
+                        )
+                        hook.unlink()
+                        client.expect("R interrupted\n", control="interrupt")
+                        Path(resolver["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"]).unlink()
+                    client.send(r=wait + "\n" + reset, timeout_ms=0)
+                    begin.release()
+                    started.wait(f"deferred py_require {phase}", client=client)
+                    client.expect("R interrupted\n", control="interrupt")
+                    client.expect(
+                        r="stopifnot(identical(.console$sql_connection(), custom))"
+                    )
+            with ControlClient(endpoint) as control:
+                immediate = dict(
+                    op="evaluate",
+                    language="python",
+                    execution="immediate",
+                    code="import six",
+                )
+                control.wait_for_idle(client)
+                rejected = control.request(**immediate)
+                assert rejected["error"]["code"] == "execution_failed", rejected
+                client.expect(r=".console$sql_connection(NULL)")
+                control.wait_for_idle(client)
+                ready = control.request(**immediate)
+                assert ready["result"]["execution_error"] is None, ready
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            state = client.send(requirements={"action": "get"})["structuredContent"]
+            assert state["requirements"]["python"] == ["duckdb", "six"], state
+            client.expect(
+                r="""stopifnot(reticulate::py_eval("__import__('six').__name__") == "six")"""
+            )
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_sql_uses_managed_python_despite_r_profile(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "reticulate")
+        r_without_duckdb(root, env)
+        profile = root / "profile.R"
+        profile.write_text('Sys.setenv(RETICULATE_PYTHON = "changed-in-profile")\n')
+        env.update(
+            R_LIBS=str(library),
+            MCP_CONSOLE_LANGUAGES="r,sql",
+            R_PROFILE_USER=str(profile),
+        )
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python.managed.packages=[duckdb]",
+        )
+        with McpClient(binary, args, env, root, use_r_startup_files=True) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] TRUE\n",
+                r='identical(Sys.getenv("RETICULATE_PYTHON"), "changed-in-profile")',
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_hidden_python_can_supply_sql_without_reticulate(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python=provider/bin/python",
+        )
+        env["MCP_CONSOLE_LANGUAGES"] = "r,sql"
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(
+                {
+                    "scenario": "SQL uses DuckDB in the configured Python environment with Python cells disabled.",
+                    "fixture": "R is installed without duckdb or reticulate.",
+                }
+            )
+            client.initialize_and_list_tools()
+            client.send(sql="SELECT 42 AS answer")
+            assert "42" in last_tool_text(client), client.transcript[-1]
+            client.expect("[1] 2\n", r="1 + 1")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(DIRECT)
+def test_sql_uses_python_selected_by_reticulate_python(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts = {}
+    for languages in ("r,sql", "r,python,sql"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            python = preseeded_duckdb_python(root)
+            env, _ = r_test_environment()
+            r_without_duckdb(root, env)
+            env["RETICULATE_PYTHON"] = str(python.relative_to(root))
+            env["MCP_CONSOLE_LANGUAGES"] = languages
+            profile = root / "profile.R"
+            profile.write_text('Sys.setenv(RETICULATE_PYTHON = "changed-in-profile")\n')
+            env["R_PROFILE_USER"] = str(profile)
+            with McpClient(
+                binary,
+                execution.serve("-c", "r.resolution=disabled"),
+                env,
+                root,
+                use_r_startup_files=True,
+            ) as client:
+                client.initialize_and_list_tools()
+                client.expect(
+                    "[1] TRUE\n",
+                    r='identical(Sys.getenv("RETICULATE_PYTHON"), "changed-in-profile")',
+                )
+                client.expect("answer\n------\n42\n", sql="SELECT 42 AS answer")
+                transcripts[languages] = client.finish()
+    return TranscriptWithCompanions(
+        transcripts["r,sql"],
+        {"with-python.yaml": McpTranscript(transcripts["r,python,sql"])},
+    )
+
+
+@requires(R, POSIX, SQL)
+@executions(RUNTIME)
+def test_sql_warmup_without_either_provider_preserves_r(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        env = bare_runtime_environment(env, root / "R/library")
+        args = execution.serve(
+            "-c", 'languages=["r","sql"]', "-c", "r.resolution=disabled"
+        )
+        env["MCP_CONSOLE_LANGUAGES"] = "r,sql"
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(
+                {
+                    "scenario": "Eager SQL startup has no available managed provider.",
+                    "fixture": "R is installed without duckdb or reticulate and no Python is selected.",
+                }
+            )
+            client.initialize_and_list_tools()
+            client.expect("[1] 2\n", r="1 + 1")
+            client.expect(
+                "Error: Could not open DuckDB in R or Python\n", sql="SELECT 1"
+            )
+            client.expect("[1] 4\n", r="2 + 2")
+            return client.finish()
 
 
 @requires(R, SQL)
@@ -1016,7 +1571,7 @@ def test_interrupts_selected_python_dbapi_connection(
 
 @requires(R, SQL)
 @executions(DIRECT, SANDBOXED)
-@requires(NATIVE_FIXTURES)
+@requires(NATIVE_FIXTURES, command("ir"))
 def test_interrupts_python_dbapi_provider_probe(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -1045,10 +1600,24 @@ def test_interrupts_python_dbapi_provider_probe(
             capture_output=True,
             text=True,
         )
-        environment = os.environ.copy()
+        # A startup connection leaves the managed default unopened. Interrupt
+        # the very first provider call with installed R libraries.
+        root = Path(temporary_directory)
+        environment, _ = r_test_environment()
+        environment["R_LIBS"] = str(installed_r_library(environment, "reticulate"))
         environment["TMPDIR"] = temporary_directory
         environment["MCP_CONSOLE_SQL_PROBE_LIBRARY"] = str(library)
-        client = McpClient(binary, execution.serve(), environment)
+        # fmt: python
+        startup = code("""
+            import sqlite3
+
+            _console.sql_connection(sqlite3.connect(":memory:"))
+            """)
+        config = configure(root, "python", startup)
+        client = McpClient(
+            binary, execution.serve("-c", "r.resolution=disabled"), environment, root
+        )
+        client.transcript.append(captured_configuration(config))
         checkpoints: list[FifoCheckpoint] = []
         release = None
         passed = False
@@ -1300,21 +1869,22 @@ def display_width(text: str) -> int:
     )
 
 
-@requires(R, POSIX, SQL)
+@requires(R, POSIX, SQL, command("uv"))
 @executions(DIRECT, SANDBOXED)
 def test_interrupts_sql_warmup_without_losing_worker(
     binary: Path, execution: Execution
 ) -> Transcript:
-    for with_r, behavior in (
-        (False, "interrupt"),
-        (False, "metadata-interrupt"),
-        (True, "interrupt"),
-        (True, "setup-interrupt"),
-        (True, "setup-interrupt-disconnect-error"),
-        (True, "probe-interrupt-DBI"),
-        (True, "probe-interrupt-duckdb"),
+    for provider, behavior in (
+        ("python", "interrupt"),
+        ("python", "metadata-interrupt"),
+        ("fallback", "interrupt"),
+        ("r", "interrupt"),
+        ("r", "setup-interrupt"),
+        ("r", "setup-interrupt-disconnect-error"),
+        ("r", "probe-interrupt-DBI"),
+        ("r", "probe-interrupt-duckdb"),
     ):
-        with startup_sql_client(binary, execution, with_r, behavior) as (
+        with startup_sql_client(binary, execution, provider, behavior) as (
             client,
             _,
             _,
@@ -1346,7 +1916,7 @@ def test_interrupts_sql_warmup_without_losing_worker(
                 "interrupted startup cell completes",
                 completion_timeout_seconds=client.response_timeout,
             )
-            if with_r:
+            if provider == "r":
                 client.expect(r="stopifnot(startup_sql_pid == Sys.getpid())")
                 if behavior.startswith("setup-interrupt"):
                     client.expect(
@@ -1374,23 +1944,28 @@ def test_interrupts_sql_warmup_without_losing_worker(
     return [{"sql_warmup_interrupt_withholds_cell_and_retains_worker": True}]
 
 
-@requires(R, POSIX, SQL)
+@requires(R, POSIX, SQL, command("uv"))
 @executions(DIRECT, SANDBOXED)
 def test_optional_sql_warmup_failure_preserves_runtime(
     binary: Path, execution: Execution
 ) -> Transcript:
-    for with_r, behavior in (
-        (True, "error"),
-        (True, "setup-error-disconnect-error"),
-        (False, "error"),
-        (False, "import-error"),
-        (False, "metadata-error"),
-        (False, "system-exit"),
+    for provider, behavior in (
+        ("r", "error"),
+        ("r", "setup-error-disconnect-error"),
+        ("fallback", "error"),
+        ("python", "error"),
+        ("python", "import-error"),
+        ("python", "metadata-error"),
+        ("python", "system-exit"),
     ):
-        with startup_sql_client(binary, execution, with_r, behavior) as (client, _, _):
+        with startup_sql_client(binary, execution, provider, behavior) as (
+            client,
+            _,
+            _,
+        ):
             # Startup may yield during dependency preparation. Inspect warmup
             # diagnostics only after the submitted cell completes.
-            if with_r:
+            if provider == "r":
                 client.expect(
                     None,
                     r='stopifnot(startup_sql_pid == Sys.getpid()); cat("R available after SQL warmup failure\\n")',
@@ -1419,15 +1994,26 @@ def test_optional_sql_warmup_failure_preserves_runtime(
             assert "[worker" not in output, result
             if behavior == "system-exit":
                 assert "SystemExit: optional SQL warmup failed" in output, result
-            if not with_r:
+            if provider != "r":
                 client.expect(
                     python="import sqlite3; selected = sqlite3.connect(':memory:'); _console.sql_connection(selected)"
                 )
                 client.send(sql="SELECT 42 AS answer")
                 assert "42" in last_tool_text(client), client.transcript[-1]
                 client.expect(python="_console.sql_connection(None)")
+                if provider == "fallback":
+                    # Fail the first open after reset too. The next SQL cell
+                    # must still be able to open DuckDB without another reset.
+                    client.expect(
+                        python="import sitecustomize; sitecustomize.observed = False"
+                    )
+                    client.send(sql="SELECT 41 AS withheld")
+                    assert "optional SQL warmup failed" in last_tool_text(client)
             client.send(sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
+            if provider == "r" and behavior == "error":
+                # Managed R still owns extension preparation for this catalog.
+                client.expect(r="stopifnot(DBI::dbIsValid(.console$sql_connection()))")
             client.finish()
     return [{"optional_sql_warmup_failure_preserves_runtime_and_later_sql": True}]
 
@@ -1437,7 +2023,7 @@ def test_optional_sql_warmup_failure_preserves_runtime(
 def test_closes_provisional_connections_after_sql_setup_failure(
     binary: Path, execution: Execution
 ) -> Transcript:
-    with startup_sql_client(binary, execution, True, "setup-error") as (client, _, _):
+    with startup_sql_client(binary, execution, "r", "setup-error") as (client, _, _):
         for attempt in (1, 2):
             if attempt == 2:
                 client.send(sql="SELECT 42 AS answer")
@@ -1491,7 +2077,7 @@ def test_closes_provisional_connections_after_sql_setup_failure(
 def startup_sql_client(
     binary: Path,
     execution: Execution,
-    with_r: bool,
+    provider: Literal["r", "python", "fallback"],
     behavior: str,
 ) -> Iterator[tuple[McpClient, FifoCheckpoint, FifoCheckpoint]]:
     with tempfile.TemporaryDirectory() as directory:
@@ -1500,7 +2086,7 @@ def startup_sql_client(
         release = FifoCheckpoint.create(root / "sql-release")
         environment, rscript = r_test_environment()
         try:
-            if with_r:
+            if provider == "r":
                 library = root / "library"
                 library.mkdir()
                 fixture = Path(__file__).resolve().parents[3] / "fixtures/early_sql"
@@ -1522,7 +2108,7 @@ def startup_sql_client(
                     ),
                     R_DEFAULT_PACKAGES="datasets,utils,grDevices,graphics,stats,methods,mcpconsoleearlysql",
                 )
-            else:
+            elif provider == "python":
                 from support.linux_sandbox import retain_system_bwrap
 
                 native_bin = root / "bin"
@@ -1538,6 +2124,9 @@ def startup_sql_client(
                     "RETICULATE_PYTHON",
                 ):
                     environment.pop(name, None)
+            else:
+                r_without_duckdb(root, environment)
+            if provider != "r":
                 shutil.copyfile(
                     Path(__file__).resolve().parents[3]
                     / "fixtures/early_sql/sitecustomize.py",
@@ -1554,6 +2143,13 @@ def startup_sql_client(
                 if execution == SANDBOXED
                 else execution.serve()
             )
+            if provider == "fallback":
+                args += ("-c", "r.resolution=disabled")
+            if provider == "fallback" or (
+                provider == "r" and behavior in ("setup-interrupt", "error")
+            ):
+                preseeded_duckdb_python(root)
+                args += ("-c", "python=provider/bin/python")
             with McpClient(binary, args, environment, root) as client:
                 client.initialize_and_list_tools()
                 yield client, started, release
@@ -1568,8 +2164,8 @@ def startup_sql_client(
 def test_creates_managed_connection_without_a_send(
     binary: Path, execution: Execution
 ) -> Transcript:
-    for with_r in (True, False):
-        with startup_sql_client(binary, execution, with_r, "observe") as (
+    for provider in ("r", "python"):
+        with startup_sql_client(binary, execution, provider, "observe") as (
             client,
             started,
             release,

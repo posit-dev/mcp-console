@@ -1,3 +1,4 @@
+use super::ManagedStartup;
 use crate::r_bridge::EvaluationOutcome;
 
 const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
@@ -24,14 +25,15 @@ impl Backend {
         Ok(outcome.as_deref() == Some("ready"))
     }
 
-    pub(super) fn initialize_managed(&self) -> Result<(), String> {
-        let outcome = crate::r_environment::without_automatic_resolution(|| {
+    pub(super) fn initialize_managed(&self) -> Result<ManagedStartup, String> {
+        match crate::r_environment::without_automatic_resolution(|| {
             self.0.call0_integer(c"initialize_managed_connection")
-        })?;
-        if outcome == -1 {
-            crate::worker::record_bootstrap_interrupt();
+        })? {
+            1 => Ok(ManagedStartup::Ready),
+            0 => Ok(ManagedStartup::Unavailable),
+            -1 => Ok(ManagedStartup::Interrupted),
+            _ => Err("SQL DBI bridge returned an invalid initialization result".into()),
         }
-        Ok(())
     }
 
     pub(super) fn initialize() -> Result<Self, String> {

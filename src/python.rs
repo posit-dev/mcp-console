@@ -5,7 +5,10 @@ mod requirements;
 mod reticulate;
 mod startup;
 
+use crate::worker_protocol::PythonResolutionFailure;
+
 pub(crate) use inspection::{NativePython, explicit_executable, inspect_native};
+pub(crate) use library::sql_unselected_before_python;
 pub(crate) use requirements::{ActivationFailure, ensure_libpython_compatible};
 #[cfg(all(test, unix))]
 pub(crate) use requirements::{ActivationInput, activate_managed_environment};
@@ -73,7 +76,10 @@ enum LaunchPython {
 }
 
 impl LaunchPython {
-    fn initialize(&self, hint: Option<std::ffi::OsString>) -> Result<bool, String> {
+    fn initialize(
+        &self,
+        hint: Option<std::ffi::OsString>,
+    ) -> Result<bool, PythonResolutionFailure> {
         match self {
             Self::Inspected(python) => {
                 startup::initialize_native(&python.selected, python.managed, hint)
@@ -133,17 +139,44 @@ pub(crate) fn reinstall_services() -> Result<(), String> {
     Ok(())
 }
 
+enum InterpreterSelection {
+    AllowDiscovery,
+    SelectedOnly,
+}
+
 pub(crate) fn ensure_initialized() -> Result<bool, String> {
+    let ready = match initialize(InterpreterSelection::AllowDiscovery) {
+        Err(failure) if failure.interrupted => {
+            crate::worker::emit_output(
+                crate::worker_protocol::ConsoleChannel::Diagnostic,
+                b"KeyboardInterrupt\n",
+            );
+            return Ok(false);
+        }
+        result => result.map_err(|failure| failure.message)?,
+    };
+    if !ready {
+        library::display_setup_exception()?;
+    }
+    Ok(ready)
+}
+
+fn initialize(policy: InterpreterSelection) -> Result<bool, PythonResolutionFailure> {
     if library::runtime_configured()? {
         return Ok(true);
     }
     let selection = SELECTION
         .get()
         .ok_or("Python capability is not configured")?;
-    let materialized = requirements::materialized();
-    // An existing R runtime can have failed native startup. Check its status
-    // before Python selection enters R, even with a selected interpreter.
-    if crate::worker::r_initialized() || (materialized.is_none() && selection.python.is_none()) {
+    let unselected = selection.python.is_none() && requirements::materialized().is_none();
+    let consult_r = match policy {
+        // An existing R runtime can have failed native startup. Check its status
+        // before Python selection enters R, even with a selected interpreter.
+        InterpreterSelection::AllowDiscovery => crate::worker::r_initialized() || unselected,
+        InterpreterSelection::SelectedOnly if unselected => return Ok(false),
+        InterpreterSelection::SelectedOnly => false,
+    };
+    if consult_r {
         crate::worker::ensure_r()?;
         let adapter = adapter().ok_or("R selection adapter is unavailable")?;
         match adapter.select_for_python(crate::worker::bootstrapping())? {
@@ -160,7 +193,7 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
             reticulate::Selection::AdapterUnavailable => {}
         }
     }
-    if let Some(candidate) = materialized {
+    if let Some(candidate) = requirements::materialized() {
         return startup::initialize_native(
             &candidate.selected,
             true,
@@ -254,11 +287,55 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
     library::r_sql_connection_selected()
 }
 
-pub(crate) fn initialize_managed_sql() -> Result<(), String> {
-    if ensure_initialized()? && library::runtime_configured()? {
-        library::initialize_managed_sql()?;
+pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
+    use crate::sql::ManagedStartup;
+
+    if library::runtime_configured()? {
+        return library::initialize_managed_sql();
     }
-    Ok(())
+    // Adopt an interpreter already started by R. Otherwise retain the
+    // launch selection even if R startup changed selection hints.
+    let policy = if crate::worker::r_available()
+        && !harp::parse_eval_base(
+            r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+        )
+        .and_then(bool::try_from)
+        .map_err(|error| error.to_string())?
+    {
+        let prepared = requirements::prepare_pending_declaration();
+        if crate::worker::acknowledge_python_interrupt() {
+            return Ok(ManagedStartup::Interrupted);
+        }
+        if let Err(failure) = prepared {
+            if failure.interrupted {
+                return Ok(ManagedStartup::Interrupted);
+            }
+            crate::worker::emit_output(
+                crate::worker_protocol::ConsoleChannel::Diagnostic,
+                format!("Error: {}\n", failure.message).as_bytes(),
+            );
+            return Ok(ManagedStartup::Unavailable);
+        }
+        InterpreterSelection::SelectedOnly
+    } else {
+        InterpreterSelection::AllowDiscovery
+    };
+    match initialize(policy) {
+        Err(failure) if failure.interrupted => return Ok(ManagedStartup::Interrupted),
+        Err(failure) => return Err(failure.message),
+        Ok(false) => {
+            if library::take_setup_interrupt()? || crate::worker::acknowledge_python_interrupt() {
+                return Ok(ManagedStartup::Interrupted);
+            }
+            library::display_setup_exception()?;
+            return Ok(ManagedStartup::Unavailable);
+        }
+        Ok(true) => {}
+    }
+    if !library::runtime_configured()? {
+        return Ok(ManagedStartup::Unavailable);
+    }
+    library::initialize_managed_sql()
 }
 
 pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {
@@ -270,6 +347,10 @@ pub(crate) fn initialize_sql_source(source: &str) -> Result<bool, String> {
 
 pub(crate) fn take_sql_restore_request() -> Result<bool, String> {
     library::take_sql_restore_request()
+}
+
+pub(crate) fn restore_python_sql_default() -> Result<bool, String> {
+    library::restore_python_sql_default()
 }
 
 pub(crate) fn has_selected_sql_connection() -> Result<bool, String> {

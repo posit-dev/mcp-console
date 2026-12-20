@@ -198,11 +198,17 @@ def isolate_system_reticulate(environment: dict[str, str], library: Path) -> Non
         )
         environment.update(R_HOME=str(selected), RHOME=str(selected))
         return
-    selected = isolated_r_home(library, environment)
+    use_standard_r_library(library, environment)
+
+
+def use_standard_r_library(directory: Path, environment: dict[str, str]) -> None:
+    """Expose only base and recommended packages in a private POSIX R home."""
+    home = Path(environment["R_HOME"])
+    selected = isolated_r_home(directory, environment)
     packages = selected / "library"
     packages.unlink()
     packages.mkdir()
-    for desc in (Path(home) / "library").glob("*/DESCRIPTION"):
+    for desc in (home / "library").glob("*/DESCRIPTION"):
         if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
             (packages / desc.parent.name).symlink_to(desc.parent)
 

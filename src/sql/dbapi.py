@@ -113,16 +113,16 @@ def sql_connection(connection: object = _UNSET) -> object:
     global _connection, _restore_managed, _r_selected
 
     if connection is _UNSET:
-        if _connection is None:
-            if not _native_enabled:
-                raise RuntimeError(
-                    "The active SQL connection belongs to R; use .console$sql_connection() in R"
-                )
-            _connection = _ensure_managed_connection()
-        return _connection
+        # The getter and SQL dispatch honor the same selection after setup.
+        selected = _current_connection()
+        if selected is None:
+            raise RuntimeError(
+                "The active SQL connection belongs to R; use .console$sql_connection() in R"
+            )
+        return selected
 
     if connection is None:
-        _services.close_r_sql_result()
+        _services.select_python_connection()
         _invalidate_result()
         _r_selected = False
         _connection = None
@@ -130,7 +130,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         return None
 
     _validate_connection(connection)
-    _services.close_r_sql_result()
+    _services.select_python_connection()
     _invalidate_result()
     _r_selected = False
     _connection = connection
@@ -139,14 +139,14 @@ def sql_connection(connection: object = _UNSET) -> object:
 
 
 def has_selected_connection() -> bool:
-    return _connection is not None
+    return _connection is not None or (_native_enabled and not _r_selected)
 
 
-def use_r():
+def use_r(*, explicit: bool = True):
     global _connection, _restore_managed, _r_selected
 
     _invalidate_result()
-    _r_selected = True
+    _r_selected = explicit
 
     _connection = None
     _restore_managed = False
@@ -352,15 +352,20 @@ def _evaluate(source):
 
 def _dispatch(source):
     _invalidate_result()
-    if _r_selected:
-        return _PROVIDER_R
-    if _connection is not None or _select_native_connection():
+    try:
+        selected = _current_connection()
+    except Exception as error:
+        rendered = _traceback.TracebackException.from_exception(error)
+        _services.report_execution_error(error, str(rendered))
+        print(f"Error: {rendered}")
+        return _PROVIDER_HANDLED
+    if selected is not None:
         _evaluate(source)
         return _PROVIDER_HANDLED
-    if _restore_managed and not _native_enabled:
-        use_r()
+    if _restore_managed:
+        use_r(explicit=False)
         return _PROVIDER_MANAGED
-    return _PROVIDER_HANDLED if _native_enabled else _PROVIDER_R
+    return _PROVIDER_R
 
 
 def dispatch(source):
@@ -385,17 +390,16 @@ def take_managed_restore_request():
 import os as _os
 
 _native_enabled = False
-_native_extension_directory = None
+_native_extension_directory = _os.environ.get(
+    "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
+)
 _managed_connection = None
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_extension_directory
+    global _native_enabled
 
     _native_enabled = True
-    _native_extension_directory = _os.environ.get(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
-    )
 
 
 def _ensure_managed_connection():
@@ -433,44 +437,40 @@ def _ensure_managed_connection():
     return _managed_connection
 
 
-def initialize_managed_connection() -> None:
+def initialize_managed_connection() -> int:
     try:
         import importlib.metadata
         import importlib.util
 
         specification = importlib.util.find_spec("duckdb")
         if specification is None or not specification.submodule_search_locations:
-            return
+            return 0
         try:
             distribution = importlib.metadata.distribution("duckdb")
         except importlib.metadata.PackageNotFoundError:
-            return
+            return 0
         path = _os.path.realpath(distribution.locate_file("duckdb"))
         # A workspace package can shadow an installed optional provider. Bootstrap
         # must not execute that candidate or enter managed missing-import resolution.
         if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
             path
         ]:
-            return
+            return 0
         _runtime.without_automatic_resolution(_ensure_managed_connection)
+        enable_native()
+        return 1
     except KeyboardInterrupt:
         raise
     except BaseException:
         _traceback.print_exc()
+        return 0
 
 
-def _select_native_connection():
-    global _connection
-
+def restore_python_default() -> bool:
+    # R resets use the same selection and result cleanup as Python resets.
     if not _native_enabled:
         return False
-    try:
-        _connection = _ensure_managed_connection()
-    except Exception as error:
-        rendered = _traceback.TracebackException.from_exception(error)
-        _services.report_execution_error(error, str(rendered))
-        print(f"Error: {rendered}")
-        return False
+    sql_connection(None)
     return True
 
 
@@ -503,6 +503,21 @@ def initialize_connection(source: str) -> int:
 
 def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
+
+
+def _current_connection():
+    global _connection
+
+    if _connection is not None or _r_selected:
+        return _connection
+    if not _native_enabled:
+        _services.resolve_sql_default()
+    # Opening DuckDB can call user code that selects another connection.
+    if _native_enabled:
+        managed = _ensure_managed_connection()
+        if _connection is None and not _r_selected:
+            _connection = managed
+    return _connection
 
 
 def _clear_duckdb_result(connection: object) -> None:

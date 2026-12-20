@@ -68,6 +68,12 @@ forwarded:
           - ">=3.13"
         exclude_newer: 2026-09-01T00:00:00Z
   - kind: python_resolution_failed
+    interrupted: false
+    message: |-
+      Python resolution 🦀
+      failed
+  - kind: python_resolution_failed
+    interrupted: true
     message: |-
       Python resolution 🦀
       failed

@@ -87,6 +87,7 @@ Before Python initialization, preparation can accept a materialized selection wi
 
 Python replies carry inspected identity and manifests, not arbitrary resolver programs, environment maps, or rediscovery hints.
 Requests distinguish explicit declarations from inferred imports and physical resolution requirements from the logical retained declaration.
+When the host interrupts a Python resolver, `python_resolution_failed` sets `interrupted` so the worker can propagate the interrupt even when only the resolver received the signal.
 A matching activation commits the logical manifest; a version-only reply creates no candidate.
 The host checks admission policy on every request, independently of runtime resolver capability.
 

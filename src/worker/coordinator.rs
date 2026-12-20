@@ -272,7 +272,7 @@ impl Coordinator {
             ServerMessage::RResolved { .. }
             | ServerMessage::RResolutionFailed { .. }
             | ServerMessage::PythonResolved { .. }
-            | ServerMessage::PythonResolutionFailed { .. }
+            | ServerMessage::PythonResolutionFailed(_)
             | ServerMessage::PythonVersionResolved { .. }
             | ServerMessage::PythonVersionResolutionFailed { .. } => {
                 return Err(

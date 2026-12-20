@@ -5,7 +5,18 @@ use super::super::lifecycle::{
 use super::requirements::{
     RequirementDelta, Requirements, select_python_activation, validate_python_import_resolution,
 };
+use super::resolution::EnvironmentResolutionFailure;
 use super::state::Environment;
+use crate::worker_protocol::PythonResolutionFailure;
+
+impl From<EnvironmentResolutionFailure> for PythonResolutionFailure {
+    fn from(failure: EnvironmentResolutionFailure) -> Self {
+        Self {
+            interrupted: matches!(failure, EnvironmentResolutionFailure::Interrupted(_)),
+            message: failure.into_message(),
+        }
+    }
+}
 
 impl Client {
     pub(in crate::worker_client) fn resolve_runtime_python(
@@ -14,7 +25,7 @@ impl Client {
         request: crate::worker_protocol::PythonResolveRequest,
         duckdb_extensions: Option<std::collections::BTreeSet<String>>,
         deliberate: Option<crate::worker_protocol::PythonRequirementManifest>,
-    ) -> Result<super::super::PythonCandidate, String> {
+    ) -> Result<super::super::PythonCandidate, PythonResolutionFailure> {
         self.ensure_generation(&generation)?;
         let environment = self.0.environment.as_ref().ok_or_else(|| {
             "Python requirements are unavailable with a custom worker".to_string()
@@ -24,7 +35,7 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         if environment.custom_worker {
-            return Err("Python requirements are unavailable with a custom worker".to_string());
+            return Err("Python requirements are unavailable with a custom worker".into());
         }
         let (current, resolver) = environment
             .python
@@ -52,7 +63,7 @@ impl Client {
         {
             return Err(
                 "Python resolution and retained requirements differ outside the Python version"
-                    .to_string(),
+                    .into(),
             );
         }
         let policy = environment.startup.python.resolution;
@@ -68,23 +79,24 @@ impl Client {
                 policy.permits_implicit_additions()
             })
         {
-            return Err(policy.denial(
-                "Python",
-                if explicit_declaration && import_resolution.is_none() {
-                    "explicit declaration"
-                } else if deliberate {
-                    "MCP preparation"
-                } else {
-                    "runtime dependency request"
-                },
-            ));
+            return Err(policy
+                .denial(
+                    "Python",
+                    if explicit_declaration && import_resolution.is_none() {
+                        "explicit declaration"
+                    } else if deliberate {
+                        "MCP preparation"
+                    } else {
+                        "runtime dependency request"
+                    },
+                )
+                .into());
         }
         if current.requirements() == &retained_requirements && import_resolution.is_none() {
             self.ensure_generation(&generation)?;
             let inspected = self
                 .resolution(&generation)
-                .inspect_managed_python(&current, resolver)
-                .map_err(|failure| failure.into_message())?;
+                .inspect_managed_python(&current, resolver)?;
             return Ok((current, inspected));
         }
         if (initialized || self.0.python_only) && import_resolution.is_none() {
@@ -106,16 +118,13 @@ impl Client {
             // A live tool addition resolves against the already accepted
             // executable, just like a reached import. Do not select a newer
             // interpreter while the worker retains the current library.
-            let (candidate, inspected) = self
-                .resolution(&generation)
-                .resolve_live_native_python(
-                    &environment,
-                    requirements,
-                    duckdb_extensions
-                        .as_ref()
-                        .unwrap_or(&environment.duckdb_extensions),
-                )
-                .map_err(|failure| failure.into_message())?;
+            let (candidate, inspected) = self.resolution(&generation).resolve_live_native_python(
+                &environment,
+                requirements,
+                duckdb_extensions
+                    .as_ref()
+                    .unwrap_or(&environment.duckdb_extensions),
+            )?;
             return Ok((
                 candidate.with_retained_requirements(retained_requirements),
                 inspected,
@@ -146,37 +155,34 @@ impl Client {
             {
                 return Err("requirement changes are unavailable until session restart".into());
             }
-            let (candidate, inspected) = self
-                .resolution(&generation)
-                .resolve_live_native_python(&environment, expected, &environment.duckdb_extensions)
-                .map_err(|failure| failure.into_message())?;
+            let (candidate, inspected) = self.resolution(&generation).resolve_live_native_python(
+                &environment,
+                expected,
+                &environment.duckdb_extensions,
+            )?;
             return Ok((candidate, inspected));
         }
         match self.requirement_change_state(&generation)? {
             RequirementChangeState::Available => {}
             RequirementChangeState::RestartRequired => {
-                return Err("requirement changes are unavailable until session restart".to_string());
+                return Err("requirement changes are unavailable until session restart".into());
             }
         }
 
-        let managed = self
-            .resolution(&generation)
-            .call(|started| {
-                crate::resolver::execution::resolve_python_manifest(
-                    requirements,
-                    Vec::new(),
-                    resolver,
-                    environment.r.as_ref(),
-                    None,
-                    started,
-                )
-            })
-            .map_err(|failure| failure.into_message())?;
+        let managed = self.resolution(&generation).call(|started| {
+            crate::resolver::execution::resolve_python_manifest(
+                requirements,
+                Vec::new(),
+                resolver,
+                environment.r.as_ref(),
+                None,
+                started,
+            )
+        })?;
         self.ensure_generation(&generation)?;
         let inspected = self
             .resolution(&generation)
-            .inspect_managed_python(&managed, resolver)
-            .map_err(|failure| failure.into_message())?;
+            .inspect_managed_python(&managed, resolver)?;
         Ok((
             managed.with_retained_requirements(retained_requirements),
             inspected,

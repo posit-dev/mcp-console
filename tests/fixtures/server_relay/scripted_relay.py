@@ -89,6 +89,7 @@ RESOLVE_PYTHON = {
 }
 PYTHON_RESOLUTION_FAILED = {
     "kind": "python_resolution_failed",
+    "interrupted": False,
     "message": "Python requirements are unavailable with a custom worker",
 }
 RESOLVE_PYTHON_VERSION = {

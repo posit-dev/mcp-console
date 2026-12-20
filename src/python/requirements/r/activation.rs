@@ -82,7 +82,7 @@ pub extern "C-unwind" fn mcp_console_python_initialized(activation: SEXP) -> har
         .map_err(|error| harp::anyhow!("{error}"))?;
     if !super::super::initialized() {
         super::super::initialize(&selected, requirements)
-            .map_err(|error| harp::anyhow!("{error}"))?;
+            .map_err(|failure| harp::anyhow!("{}", failure.message))?;
     }
     unsafe { Ok(libr::R_NilValue) }
 }

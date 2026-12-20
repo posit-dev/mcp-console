@@ -69,12 +69,19 @@ pub(super) fn install_services(libpython: &Path) -> Result<(), String> {
     super::library::install_services()
 }
 
+/// Reticulate publishes its own requirements from the onPyInit hook.
+pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, String> {
+    if !install_runtime(libpython, managed)? {
+        return Ok(false);
+    }
+    super::library::mark_runtime_configured()?;
+    Ok(true)
+}
+
 /// Install the shared evaluator after the selected interpreter is live.
-/// Reticulate may call this from its initialization hook. Both compositions
-/// install their captured import policy through this setup boundary.
 /// Successful steps remain in the process-lifetime library state, so a later
 /// call resumes incomplete setup without replacing the interpreter.
-pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, String> {
+fn install_runtime(libpython: &Path, managed: bool) -> Result<bool, String> {
     super::library::load(libpython)?;
     if super::library::runtime_configured()? {
         return Ok(true);
@@ -115,7 +122,6 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
     {
         return Ok(false);
     }
-    super::library::mark_runtime_configured()?;
     Ok(true)
 }
 
@@ -143,22 +149,30 @@ pub(super) fn initialize_native(
     configuration: &super::NativePython,
     managed: bool,
     reticulate_python: Option<std::ffi::OsString>,
-) -> Result<bool, String> {
+) -> Result<bool, super::PythonResolutionFailure> {
     let selected = &configuration.embedding;
     super::library::initialize(configuration, reticulate_python)?;
-    let result = setup_runtime(Path::new(&selected.libpython), managed);
-    if !matches!(result, Ok(true)) {
+    let result = install_runtime(Path::new(&selected.libpython), managed);
+    // An incomplete setup retains its exception for the requesting runtime.
+    // Infrastructure failures still have to report it before returning.
+    if result.is_err() {
         super::library::display_setup_exception()?;
     }
     let finished = finish_initialization();
-    let configured = result?;
+    let installed = result?;
     finished?;
-    if !configured && managed {
-        super::requirements::interrupt_initialization();
+    if !installed {
+        if managed {
+            super::requirements::interrupt_initialization();
+        }
+        return Ok(false);
     }
-    if configured && managed && !super::requirements::initialized() {
+    if managed && !super::requirements::initialized() {
         let manifest = super::requirements::declaration()?;
         super::requirements::initialize(configuration, manifest)?;
     }
-    Ok(configured)
+    // Renewal can be interrupted after installation. Serial and immediate
+    // callers must see the runtime as ready only after managed activation.
+    super::library::mark_runtime_configured()?;
+    Ok(true)
 }

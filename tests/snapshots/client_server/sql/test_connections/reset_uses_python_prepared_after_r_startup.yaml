@@ -1,0 +1,228 @@
+---
+config:
+  startup:
+    language: r
+    code: |
+      custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+      .console$sql_connection(custom)
+---
+!same-as configured-r-sql MCP initialization for this execution mode
+---
+send:
+  r: stopifnot(identical(.console$sql_connection(), custom))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  requirements:
+    python:
+      - duckdb
+result:
+  content:
+    - type: text
+      text: "[prepared]"
+  isError: false
+---
+send:
+  r: .console$sql_connection(NULL)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT 42::INTEGER AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false
+---
+send:
+  r: py_require("six")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: |
+    gate <- fifo("begin-reset", open = "rb", blocking = TRUE)
+    stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
+    close(gate)
+
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  r: stopifnot(identical(.console$sql_connection(), custom))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: |
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "Python startup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  r: |
+    gate <- fifo("begin-reset", open = "rb", blocking = TRUE)
+    stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
+    close(gate)
+
+    tryCatch(
+      .console$sql_connection(NULL),
+      interrupt = function(condition) cat("R interrupted\n")
+    )
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        R interrupted
+  isError: false
+---
+send:
+  r: stopifnot(identical(.console$sql_connection(), custom))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: .console$sql_connection(NULL)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT 42::INTEGER AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  requirements:
+    action: get
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [
+              "duckdb",
+              "six"
+            ],
+            "duckdb": [],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python:
+        - duckdb
+        - six
+      duckdb: []
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r: []
+      python: []
+  isError: false
+---
+send:
+  r: stopifnot(reticulate::py_eval("__import__('six').__name__") == "six")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
