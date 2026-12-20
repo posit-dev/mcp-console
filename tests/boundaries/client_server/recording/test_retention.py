@@ -66,6 +66,10 @@ def test_prunes_expired_recordings_and_preserves_active_saved_and_legacy(
         age(saved, 15)
         legacy = root / "console/sessions/user-recording"
         legacy.mkdir()
+        unrelated = legacy.with_name("other")
+        unrelated.mkdir()
+        (unrelated / ".retention").write_bytes(b"unrelated")
+        age(unrelated, 15)
         (legacy / "notes.txt").write_text("User-managed notes.", encoding="utf-8")
         with recording_client(binary, root, "retention.recordings_days=null") as (
             active,
@@ -75,6 +79,7 @@ def test_prunes_expired_recordings_and_preserves_active_saved_and_legacy(
             aged_mtime = (live / ".retention").stat().st_mtime
             with recording_client(binary, root) as (cleaner, recent):
                 assert not expired.exists()
+                assert (unrelated / ".retention").read_bytes() == b"unrelated"
                 assert saved.is_dir()
                 assert live.is_dir()
                 assert recent.is_dir()
