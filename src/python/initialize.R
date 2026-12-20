@@ -401,11 +401,11 @@ base::local(
             invokeRestart("raise_py_exception", bridge_error)
           })
         }
-        # library() reads py to check for conflicts. Reject attribute access
-        # instead of returning NULL, which lets py$name <- value create an R list.
+        # library() reads py to check for conflicts. Reject all three forms
+        # of indexing so assignment cannot create an unrelated R list.
         if ("py" %in% bindings && bindingIsActive("py", candidate)) {
           proxy <- structure(list(), class = "mcp_console_unavailable_py")
-          for (op in c("$", "$<-", "[[", "[[<-")) {
+          for (op in c("$", "$<-", "[", "[<-", "[[", "[[<-")) {
             registerS3method(op, class(proxy), unavailable, envir = baseenv())
           }
           replace_binding("py", function() proxy)

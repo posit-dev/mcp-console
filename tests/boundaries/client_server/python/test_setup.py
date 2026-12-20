@@ -293,8 +293,12 @@ def test_incompatible_reticulate_keeps_managed_python_and_r_usable(
                     suppressPackageStartupMessages(library(reticulate))
                     failure <- tryCatch(py_eval("6 * 7"), error = conditionMessage)
                     stopifnot(
+                      identical(tryCatch(reticulate::py$answer, error = conditionMessage), failure),
                       identical(tryCatch(py$answer <- 43L, error = conditionMessage), failure),
-                      identical(tryCatch(reticulate::py$answer, error = conditionMessage), failure)
+                      identical(tryCatch(py["answer"], error = conditionMessage), failure),
+                      identical(tryCatch(py["answer"] <- 43L, error = conditionMessage), failure),
+                      identical(tryCatch(py[["answer"]], error = conditionMessage), failure),
+                      identical(tryCatch(py[["answer"]] <- 43L, error = conditionMessage), failure)
                     )
                     failure
                     """),

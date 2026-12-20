@@ -103,7 +103,7 @@ Installing or inspecting the helpers does not initialize Python, and ordinary R 
 For help, use `help("import", package = "reticulate")` for `py_import()`.
 The other helpers use their matching reticulate help topics, for example `help("py_run_string", package = "reticulate")`.
 
-`py_require()` without arguments returns the current R-side Python declarations.
+When reticulate provides `py_require()`, calling it without arguments returns the current R-side Python declarations.
 Evaluated declarations can authorize preparation under managed Python's `explicit` and `implicit` policies.
 The [`send` reference](API.md#python-declarations-from-r) owns acceptance, live changes, and restart requirements.
 
@@ -113,9 +113,10 @@ If [native R startup](RUNTIME_CONFIGURATION.md#native-r-startup) initializes Pyt
 R remains usable.
 To run Python cells, remove the call that initializes Python from R startup and restart the session.
 
-With an incompatible version, attribute access through `r` or `py` and calls to `py_import()`, `py_eval()`, or `py_run_string()` fail with a bridge error.
-For managed Python, `py_require()` still shows the requirements Console accepted, but attempts to change them from R fail.
+With an incompatible version, the bridge reports an error on attribute or item access through `r` or `py` and on calls to `py_import()`, `py_eval()`, or `py_run_string()`.
+For managed Python, `py_require()`, when available, shows the requirements Console accepted but cannot change them.
 These checks apply after native R startup.
+If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting-and-replacing-requirements) by sending `{"requirements":{"action":"get"}}`.
 
 ## SQL and DuckDB
 
