@@ -27,6 +27,7 @@ To keep one, create an empty file named `.keep` inside its recording directory:
 touch /path/to/recording/.keep
 ```
 
+Save recordings before starting another Console. Moving, replacing, or adding files to a recording during cleanup is unsupported.
 You can also copy the whole recording to a location outside Console's `sessions` directory.
 Completed recordings provide a stable copy; live recordings can change during copying.
 Set [`retention.recordings_days`](CONFIGURATION.md#environment-and-caches) to change the age limit, or `null` to disable pruning.

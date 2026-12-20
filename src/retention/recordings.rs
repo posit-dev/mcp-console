@@ -85,11 +85,6 @@ fn prune_one(entry: std::fs::DirEntry, age: Duration) -> io::Result<()> {
         return Ok(());
     }
     let directory = entry.path();
-    match directory.join(".keep").symlink_metadata() {
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
     let marker = directory.join(MARKER);
     let metadata = match std::fs::symlink_metadata(&marker) {
         Ok(metadata) if metadata.is_file() => metadata,
@@ -129,6 +124,12 @@ fn prune_one(entry: std::fs::DirEntry, age: Duration) -> io::Result<()> {
         .elapsed()
         .is_ok_and(|elapsed| elapsed >= age)
     {
+        // Check as late as possible while holding the recording lease.
+        match directory.join(".keep").symlink_metadata() {
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         match remove_recording(&directory) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -139,32 +140,19 @@ fn prune_one(entry: std::fs::DirEntry, age: Duration) -> io::Result<()> {
 }
 
 fn remove_recording(directory: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    fn clear_readonly(directory: &Path) -> io::Result<()> {
-        for entry in std::fs::read_dir(directory)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if kind.is_dir() {
-                clear_readonly(&entry.path())?;
-            } else if kind.is_file() {
-                let mut permissions = entry.metadata()?.permissions();
-                // Windows attributes only; preserve the existing ACL.
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                std::fs::set_permissions(entry.path(), permissions)?;
-            }
-        }
-        Ok(())
-    }
-    #[cfg(windows)]
-    clear_readonly(directory)?;
     // Keep the marker until deletion succeeds so the next scan can retry.
     for entry in std::fs::read_dir(directory)? {
         let entry = entry?;
         if entry.file_name() == MARKER {
             continue;
         }
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        #[cfg(windows)]
+        if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) {
+            std::fs::remove_dir(entry.path())?;
+            continue;
+        }
+        if kind.is_dir() {
             std::fs::remove_dir_all(entry.path())?;
         } else {
             std::fs::remove_file(entry.path())?;

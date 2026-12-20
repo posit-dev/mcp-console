@@ -5,11 +5,13 @@
 //! its runtime retires; a due reset is postponed when another consumer exists.
 
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Read, Write};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+
+const SIGNATURE: &[u8] = b"mcp-console dependencies\n";
 
 pub(crate) fn lease(root: &Path, days: Option<NonZeroU32>) -> Result<Arc<File>, String> {
     acquire(root, days).map(Arc::new).map_err(|error| {
@@ -32,15 +34,19 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
             ));
         }
         Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Concurrent adopters must see a complete marker and lock the same file.
+            let mut fresh = tempfile::NamedTempFile::new_in(root)?;
+            fresh.write_all(SIGNATURE)?;
+            if let Err(error) = fresh.persist_noclobber(&marker)
+                && error.error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(error.error);
+            }
+        }
         Err(error) => return Err(error),
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(marker)?;
+    let mut file = OpenOptions::new().read(true).write(true).open(marker)?;
     let dependencies = root.join("dependencies");
     // Even a disabled consumer must lock the root that owns its storage.
     match dependencies.symlink_metadata() {
@@ -53,6 +59,16 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    // Read under a shared lock because Windows file locks are mandatory.
+    file.lock_shared()?;
+    let mut signature = [0; SIGNATURE.len()];
+    if file.metadata()?.len() != SIGNATURE.len() as u64 || {
+        file.read_exact(&mut signature)?;
+        signature != SIGNATURE
+    } {
+        return Err(io::Error::other("unrecognized cache retention marker"));
+    }
+    file.unlock()?;
     let mut retired = None;
     // Creating the marker starts the first interval, including when adopting
     // caches created before retention existed. Disabled consumers still lease.
@@ -89,7 +105,6 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
     if let Some(trash) = retired {
         let path = trash.path().to_owned();
         if let Err(error) = trash.close() {
-            use std::io::Write as _;
             let _ = writeln!(
                 io::stderr().lock(),
                 "mcp-console: cannot remove expired cache '{}': {error}",
