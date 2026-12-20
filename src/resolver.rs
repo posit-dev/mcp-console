@@ -96,7 +96,7 @@ pub(crate) use managed_duckdb_python::python_duckdb_available;
 #[cfg(any(unix, windows))]
 pub(crate) use managed_duckdb_python::resolve_python_duckdb_extensions;
 #[cfg(all(test, unix))]
-use managed_python::resolve_python_manifest;
+pub(crate) use managed_python::resolve_python_manifest;
 #[cfg(any(unix, windows))]
 pub(crate) use managed_python::{resolve_python_manifest_for_host, resolve_python_version};
 #[cfg(any(unix, windows))]

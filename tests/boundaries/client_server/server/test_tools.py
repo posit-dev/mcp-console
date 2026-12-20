@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -16,12 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from support.requirements import POSIX, SANDBOX, SQL, WORKER, requires
 from support.client import McpClient
 from support.evidence import compact_text
-from support.previews import compact_previews
+from support.previews import compact_previews, live_recording_events
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
 from support.normalization import code
 from support.records import Transcript, TranscriptWithCompanions
-from support.resolvers import bare_runtime_environment
+from support.resolvers import environment_without_r_preparation
 from support.suites import run_this_suite
 from support.snapshots import execution_snapshots
 
@@ -112,6 +113,8 @@ def test_initializes_and_lists_tools(
 ) -> TranscriptWithCompanions:
     variants = {
         "baseline": {},
+        # Direct wire probes and SDK clients share the SDK's standard identity.
+        "modern.yaml": {"modern_client_info": {"name": "mcp", "version": "0.1.0"}},
         "custom.yaml": {"custom": True},
         "custom-sql.yaml": {"custom": True, "languages": ("sql",)},
         "bare.yaml": {"bare": True},
@@ -135,7 +138,9 @@ def test_initializes_and_lists_tools(
         "configured-r-sql.yaml": {"languages": ("r", "sql")},
         "r-only.yaml": {"bootstrap_languages": "r"},
     }
-    if execution == SANDBOXED:
+    if execution == DIRECT:
+        variants["modern-custom.yaml"] = {**variants["modern.yaml"], "custom": True}
+    else:
         variants.update(
             {
                 "client-sandbox.yaml": {"sandbox_profile": "inherit_codex"},
@@ -228,14 +233,17 @@ def _initializes_and_lists_tools(
     sandbox_profile: str | None = None,
     bootstrap_languages: str | None = None,
     languages: tuple[str, ...] | None = None,
+    modern_client_info: dict[str, str] | None = None,
 ) -> Transcript:
-    environment = os.environ.copy()
-    environment.pop("MCP_CONSOLE_LANGUAGES", None)
-    if bootstrap_languages is not None:
-        environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
     with tempfile.TemporaryDirectory() as library:
-        if bare:
-            environment = bare_runtime_environment(environment, Path(library))
+        environment = (
+            environment_without_r_preparation(Path(library))
+            if bare
+            else os.environ.copy()
+        )
+        environment.pop("MCP_CONSOLE_LANGUAGES", None)
+        if bootstrap_languages is not None:
+            environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
         if python_only:
             python_bin = Path(library) / "bin"
             python_bin.mkdir()
@@ -297,8 +305,26 @@ def _initializes_and_lists_tools(
             workspace,
             record_in_project=False,
         ) as client:
-            client.initialize_and_list_tools()
+            protocol_metadata = {}
+            if modern_client_info is None:
+                client.initialize_and_list_tools()
+                server_info = client.transcript[0]["result"]["serverInfo"]
+            else:
+                protocol_metadata = {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": modern_client_info,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                }
+                discovered = client.request("server/discover", **protocol_metadata)
+                server_info = discovered["result"]["_meta"][
+                    "io.modelcontextprotocol/serverInfo"
+                ]
+                client.request("tools/list", **protocol_metadata)
             listed_tools = client.transcript[-1]["result"]["tools"]
+            version = subprocess.check_output([binary, "--version"], text=True).strip()
+            assert version == "mcp-console " + server_info["version"]
             assert [tool["name"] for tool in listed_tools] == ["send"], listed_tools
             send = listed_tools[0]
             instructions = client.transcript[0]["result"].get("instructions")
@@ -316,6 +342,8 @@ def _initializes_and_lists_tools(
             if languages is not None:
                 assert set(send["inputSchema"]["properties"]) == {
                     *languages,
+                    "note",
+                    "session",
                     "control",
                     "requirements",
                     "stdin",
@@ -347,6 +375,8 @@ def _initializes_and_lists_tools(
                     "r",
                     "python",
                     "sql",
+                    "note",
+                    "session",
                     "timeout_ms",
                     "control",
                     "stdin",
@@ -396,6 +426,9 @@ def _initializes_and_lists_tools(
                 "ir run script.R" in properties.get("r", {}).get("description", "")
             ) == (not custom and "r" in send["inputSchema"]["properties"]), description
             assert "Run one cell at a time" in description
+            assert "per session" in description
+            assert properties["session"]["type"] == "string"
+            assert properties["session"]["default"] == "default"
             assert "An error can leave earlier changes in place" in description
             assert f"`timeout_ms={properties['timeout_ms']['default']}`" in description
             assert '`requirements.action="add"`' in description
@@ -497,27 +530,33 @@ def _initializes_and_lists_tools(
                 if not custom:
                     assert "SQL is not yet supported" in description
             # Inspection does not wait for preparation; it must leave the
-            # configured schema unchanged. Keep the handshake-only snapshot.
+            # configured schema unchanged. Keep the discovery-only snapshot.
             transcript = list(client.transcript)
+            preparation_metadata = protocol_metadata
             if sandbox_profile == "inherit_codex":
-                prepared = client.request(
-                    "tools/call",
-                    name="send",
-                    arguments={"requirements": {"action": "get"}},
-                    _meta={
+                preparation_metadata = {
+                    "_meta": {
+                        **protocol_metadata.get("_meta", {}),
                         "codex/sandbox-state": {
                             "permissionProfile": {
                                 "type": "managed",
                                 "file_system": {"type": "restricted", "entries": []},
                                 "network": "restricted",
                             }
-                        }
-                    },
-                )["result"]
-            else:
-                prepared = client.send(requirements={"action": "get"})
+                        },
+                    }
+                }
+            prepared = client.request(
+                "tools/call",
+                name="send",
+                arguments={"requirements": {"action": "get"}},
+                **preparation_metadata,
+            )["result"]
             assert not prepared.get("isError", False), prepared
-            assert client.request("tools/list")["result"] == transcript[2]["result"]
+            assert (
+                client.request("tools/list", **protocol_metadata)["result"]
+                == transcript[-1]["result"]
+            )
             client.finish()
             for response in transcript:
                 for tool in response.get("result", {}).get("tools", []):
@@ -733,6 +772,8 @@ def test_limits_send_languages_from_environment(binary: Path) -> Transcript:
             assert send_properties.keys() == {
                 "r",
                 "sql",
+                "note",
+                "session",
                 "control",
                 "requirements",
                 "stdin",
@@ -800,7 +841,17 @@ def _reject_send_arguments(client: McpClient) -> None:
     assert result["isError"] is True, result
     assert result["content"][0]["text"] == (
         "failed to deserialize parameters: unknown field `wait_ms`, expected one "
-        "of `r`, `python`, `sql`, `control`, `requirements`, `stdin`, `timeout_ms`"
+        "of `r`, `python`, `sql`, `note`, `session`, `control`, `requirements`, `stdin`, `timeout_ms`"
+    ), result
+    result = client.send(
+        python="sentinel = -1",
+        note=42,
+        control="restart",
+        stdin="must not queue\n",
+    )
+    assert result["isError"] is True, result
+    assert result["content"][0]["text"] == (
+        "failed to deserialize parameters: invalid type: integer `42`, expected a string"
     ), result
     result = client.send(
         r="1",
@@ -927,8 +978,8 @@ def test_bounds_argument_decoding_errors(
             session = next((workspace / ".agents/console/sessions").iterdir())
             recorded = [
                 event["result"]
-                for line in (session / "capture/events.jsonl").read_text().splitlines()
-                if (event := json.loads(line))["event"] == "tool_result"
+                for event in live_recording_events(session)
+                if event["event"] == "tool_result"
             ]
             assert recorded == [*results, result]
             compact_previews(client, "éλ")

@@ -2,6 +2,7 @@
 client: AsyncMCPConsole
 tool:
   name: send
+  title: Run Python code
   description: Evaluation tool.
   input_schema:
     $schema: https://json-schema.org/draft/2020-12/schema
@@ -10,6 +11,15 @@ tool:
     properties:
       python:
         description: Python cell.
+        type:
+          - string
+          - "null"
+      note:
+        description: |-
+          Plain text or Markdown journal annotation, recorded as prose before any same-call code.
+          Use it to record observations, questions, or the purpose of a step. May accompany other
+          arguments or stand alone. A note-only call returns without waiting for or collecting
+          worker output. Notes are not evaluated.
         type:
           - string
           - "null"
@@ -62,8 +72,9 @@ tool:
               add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
               set replaces the whole declaration without defaults; omitted lists/constraints are empty,
               even with only action supplied. reset restores startup defaults and rejects payload fields.
-              Changed set/reset with a live worker require control="restart"; unchanged declarations are
-              no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+              Changed set/reset with a live worker require control="restart". Repeating a prepared
+              declaration is a no-op. An initial set prepares its entries even when they match startup
+              defaults. set accepts the complete accumulated manifest without add's per-list limit.
             type: string
             enum:
               - get
@@ -132,6 +143,7 @@ explicit_timeout_error: "`timeout_ms` is hidden by `tool.parameters`"
 client: MCPConsole
 tool:
   name: send
+  title: Run Python code
   description: Evaluation tool.
   input_schema:
     $schema: https://json-schema.org/draft/2020-12/schema
@@ -140,6 +152,15 @@ tool:
     properties:
       python:
         description: Python cell.
+        type:
+          - string
+          - "null"
+      note:
+        description: |-
+          Plain text or Markdown journal annotation, recorded as prose before any same-call code.
+          Use it to record observations, questions, or the purpose of a step. May accompany other
+          arguments or stand alone. A note-only call returns without waiting for or collecting
+          worker output. Notes are not evaluated.
         type:
           - string
           - "null"
@@ -192,8 +213,9 @@ tool:
               add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
               set replaces the whole declaration without defaults; omitted lists/constraints are empty,
               even with only action supplied. reset restores startup defaults and rejects payload fields.
-              Changed set/reset with a live worker require control="restart"; unchanged declarations are
-              no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+              Changed set/reset with a live worker require control="restart". Repeating a prepared
+              declaration is a no-op. An initial set prepares its entries even when they match startup
+              defaults. set accepts the complete accumulated manifest without add's per-list limit.
             type: string
             enum:
               - get

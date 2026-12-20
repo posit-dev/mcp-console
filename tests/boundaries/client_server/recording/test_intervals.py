@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
+from support.previews import live_recording_events
 from support.checkpoints import release_fixture_checkpoint, wait_for_checkpoint
 from support.normalization import normalize_recording
 from boundaries.client_server._harness import wait_for_marker
@@ -67,7 +68,7 @@ def test_prompt_only_fragments_keep_cell_ownership(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_preview_omission_preserves_raw_images(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -84,7 +85,7 @@ def test_preview_omission_preserves_raw_images(
             assert not result["isError"], result
             (image,) = [b for b in result["content"] if b["type"] == "image"]
             (recording,) = (workspace / ".agents/console/sessions").iterdir()
-            capture = events(recording)
+            capture = live_recording_events(recording)
             artifacts = [e for e in capture if e["event"] == "image_retained"]
             assert len(artifacts) == 2, artifacts
             omitted, returned = artifacts
@@ -111,7 +112,7 @@ def test_preview_omission_preserves_raw_images(
             assert owners == [{"session_id": 1, "cell_id": 1, "interval": "cell"}], (
                 owners
             )
-            client.send()
+            client.send(session="default")
             assert (recording / omitted["path"]).read_bytes() == b"\0" * (
                 6 * 1024 * 1024 + 3
             )
@@ -123,7 +124,7 @@ def test_preview_omission_preserves_raw_images(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -142,7 +143,7 @@ def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
             assert base64.b64decode(image["data"]) == b"\0" * (4 * 1024 * 1024)
             image["data"] = "<4 MiB of zero bytes, verified byte-for-byte>"
             (recording,) = (workspace / ".agents/console/sessions").iterdir()
-            capture = events(recording)
+            capture = live_recording_events(recording)
             artifacts = [e for e in capture if e["event"] == "image_retained"]
             assert len(artifacts) == 10, len(artifacts)
             assert sum(
@@ -189,7 +190,35 @@ def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
+def test_retains_one_image_at_the_raw_image_limit(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        workspace = Path(directory)
+        with McpClient(
+            binary,
+            execution.serve("--worker", str(worker)),
+            current_directory=workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            # One image may use the whole interval budget. Recording it must
+            # leave room for the events that complete its cell.
+            result = client.send(r="emit largest retained image")
+            assert not result["isError"], result
+            (recording,) = (workspace / ".agents/console/sessions").iterdir()
+            transcript = client.finish()
+        capture = events(recording)
+        (artifact,) = [e for e in capture if e["event"] == "image_retained"]
+        assert (recording / artifact["path"]).stat().st_size == 64 * 1024 * 1024
+        assert not [e for e in capture if e["event"] == "image_omitted"]
+        assert capture[-1]["event"] == "recording_ended"
+        return normalize_recording(transcript, workspace)
+
+
+@requires(POSIX)
+@executions(RUNTIME)
 def test_cell_intervals_and_empty_cells(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -207,7 +236,7 @@ def test_cell_intervals_and_empty_cells(
             post = wait_for_marker(workspace, "zod-recording-post-release", client)
             release_fixture_checkpoint(post, client=client)
             wait_for_marker(workspace, "zod-recording-post-observed", client)
-            client.send()
+            client.send(session="default")
             (active_recording,) = (workspace / ".agents/console/sessions").iterdir()
             active_capture = active_recording / "capture/sessions/001"
             capture = events(active_recording)
@@ -356,8 +385,7 @@ def test_sessions_without_cells_keep_shutdown_in_startup(
                     else None
                 ),
                 "startup text observed before a cell executes",
-                root=recording,
-                recursive=True,
+                root=first,
                 client=client,
             )
             assert first.stat().st_mode & 0o200
@@ -372,8 +400,7 @@ def test_sessions_without_cells_keep_shutdown_in_startup(
                     else None
                 ),
                 "replacement startup text observed without a cell",
-                root=recording,
-                recursive=True,
+                root=second,
                 client=client,
             )
             client.send(stdin="unused input")

@@ -20,9 +20,15 @@ The agent can request an interrupt or restart an unresponsive session.
 
 <span id="current-limitations"></span>
 
-Each connection has one session and runs one code cell at a time.
-Restarting clears live objects and in-memory database state; reconnecting starts a new session.
+Each connection starts with a session named `default`.
+The agent can supply another `session` name with code to start an independent session, so separate analyses can run concurrently.
+Each session runs one code cell at a time and keeps its own objects, database state, input, and package requirements.
+An empty call collects output from all active sessions and lists their statuses; supplying a name polls only that session.
+
+Restarting clears the selected session's live objects and in-memory database state while retaining its accepted package requirements.
+Closing the connection stops all its sessions.
 Recordings preserve a record of the work, not a saved session that can be resumed.
+For client-side controls, see [Drive send directly](SEND_OPERATIONS.md).
 
 The [memory guard](RUNTIME_REFERENCE.md#memory-guard) checks the worker and its descendants every five seconds.
 If their resident memory exceeds 90% of total host RAM, Console stops the session and reports why.

@@ -1,20 +1,25 @@
 #!/usr/bin/env -S uv run --script
 
-import json
 import os
 import re
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server._harness import expose_idle_sideband_output
 from support.progress import elapsed_progress, phase_progress, without_elapsed
 from support.allocations import AllocationProfile
 from support.assertions import last_tool_text
-from support.checkpoints import FifoCheckpoint, wait_for_path
+from support.checkpoints import (
+    FifoCheckpoint,
+    release_fixture_checkpoint,
+    wait_for_path,
+    wait_for_worker_file,
+)
 from support.client import McpClient
 from support.execution import DIRECT
 from support.previews import (
@@ -22,13 +27,15 @@ from support.previews import (
     compact_previews,
     cell_text,
     normalize_preview_paths,
-    recording_events,
+    live_recording_events,
     session_directory,
     TEXT_BUDGET,
 )
 from support.records import Transcript
 from support.requirements import NATIVE_FIXTURES, requires
 from support.suites import run_this_suite
+
+PENDING_TEXT_BUDGET = 8 * 1024 * 1024
 
 
 @requires(NATIVE_FIXTURES)
@@ -72,16 +79,16 @@ def cancelled_control_recovery(
             try:
                 for _ in range(count):
                     pending = client.start_send(control="interrupt")
-                    reached.wait("controlled result owns delivery before journaling")
-                    client.notify("notifications/cancelled", requestId=pending["id"])
-                    # Receipt of ping follows cancellation on the same MCP input.
-                    assert client.request("ping")["result"] == {}
-                    release.release()
-                    assert "result" not in pending, pending
+                    cancel_result(client, pending, reached, release)
             finally:
                 profile.pause_results(False)
                 release.release()
-            compact_cancelled_exchanges(client, cancellation_start, count=count)
+            compact_cancelled_exchanges(
+                client,
+                cancellation_start,
+                count=count,
+                reply=lambda index: "\n[idle]" * (index + 1),
+            )
             result = client.send(control="interrupt")
             client.request("ping")
             _, largest = profile.stop()
@@ -93,7 +100,7 @@ def cancelled_control_recovery(
             text = result["content"][0]["text"]
             assert len(text.encode()) <= 8192
             assert text == "\n[idle]" * (count + 1)
-            client.send()
+            client.send(session="default")
             assert last_tool_text(client) == "\n[idle]"
             compact_previews(
                 client,
@@ -106,11 +113,11 @@ def cancelled_control_recovery(
             )
             received = [
                 event["message"]["method"]
-                for event in recording_events(session_directory(client))
+                for event in live_recording_events(session_directory(client))
                 if event["event"] == "protocol" and event["direction"] == "received"
             ]
-            # Protocol capture must retain the cancellation and ping exchanges
-            # that completed while each result's journal writer was paused.
+            # Protocol capture must retain the cancellation and ping that the
+            # server received while each reply's write was held.
             assert (
                 received[4 : 4 + 3 * count]
                 == [
@@ -178,11 +185,15 @@ def recovered_recorded_cells(
                         if silent
                         else f"preview recovery cell {index}",
                     )
-                    reached.wait("cell result owns delivery before journaling")
-                    client.notify("notifications/cancelled", requestId=pending["id"])
-                    assert client.request("ping")["result"] == {}
-                    release.release()
-                    assert "result" not in pending, pending
+                    cancel_result(client, pending, reached, release)
+                    if not silent:
+                        # Each cancelled reply replays the bounded output that
+                        # earlier cancelled replies did not deliver.
+                        replayed = pending["result"]["content"][0]["text"]
+                        assert len(replayed.encode()) <= 8192
+                        assert "cell 0 head\n" in replayed, replayed[:200]
+                        assert replayed.endswith(f"cell {index} tail\n[done]")
+                        assert replayed.count("[output omitted:") == 1
             finally:
                 profile.pause_results(False)
                 release.release()
@@ -190,6 +201,9 @@ def recovered_recorded_cells(
                 client,
                 cancellation_start,
                 count=count,
+                reply=(lambda index: "\n".join(["[done]"] * (index + 1)))
+                if silent
+                else None,
                 source_template=None if silent else "preview recovery cell {index}",
             )
             result = client.send(control="interrupt")
@@ -203,12 +217,7 @@ def recovered_recorded_cells(
             text = result["content"][0]["text"]
             assert len(text.encode()) <= 8192
             assert text.endswith("[done]"), repr(text[-200:])
-            events = [
-                json.loads(line)
-                for line in (session_directory(client) / "capture/events.jsonl")
-                .read_text()
-                .splitlines()
-            ]
+            events = live_recording_events(session_directory(client))
             summaries = {
                 event["call_id"]: event
                 for event in events
@@ -249,7 +258,7 @@ def recovered_recorded_cells(
                     assert summary["inline_omitted_bytes"] == 0
                 elif 0 < index < count - 1:
                     assert summary["inline_omitted_bytes"] == len(emitted.encode())
-            client.send()
+            client.send(session="default")
             assert last_tool_text(client) == "\n[idle]"
             normalize_preview_paths(client)
             compact_previews(
@@ -266,10 +275,17 @@ def recovered_recorded_cells(
 
 
 def compact_cancelled_exchanges(
-    client: McpClient, start: int, *, count: int, source_template: str | None = None
+    client: McpClient,
+    start: int,
+    *,
+    count: int,
+    reply: Callable[[int], str] | None,
+    source_template: str | None = None,
 ) -> None:
     # Verify every repeated setup exchange before recording one representative.
     # The full response is checked before any lossless repetition notation.
+    # `reply` gives the text of each cancelled reply; a caller passing None has
+    # already checked that text.
     entries = client.transcript[start:]
     assert len(entries) == 3 * count
     for index, (pending, cancelled, ping) in enumerate(
@@ -278,7 +294,17 @@ def compact_cancelled_exchanges(
         expected = dict(entries[0]["send"])
         if source_template is not None:
             expected["r"] = source_template.format(index=index)
-        assert pending == {"id": pending["id"], "send": expected}
+        replayed = pending["result"]["content"][0]["text"]
+        assert pending == {
+            "id": pending["id"],
+            "send": expected,
+            "result": {
+                "content": [{"type": "text", "text": replayed}],
+                "isError": False,
+            },
+        }
+        if reply is not None:
+            assert replayed == reply(index), (index, replayed)
         assert cancelled == {
             "input": {
                 "method": "notifications/cancelled",
@@ -291,6 +317,7 @@ def compact_cancelled_exchanges(
         "repeated_exchange_count": count,
         "exchange_entry_count": 3,
         "request_ids": "distinct in each exchange",
+        "result": "each cancelled reply also replays the output recovered so far",
     }
     if source_template is not None:
         entries[0]["transcript_normalization"]["send.r"] = {
@@ -307,6 +334,7 @@ def recovery_client(
     *,
     recording_directory: Path | None = None,
     block_replacement: bool = False,
+    file_limit: int | None = None,
 ) -> Iterator[tuple[McpClient, AllocationProfile, FifoCheckpoint, FifoCheckpoint]]:
     worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
     with tempfile.TemporaryDirectory() as temporary:
@@ -326,6 +354,12 @@ def recovery_client(
                     "MCP_CONSOLE_TEST_RESULT_REACHED": str(reached.path),
                     "MCP_CONSOLE_TEST_RESULT_RELEASE": str(release.path),
                     "MCP_CONSOLE_TEST_PREVIEW_DIRECTORY": str(root),
+                    "TMPDIR": str(root),
+                    **(
+                        {"MCP_CONSOLE_TEST_FILE_LIMIT": str(file_limit)}
+                        if file_limit is not None
+                        else {}
+                    ),
                     **(
                         {
                             "ZOD_STARTUP_CONTROL": str(root / "startup-control"),
@@ -363,11 +397,268 @@ def cancel_result(
     reached: FifoCheckpoint,
     release: FifoCheckpoint,
 ) -> None:
-    reached.wait("result owns delivery before journaling")
+    """Cancel a call once the write of its assembled reply is held."""
+    reached.wait("reply write starts with its result assembled", client=client)
+    cancel_held_result(client, pending, release)
+
+
+def cancel_held_result(
+    client: McpClient, pending: dict, release: FifoCheckpoint
+) -> None:
+    """Cancel a call while the write of its assembled reply is held.
+
+    The held write blocks every later reply, so the recorded receipt of a
+    following ping proves that the server applied the cancellation first. The
+    client then receives the reply it no longer wants.
+    """
     client.notify("notifications/cancelled", requestId=pending["id"])
-    assert client.request("ping")["result"] == {}
+    ping = client.start_request("ping")
+    client.await_received(ping)
     release.release()
-    assert "result" not in pending, pending
+    client.receive(pending)
+    client.receive(ping)
+    assert ping["result"] == {}
+
+
+@requires(NATIVE_FIXTURES)
+def test_cancelled_aggregate_poll_returns_each_sessions_output(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        for session in ("alpha", "beta"):
+            pending = client.start_send(r=f"echo {session} output", session=session)
+            cancel_result(client, pending, reached, release)
+
+        # Each completed cell still owns its undelivered response. Cancelling
+        # their shared poll must return both receipts to their original owners.
+        pending = client.start_send(timeout_ms=0)
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        for session in ("alpha", "beta"):
+            result = client.send(session=session)
+            assert result == {
+                "content": [{"type": "text", "text": f"zod: {session} output\n"}],
+                "isError": False,
+            }, result
+            client.send(session=session)
+            assert last_tool_text(client) == "\n[idle]"
+        capture = live_recording_events(session_directory(client))
+        (aggregate_call,) = [
+            event
+            for event in capture
+            if event["event"] == "tool_call" and event["request_id"] == pending["id"]
+        ]
+        (aggregate_result,) = [
+            event
+            for event in capture
+            if event["event"] == "tool_result"
+            and event["call_id"] == aggregate_call["call_id"]
+        ]
+        content = aggregate_result["result"]["content"]
+        assert content == [
+            {
+                "type": "text",
+                "text": (
+                    '[session: "alpha"; status: idle]\nzod: alpha output\n'
+                    '[session: "beta"; status: idle]\nzod: beta output\n'
+                    '[session: "default"; status: idle]\n\n[idle]'
+                ),
+            },
+        ], content
+        workers = {
+            event.get("session", "default"): event["session_id"]
+            for event in capture
+            if event["event"] == "worker_started"
+        }
+        for session in ("alpha", "beta"):
+            (part,) = [
+                part
+                for part in aggregate_result["parts"]
+                if part["owner"] is not None
+                and part["owner"]["session_id"] == workers[session]
+            ]
+            assert part["block"] == 0, part
+            assert content[0]["text"][part["start"] : part["end"]] == (
+                f'[session: "{session}"; status: idle]\nzod: {session} output\n'
+            ), (part, content)
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_empty_poll_retains_stopped_session_output(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        pending = client.start_send(r="echo alpha output", session="alpha")
+        cancel_result(client, pending, reached, release)
+        pending = client.start_send(control="restart", session="alpha")
+        cancel_result(client, pending, reached, release)
+
+        # Cancelling the aggregate poll must restore the stopped session's
+        # retained output along with the default session's idle response.
+        pending = client.start_send(timeout_ms=0)
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        result = client.send(timeout_ms=0)
+        assert result == {
+            "content": [
+                {
+                    "type": "text",
+                    "text": (
+                        '[session: "alpha"; status: stopped]\n'
+                        "zod: alpha output\n"
+                        "[worker stopped: in-memory state lost]\n"
+                        "[stopped]\n[stopped]\n[stopped]\n"
+                        '[session: "default"; status: idle]\n\n[idle]\n[idle]'
+                    ),
+                }
+            ],
+            "isError": False,
+        }, result
+        # Neither a targeted nor an aggregate cancelled poll of the now-empty
+        # stopped session may turn its status notice into pending output.
+        profile.pause_results(True)
+        for arguments in ({"session": "alpha"}, {}):
+            pending = client.start_send(timeout_ms=0, **arguments)
+            cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        result = client.send(timeout_ms=0)
+        assert result == {
+            "content": [{"type": "text", "text": "\n[idle]\n[idle]"}],
+            "isError": False,
+        }, result
+        assert client.send(timeout_ms=0) == {
+            "content": [{"type": "text", "text": "\n[idle]"}],
+            "isError": False,
+        }
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_cancelled_idle_polls_retain_output_until_delivery(binary: Path) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        profile.pause_results(False)
+        # Emit output only after the cell's completion has been delivered, and
+        # wait for the sideband receipt before cancelling either kind of poll.
+        expose_idle_sideband_output(client, reached.path.parent)
+        profile.pause_results(True)
+        for arguments in ({"session": "default"}, {}):
+            pending = client.start_send(timeout_ms=0, **arguments)
+            cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        result = client.send(timeout_ms=0)
+        assert result == {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "zod background sideband\n\n[idle]\n[idle]\n[idle]",
+                }
+            ],
+            "isError": False,
+        }, result
+        assert client.send(timeout_ms=0) == {
+            "content": [{"type": "text", "text": "\n[idle]"}],
+            "isError": False,
+        }
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_cancelled_aggregate_poll_keeps_a_file_failure_notice(
+    binary: Path,
+) -> Transcript:
+    file_limit = 3 * PENDING_TEXT_BUDGET + 3
+    with recovery_client(binary, file_limit=file_limit) as (
+        client,
+        profile,
+        reached,
+        release,
+    ):
+        pending = client.start_send(r="echo beta output", session="beta")
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        client.send(r="overflow cell output file", session="alpha", timeout_ms=0)
+        assert (
+            without_elapsed(last_tool_text(client))
+            == "\n[running; poll with an empty send]"
+        )
+        gate = wait_for_worker_file(
+            reached.path.parent, "zod-release-spooled-output", client
+        )
+        with closing(
+            FifoCheckpoint.attach(gate.with_name("zod-spooled-output-processed"))
+        ) as processed:
+            # The first batch outgrows the file limit before any reply waits
+            # for the writer, so the aggregate poll is the first to report it.
+            release_fixture_checkpoint(gate, client=client)
+            processed.wait(timeout=client.response_timeout)
+            profile.pause_results(True)
+            pending = client.start_send(timeout_ms=0)
+            cancel_result(client, pending, reached, release)
+            profile.pause_results(False)
+            failure = f"stopped after {file_limit} retained bytes"
+            (cancelled,) = pending["result"]["content"]
+            assert failure in cancelled["text"], cancelled["text"]
+            assert "zod: beta output\n" in cancelled["text"], cancelled["text"]
+
+            # Each session's recovered output still reports the failed file.
+            client.send(timeout_ms=0)
+            replayed = last_tool_text(client)
+            assert failure in replayed, replayed
+            assert "zod: beta output\n" in replayed, replayed
+            assert replayed.count("[cell output file ") == 1, replayed
+
+            release_fixture_checkpoint(gate, client=client)
+            processed.wait(timeout=client.response_timeout)
+        client.send(session="alpha")
+        assert "later raw text unavailable" in last_tool_text(client)
+        client.send(session="alpha")
+        assert last_tool_text(client) == "\n[idle]"
+    return [
+        {
+            "cancelled_aggregate_reports_file_failure": True,
+            "recovered_aggregate_reports_file_failure_once": True,
+        }
+    ]
+
+
+@requires(NATIVE_FIXTURES)
+def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        for number, session in enumerate(("alpha", "beta")):
+            pending = client.start_send(
+                r=f"preview recovery cell {number}", session=session
+            )
+            cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        result = client.send(timeout_ms=0)
+        assert not result["isError"], result
+        output = "".join(part["text"] for part in result["content"])
+        assert len(output.encode()) <= TEXT_BUDGET, len(output.encode())
+        assert "cell 0 head\n" in output and "\ncell 1 tail\n" in output, output
+        capture = live_recording_events(session_directory(client))
+        calls = {
+            event["request"]["arguments"].get("r"): event["call_id"]
+            for event in capture
+            if event["event"] == "tool_call"
+        }
+        summaries = {
+            event["call_id"]: event
+            for event in capture
+            if event["event"] == "cell_output"
+        }
+        owners = set()
+        for number in range(2):
+            summary = summaries[calls[f"preview recovery cell {number}"]]
+            raw = f"cell {number} head\n" + "x" * 32768 + f"\ncell {number} tail\n"
+            assert (session_directory(client) / summary["path"]).read_text() == raw
+            assert summary["retained_bytes"] == len(raw.encode()), summary
+            assert summary["discarded_bytes"] == 0, summary
+            owners.add(summary["owner"]["session_id"])
+        assert len(owners) == 2, summaries
+        normalize_preview_paths(client)
+        compact_previews(client, "x")
+        return client.finish()
 
 
 @requires(NATIVE_FIXTURES)
@@ -396,7 +687,7 @@ def test_cancelled_active_polls_replay_before_later_output(binary: Path) -> Tran
                         + f"\ninterval {index} tail\n"
                     )
                     if index < 2:
-                        pending = client.start_send(timeout_ms=0)
+                        pending = client.start_send(session="default", timeout_ms=0)
                         cancel_result(client, pending, reached, release)
                 profile.pause_results(False)
                 # The interrupt grace advances cell age before recovery. Replay
@@ -405,11 +696,8 @@ def test_cancelled_active_polls_replay_before_later_output(binary: Path) -> Tran
                 assert not result["isError"], result
                 recorded = next(
                     event["result"]
-                    for line in (session_directory(client) / "capture/events.jsonl")
-                    .read_text()
-                    .splitlines()
-                    if (event := json.loads(line))["event"] == "tool_result"
-                    and event["call_id"] == 3
+                    for event in live_recording_events(session_directory(client))
+                    if event["event"] == "tool_result" and event["call_id"] == 3
                 )
                 assert result["content"] == recorded["content"]
                 assert result["isError"] == recorded["isError"]
@@ -421,7 +709,7 @@ def test_cancelled_active_polls_replay_before_later_output(binary: Path) -> Tran
                 assert "capture/events.jsonl" not in text
                 assert "capture/sessions/001/cell-002.txt" in text
                 assert cell_text(client, 2) == "".join(emitted)
-                client.send(timeout_ms=0)
+                client.send(session="default", timeout_ms=0)
                 later = last_tool_text(client)
                 assert elapsed_progress(later)[1] is False
                 assert later.endswith(state)
@@ -430,9 +718,9 @@ def test_cancelled_active_polls_replay_before_later_output(binary: Path) -> Tran
                 )
                 assert "capture/sessions/001/cell-002.txt" in later
                 worker_release.release()
-                client.send()
+                client.send(session="default")
                 assert last_tool_text(client) == "[done]"
-                client.send()
+                client.send(session="default")
                 assert last_tool_text(client) == "\n[idle]"
                 normalize_preview_paths(client)
                 compact_previews(
@@ -455,11 +743,18 @@ def test_image_recovery_moves_the_retained_preview(binary: Path) -> Transcript:
     with recovery_client(binary) as (client, profile, reached, release):
         pending = client.start_send(r="preview allocation image")
         cancel_result(client, pending, reached, release)
-        # Stop at the next result journal write: image ingestion and persistence
-        # have finished, and MCP serialization has not started yet.
+        [cancelled] = pending["result"]["content"]
+        assert cancelled == {
+            "type": "image",
+            "data": "A" * (8 * 1024 * 1024),
+            "mimeType": "image/png",
+        }
+        cancelled["data"] = "<image byte-identical to 6 MiB of zero bytes>"
+        # Stop where the reply's write starts: image ingestion, persistence,
+        # and MCP serialization have finished.
         profile.start()
-        recovered = client.start_send()
-        reached.wait("recovered image owns delivery before journaling")
+        recovered = client.start_send(session="default")
+        reached.wait("recovered image reply starts its write")
         allocated, _ = profile.stop()
         release.release()
         client.receive(recovered)
@@ -475,10 +770,7 @@ def test_image_recovery_moves_the_retained_preview(binary: Path) -> Transcript:
             "isError": False,
         }
         session = session_directory(client)
-        events = [
-            json.loads(line)
-            for line in (session / "capture/events.jsonl").read_text().splitlines()
-        ]
+        events = live_recording_events(session)
         artifacts = [event for event in events if event["event"] == "image_retained"]
         assert len(artifacts) == 1, artifacts
         artifact = artifacts[0]
@@ -504,12 +796,14 @@ def test_image_recovery_moves_the_retained_preview(binary: Path) -> Transcript:
             ]
             * 2
         ), recorded
-        # One encoded copy is required for MCP; retaining recovery must move the
-        # existing preview. Allow small response, journal, and transport overhead.
-        assert allocated < 9 * 1024 * 1024, allocated
+        # MCP requires one encoded copy and protocol capture takes a second;
+        # retaining recovery must move the existing preview. The frame reuses
+        # the buffer of the cancelled reply. Allow small response, journal, and
+        # transport overhead.
+        assert allocated < 17 * 1024 * 1024, allocated
         result["content"][0]["data"] = "<image byte-identical to 6 MiB of zero bytes>"
         profile.pause_results(False)
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "\n[idle]"
         return client.finish()
 
@@ -539,8 +833,8 @@ def test_phase_projection_copies_retained_image_once(binary: Path) -> Transcript
         )
         profile.pause_results(True)
         profile.start()
-        pending = client.start_send(timeout_ms=0)
-        reached.wait("phase-bearing image result owns delivery before journaling")
+        pending = client.start_send(session="default", timeout_ms=0)
+        reached.wait("phase-bearing image reply starts its write")
         allocated, _ = profile.stop()
         profile.pause_results(False)
         release.release()
@@ -553,11 +847,13 @@ def test_phase_projection_copies_retained_image_once(binary: Path) -> Transcript
         }
         assert phase_progress(progress["text"]) == "replacement"
         assert progress["text"].endswith("\n[worker starting]")
-        # MCP requires one encoded copy; the phase overlay must not add another.
-        assert allocated < 9 * 1024 * 1024, allocated
+        # MCP requires one encoded copy and protocol capture takes a second.
+        # This first large reply also allocates its frame (8 MiB, then doubled)
+        # and a 2 MiB stdout chunk. The phase overlay must not add another copy.
+        assert allocated < 45 * 1024 * 1024, allocated
         image["data"] = "<image byte-identical to 6 MiB of zero bytes>"
         (root / "startup-release").touch()
-        client.send()
+        client.send(session="default")
         assert "phase:" not in last_tool_text(client)
         client.send(r="echo after replacement")
         assert last_tool_text(client) == "zod: after replacement\n"
@@ -587,10 +883,7 @@ def test_composed_image_omission_names_existing_artifact(binary: Path) -> Transc
         omitted = artifacts[1]
         assert omitted.read_bytes() == bytes(6 * 1024 * 1024)
         assert f"images: capture/sessions/001/{omitted.name}" in text
-        events = [
-            json.loads(line)
-            for line in (session / "capture/events.jsonl").read_text().splitlines()
-        ]
+        events = live_recording_events(session)
         summaries = {
             event["call_id"]: event
             for event in events
@@ -608,7 +901,7 @@ def test_composed_image_omission_names_existing_artifact(binary: Path) -> Transc
             )
         assert sum(block["type"] == "image" for block in result["content"]) == 1
         assert recorded_omission_owners(client) == [None]
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "\n[idle]"
         client.finish()
     return [
@@ -623,7 +916,7 @@ def test_composed_image_omission_names_existing_artifact(binary: Path) -> Transc
 def recorded_omission_owners(client: McpClient) -> list[dict | None]:
     result = next(
         event
-        for event in reversed(recording_events(session_directory(client)))
+        for event in reversed(live_recording_events(session_directory(client)))
         if event["event"] == "tool_result"
     )
     return [
@@ -732,7 +1025,7 @@ def test_long_recording_paths_keep_image_omissions_readable(binary: Path) -> Tra
                     assert recording / advertised.removesuffix(suffix) == omitted
                 assert str(recording) not in text
                 assert sum(block["type"] == "image" for block in result["content"]) == 1
-                client.send()
+                client.send(session="default")
                 assert last_tool_text(client) == "\n[idle]"
                 client.finish()
     return [
@@ -774,7 +1067,17 @@ def recovered_image_omissions(
             pending = client.start_send(control="interrupt", r="preview rejected image")
             cancel_result(client, pending, reached, release)
         if count > 1:
-            compact_cancelled_exchanges(client, start, count=count - 1)
+            compact_cancelled_exchanges(
+                client,
+                start,
+                count=count - 1,
+                reply=lambda index: (
+                    f"\n[output omitted: {index + 2} images "
+                    f"({4 * (index + 2)} encoded bytes); "
+                    f"{index + 2} images not retained]\n\n"
+                    + "\n".join(["[done]"] * (index + 1))
+                ),
+            )
         profile.pause_results(False)
         # Measure recovery after image parsing and admission have completed.
         profile.start()
@@ -795,7 +1098,7 @@ def recovered_image_omissions(
             {"session_id": 1, "cell_id": 2, "interval": "cell"} if count == 1 else None
         )
         assert recorded_omission_owners(client) == [expected]
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "\n[idle]"
         compact_previews(client, "\n[done]")
         return client.finish()

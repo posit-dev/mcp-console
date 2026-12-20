@@ -1,0 +1,40 @@
+---
+fixture: >-
+  The R profile initializes the test runner's Python with reticulate
+  1.46.0.
+---
+config:
+  startup:
+    language: r
+    code: .console$sql_connection(DBI::dbConnect(duckdb::duckdb()))
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(reticulate::py_available(initialize = FALSE))
+    retained <- 41L
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: >
+        Error: R startup initialized Python with an incompatible version of
+        reticulate. Restart without initializing Python in R startup.
+  isError: false
+---
+send:
+  r: retained + 1L
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

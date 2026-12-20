@@ -17,6 +17,7 @@ from support.assertions import last_tool_text, wait_for_evaluation_output
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_python_resolution_error
+from support.python import python_script_header
 from support.r import isolated_r_home
 from support.records import Transcript
 from support.suites import run_this_suite
@@ -132,14 +133,14 @@ def test_inspection_completes_under_repeated_overlap(
                         result
                     )
         idle = [
-            client.start_send(**arguments)
+            client.start_send(session="default", **arguments)
             for arguments in ({}, {"requirements": {"action": "get"}}) * 8
         ]
         client.receive_many(idle)
         for entry in idle:
             result = entry["result"]
             assert not result["isError"], result
-            if entry["send"]:
+            if "requirements" in entry["send"]:
                 assert result["structuredContent"] == declaration, result
             else:
                 assert result["content"] == [{"type": "text", "text": "\n[idle]"}], (
@@ -427,6 +428,13 @@ def test_interrupted_replacement_preserves_worker(
             interrupt_release.release()
             client.receive(pending)
             client.receive(interrupt)
+            wait_for_evaluation_output(
+                client,
+                "\n[idle]",
+                "replacement preparation interruption",
+                completion_timeout_seconds=client.response_timeout,
+                received=interrupt,
+            )
             assert pending["result"].get("isError"), pending
             error = pending["result"]["content"][0]["text"]
             assert "managed Python resolution failed" in error, pending
@@ -509,7 +517,7 @@ def test_r_duckdb_replacement_failure_and_reset(
             sys.stderr.buffer.write(result.stderr)
             raise SystemExit(result.returncode)
             """)
-        rscript.write_text(f"#!{sys.executable}\n{capture}")
+        rscript.write_text(python_script_header() + capture)
         rscript.chmod(0o755)
         environment["MCP_CONSOLE_TEST_IR_FAIL_REQUIREMENT"] = "missing.fixture"
         with McpClient(

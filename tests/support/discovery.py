@@ -12,6 +12,7 @@ from pathlib import Path
 
 from support.resolvers import bare_runtime_environment
 from support.checkpoints import FifoCheckpoint
+from support.client import McpClient
 
 if os.name == "nt":
     import _winapi
@@ -25,6 +26,7 @@ class DiscoveryGate:
         self.connection: socket.socket | None = None
         self.process: int | None = None
         self.released = False
+        self.retired = False
         if os.name == "nt":
             self.listener = self.resources.enter_context(closing(socket.socket()))
             self.listener.bind(("127.0.0.1", 0))
@@ -46,6 +48,13 @@ class DiscoveryGate:
             self.proceed = self.resources.enter_context(
                 closing(FifoCheckpoint.create(root / "release"))
             )
+
+    def fail_default(self, client: McpClient) -> str:
+        """Leave discovery uncached and hold the next session's R probe."""
+        message = client.startup_error()
+        assert "fixture R discovery failed" in message, message
+        (self.root / "started").unlink()
+        return message
 
     def wait(self, description: str) -> None:
         if os.name != "nt":
@@ -77,6 +86,8 @@ class DiscoveryGate:
             self.released = True
 
     def assert_retired(self) -> None:
+        if self.retired:
+            return
         if os.name == "nt":
             assert self.process is not None
             assert (
@@ -87,6 +98,8 @@ class DiscoveryGate:
                 "discovery survived MCP closure"
             )
             assert self.lifetime.read(1) == b"", "discovery survived MCP closure"
+        # macOS consumes FIFO readiness at EOF; retain the confirmed receipt.
+        self.retired = True
 
     def close(self) -> None:
         if self.connection is not None:
@@ -98,11 +111,13 @@ class DiscoveryGate:
 
 @contextmanager
 def discovery_environment(
-    *, r_home: Path | None = None
+    *, r_home: Path | None = None, fail_default: bool = False
 ) -> Iterator[tuple[dict[str, str], DiscoveryGate]]:
     with tempfile.TemporaryDirectory(prefix="console discovery ") as temporary:
         root = Path(temporary)
         (root / "failure").write_text("fixture R discovery failed")
+        if fail_default:
+            (root / "started").touch()
         if r_home is not None:
             (root / "r-home").write_text(str(r_home), encoding="utf-8")
         with closing(DiscoveryGate(root)) as gate:

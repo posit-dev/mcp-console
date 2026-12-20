@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -17,11 +19,8 @@ from support.records import Transcript
 from support.suites import run_this_suite
 
 
-@executions(DIRECT, SANDBOXED)
-def test_probes_ambient_reticulate_before_first_use_bootstrap(
-    binary: Path,
-    execution: Execution,
-) -> Transcript:
+@contextmanager
+def ambient_reticulate() -> Iterator[tuple[Path, dict[str, str], Path]]:
     environment, rscript = r_test_environment()
     fixture = Path(__file__).resolve().parents[3] / "fixtures" / "ambient_reticulate"
     with tempfile.TemporaryDirectory() as temporary_directory:
@@ -55,6 +54,35 @@ def test_probes_ambient_reticulate_before_first_use_bootstrap(
                 if not (Path(entry) / "python.exe").exists()
             )
 
+        yield temporary, environment, record
+
+
+@executions(DIRECT)
+def test_r_only_starts_when_ambient_uv_bootstrap_fails(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with ambient_reticulate() as (root, environment, _):
+        with McpClient(
+            binary,
+            execution.serve("-c", "cache=host", "-c", "languages=[r]"),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.expect(None, session="r-only", r="6 * 7")
+            text = result["content"][0]["text"]
+            assert "fixture ambient reticulate bootstrap failed" in text, result
+            assert text.endswith("[1] 42\n"), result
+            result["content"][0]["text"] = normalize_process_diagnostic(text)
+            return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
+def test_probes_ambient_reticulate_before_first_use_bootstrap(
+    binary: Path,
+    execution: Execution,
+) -> Transcript:
+    with ambient_reticulate() as (temporary, environment, record):
         with McpClient(
             binary,
             execution.serve("-c", "cache=host"),
@@ -64,10 +92,12 @@ def test_probes_ambient_reticulate_before_first_use_bootstrap(
             client.initialize_and_list_tools()
             tools = client.transcript[-1]["result"]["tools"]
             assert "requirements" in tools[0]["inputSchema"]["properties"], tools
-            prepared = client.send(requirements={"action": "get"})
-            assert prepared["isError"] is True, prepared
-            assert "fixture ambient reticulate bootstrap failed" in str(prepared), (
-                prepared
+            startup = client.send(requirements={"action": "get"})
+            assert startup["structuredContent"]["prepared"] is False, startup
+            failure = client.send(session="default")
+            assert failure["isError"] is True, failure
+            assert "fixture ambient reticulate bootstrap failed" in str(failure), (
+                failure
             )
             eager_calls = ["namespace:--probe", "namespace:", "uv_binary"]
             assert record.read_text(encoding="utf-8").splitlines() == eager_calls
