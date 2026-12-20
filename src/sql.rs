@@ -1,6 +1,9 @@
 mod py_dbapi;
 mod r_dbi;
 
+use crate::worker::{emit_output, record_execution_error};
+use crate::worker_protocol::{ConsoleChannel, ExecutionError};
+
 pub(crate) fn managed_duckdb_directory() -> Result<Option<String>, String> {
     let Some(parent) = crate::worker::managed_tempdir() else {
         return Ok(None);
@@ -50,6 +53,7 @@ pub(crate) fn attach_r() -> Result<(), String> {
 #[derive(PartialEq, Eq)]
 pub(crate) enum ManagedStartup {
     Ready,
+    Reselected,
     Unavailable,
     Interrupted,
 }
@@ -72,15 +76,25 @@ fn initialize_default() -> Result<ManagedStartup, String> {
     if pending && matches!(outcome, Ok(ManagedStartup::Unavailable)) {
         outcome = crate::python::initialize_managed_sql();
     }
-    DEFAULT_PENDING.set(pending && !matches!(outcome, Ok(ManagedStartup::Ready)));
+    DEFAULT_PENDING.set(
+        pending
+            && !matches!(
+                outcome,
+                Ok(ManagedStartup::Ready | ManagedStartup::Reselected)
+            ),
+    );
     outcome
 }
 
 pub(crate) fn resolve_default() -> Result<ManagedStartup, String> {
-    if DEFAULT_PENDING.get() {
-        initialize_default()
-    } else {
-        Ok(ManagedStartup::Ready)
+    if !DEFAULT_PENDING.get() {
+        return Ok(ManagedStartup::Ready);
+    }
+    // Warmup is optional. A caller requesting the default needs a working
+    // provider or a diagnostic, never a second open in the same request.
+    match initialize_default()? {
+        ManagedStartup::Unavailable => Err("Could not open DuckDB in R or Python".into()),
+        outcome => Ok(outcome),
     }
 }
 
@@ -96,6 +110,7 @@ pub(crate) struct Bridge {
 impl Bridge {
     pub(crate) fn initialize(&self) -> Result<(), String> {
         if initialize_default()? == ManagedStartup::Interrupted {
+            emit_output(ConsoleChannel::Diagnostic, b"KeyboardInterrupt\n");
             crate::worker::record_bootstrap_interrupt();
         }
         Ok(())
@@ -122,26 +137,31 @@ impl Bridge {
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
         close_r_result()?;
         if let Some(message) = &self.startup_failure {
-            crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
-                "SQLStartupError",
-                message.clone(),
-            ));
-            crate::worker::emit_output(
-                crate::worker_protocol::ConsoleChannel::Diagnostic,
+            record_execution_error(ExecutionError::new("SQLStartupError", message.clone()));
+            emit_output(
+                ConsoleChannel::Diagnostic,
                 format!("Error: SQL unavailable: {message}; explicit restart required\n")
                     .as_bytes(),
             );
             return Ok(());
         }
-        if DEFAULT_PENDING.get()
-            && crate::python::sql_unselected_before_python()?
-            && initialize_default()? == ManagedStartup::Interrupted
-        {
-            crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
-                "KeyboardInterrupt",
-                "",
-            ));
-            return Ok(());
+        if DEFAULT_PENDING.get() && crate::python::sql_unselected_before_python()? {
+            match resolve_default() {
+                Ok(ManagedStartup::Interrupted) => {
+                    record_execution_error(ExecutionError::new("KeyboardInterrupt", ""));
+                    emit_output(ConsoleChannel::Diagnostic, b"KeyboardInterrupt\n");
+                    return Ok(());
+                }
+                Err(message) => {
+                    emit_output(
+                        ConsoleChannel::Diagnostic,
+                        format!("Error: {message}\n").as_bytes(),
+                    );
+                    record_execution_error(ExecutionError::new("SQLStartupError", message));
+                    return Ok(());
+                }
+                Ok(_) => {}
+            }
         }
         match py_dbapi::dispatch(source)? {
             py_dbapi::Provider::Handled => Ok(()),

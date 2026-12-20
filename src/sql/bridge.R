@@ -116,7 +116,10 @@ base::local(
     python_connection <- function(reset) {
       selected <- .Call("mcp_console_sql_python_connection", reset)
       if (is.null(selected)) {
-        stop(structure(list(), class = c("interrupt", "condition")))
+        stop(structure(
+          list(message = "SQL connection setup interrupted", call = NULL),
+          class = c("interrupt", "condition")
+        ))
       }
       selected
     }
@@ -136,7 +139,9 @@ base::local(
       }
       if (is.null(connection)) {
         if (python_connection(reset = TRUE)) {
-          selected_connection <<- NULL
+          if (!.Call("mcp_console_sql_r_connection_selected")) {
+            selected_connection <<- NULL
+          }
           return(invisible(NULL))
         }
         connection <- ensure_managed_connection()

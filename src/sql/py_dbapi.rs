@@ -45,24 +45,27 @@ fn register_python_connection() {
 }
 
 extern "C-unwind" fn python_connection(reset: SEXP) -> SEXP {
+    use super::ManagedStartup;
     use harp::object::RObject;
     harp::exec::r_unwrap(|| -> Result<SEXP, String> {
         let reset = harp::exec::r_sandbox(|| bool::try_from(RObject::view(reset)))
             .flatten()
             .map_err(|error| error.to_string())?;
-        if super::DEFAULT_PENDING.get() {
-            let use_default = reset
+        let needs_default = super::DEFAULT_PENDING.get()
+            && (reset
                 || (!crate::python::r_sql_connection_selected()?
-                    && !crate::python::has_selected_sql_connection()?);
-            if use_default && super::initialize_default()? == super::ManagedStartup::Interrupted {
-                // Signal the R condition only after the Rust frames have returned.
-                return Ok(unsafe { libr::R_NilValue });
-            }
-        }
-        let selected = if reset {
-            crate::python::restore_python_sql_default()?
+                    && !crate::python::has_selected_sql_connection()?));
+        let outcome = if needs_default {
+            super::resolve_default()?
         } else {
-            crate::python::has_selected_sql_connection()?
+            ManagedStartup::Ready
+        };
+        let selected = match outcome {
+            // Signal the R condition only after the Rust frames have returned.
+            ManagedStartup::Interrupted => return Ok(unsafe { libr::R_NilValue }),
+            ManagedStartup::Reselected if reset => true,
+            _ if reset => crate::python::restore_python_sql_default()?,
+            _ => crate::python::has_selected_sql_connection()?,
         };
         harp::exec::r_sandbox(|| RObject::from(selected).sexp).map_err(|error| error.to_string())
     })

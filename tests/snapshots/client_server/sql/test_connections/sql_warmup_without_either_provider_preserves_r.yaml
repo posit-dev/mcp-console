@@ -12,3 +12,21 @@ result:
       text: |
         [1] 2
   isError: false
+---
+send:
+  sql: SELECT 1
+result:
+  content:
+    - type: text
+      text: |
+        Error: Could not open DuckDB in R or Python
+  isError: false
+---
+send:
+  r: 2 + 2
+result:
+  content:
+    - type: text
+      text: |
+        [1] 4
+  isError: false

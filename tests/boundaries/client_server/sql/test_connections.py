@@ -149,20 +149,116 @@ def test_reset_opens_python_duckdb_after_custom_startup(
             client.expect(python="assert _console.sql_connection() is not custom")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.send(control="restart")
+            client.expect(opening, r=".console$sql_connection(NULL)")
             client.expect(
-                opening,
-                # fmt: r
-                r=code(r"""
-                    tryCatch(
-                      .console$sql_connection(NULL),
-                      interrupt = function(condition) cat("R interrupted\n")
-                    )
-                    """),
+                "Error: SQL connection setup interrupted\n", control="interrupt"
             )
-            client.expect("R interrupted\n", control="interrupt")
             client.expect(python="assert _console.sql_connection() is custom")
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_selection_during_default_open_controls_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        # fmt: python
+        startup = code("""
+            import duckdb
+            import sqlite3
+
+            _console.sql_connection(sqlite3.connect(":memory:"))
+            selected = sqlite3.connect(":memory:")
+            selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
+            connect = duckdb.connect
+
+
+            def choose_sqlite(*args, **kwargs):
+                _console.sql_connection(selected)
+                return connect(*args, **kwargs)
+
+
+            duckdb.connect = choose_sqlite
+            """)
+        config = configure(root, "python", startup)
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(python="_console.sql_connection(None)")
+            client.expect("answer\n------\n42\n", sql="SELECT * FROM chosen")
+            client.send(control="restart")
+            client.expect(python="_console.sql_connection(None)")
+            client.expect(python="assert _console.sql_connection() is selected")
+            client.send(control="restart")
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect(python="assert _console.sql_connection() is selected")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("uv"))
+@executions(RUNTIME)
+def test_failed_sql_setup_withholds_the_statement(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        r_without_duckdb(root, env)
+        env.update(RETICULATE_PYTHONPATH=str(root), MCP_CONSOLE_LANGUAGES="r,sql")
+        hook = root / "sitecustomize.py"
+        hook.write_text('input("SQL setup> ")\n')
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python=provider/bin/python",
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.initialize_and_list_tools()
+            statement = "CREATE TABLE withheld AS SELECT 42 AS answer"
+            # First bootstrap, then a retry inside the submitted SQL cell.
+            for _ in range(2):
+                client.expect(
+                    '[input requested: "SQL setup> "]\n[waiting for stdin]',
+                    sql=statement,
+                )
+                client.expect("KeyboardInterrupt\n", control="interrupt")
+            # fmt: python
+            failure = code("""
+                import duckdb
+
+                connect = duckdb.connect
+
+
+                def fail_once(*args, **kwargs):
+                    duckdb.connect = connect
+                    raise RuntimeError("first open failed")
+
+
+                duckdb.connect = fail_once
+                """)
+            hook.write_text(
+                f"exec(compile({json.dumps(failure)}, '<SQL open checkpoint>', 'exec'))"
+            )
+            client.expect(None, sql=statement)
+            assert "RuntimeError: first open failed" in last_tool_text(client)
+            client.expect(
+                "n\n-\n0\n",
+                sql="SELECT count(*) AS n FROM information_schema.tables WHERE table_name = 'withheld'",
+            )
             return client.finish()
 
 
@@ -376,6 +472,10 @@ def test_sql_warmup_without_either_provider_preserves_r(
             )
             client.initialize_and_list_tools()
             client.expect("[1] 2\n", r="1 + 1")
+            client.expect(
+                "Error: Could not open DuckDB in R or Python\n", sql="SELECT 1"
+            )
+            client.expect("[1] 4\n", r="2 + 2")
             return client.finish()
 
 

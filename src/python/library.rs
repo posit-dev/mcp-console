@@ -847,6 +847,7 @@ pub(super) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, Str
             let ready = (api.long_as_long)(result);
             (api.dec_ref)(result);
             match ready {
+                2 => Ok(ManagedStartup::Reselected),
                 1 => Ok(ManagedStartup::Ready),
                 0 => Ok(ManagedStartup::Unavailable),
                 _ => Err("SQL DB-API returned an invalid initialization result".into()),
