@@ -27,14 +27,20 @@ from support.assertions import (
     assert_exact_interleaving,
     assert_result_content,
     last_result_text,
+    tool_text,
     wait_for_evaluation_output,
 )
 from support.installation import installed_console
 from support.client import McpClient
-from support.checkpoints import FifoCheckpoint
+from support.checkpoints import FifoCheckpoint, release_fixture_checkpoint
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
-from support.records import Transcript, TranscriptWithCompanions
+from support.records import (
+    ToolResult,
+    Transcript,
+    TranscriptEntry,
+    TranscriptWithCompanions,
+)
 from support.snapshots import execution_snapshots
 from support.python import virtualenv_python, windows_short_path
 from support.resolvers import expose_uv
@@ -101,13 +107,8 @@ def unavailable_fixture_index():
 
     class Index(BaseHTTPRequestHandler):
         def do_GET(self):
-            if "/mcp-console-test-" in self.path:
-                requests.append(self.path)
-                self.send_error(503, "fixture packages must resolve locally")
-            else:
-                self.send_response(302)
-                self.send_header("Location", "https://pypi.org" + self.path)
-                self.end_headers()
+            requests.append(self.path)
+            self.send_error(503, "fixture packages must resolve locally")
 
         def log_message(self, *_):
             pass
@@ -123,7 +124,9 @@ def unavailable_fixture_index():
             assert not thread.is_alive(), "fixture index did not stop"
 
 
-def preparation_environment(root: Path, *, with_r: bool = False) -> dict[str, str]:
+def preparation_environment(
+    root: Path, *, with_r: bool = False, reuse_cache: bool = False
+) -> dict[str, str]:
     fixture = Path(__file__).resolve().parents[3] / "fixtures/sans_r_uv.sh"
     for name in ("uv", "invalid-python"):
         program = root / name
@@ -153,7 +156,10 @@ def preparation_environment(root: Path, *, with_r: bool = False) -> dict[str, st
         }
     )
     (root / "invalid-inspection.json").write_text(json.dumps(description))
-    env = dict(environment(root), UV_CACHE_DIR=str(root))
+    # The wrapper needs a writable directory for its checkpoints and log.
+    # Keep a private cache when we check the resolved path or edit activate_this.py.
+    env = environment(root)
+    env["UV_TOOL_DIR" if reuse_cache else "UV_CACHE_DIR"] = str(root)
     if with_r:
         r_environment, _ = r_test_environment()
         env.update(
@@ -602,13 +608,16 @@ def non_utf8_environment_preparation(binary: Path, execution: Execution) -> Tran
             # Host preparation accepts unrelated non-UTF-8 values. The explicit
             # resolver environment keeps native preparation usable while the
             # worker retains its UTF-8 environment requirement.
-            startup = client.send(requirements={"action": "get"})
-            assert startup["isError"] == (execution == SANDBOXED), startup
             if execution == SANDBOXED:
+                failure = client.send(session="default")
+                assert failure["isError"], failure
                 assert last_result_text(client) == (
                     "mcp-console-sandbox: environment key must be UTF-8\n"
                     "[worker relay exited before readiness]"
-                ), startup
+                ), failure
+            else:
+                startup = client.send(requirements={"action": "get"})
+                assert startup["structuredContent"]["prepared"], startup
             result = client.send(requirements={"python": ["py-yaml12"]})
             assert not result["isError"], result
             assert last_result_text(client) == "[prepared]"
@@ -636,6 +645,13 @@ def test_prepares_managed_python_at_startup_and_restart(
         )
         with McpClient(binary, execution.serve(), env, workspace) as client:
             client.initialize_and_list_tools()
+            # Finish prelaunch so the first declaration consistently replaces
+            # the unused worker and the recorded session numbers are stable.
+            initial = client.send(
+                requirements={"action": "get"},
+                timeout_ms=int(client.response_timeout * 1_000),
+            )
+            assert initial["structuredContent"]["prepared"], initial
             client.send(
                 requirements={"python": ["py-yaml12"]},
                 # fmt: python
@@ -1173,6 +1189,9 @@ def test_retains_automatic_additions_after_import_errors(
     ):
         root = Path(directory)
         expose_uv(root)
+        # Keep a prior declaration without resolving the default package set
+        # through a fresh loopback index for each execution.
+        write_test_wheel(root, "mcp_console_test_initial_pkg", "value = 42")
         wheel_index = write_test_wheel(root, "mcp_console_test_empty_pkg", None)
         write_test_wheel(
             root,
@@ -1197,6 +1216,8 @@ def test_retains_automatic_additions_after_import_errors(
             execution.serve(
                 "-c",
                 "python.managed.resolution=implicit",
+                "-c",
+                "python.managed.packages=[mcp_console_test_initial_pkg]",
                 *(
                     ("-c", "resolver.sandbox.network=enabled")
                     if execution == SANDBOXED
@@ -1420,7 +1441,7 @@ def test_automatic_imports_stay_on_main_worker_thread_and_process(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         (root / "mode").write_text("success")
         with McpClient(
             installed_console(binary),
@@ -1519,7 +1540,7 @@ def test_limits_live_python_additions_to_new_idle_distributions(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         (root / "mode").write_text("success")
         with McpClient(
             installed_console(binary), execution.serve("-c", "cache=host"), env
@@ -1586,6 +1607,24 @@ def test_limits_live_python_additions_to_new_idle_distributions(
             return preparation_records(client.finish(), root)
 
 
+def interrupt_preparation(
+    client: McpClient, root: Path, pending: TranscriptEntry
+) -> ToolResult:
+    # Keep the resolver in its SIGINT handler until the interrupt has replied.
+    release = root / "interrupt-release"
+    os.mkfifo(release)
+    interrupt = client.send(control="interrupt", timeout_ms=0)
+    release_fixture_checkpoint(release, client=client)
+    release.unlink()
+    assert tool_text(interrupt) == (
+        "\n[phase: dependency preparation]\n[running; poll with an empty send]"
+    ), interrupt
+    client.receive(pending)
+    idle = client.send(session="default")
+    assert tool_text(idle) == "\n[idle]", idle
+    return pending["result"]
+
+
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
 def test_live_python_failure_and_interrupt_preserve_accepted_state(
@@ -1636,16 +1675,8 @@ def test_live_python_failure_and_interrupt_preserve_accepted_state(
                     ]
                     == initial
                 )
-                interrupt = client.start_send(control="interrupt")
-                client.receive_many([pending, interrupt])
-                assert pending["result"]["isError"], pending
-                wait_for_evaluation_output(
-                    client,
-                    "\n[idle]",
-                    "live Python preparation interruption",
-                    completion_timeout_seconds=client.response_timeout,
-                    received=interrupt,
-                )
+                interrupted = interrupt_preparation(client, root, pending)
+                assert interrupted["isError"], interrupted
                 assert os.read(alive, 1) == b""
                 assert (
                     client.send(requirements={"action": "get"})["structuredContent"][
@@ -1680,7 +1711,7 @@ def live_python_rejects_incompatible_library_before_activation(
 ) -> Transcript:
     with preparation_directory() as directory:
         root = Path(directory)
-        env = preparation_environment(root, with_r=with_r)
+        env = preparation_environment(root, with_r=with_r, reuse_cache=True)
         with McpClient(
             installed_console(binary), execution.serve("-c", "cache=host"), env
         ) as client:
@@ -1819,7 +1850,7 @@ def test_failed_managed_preparation_preserves_worker_and_input(
         root = Path(fixture_directory)
         workspace = Path(directory) / "workspace"
         workspace.mkdir()
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         started = FifoCheckpoint.create(root / "started")
         os.mkfifo(root / "alive")
         alive = os.open(root / "alive", os.O_RDONLY | os.O_NONBLOCK)
@@ -1861,16 +1892,7 @@ def test_failed_managed_preparation_preserves_worker_and_input(
                         pending = client.start_send(**arguments)
                         started.wait("candidate resolver entered")
                         assert os.read(alive, 1) == b"1"
-                        interrupt = client.start_send(control="interrupt")
-                        client.receive_many([pending, interrupt])
-                        response = pending["result"]
-                        wait_for_evaluation_output(
-                            client,
-                            "\n[idle]",
-                            "failed restart preparation interruption",
-                            completion_timeout_seconds=client.response_timeout,
-                            received=interrupt,
-                        )
+                        response = interrupt_preparation(client, root, pending)
                         assert os.read(alive, 1) == b"", (
                             "resolver survived interruption"
                         )
@@ -2002,7 +2024,7 @@ def test_preparation_pins_result_files(
         preparation_directory() as directory,
     ):
         root = Path(directory)
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         unrelated = root / "unrelated"
         unrelated.write_text("unrelated host contents")
         with McpClient(
@@ -2035,7 +2057,7 @@ def test_retries_failed_prestart_python_preparation(
         root = Path(fixture_directory)
         workspace = Path(directory) / "workspace"
         workspace.mkdir()
-        env = preparation_environment(root)
+        env = preparation_environment(root, reuse_cache=True)
         with McpClient(
             binary, execution.serve("-c", "cache=host"), env, workspace
         ) as client:
@@ -2092,7 +2114,7 @@ def test_shutdown_cancels_sans_r_python_preparation(
             root = Path(fixture_directory)
             workspace = Path(directory) / "workspace"
             workspace.mkdir()
-            env = preparation_environment(root)
+            env = preparation_environment(root, reuse_cache=True)
             (root / "mode").write_text(mode)
             started = FifoCheckpoint.create(root / "started")
             os.mkfifo(root / "alive")
@@ -2491,7 +2513,7 @@ def test_resolver_failure_does_not_fall_back(
         with McpClient(binary, execution.serve(), environment(path)) as client:
             error = client.startup_error()
             assert "fixture uv resolution failed" in error, error
-            client.finish_with_standard_error(expected_exit_status=1)
+            client.finish()
             return [{"error": error}]
 
 

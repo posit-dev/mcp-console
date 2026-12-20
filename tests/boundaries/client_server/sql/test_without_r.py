@@ -29,6 +29,7 @@ from support.snapshots import execution_snapshots
 from support.resolvers import expose_uv, write_python_executable
 
 UV_NAME = "uv.exe" if os.name == "nt" else "uv"
+DUCKDB_ONLY = ("-c", "python.managed.packages=[duckdb]")
 
 
 def environment(path: Path) -> dict[str, str]:
@@ -99,7 +100,7 @@ def test_retrieves_native_duckdb_results_without_pandas(
             execution,
             env,
             root,
-            arguments=("-c", "python.managed.packages=[duckdb]"),
+            arguments=DUCKDB_ONLY,
         ) as client:
             client.send(
                 sql="""CREATE SEQUENCE executions;
@@ -368,19 +369,27 @@ def test_managed_python_requires_home_for_default_extensions(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
                 timeout_ms=int(client.response_timeout * 1_000),
             )
             assert failure.get("isError"), failure
+            if execution is DIRECT:
+                assert last_result_text(client) == (
+                    "[DuckDB extension preparation requires an absolute HOME at server startup]"
+                ), failure
+                startup = client.send(requirements={"action": "get"})
+                assert startup["structuredContent"]["prepared"] is False, startup
+                client.request("ping")
+                return client.finish()[3:]
+
+            # The sandbox rejects the resolver configuration during discovery.
             diagnostic = (
                 "resolver.environment: preparation requires an absolute HOME or "
                 "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY; configure one when "
                 "inherit_environment is false"
-                if execution is SANDBOXED
-                else "DuckDB extension preparation requires an absolute HOME at server startup"
             )
             assert last_result_text(client) == diagnostic, failure
             assert client.send(requirements={"action": "get"}) == failure
@@ -448,7 +457,7 @@ def test_default_extension_failure_preserves_close_failure(
             env,
             current_directory=root,
             record_in_project=False,
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             failure = client.send(
                 sql="SELECT 42 AS answer",
@@ -476,18 +485,20 @@ def test_default_extension_failure_preserves_close_failure(
                 records = transcript[3:] + [{"stderr": errors}]
                 return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
             assert failure.get("isError"), failure
-            diagnostic = (
-                "DuckDB extension preparation requires an absolute HOME at server startup; "
-                "resolver input closed"
+            diagnostic = "DuckDB extension preparation requires an absolute HOME at server startup"
+            assert last_result_text(client) == f"[{diagnostic}]", failure
+            assert (
+                client.send(requirements={"action": "get"})["structuredContent"][
+                    "prepared"
+                ]
+                is False
             )
-            assert last_result_text(client) == diagnostic, failure
-            assert marker.exists(), ("resolver did not receive Close", diagnostic)
-            assert client.send(requirements={"action": "get"}) == failure
             client.request("ping")
             transcript, errors = client.finish_with_standard_error(
                 expected_exit_status=1
             )
-            assert errors == diagnostic + "\n", errors
+            assert marker.exists(), ("resolver did not receive Close", errors)
+            assert errors == "resolver input closed\n", errors
             records = transcript[3:] + [{"stderr": errors}]
             return json.loads(json.dumps(records).replace(str(root), "<temporary>"))
 
@@ -524,7 +535,7 @@ def test_prepares_extension_before_first_worker_and_loads_from_cache(
         if execution == DIRECT:
             env[LOADER_VARIABLE] = str(build_interposer(root, "deny_worker_connect"))
             env["MCP_CONSOLE_TEST_DENY_WORKER_NETWORK"] = "1"
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.expect("[prepared]", requirements={"duckdb": ["fts"]})
             (extension,) = cache.glob("v*/**/fts.duckdb_extension")
             shadow.unlink()
@@ -600,7 +611,13 @@ def test_adds_extensions_to_idle_worker_without_losing_state(
         if execution == DIRECT:
             env[LOADER_VARIABLE] = str(build_interposer(root, "deny_worker_connect"))
             env["MCP_CONSOLE_TEST_DENY_WORKER_NETWORK"] = "1"
-        with sql_client(binary, execution, env) as client:
+        # The extension request repeats only a subset of the Python packages.
+        with sql_client(
+            binary,
+            execution,
+            env,
+            arguments=("-c", "python.managed.packages=[duckdb,six]"),
+        ) as client:
             client.expect(
                 "Count\n-----\n1\n",
                 sql="CREATE TABLE retained AS SELECT 42 AS value",
@@ -752,7 +769,7 @@ def test_combined_preparation_precedes_first_sql_cell(
         root = Path(directory)
         env = managed_environment(root)
         cache = extension_cache(root, execution)
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.expect(
                 "Success\n-------\n[0 rows]\n",
                 requirements={"python": ["six"], "duckdb": ["fts"]},
@@ -849,7 +866,7 @@ def test_failed_and_live_extension_changes_preserve_worker_and_selected_connecti
             binary,
             execution,
             dict(env, UV_CACHE_DIR=str(uv_cache), RUST_LOG="error"),
-            arguments=("-c", "cache=host"),
+            arguments=("-c", "cache=host", *DUCKDB_ONLY),
         ) as client:
             client.send(
                 requirements={
@@ -979,7 +996,7 @@ def test_live_extension_additions_require_an_idle_worker(
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = managed_environment(root)
-        with sql_client(binary, execution, env) as client:
+        with sql_client(binary, execution, env, arguments=DUCKDB_ONLY) as client:
             client.send(requirements={"duckdb": ["json"]})
             client.send(
                 python="identity = object(); identity_id = id(identity); answer = input('answer> ')",
@@ -1047,7 +1064,7 @@ def test_interrupts_extension_preparation_before_worker_retirement(
         )
         try:
             with sql_client(
-                binary, execution, env, arguments=("-c", "cache=host")
+                binary, execution, env, arguments=("-c", "cache=host", *DUCKDB_ONLY)
             ) as client:
                 client.expect(
                     "Count\n-----\n1\n",

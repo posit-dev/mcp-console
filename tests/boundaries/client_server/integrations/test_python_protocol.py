@@ -3,7 +3,6 @@
 import asyncio
 import inspect
 import json
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -13,25 +12,25 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "python"))
 
 from mcp_console import AsyncMCPConsole, ConsoleResult, MCPConsole
-from support.execution import RUNTIME, Execution, executions
+from support.client import server_identity
+from support.execution import PROTOCOL_ONLY
 from support.records import McpTranscript, TranscriptWithCompanions
 from support.suites import run_this_suite
 
 
-@executions(RUNTIME)
 def test_clients_discover_modern_protocol_and_declare_request_metadata(
-    binary: Path, execution: Execution
+    binary: Path,
 ) -> TranscriptWithCompanions:
     async def exercise(console: MCPConsole | AsyncMCPConsole) -> ConsoleResult:
-        result = console.send(python="6 * 7")
+        result = console.send(note="modern client")
         if inspect.isawaitable(result):
             result = await result
-        assert result.text == "42\n", result
+        assert result.text == "[done]", result
         return result
 
     async def run() -> TranscriptWithCompanions:
         transcripts = []
-        version = subprocess.check_output([binary, "--version"], text=True).split()[1]
+        identity = server_identity(binary)
         with tempfile.TemporaryDirectory() as directory:
             for client_type in (MCPConsole, AsyncMCPConsole):
                 capture = Path(directory) / f"{client_type.__name__}.json"
@@ -42,7 +41,7 @@ def test_clients_discover_modern_protocol_and_declare_request_metadata(
                         ROOT / "tests/fixtures/mcp_recording_proxy.py",
                         capture,
                         binary,
-                        *execution.serve(),
+                        *PROTOCOL_ONLY,
                     ],
                 )
                 if client_type is AsyncMCPConsole:
@@ -70,11 +69,9 @@ def test_clients_discover_modern_protocol_and_declare_request_metadata(
                         },
                         "io.modelcontextprotocol/clientCapabilities": {},
                     }, entry
-                    identity = entry["result"]["_meta"][
-                        "io.modelcontextprotocol/serverInfo"
-                    ]
-                    assert identity["name"] == "mcp-console", identity
-                    assert identity["version"] == version, identity
+                    assert entry["result"]["_meta"] == {
+                        "io.modelcontextprotocol/serverInfo": identity
+                    }, entry
                 assert result.meta == transcript[-1]["result"]["_meta"]
                 transcripts.append(transcript)
         synchronous, asynchronous = transcripts

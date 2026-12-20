@@ -2,13 +2,14 @@
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
 ---
 send:
-  python: "42"
+  session: default
 result:
   content:
     - type: text
-      text: |
-        42
-  isError: false
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
 ---
 send:
   session: alpha
@@ -18,3 +19,7 @@ result:
     - type: text
       text: "[worker is shutting down]"
   isError: true
+---
+stderr: >
+  worker R home discovery failed with exit status: 17: fixture R discovery
+  failed

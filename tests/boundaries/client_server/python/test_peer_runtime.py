@@ -1625,6 +1625,10 @@ def r_startup_with_python(
             if system_default_packages and execution == SANDBOXED
             else execution.serve()
         )
+        if system_default_packages:
+            # Each launch has a new R home. Exercise its installed startup
+            # package and reticulate without resolving a fresh managed library.
+            serve += ("-c", "r.resolution=disabled")
         if managed:
             serve += ("-c", "python.managed.resolution=implicit")
         with McpClient(binary, serve, environment, root) as client:

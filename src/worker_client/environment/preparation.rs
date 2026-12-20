@@ -68,54 +68,38 @@ impl Client {
             .environment
             .as_ref()
             .ok_or_else(|| "managed requirements are unavailable".to_string())?;
-        let active_operation = self
-            .evaluation()?
-            .as_ref()
-            .map(|active| active.evaluation.clone());
-        if let Some(active) =
-            active_operation.filter(|_| !matches!(intent, PreparationIntent::StartupEvaluation))
-        {
-            let environment = match environment.try_lock() {
-                Ok(environment) => environment,
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    return Err(active.reject_preparation_message().to_string());
-                }
-                Err(std::sync::TryLockError::Poisoned(_)) => {
-                    return Err("worker environment lock poisoned".to_string());
-                }
-            };
-            self.ensure_generation(generation)?;
-            let delta = RequirementDelta::calculate(&environment, requirements)?;
-            if delta.is_empty() {
-                return Ok(PrepareResult::Prepared);
-            }
-            self.require_explicit_restart(&delta)?;
-            if self.0.python_only {
-                self.validate_live_native_delta(&environment, &delta)?;
-            }
-            if matches!(intent, PreparationIntent::Standalone)
-                && self.requirement_change_state(generation)?
-                    == RequirementChangeState::RestartRequired
-            {
-                return Ok(PrepareResult::RestartRequired);
-            }
-            return Err(active.reject_preparation_message().to_string());
-        }
-        // Unchanged declarations do not wait for bootstrap. Recalculate after
-        // admission because bootstrap callbacks can change the environment.
-        // An idle resolver callback can own this lock. Let operation admission
-        // reject that conflict instead of waiting for the callback's resolution.
+        let active = self
+            .current_evaluation()?
+            .filter(|_| !matches!(intent, PreparationIntent::StartupEvaluation));
+        // Only a prepared declaration can satisfy a request without admission.
+        // Do not wait for a worker callback that owns the environment lock.
         match environment.try_lock() {
-            Ok(environment) => {
+            Ok(environment) if environment.pending_packages().is_none() => {
                 self.ensure_generation(generation)?;
-                if RequirementDelta::calculate(&environment, requirements.clone())?.is_empty() {
+                let delta = RequirementDelta::calculate(&environment, requirements.clone())?;
+                if delta.is_empty() {
                     return Ok(PrepareResult::Prepared);
                 }
+                if active.is_some() {
+                    self.require_explicit_restart(&delta)?;
+                    if self.0.python_only {
+                        self.validate_live_native_delta(&environment, &delta)?;
+                    }
+                    if matches!(intent, PreparationIntent::Standalone)
+                        && self.requirement_change_state(generation)?
+                            == RequirementChangeState::RestartRequired
+                    {
+                        return Ok(PrepareResult::RestartRequired);
+                    }
+                }
             }
-            Err(std::sync::TryLockError::WouldBlock) => {}
+            Ok(_) | Err(std::sync::TryLockError::WouldBlock) => {}
             Err(std::sync::TryLockError::Poisoned(_)) => {
                 return Err("worker environment lock poisoned".to_string());
             }
+        }
+        if let Some(active) = active {
+            return Err(active.evaluation.reject_preparation_message().to_string());
         }
         // Preparation owns admission and no evaluation is active. A delivered
         // completion can precede release of the evaluator's worker lock.
@@ -163,7 +147,13 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = match self.initial_requirement_delta(generation, &mut environment, requirements)
+        {
+            Ok(delta) => delta,
+            Err(failure) => {
+                return self.finish_environment_resolution_failure(generation, intent, failure);
+            }
+        };
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
         }
@@ -224,7 +214,10 @@ impl Client {
                 return Err("DuckDB extension preparation requires a managed R environment; restart with compatible requirements".into());
             }
             let managed_r = if r_changed {
-                match self.resolve_managed_r(generation, &environment.r_resolver, r_requirements) {
+                match self
+                    .resolution(generation)
+                    .resolve_managed_r(&environment.r_resolver, r_requirements)
+                {
                     Ok(managed_r) => Some(managed_r),
                     Err(failure) => {
                         return self
@@ -236,12 +229,14 @@ impl Client {
             };
             if self.0.python_only && duckdb_changed && python_candidate.is_none() {
                 let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
-                    &environment,
-                    &extensions,
-                    &[],
-                ) {
+                if let Err(failure) = self
+                    .resolution(generation)
+                    .resolve_python_duckdb_extensions_for_environment(
+                        &environment,
+                        &extensions,
+                        &[],
+                    )
+                {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             } else if !self.0.python_only
@@ -256,9 +251,11 @@ impl Client {
                     push_duckdb_r_target(&mut targets, managed_r.clone());
                 }
                 let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) =
-                    self.resolve_duckdb_extensions(generation, &targets, &duckdb_extensions, &[])
-                {
+                if let Err(failure) = self.resolution(generation).resolve_duckdb_extensions(
+                    &targets,
+                    &duckdb_extensions,
+                    &[],
+                ) {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             }

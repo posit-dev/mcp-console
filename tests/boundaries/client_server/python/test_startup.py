@@ -23,7 +23,7 @@ from support.requirements import (
     SQL,
     requires,
 )
-from support.r import install_r_startup, isolate_r_library, r_test_environment
+from support.r import install_r_startup, r_test_environment
 from support.resolvers import (
     bare_runtime_environment,
     environment_without_r_preparation,
@@ -334,7 +334,6 @@ def interrupted_initialization(
                     """),
             )
             # Only the interactive R startup restores the reticulate library.
-            isolate_r_library(root, r_environment, exclude={"reticulate"})
             environment = bare_runtime_environment(r_environment, library)
             if os.name == "nt":
                 environment["PATH"] = os.pathsep.join(

@@ -14,14 +14,7 @@ from yaml12 import read_yaml
 
 docs = Path(__file__).resolve().parent
 site = Path(os.environ["QUARTO_PROJECT_OUTPUT_DIR"]).resolve()
-website = read_yaml(docs / "_quarto.yml")["website"]
-base = website["site-url"]
-repo_url = website["repo-url"]
-widget_script = (
-    "https://cdn.jsdelivr.net/gh/posit-dev/great-docs@"
-    "821c09999144996a68830de033c677d5cc12a9fd/great_docs/assets/repository-widget.js"
-)
-repository = json.loads(os.environ.get("MCP_CONSOLE_SITE_REPOSITORY") or "null")
+base = read_yaml(docs / "_quarto.yml")["website"]["site-url"]
 base_path = urlsplit(base).path
 preview = os.environ.get("MCP_CONSOLE_WEBSITE_PREVIEW") == "1"
 preview_client = (docs / "_preview.html").read_text() if preview else ""
@@ -85,34 +78,6 @@ for path in pages:
     # pkgdown uses one footer at every depth. Keep its agent link inside the preview.
     if agents := soup.select_one(f'footer a[href="{base}llms.txt"]'):
         agents["href"] = posixpath.relpath("llms.txt", posixpath.dirname(source))
-    repo_link = soup.select_one(
-        f'nav.navbar a:is([href="{repo_url}"], [href="{repo_url}/"])'
-    )
-    if repo_link:
-        # The widget replaces its contents. Keep the renderer's link usable without JS.
-        widget = soup.new_tag(
-            "span",
-            attrs={
-                "id": "repository-widget",
-                "data-provider": "github",
-                "data-label": "GitHub",
-                "data-url": repo_url,
-                "data-issues-url": repo_url + "/issues",
-                "data-requests-url": repo_url + "/pulls",
-                "data-releases-url": repo_url + "/releases",
-                "data-fork-url": repo_url + "/fork",
-            },
-        )
-        if repository:
-            widget["data-stars"] = str(repository["stargazerCount"])
-            widget["data-forks"] = str(repository["forkCount"])
-        repo_link.wrap(widget)
-        directory = posixpath.dirname(source)
-        css_path = posixpath.relpath("repository-widget.css", directory)
-        disclosure_script = posixpath.relpath("repository-disclosure.js", directory)
-        soup.head.append(soup.new_tag("link", rel="stylesheet", href=css_path))
-        soup.head.append(soup.new_tag("script", src=widget_script, defer=""))
-        soup.head.append(soup.new_tag("script", src=disclosure_script, defer=""))
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:

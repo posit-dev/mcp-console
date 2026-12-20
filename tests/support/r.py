@@ -173,34 +173,38 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
     return selected
 
 
-def isolate_r_library(
-    directory: Path, environment: dict[str, str], *, exclude: set[str]
-) -> None:
-    """Keep the installed R runtime while hiding packages from its .Library."""
+def isolate_system_reticulate(environment: dict[str, str], library: Path) -> None:
+    """Keep the installation library from bootstrapping uv in bare R cases."""
+    home = environment.get("R_HOME")
+    if not home and (r := shutil.which("R", path=environment["PATH"])):
+        home = subprocess.check_output([r, "RHOME"], env=environment, text=True).strip()
+    if not home or not (Path(home) / "library/reticulate").is_dir():
+        return
+
+    # R always adds .Library even with R_LIBS, R_LIBS_USER and R_LIBS_SITE
+    # redirected. Keep the selected R and only its standard packages.
+    library.mkdir(exist_ok=True)
+    environment["R_HOME"] = home
     if os.name == "nt":
-        home = Path(environment["R_HOME"])
-        if not any((home / "library" / package).is_dir() for package in exclude):
-            return
-        # Windows Rterm derives its home from its executable. Copy the
-        # installation without the excluded packages so Rscript and embedded
-        # R use the same private .Library without requiring symlink privileges.
+        # Rterm derives its home from its executable. Copy the installation
+        # without reticulate so Rscript and embedded R see the same library
+        # without requiring symlink privileges.
         selected = shutil.copytree(
             home,
-            directory / "R",
+            library / "R",
             ignore=lambda path, names: (
-                exclude if Path(path) == home / "library" else ()
+                {"reticulate"} if Path(path) == Path(home) / "library" else ()
             ),
         )
         environment.update(R_HOME=str(selected), RHOME=str(selected))
         return
-
-    library = isolated_r_home(directory, environment) / "library"
-    installed = library.resolve()
-    library.unlink()
-    library.mkdir()
-    for package in installed.iterdir():
-        if package.name not in exclude:
-            (library / package.name).symlink_to(package)
+    selected = isolated_r_home(library, environment)
+    packages = selected / "library"
+    packages.unlink()
+    packages.mkdir()
+    for desc in (Path(home) / "library").glob("*/DESCRIPTION"):
+        if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
+            (packages / desc.parent.name).symlink_to(desc.parent)
 
 
 def reference_r_error(environment: dict[str, str], source: str) -> str:

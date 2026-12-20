@@ -29,6 +29,7 @@ Use `scripts/test --full --list` for exact cases and `scripts/test --locate SELE
 ## Running cases
 
 ```sh
+scripts/test --pr --list
 scripts/test --full --list
 scripts/test --stress --list
 scripts/test --locate client_server/server/test_tools
@@ -38,6 +39,7 @@ scripts/test --update client_server/server/test_tools::initializes_and_lists_too
 
 Selectors name `BOUNDARY/SUITE` or `BOUNDARY/SUITE::CASE` and retain scope under every profile.
 Default runs use the smoke profile.
+`--pr` runs smoke, CLI, server/relay, relay/worker, input, output, protocol, lifecycle and sandbox cases, plus [selected suites and cases](_profiles.py) covering runtimes, preparation, recording and integrations.
 `--full` includes every functional capability-applicable case; `--stress` runs allocation and repeated concurrency workloads with their original ceilings.
 Short recovery cases do not substitute for allocation stress.
 [Development](../../docs/DEVELOPMENT.md#validation-ladder) covers gates, installed binaries, concurrency defaults, and build ownership.
@@ -99,7 +101,8 @@ Underscore-prefixed suite paths are not discovered.
 
 Never edit snapshots by hand.
 Regenerate intentional changes, inspect the diff, and rerun without `--update`.
-Only full unscoped runs audit orphans; only successful full updates remove them.
+Without selectors, `--pr` and `--full` check for orphan snapshots.
+Only a successful `scripts/test --full --update` without selectors removes them.
 Focused updates preserve unselected/skipped cases.
 Successful updates retire obsolete variants only for updated cases and preserve unrun declared modes/platforms and shared references still in use.
 

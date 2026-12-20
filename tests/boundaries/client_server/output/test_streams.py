@@ -33,7 +33,7 @@ from support.previews import (
 )
 from support.client import McpClient, stop_client
 from support.events import Events
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.checkpoints import (
@@ -375,7 +375,7 @@ def test_separates_native_diagnostics_from_worker_stderr(
                     release.release()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 @requires(R)
 def test_projects_builtin_ansi_and_preserves_raw_bytes(
     binary: Path, execution: Execution
@@ -608,7 +608,7 @@ def test_captures_worker_stdout(binary: Path, execution: Execution) -> Transcrip
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 @requires(POSIX, PROCESS_EVENTS)
 def test_compacts_each_polled_output_segment(
     binary: Path,
@@ -664,7 +664,7 @@ def test_compacts_each_polled_output_segment(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_compacts_many_redraws_in_one_response(
     binary: Path,
     execution: Execution,

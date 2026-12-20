@@ -29,7 +29,7 @@ from support.checkpoints import (
     wait_for_worker_file,
     wait_for_checkpoint,
 )
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.r import startup_r_package
 from support.normalization import code
 from support.native import LOADER_VARIABLE, build_interposer
@@ -252,7 +252,7 @@ def test_bounds_metadata_for_alternating_tiny_events(binary: Path) -> Transcript
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_edits_mcp_unicode_preview_without_changing_raw_stream(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -301,7 +301,7 @@ def test_edits_mcp_unicode_preview_without_changing_raw_stream(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_records_raw_unicode_newlines_and_literal_mcp_preview(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -342,7 +342,7 @@ def test_compacts_redraws_before_preview_limits(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_compacts_ansi_redraws_and_discards_oversized_controls(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -386,7 +386,7 @@ def test_compacts_ansi_redraws_and_discards_oversized_controls(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_reports_raw_and_rendered_counts_for_invalid_utf8(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -497,7 +497,7 @@ def test_preserves_active_prompt_and_state_after_text_flood(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_image_overflow_preserves_later_text_and_fitting_image(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -543,7 +543,7 @@ def test_image_overflow_preserves_later_text_and_fitting_image(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_validates_images_before_omitting_them(
     binary: Path, execution: Execution
 ) -> Transcript:

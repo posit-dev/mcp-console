@@ -116,11 +116,8 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
-              "duckdb"
+              "duckdb",
+              "six"
             ],
             "duckdb": [
               "excel",
@@ -143,11 +140,8 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
+        - six
       duckdb:
         - excel
         - fts

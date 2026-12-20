@@ -269,15 +269,13 @@ impl QueuedEvent {
                 associate,
                 omit_from_projections,
             } => {
-                // Validation can reject a restart-shaped request before
-                // retirement. Associate otherwise unclaimed source only with
-                // the worker it addressed; actual replacement changes that owner.
+                // A rejected request can keep the worker it addressed. An
+                // early reply to an admitted cell cannot select its worker.
                 if let Some(session_id) = associate
                     && active
                         .call_sessions
                         .get(call_id)
-                        .and_then(|call| call.session_id)
-                        .is_none()
+                        .is_some_and(|call| !call.source_pending && call.session_id.is_none())
                 {
                     active.append(
                         Event::SourceAssociated {

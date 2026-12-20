@@ -68,7 +68,7 @@ def test_prompt_only_fragments_keep_cell_ownership(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_preview_omission_preserves_raw_images(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -124,7 +124,7 @@ def test_preview_omission_preserves_raw_images(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -190,7 +190,7 @@ def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_retains_one_image_at_the_raw_image_limit(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -218,7 +218,7 @@ def test_retains_one_image_at_the_raw_image_limit(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_cell_intervals_and_empty_cells(
     binary: Path, execution: Execution
 ) -> Transcript:

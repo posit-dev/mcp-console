@@ -673,7 +673,7 @@ def test_r_startup_preserves_native_identity_and_transaction(
 
 
 @requires(R, SQL)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_r_startup_rejects_managed_connection(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
@@ -737,7 +737,7 @@ def test_r_startup_rejects_managed_connection(
 
 
 @requires(POSIX, SQL)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_python_startup_rejects_managed_connection_without_r(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
@@ -789,7 +789,7 @@ def test_python_startup_rejects_managed_connection_without_r(
 
 
 @requires(R, SQL)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_r_startup_validates_active_provider(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
@@ -873,7 +873,7 @@ def test_r_startup_validates_active_provider(
 
 
 @requires(R, SQL)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_failed_startup_withholds_sql_and_preserves_partial_effects(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:

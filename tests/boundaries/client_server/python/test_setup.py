@@ -34,7 +34,7 @@ from support.resolvers import (
 from support.r import (
     install_r_startup,
     installed_r_library,
-    isolate_r_library,
+    isolate_system_reticulate,
     r_test_environment,
 )
 from support.suites import run_this_suite
@@ -58,7 +58,7 @@ def test_selected_python_preserves_started_r_without_reticulate(
         (root / "python-bin/python").symlink_to(sys.executable)
         (root / "after-startup").mkdir()
         library = installed_r_library(env, "duckdb")
-        isolate_r_library(root, env, exclude={"reticulate"})
+        isolate_system_reticulate(env, root)
         env.update(
             R_LIBS=str(library),
             R_LIBS_USER="NULL",
@@ -306,7 +306,6 @@ def deferred_selection_client(
         )
         # The interactive startup restores the original package paths.
         # The noninteractive resolver must not discover reticulate there.
-        isolate_r_library(directory, environment, exclude={"reticulate"})
         environment = bare_runtime_environment(environment, library)
         if os.name == "nt":
             # Windows eagerly inspects a PATH Python in bare R sessions. This

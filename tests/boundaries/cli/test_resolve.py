@@ -44,7 +44,7 @@ def test_rejects_invalid_preparation_frames(binary: Path) -> Transcript:
             (
                 "versioned_open",
                 '{"Open":{"mode":"PythonOnly","version":1}}\n',
-                "invalid resolver JSON: unknown field `version`, expected `mode` or `installation` at line 1 column 38",
+                "invalid resolver JSON: unknown field `version`, expected one of `mode`, `installation`, `capture` at line 1 column 38",
             ),
             (
                 "malformed_json",
@@ -244,10 +244,7 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
         r_home = root / "r"
         (r_home / "bin").mkdir(parents=True)
         ir = root / "ir"
-        ir.write_text(
-            "#!/bin/sh\n"
-            'if [ "$1" = "--version" ]; then echo "ir 0.4.0"; else printf %s "$MCP_CONSOLE_TEST_R_LIBRARY"; fi\n'
-        )
+        ir.write_text("#!/bin/sh\nprintf 'ir 0.4.0\\n'\n")
         ir.chmod(0o755)
         uv = root / "resolved-uv"
         uv.write_text(
@@ -276,7 +273,6 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             **os.environ,
             "PATH": str(root),
             "R_HOME": str(r_home),
-            "MCP_CONSOLE_TEST_R_LIBRARY": str(root),
             "MCP_CONSOLE_HOME": str(root / "console"),
             "RETICULATE_PYTHON": "managed",
             "MCP_CONSOLE_TEST_STAGE_STARTED": str(started.path),
@@ -284,7 +280,6 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             "MCP_CONSOLE_TEST_STAGE_PID": str(root / "stage-pid"),
             LOADER_VARIABLE: str(build_interposer(root, "preparation_stage_control")),
         }
-        environment.pop("R_LIBS", None)
         environment.pop("RETICULATE_UV", None)
         process = subprocess.Popen(
             [binary, "resolve"],
@@ -315,17 +310,18 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             assert receive() == "Hello"
             discovery = receive()["Completed"]
             assert discovery["confirmed"] and "Ok" in discovery["result"], discovery
-            send({"Run": {"id": 1, "operation": {"R": {"requirements": []}}}})
-            library = receive()["Completed"]["result"]["Ok"]
-            assert library["library"] == str(root), library
             send(
                 {
                     "Run": {
-                        "id": 2,
+                        "id": 1,
                         "operation": {
                             "PythonVersion": {
                                 "constraints": [],
-                                "r": library,
+                                "r": {
+                                    "library": str(root),
+                                    "r_libs": {"Unix": list(os.fsencode(root))},
+                                    "requirements": [],
+                                },
                             }
                         },
                     }
@@ -335,11 +331,11 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             identities.append(
                 capture_process_identity(int((root / "stage-pid").read_text()))
             )
-            send({"Control": {"id": 2, "control": "Interrupted"}})
-            assert receive() == {"Controlled": {"id": 2, "result": {"Ok": True}}}
+            send({"Control": {"id": 1, "control": "Interrupted"}})
+            assert receive() == {"Controlled": {"id": 1, "result": {"Ok": True}}}
             completed = receive()["Completed"]
             assert completed == {
-                "id": 2,
+                "id": 1,
                 "result": {
                     "Err": "managed Python version resolution failed with exit status: 23: independent inventory failure"
                 },
@@ -351,9 +347,6 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             process.stdin.close()
             assert process.wait(timeout=10) == 0
             assert process.stderr.read() == ""
-            assert library["r_libs"] == {"Unix": list(os.fsencode(root))}, library
-            library["library"] = "<fixture R library>"
-            library["r_libs"] = "<fixture R library bytes>"
             discovery["result"]["Ok"]["selections"]["r_home"] = "<fixture R home>"
             discovery["result"]["Ok"]["local_r_home_bytes"] = "<fixture R home bytes>"
             return [{"messages": messages, "stderr": "", "exit": 0}]

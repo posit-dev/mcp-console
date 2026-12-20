@@ -54,6 +54,7 @@ Install Linux toolchains and required R system libraries, and prepare cold packa
 | `scripts/test --update SELECTOR`    | Regenerate snapshots; inspect and rerun without `--update`.     |
 | `scripts/format`                    | Run all formatters; inspect every reported result and the diff. |
 | `scripts/check`                     | Ordinary final local gate; `--quick` is an alias.               |
+| `scripts/check --pr`                | Run core checks and pull request coverage.                      |
 | `scripts/check --full`              | Add applicable functional, tooling, and installation checks.    |
 | `scripts/test --stress`             | Run allocation and repeated concurrency workloads.              |
 
@@ -64,9 +65,21 @@ The formatter's default mode can report failures without failing the command, so
 On macOS/Linux, the ordinary gate includes staging, embedded-source and architecture checks, Rust formatting/Clippy/tests, a release build, and smoke transcripts.
 On Windows it uses the staged companion, a debug build, and native acceptance.
 Smoke tests compare documented preparation defaults with public configuration and check companion source links against `sandbox-runner.json`.
-The full gate adds applicable tooling, shared functional, and installation tests; installation runs last because it can replace build/staging directories.
+The PR gate runs all architecture checks and the [pull request transcripts](../tests/boundaries/README.md), plus native acceptance on Windows.
+The full gate adds applicable tooling, shared functional, and installation tests.
+On Linux and on macOS with Python 3.13 or later, the independent tooling suites run together in their own fixtures, with separate logs and timings.
+Windows and older macOS Python versions run them in sequence.
+If any fail, running suites finish cleanup and the check skips later phases.
+The exit code comes from the first failing suite in the listed phase order, even if another failed sooner.
+Installation runs last because it can replace build and staging directories.
 
-CI is the comprehensive platform gate.
+Pull requests and pushes to main run the PR gate on macOS, Linux and Windows, with tooling tests on Linux.
+On Unix, CI warms both the managed and host caches with the test executable before starting concurrent transcripts.
+At 07:23 UTC each night, CI runs the full matrix on main unless that commit has already passed a scheduled run since Monday UTC.
+This catches new commits, retries failed runs and checks for dependency changes at least weekly.
+The full matrix adds stress, Unix wheel checks with and without R, source installations, Windows wheel acceptance and R package checks.
+Starting the CI workflow manually on a branch always runs the full matrix.
+Run `scripts/check --full` locally for tooling or installation changes and select relevant cases outside the PR profile explicitly.
 A focused pass or capability skip does not validate another platform.
 Report commands and missing coverage precisely.
 
@@ -77,7 +90,8 @@ Selectors retain their scope under every profile.
 Native Windows cases also accept `CLASS.CASE`, such as `WindowsConsole.test_python_without_r`.
 
 Use `--jobs N` for concurrency and `--timeout SECONDS` for case deadlines.
-Default concurrency is `max(2, 2 * N)` for logical CPU count `N`, or two when unavailable.
+By default, the runner uses twice the logical CPU count, with a minimum of two and a maximum of 16 workers.
+Each case can start multiple runtimes and resolvers, so higher concurrency can slow down individual cases and delay cleanup.
 `MCP_CONSOLE_TEST_BINARY` selects an absolute installed executable and skips the checkout build; sandbox cases still need its complete companion bundle.
 
 Only a successful full, unscoped update removes orphan snapshots.
@@ -99,25 +113,17 @@ pak::pak(c("pkgdown", "local::r"))
 scripts/preview-site
 scripts/render-site
 uv run --no-project --with-requirements docs/requirements.txt python tests/website.py
+uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
 ```
 
 The first two commands prepare Python documentation tools through uv and write to `docs/_site`.
 Extra arguments go to Quarto; for example, `scripts/preview-site --port 3604 --no-browser`.
 On Windows invoke either script with `uv run --no-project --isolated --with-requirements docs/requirements.txt python`.
 The website test renders a fresh temporary copy and checks navigation, titles, search, and local links/anchors, including both package references.
+The Chrome tests use the output of `scripts/render-site` to check the GitHub links and Posit badge in the navbar.
 
 Edit Python docstrings and R roxygen sources for generated API changes.
 Site configuration lives in `docs/_quarto.yml`, `great-docs.yml`, and `r/_pkgdown.yml`.
-The Quarto and pkgdown navbars use the same Great Docs repository widget.
-The documentation workflow supplies its star and fork counts through `MCP_CONSOLE_SITE_REPOSITORY`, using the JSON output of `gh repo view --json stargazerCount,forkCount`.
-Local renders can omit this variable or set it to preview the counts.
-The Chrome tests exercise the navbar on a rendered site with counts.
-
-```sh
-MCP_CONSOLE_SITE_REPOSITORY='{"stargazerCount":42,"forkCount":7}' scripts/render-site
-uv run --no-project --with pytest-playwright pytest -q --browser-channel chrome tests/website_navbar.py
-```
-
 Generated sources, inventories, downloads, and HTML remain ignored.
 
 | Site component                                                 | Owner                                                                               |
