@@ -204,7 +204,9 @@ retention_days <- function() {
     validator = function(value) {
       if (
         !is.null(value) &&
-          (length(value) != 1L ||
+          (is.object(value) ||
+            !is.null(dim(value)) ||
+            length(value) != 1L ||
             !is.finite(value) ||
             value <= 0 ||
             value >= 2^32 ||
