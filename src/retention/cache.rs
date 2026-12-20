@@ -41,6 +41,19 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(marker)?;
+    let dependencies = root.join("dependencies");
+    // Even a disabled consumer must lock the root that owns its storage.
+    match dependencies.symlink_metadata() {
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(io::Error::other(
+                "managed dependencies must be a directory, not a symlink or file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut retired = None;
     // Creating the marker starts the first interval, including when adopting
     // caches created before retention existed. Disabled consumers still lease.
     if let Some(days) = days {
@@ -52,18 +65,14 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
                     .duration_since(file.metadata()?.modified()?)
                     .is_ok_and(|age| age >= interval)
                 {
-                    let dependencies = root.join("dependencies");
-                    match dependencies.symlink_metadata() {
-                        Ok(metadata) if metadata.is_dir() => {
-                            std::fs::remove_dir_all(dependencies)?;
-                        }
-                        Ok(_) => {
-                            return Err(io::Error::other(
-                                "managed dependencies must be a directory, not a symlink or file",
-                            ));
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                        Err(error) => return Err(error),
+                    // Detach the whole tree before deleting anything. Failure to
+                    // reclaim a package must not leave a partially reset cache.
+                    if dependencies.try_exists()? {
+                        let trash = tempfile::Builder::new()
+                            .prefix(".expired-")
+                            .tempdir_in(root)?;
+                        std::fs::rename(&dependencies, trash.path().join("dependencies"))?;
+                        retired = Some(trash);
                     }
                     file.set_modified(now)?;
                 }
@@ -77,5 +86,16 @@ fn acquire(root: &Path, days: Option<NonZeroU32>) -> io::Result<File> {
         }
     }
     file.lock_shared()?;
+    if let Some(trash) = retired {
+        let path = trash.path().to_owned();
+        if let Err(error) = trash.close() {
+            use std::io::Write as _;
+            let _ = writeln!(
+                io::stderr().lock(),
+                "mcp-console: cannot remove expired cache '{}': {error}",
+                path.display()
+            );
+        }
+    }
     Ok(file)
 }

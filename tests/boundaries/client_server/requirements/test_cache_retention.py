@@ -158,7 +158,7 @@ def test_refuses_linked_cache_metadata_or_dependencies(binary: Path) -> Transcri
                     "-c",
                     f"cache.directory={cache}",
                     "-c",
-                    "retention.cache_days=1",
+                    "retention.cache_days=null",
                 ],
                 env=os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
                 cwd=root,
