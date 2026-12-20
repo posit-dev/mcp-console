@@ -695,12 +695,20 @@ pub(crate) fn capture_filesystem_paths(
                     *path = resolve_writable_root(PathBuf::from(&*path), workspace)?;
                 }
                 if if_exists {
-                    // Inspect the link itself, retaining native symlink validation.
-                    // This is a policy snapshot, not synchronization with host edits
-                    // between capture and the runner's mount setup.
-                    match std::fs::symlink_metadata(&*path) {
+                    // Inspect the runner's lexical target, including a final symlink.
+                    // Keep the original spelling for native validation. The host
+                    // can still change the path between capture and mount setup.
+                    let target = normalize_permission_path(Path::new(path));
+                    match std::fs::symlink_metadata(target) {
                         Ok(_) => {}
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue;
+                        }
                         Err(error) => {
                             return Err(format!(
                                 "cannot inspect conditional filesystem path '{path}': {error}"

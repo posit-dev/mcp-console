@@ -40,15 +40,18 @@ def test_conditional_paths_protect_existing_metadata_without_creating_missing_pa
                         "profile": "read_only",
                         "filesystem": {
                             "read_write": ["."],
+                            # Match native path normalization before testing existence.
+                            # A worktree's .git is a file, so its children are absent.
                             "read_only_if_exists": [
-                                ".git",
+                                ".git/",
+                                ".git/config",
                                 ".agents",
                                 ".codex",
                                 ".aws",
                                 ".claude",
                             ],
                             "deny_if_exists": [
-                                "private",
+                                "missing/../private",
                                 "host-created",
                                 "sandbox-created",
                             ],
