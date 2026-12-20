@@ -5,6 +5,8 @@ mod requirements;
 mod reticulate;
 mod startup;
 
+use crate::worker_protocol::PythonResolutionFailure;
+
 pub(crate) use inspection::{NativePython, explicit_executable, inspect_native};
 pub(crate) use library::sql_unselected_before_python;
 pub(crate) use requirements::{ActivationFailure, ensure_libpython_compatible};
@@ -74,7 +76,10 @@ enum LaunchPython {
 }
 
 impl LaunchPython {
-    fn initialize(&self, hint: Option<std::ffi::OsString>) -> Result<bool, String> {
+    fn initialize(
+        &self,
+        hint: Option<std::ffi::OsString>,
+    ) -> Result<bool, PythonResolutionFailure> {
         match self {
             Self::Inspected(python) => {
                 startup::initialize_native(&python.selected, python.managed, hint)
@@ -140,14 +145,23 @@ enum InterpreterSelection {
 }
 
 pub(crate) fn ensure_initialized() -> Result<bool, String> {
-    let ready = initialize(InterpreterSelection::AllowDiscovery)?;
+    let ready = match initialize(InterpreterSelection::AllowDiscovery) {
+        Err(failure) if failure.interrupted => {
+            crate::worker::emit_output(
+                crate::worker_protocol::ConsoleChannel::Diagnostic,
+                b"KeyboardInterrupt\n",
+            );
+            return Ok(false);
+        }
+        result => result.map_err(|failure| failure.message)?,
+    };
     if !ready {
         library::display_setup_exception()?;
     }
     Ok(ready)
 }
 
-fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
+fn initialize(policy: InterpreterSelection) -> Result<bool, PythonResolutionFailure> {
     if library::runtime_configured()? {
         return Ok(true);
     }
@@ -306,12 +320,17 @@ pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, Str
     } else {
         InterpreterSelection::AllowDiscovery
     };
-    if !initialize(policy)? {
-        if library::take_setup_interrupt()? || crate::worker::acknowledge_python_interrupt() {
-            return Ok(ManagedStartup::Interrupted);
+    match initialize(policy) {
+        Err(failure) if failure.interrupted => return Ok(ManagedStartup::Interrupted),
+        Err(failure) => return Err(failure.message),
+        Ok(false) => {
+            if library::take_setup_interrupt()? || crate::worker::acknowledge_python_interrupt() {
+                return Ok(ManagedStartup::Interrupted);
+            }
+            library::display_setup_exception()?;
+            return Ok(ManagedStartup::Unavailable);
         }
-        library::display_setup_exception()?;
-        return Ok(ManagedStartup::Unavailable);
+        Ok(true) => {}
     }
     if !library::runtime_configured()? {
         return Ok(ManagedStartup::Unavailable);

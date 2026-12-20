@@ -1,0 +1,49 @@
+---
+request:
+  id: "1"
+  op: status
+  session: default
+response:
+  id: "1"
+  result:
+    state: idle
+    idle: true
+    evaluation: ~
+---
+request:
+  id: "2"
+  op: evaluate
+  language: python
+  execution: immediate
+  code: import six
+response:
+  id: "2"
+  error:
+    code: execution_failed
+    message: >-
+      initialize Python with a serial evaluation before immediate execution
+---
+request:
+  id: "3"
+  op: status
+  session: default
+response:
+  id: "3"
+  result:
+    state: idle
+    idle: true
+    evaluation: ~
+---
+request:
+  id: "4"
+  op: evaluate
+  language: python
+  execution: immediate
+  code: import six
+response:
+  id: "4"
+  result:
+    resultType: complete
+    content: []
+    isError: false
+    execution_error: ~

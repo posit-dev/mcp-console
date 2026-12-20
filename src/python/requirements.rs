@@ -343,7 +343,7 @@ pub(super) fn interrupt_initialization() {
 pub(crate) fn initialize(
     selected: &NativePython,
     requirements: PythonRequirementManifest,
-) -> Result<(), String> {
+) -> Result<(), PythonResolutionFailure> {
     let requirements = requirements.normalized();
     if STATE.with_borrow(|state| state.retry_initialization)
         && INITIAL_MANIFEST.get().and_then(Option::as_ref) != Some(&requirements)
@@ -358,8 +358,7 @@ pub(crate) fn initialize(
             explicit_declaration: true,
             initialized: false,
             import_resolution: None,
-        })
-        .map_err(|failure| failure.message)?;
+        })?;
         if candidate.selected != *selected {
             return Err(
                 "Python startup renewal changed the selected environment; restart required".into(),
@@ -380,7 +379,7 @@ pub(crate) fn initialize(
         Ok(())
     })?;
     // Runtime initialization is demand-driven, always after worker readiness.
-    crate::worker::publish_python_activation(requirements)
+    crate::worker::publish_python_activation(requirements).map_err(Into::into)
 }
 
 fn snapshot() -> Result<NativePythonActivation, String> {

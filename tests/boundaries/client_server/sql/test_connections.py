@@ -341,9 +341,10 @@ def test_failed_sql_setup_withholds_the_statement(
 @executions(RUNTIME)
 def test_reset_uses_python_prepared_after_r_startup(
     binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as directory:
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
+        endpoint = root / "control.sock"
         env, _ = r_test_environment()
         library = installed_r_library(env, "RSQLite", "reticulate")
         resolver, started, release = checkpoint_uv_environment(root, "six")
@@ -361,6 +362,8 @@ def test_reset_uses_python_prepared_after_r_startup(
             """)
         config = configure(root, "r", startup)
         args = execution.serve(
+            "--control-socket",
+            str(endpoint),
             "-c",
             "cache=host",
             "-c",
@@ -379,8 +382,10 @@ def test_reset_uses_python_prepared_after_r_startup(
             client.initialize_and_list_tools()
             client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
             client.expect("[prepared]", requirements={"python": ["duckdb"]})
-            hook = root / "sitecustomize.py"
-            hook.write_text('input("Python startup> ")\n')
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            client.send(control="restart")
+            client.expect(r='py_require("six")')
             # fmt: r
             reset = code(r"""
                 tryCatch(
@@ -388,16 +393,6 @@ def test_reset_uses_python_prepared_after_r_startup(
                   interrupt = function(condition) cat("R interrupted\n")
                 )
                 """)
-            client.expect(
-                '[input requested: "Python startup> "]\n[waiting for stdin]', r=reset
-            )
-            hook.unlink()
-            client.expect("R interrupted\n", control="interrupt")
-            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
-            client.expect(r=".console$sql_connection(NULL)")
-            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
-            client.send(control="restart")
-            client.expect(r='py_require("six")')
             # Collect the admission response before preparation changes its phase.
             with closing(FifoCheckpoint.create(root / "begin-reset")) as begin:
                 # fmt: r
@@ -406,17 +401,49 @@ def test_reset_uses_python_prepared_after_r_startup(
                     stopifnot(identical(readBin(gate, "raw", 1L), charToRaw("1")))
                     close(gate)
                     """)
-                client.send(r=wait + "\n" + reset, timeout_ms=0)
-                begin.release()
-                started.wait("deferred py_require preparation", client=client)
-            client.expect("R interrupted\n", control="interrupt")
-            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
-            client.expect(r=".console$sql_connection(NULL)")
+                for phase in ("preparation", "renewal"):
+                    if phase == "renewal":
+                        # Interrupt startup after resolution. The next reset must
+                        # renew the unpublished declaration for the running Python.
+                        hook = root / "sitecustomize.py"
+                        hook.write_text('input("Python startup> ")\n')
+                        client.expect(
+                            '[input requested: "Python startup> "]\n[waiting for stdin]',
+                            r=reset,
+                        )
+                        hook.unlink()
+                        client.expect("R interrupted\n", control="interrupt")
+                        Path(resolver["MCP_CONSOLE_TEST_UV_CHECKPOINT_CLAIM"]).unlink()
+                    client.send(r=wait + "\n" + reset, timeout_ms=0)
+                    begin.release()
+                    started.wait(f"deferred py_require {phase}", client=client)
+                    client.expect("R interrupted\n", control="interrupt")
+                    client.expect(
+                        r="stopifnot(identical(.console$sql_connection(), custom))"
+                    )
+            with ControlClient(endpoint) as control:
+                immediate = dict(
+                    op="evaluate",
+                    language="python",
+                    execution="immediate",
+                    code="import six",
+                )
+                control.wait_for_idle(client)
+                rejected = control.request(**immediate)
+                assert rejected["error"]["code"] == "execution_failed", rejected
+                client.expect(r=".console$sql_connection(NULL)")
+                control.wait_for_idle(client)
+                ready = control.request(**immediate)
+                assert ready["result"]["execution_error"] is None, ready
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            state = client.send(requirements={"action": "get"})["structuredContent"]
+            assert state["requirements"]["python"] == ["duckdb", "six"], state
             client.expect(
                 r="""stopifnot(reticulate::py_eval("__import__('six').__name__") == "six")"""
             )
-            return client.finish()
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
 
 
 @requires(R, POSIX, SQL, command("ir"), command("uv"))
