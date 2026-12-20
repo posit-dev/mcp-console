@@ -206,6 +206,22 @@ base::local(
 
     state$selected_python <- function(optional = FALSE) {
       if (is.null(namespace)) {
+        # Native R startup can load CPython before Console sees reticulate.
+        # Without a compatible adapter we cannot register its identity or
+        # safely load the selected interpreter alongside it.
+        if (
+          reticulate::py_available(initialize = FALSE) &&
+            is.null(.Call("mcp_console_running_python"))
+        ) {
+          if (optional) {
+            return("null")
+          }
+          message(
+            "Error: R startup initialized Python with an incompatible version of reticulate. ",
+            "Restart without initializing Python in R startup."
+          )
+          return("")
+        }
         return("adapter_unavailable")
       }
       # Extend a fresh selection's cleanup through serialization. A cached

@@ -382,6 +382,55 @@ def test_incompatible_reticulate_attached_by_r_profile(
             return client.finish()
 
 
+@requires(R, SQL, command("ir"), command("uv"))
+@executions(DIRECT, SANDBOXED)
+def test_incompatible_reticulate_started_python_before_console(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        # fmt: r
+        profile = code("""
+            Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_PYTHON"))
+            invisible(reticulate::py_config())
+            """)
+        env = reticulate_146_environment(root, profile, "duckdb")
+        env["MCP_CONSOLE_TEST_PYTHON"] = sys.executable
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "r.resolution=disabled", "-c", "python.managed.packages=[six]"
+            ),
+            env,
+            root,
+            use_r_startup_files=True,
+        ) as client:
+            client.transcript.append(
+                {
+                    "fixture": "The R profile initializes the test runner's Python with reticulate 1.46.0."
+                }
+            )
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code("""
+                    stopifnot(reticulate::py_available(initialize = FALSE))
+                    retained <- 41L
+                    """),
+            )
+            client.expect(
+                "Error: R startup initialized Python with an incompatible version of reticulate. "
+                "Restart without initializing Python in R startup.\n",
+                python="6 * 7",
+            )
+            client.expect("[1] 42\n", r="retained + 1L")
+            return client.finish()
+
+
 @contextmanager
 def deferred_selection_client(
     binary: Path, serve: tuple[str, ...], *, r_requirements: tuple[str, ...] = ()
