@@ -142,11 +142,11 @@ def has_selected_connection() -> bool:
     return _connection is not None or (not _r_selected and _python_default())
 
 
-def use_r():
+def use_r(*, explicit: bool = True):
     global _connection, _restore_managed, _r_selected
 
     _invalidate_result()
-    _r_selected = True
+    _r_selected = explicit
 
     _connection = None
     _restore_managed = False
@@ -358,7 +358,7 @@ def _dispatch(source):
         _evaluate(source)
         return _PROVIDER_HANDLED
     if _restore_managed and not _native_enabled:
-        take_managed_restore_request()
+        use_r(explicit=False)
         return _PROVIDER_MANAGED
     return _PROVIDER_HANDLED if _native_enabled else _PROVIDER_R
 
