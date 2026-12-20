@@ -150,8 +150,7 @@ fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
     let selection = SELECTION
         .get()
         .ok_or("Python capability is not configured")?;
-    let materialized = requirements::materialized();
-    let unselected = materialized.is_none() && selection.python.is_none();
+    let unselected = selection.python.is_none() && requirements::materialized().is_none();
     let consult_r = match policy {
         // An existing R runtime can have failed native startup. Check its status
         // before Python selection enters R, even with a selected interpreter.
@@ -160,15 +159,21 @@ fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
             if unselected {
                 return Ok(false);
             }
-            // Managed selection must account for pending py_require() calls
-            // before publishing the environment. For an explicit interpreter,
-            // consult R only to adopt CPython started by native R startup.
-            adapter().is_some_and(|adapter| adapter.managed)
-                || harp::parse_eval_base(
-                    r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
-                )
-                .and_then(bool::try_from)
-                .map_err(|error| error.to_string())?
+            // Adopt an interpreter already started by R. Otherwise retain
+            // the launch selection even if R startup changed selection hints.
+            let running = harp::parse_eval_base(
+                r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+            )
+            .and_then(bool::try_from)
+            .map_err(|error| error.to_string())?;
+            if !running && let Err(error) = requirements::prepare_pending_declaration() {
+                crate::worker::emit_output(
+                    crate::worker_protocol::ConsoleChannel::Diagnostic,
+                    format!("Error: {error}\n").as_bytes(),
+                );
+                return Ok(false);
+            }
+            running
         }
     };
     if consult_r {
@@ -188,7 +193,7 @@ fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
             reticulate::Selection::AdapterUnavailable => {}
         }
     }
-    if let Some(candidate) = materialized {
+    if let Some(candidate) = requirements::materialized() {
         return startup::initialize_native(
             &candidate.selected,
             true,

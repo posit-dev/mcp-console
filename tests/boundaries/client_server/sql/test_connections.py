@@ -204,6 +204,41 @@ def test_reset_uses_python_prepared_after_r_startup(
             return client.finish()
 
 
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_sql_uses_managed_python_despite_r_profile(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "reticulate")
+        r_without_duckdb(root, env)
+        profile = root / "profile.R"
+        profile.write_text('Sys.setenv(RETICULATE_PYTHON = "changed-in-profile")\n')
+        env.update(
+            R_LIBS=str(library),
+            MCP_CONSOLE_LANGUAGES="r,sql",
+            R_PROFILE_USER=str(profile),
+        )
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python.managed.packages=[duckdb]",
+        )
+        with McpClient(binary, args, env, root, use_r_startup_files=True) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] TRUE\n",
+                r='identical(Sys.getenv("RETICULATE_PYTHON"), "changed-in-profile")',
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return client.finish()
+
+
 @requires(R, POSIX, SQL, command("uv"))
 @executions(RUNTIME)
 def test_hidden_python_can_supply_sql_without_reticulate(
