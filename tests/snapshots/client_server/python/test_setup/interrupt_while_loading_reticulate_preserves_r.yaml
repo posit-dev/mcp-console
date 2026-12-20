@@ -1,0 +1,62 @@
+---
+config:
+  startup:
+    language: r
+    code: stop("deferred Python startup")
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    retained <- 41L
+    stopifnot(!isNamespaceLoaded("reticulate"))
+    pause_load <- TRUE
+    setHook(packageEvent("reticulate", "onLoad"), function(...) {
+      if (pause_load) {
+        pause_load <<- FALSE
+        readline("loading reticulate> ")
+      }
+    })
+result:
+  content:
+    - type: text
+      text: |
+        Error: deferred Python startup
+        Error: configured startup did not complete; SQL withheld; explicit restart required
+  isError: false
+---
+send:
+  python: raise AssertionError('interrupted cell ran')
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "loading reticulate> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: "\n"
+  isError: false
+---
+send:
+  r: retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 41
+  isError: false
+---
+send:
+  python: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

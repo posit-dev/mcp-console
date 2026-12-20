@@ -462,7 +462,10 @@ def _mcp_console_print_exception(
     _services_globals=_services.__dict__,
     _getattr=_builtins.getattr,
     _id=_builtins.id,
+    _list=_builtins.list,
+    _str=_builtins.str,
     _zip=_builtins.zip,
+    _record_error=_services.report_execution_error,
 ):
     # Build every frame first so filtering retains Python's source positions.
     rendered = _traceback.TracebackException.from_exception(error, limit=_sys.maxsize)
@@ -498,7 +501,9 @@ def _mcp_console_print_exception(
             remove_private_frames(child, child_summary)
 
     remove_private_frames(error, rendered)
-    _sys.stderr.write("".join(rendered.format()))
+    traceback = _list(rendered.format())
+    _record_error(error, _str(rendered), traceback)
+    _sys.stderr.write("".join(traceback))
 
 
 def _mcp_console_collect_plots(
@@ -587,6 +592,48 @@ def _mcp_console_install_matplotlib_show(
     return None
 
 
+def _mcp_console_display_result(
+    value,
+    _sys=_sys,
+    _default_displayhook=_sys.__displayhook__,
+    _builtins=_builtins,
+    _getattribute=_builtins.object.__getattribute__,
+    _AttributeError=_builtins.AttributeError,
+    _callable=_builtins.callable,
+    _isinstance=_builtins.isinstance,
+    _issubclass=_builtins.issubclass,
+    _type=_builtins.type,
+    _bytes=_builtins.bytes,
+    _TypeError=_builtins.TypeError,
+    _base64=_base64,
+    _publish_plot=_services.publish_plot,
+):
+    displayhook = _sys.displayhook
+    if value is None or displayhook is not _default_displayhook:
+        return displayhook(value)
+    # Skip classes before binding any descriptors. Inspect the real type so
+    # lazy proxies need not produce __class__ or resolve missing attributes.
+    if _issubclass(_type(value), _type):
+        return displayhook(value)
+    try:
+        represent = _getattribute(value, "_repr_png_")
+    except _AttributeError:
+        represent = None
+    if not _callable(represent):
+        return displayhook(value)
+
+    # Match displayhook's recursion prevention and last-successful-result update.
+    _builtins._ = None
+    image = represent()
+    if image is None:
+        return displayhook(value)
+    if not _isinstance(image, _bytes):
+        raise _TypeError("_repr_png_() must return bytes or None")
+    _publish_plot(_base64.b64encode(image).decode("ascii"))
+    _builtins._ = value
+    return None
+
+
 def _mcp_console_eval_cell(
     source,
     filename,
@@ -601,10 +648,13 @@ def _mcp_console_eval_cell(
     _BaseException=_builtins.BaseException,
     _SystemExit=_builtins.SystemExit,
     _finalize_plots=_mcp_console_finalize_plots,
-    _sys=_sys,
+    _display_result=_mcp_console_display_result,
     _print_exception=_mcp_console_print_exception,
     _ValueError=_builtins.ValueError,
     _SyntaxError=_builtins.SyntaxError,
+    *,
+    finalize=True,
+    propagate_exit=True,
 ):
     try:
         module = _parse(source, filename=filename, mode="exec")
@@ -617,7 +667,7 @@ def _mcp_console_eval_cell(
             statements = _compile(module, filename, "exec")
             expression = None
     except _BaseException as error:
-        if _isinstance(error, _SystemExit):
+        if propagate_exit and _isinstance(error, _SystemExit):
             raise
         if "\0" in source and _isinstance(error, _ValueError):
             error = _SyntaxError("source code string cannot contain null bytes")
@@ -627,12 +677,13 @@ def _mcp_console_eval_cell(
             if statements is not None:
                 _exec(statements, _main.__dict__)
             if expression is not None:
-                _sys.displayhook(_eval(expression, _main.__dict__))
+                _display_result(_eval(expression, _main.__dict__))
         except _BaseException as error:
-            if _isinstance(error, _SystemExit):
+            if propagate_exit and _isinstance(error, _SystemExit):
                 raise
             _print_exception(error)
-    _finalize_plots()
+    if finalize:
+        _finalize_plots()
     return None
 
 

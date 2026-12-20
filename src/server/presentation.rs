@@ -1,5 +1,5 @@
 //! Tool prose derived only from captured launch configuration.
-//! Client discovery and truncation rules: docs/TOOL_DESCRIPTIONS.md#deferred-tool-discovery.
+//! Client discovery guidance: docs/TOOL_DESCRIPTIONS.md#deferred-tool-discovery.
 mod requirements;
 mod sections;
 
@@ -134,6 +134,7 @@ impl ConsoleServer {
             .map
             .get_mut("send")
             .expect("send tool must be registered");
+        send.attr.title = Some(profile.title().into());
         send.attr.description = Some(
             tool.description
                 .clone()
@@ -147,6 +148,12 @@ impl ConsoleServer {
             .expect("send schema must have object properties");
         profile.configure_fields(properties);
         tool.configure_schema(&mut schema)?;
+        if languages.kernel && !tool.enabled("requirements.action") {
+            schema["properties"]
+                .as_object_mut()
+                .expect("send properties")
+                .shift_remove("requirements");
+        }
         send.attr.input_schema = Arc::new(schema);
         Ok((router, instructions))
     }
@@ -207,6 +214,17 @@ pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
 }
 
 impl Profile {
+    /// Static definition title. A single-language interface names its
+    /// language; a shared title cannot name one language of several.
+    fn title(&self) -> &'static str {
+        match (self.languages.r, self.languages.python, self.languages.sql) {
+            (true, false, false) => "Run R code",
+            (false, true, false) => "Run Python code",
+            (false, false, true) => "Run SQL code",
+            _ => "Run code",
+        }
+    }
+
     fn restricted_guidance(&self) -> bool {
         !(self.languages.r && self.languages.python && self.languages.sql)
     }
@@ -333,6 +351,7 @@ impl Profile {
 
     fn configure_fields(&self, properties: &mut Map<String, Value>) {
         if self.languages.kernel {
+            properties["session"]["description"] = "Select a session (default: default). Each session runs a separate kernel. Use the same name to poll, interrupt, or restart it. An empty call without a name polls all active sessions. Restart without code or nonempty stdin stops a named session until its next code or nonempty input.".into();
             properties["stdin"]["description"] = "Answer Jupyter input requests with newline-terminated text. Input queues before a bundled cell; unread input can satisfy later requests. Restart discards queued input. Direct reads from the kernel process's stdin are unsupported.".into();
             properties["control"]["description"] = "Apply control before same-call input or code. interrupt requests kernel interruption; a following cell runs only if prior work stops. restart discards the kernel's live state and queued input, then sends bundled input and code to the replacement.".into();
             properties["timeout_ms"]["description"] = "Wait for output for up to this many milliseconds (default 60,000). Use 300000 for a long poll; it returns early when work finishes or needs input. 0 returns immediately. Expiry leaves execution running; poll with an empty send.".into();
@@ -494,7 +513,7 @@ fn description_for_launch(
         }
     };
     let mut writable = match crate::settings::Tempdir::from_settings(policy) {
-        crate::settings::Tempdir::Managed => vec![if cfg!(windows) {
+        crate::settings::Tempdir::Managed(_) => vec![if cfg!(windows) {
             "private `TMPDIR` (also `TEMP` and `TMP`)".to_string()
         } else {
             "private `TMPDIR`".to_string()

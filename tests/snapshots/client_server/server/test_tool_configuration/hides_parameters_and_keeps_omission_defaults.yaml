@@ -13,7 +13,11 @@ result:
     tools: {}
   serverInfo:
     name: mcp-console
-    version: 0.0.6
+    title: MCP Console
+    version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
   instructions: >-
     Persistent R and Python REPL for calculations, data exploration and
     analysis, database queries, debugging, simulations, and plots. Reuse
@@ -28,6 +32,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: >-
         Persistent R and Python REPL for calculations, data exploration and
         analysis, database queries, debugging, simulations, and plots. Reuse
@@ -48,13 +53,12 @@ result:
         fit a statistical model, or make a plot.
 
 
-        Run one cell at a time. Wait for its `send` to return before another
-        call with code. You can interrupt a pending call with
-        `send(control="interrupt")`. An error can leave earlier changes in
-        place. If work is still running, poll with an empty `send`; do not
-        resubmit the cell. Each call waits for output for up to 60 seconds; it
-        returns early when work finishes or needs input. Expiry returns
-        available output while work continues. Default:
+        Run one cell at a time per session; collect its result before more code.
+        Sessions can run concurrently. Use `control="interrupt"` to interrupt.
+        An error can leave earlier changes in place. Poll without code; do not
+        resubmit. Empty calls poll all sessions; supply `session` to select one.
+        Calls wait up to 60 seconds; a targeted poll returns early on completion
+        or input. Expiry leaves work running. Default:
         `requirements.action="add"`.
 
 
@@ -103,6 +107,15 @@ result:
               closes them. At cell end, even after errors, remaining open figures
               return as PNGs and close; `show()` is optional. Closing an unshown
               figure suppresses capture. R plots through `r` follow the R plot rules.
+            type:
+              - string
+              - "null"
+          note:
+            description: |-
+              Plain text or Markdown journal annotation, recorded as prose before any same-call code.
+              Use it to record observations, questions, or the purpose of a step. May accompany other
+              arguments or stand alone. A note-only call returns without waiting for or collecting
+              worker output. Notes are not evaluated.
             type:
               - string
               - "null"
@@ -155,8 +168,9 @@ result:
                   add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
                   set replaces the whole declaration without defaults; omitted lists/constraints are empty,
                   even with only action supplied. reset restores startup defaults and rejects payload fields.
-                  Changed set/reset with a live worker require control="restart"; unchanged declarations are
-                  no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+                  Changed set/reset with a live worker require control="restart". Repeating a prepared
+                  declaration is a no-op. An initial set prepares its entries even when they match startup
+                  defaults. set accepts the complete accumulated manifest without add's per-list limit.
                 type: string
                 enum:
                   - get
@@ -208,6 +222,26 @@ result:
       text: |
         42
   isError: false
+---
+send:
+  python: retained = 0
+  control: restart
+  session: analysis
+result:
+  content:
+    - type: text
+      text: "`session` is hidden by `tool.parameters`"
+  isError: true
+---
+send:
+  python: retained = 0
+  control: restart
+  session: ~
+result:
+  content:
+    - type: text
+      text: "`session` is hidden by `tool.parameters`"
+  isError: true
 ---
 send:
   python: retained = 0
@@ -286,6 +320,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: >-
         Persistent R and Python REPL for calculations, data exploration and
         analysis, database queries, debugging, simulations, and plots. Reuse
@@ -306,13 +341,12 @@ result:
         fit a statistical model, or make a plot.
 
 
-        Run one cell at a time. Wait for its `send` to return before another
-        call with code. You can interrupt a pending call with
-        `send(control="interrupt")`. An error can leave earlier changes in
-        place. If work is still running, poll with an empty `send`; do not
-        resubmit the cell. Each call waits for output for up to 60 seconds; it
-        returns early when work finishes or needs input. Expiry returns
-        available output while work continues. Default:
+        Run one cell at a time per session; collect its result before more code.
+        Sessions can run concurrently. Use `control="interrupt"` to interrupt.
+        An error can leave earlier changes in place. Poll without code; do not
+        resubmit. Empty calls poll all sessions; supply `session` to select one.
+        Calls wait up to 60 seconds; a targeted poll returns early on completion
+        or input. Expiry leaves work running. Default:
         `requirements.action="add"`.
 
 
@@ -361,6 +395,15 @@ result:
               closes them. At cell end, even after errors, remaining open figures
               return as PNGs and close; `show()` is optional. Closing an unshown
               figure suppresses capture. R plots through `r` follow the R plot rules.
+            type:
+              - string
+              - "null"
+          note:
+            description: |-
+              Plain text or Markdown journal annotation, recorded as prose before any same-call code.
+              Use it to record observations, questions, or the purpose of a step. May accompany other
+              arguments or stand alone. A note-only call returns without waiting for or collecting
+              worker output. Notes are not evaluated.
             type:
               - string
               - "null"
@@ -413,8 +456,9 @@ result:
                   add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
                   set replaces the whole declaration without defaults; omitted lists/constraints are empty,
                   even with only action supplied. reset restores startup defaults and rejects payload fields.
-                  Changed set/reset with a live worker require control="restart"; unchanged declarations are
-                  no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+                  Changed set/reset with a live worker require control="restart". Repeating a prepared
+                  declaration is a no-op. An initial set prepares its entries even when they match startup
+                  defaults. set accepts the complete accumulated manifest without add's per-list limit.
                 type: string
                 enum:
                   - get

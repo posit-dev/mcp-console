@@ -9,6 +9,25 @@ pub(crate) enum Language {
     Sql,
 }
 
+// The relay also decodes Kernel. The integrator and project configuration
+// accept only the built-in languages.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BuiltinLanguage {
+    R,
+    Python,
+    Sql,
+}
+impl From<BuiltinLanguage> for Language {
+    fn from(value: BuiltinLanguage) -> Self {
+        match value {
+            BuiltinLanguage::R => Self::R,
+            BuiltinLanguage::Python => Self::Python,
+            BuiltinLanguage::Sql => Self::Sql,
+        }
+    }
+}
+
 pub(crate) struct Cell {
     pub(crate) language: Language,
     pub(crate) source: String,

@@ -1,11 +1,11 @@
 ---
 scenario: >-
-  Interrupt cancels kernel startup before Jupyter readiness and discards
-  the pending cell.
+  Interrupt cancels kernel startup before Jupyter readiness and discards the
+  pending cell.
 fixture: >-
-  An isolated kernelspec selects the test host's installed release using
-  IPC transport. A Python launcher records its PID and blocks on a FIFO
-  before starting the released ipykernel.
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport. A Python launcher records its PID and blocks on a FIFO before
+  starting the released ipykernel.
 ---
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
 ---
@@ -19,10 +19,10 @@ result:
     - type: text
       text: |-
         Traceback (most recent call last):
-          File "<string>", line 536, in <module>
+          File "<string>", line 537, in <module>
             main()
             ~~~~^^
-          File "<string>", line 532, in main
+          File "<string>", line 533, in main
             asyncio.run(Adapter(options).run())
             ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
           File "<python-stdlib>/asyncio/runners.py", line 196, in run
@@ -34,9 +34,9 @@ result:
           File "<python-stdlib>/asyncio/base_events.py", line 726, in run_until_complete
             return future.result()
                    ~~~~~~~~~~~~~^^
-          File "<string>", line 522, in run
+          File "<string>", line 523, in run
             raise outcome
-          File "<string>", line 514, in run
+          File "<string>", line 515, in run
             task.result()
             ~~~~~~~~~~~^^
           File "<string>", line 141, in interrupt

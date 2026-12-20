@@ -22,6 +22,17 @@ def test_launch_options(binary: Path) -> Transcript:
     ):
         assert flag in help["stdout"], help
     entries = [help]
+    conflict = record(
+        binary,
+        "serve",
+        "--jupyter-kernel",
+        "python3",
+        "--control-socket",
+        "control.sock",
+    )
+    assert conflict.get("exit_code") == 2, conflict
+    assert "cannot be used with" in conflict["stderr"], conflict
+    entries.append(conflict)
     for arguments in (
         ("--jupyter-python", "python3"),
         ("--jupyter-transport", "ipc"),
@@ -87,10 +98,13 @@ def test_jupyter_hides_code(binary: Path) -> Transcript:
             "unused-kernel",
             "-c",
             "tool.parameters.code.enabled=false",
+            "-c",
+            "tool.parameters.requirements.parameters.action.enabled=false",
         ),
     ) as client:
         client.initialize_and_list_tools()
         (tool,) = client.transcript[-1]["result"]["tools"]
+        assert "requirements" not in tool["inputSchema"]["properties"]
         assert "code" not in tool["inputSchema"]["properties"]
         result = client.send(code="must not start the unused kernel")
         assert result["isError"], result

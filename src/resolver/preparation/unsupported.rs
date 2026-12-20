@@ -24,6 +24,8 @@ impl Preparation {
         Err("host resolution requires macOS, Linux, or Windows".into())
     }
 
+    pub(crate) fn request_close(&self) {}
+
     pub(crate) fn close(&self) -> Result<(), String> {
         Ok(())
     }

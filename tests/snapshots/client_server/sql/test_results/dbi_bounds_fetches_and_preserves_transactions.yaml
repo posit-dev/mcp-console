@@ -71,9 +71,15 @@ send:
       cleared
     })
     sqlite <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
-    invisible(DBI::dbExecute(sqlite, "CREATE TABLE transaction_state (id INTEGER)"))
+    invisible(DBI::dbExecute(
+      sqlite,
+      "CREATE TABLE transaction_state (id INTEGER, payload BLOB)"
+    ))
     DBI::dbBegin(sqlite)
-    invisible(DBI::dbExecute(sqlite, "INSERT INTO transaction_state VALUES (1)"))
+    invisible(DBI::dbExecute(
+      sqlite,
+      "INSERT INTO transaction_state (id) VALUES (1)"
+    ))
     counted <- new("CountConnection", native = sqlite)
     .console$sql_connection(counted)
 result:
@@ -143,20 +149,21 @@ result:
   isError: false
 ---
 send:
-  sql: SELECT 1 AS id WHERE FALSE
+  sql: SELECT id, payload FROM transaction_state
 result:
   content:
     - type: text
       text: |
-        # A tibble: 0 × 1
-        # ℹ 1 variable: id <bool>
+        # A tibble: 0 × 2
+        # ℹ 2 variables: id <int32>, payload <binary>
         [0 rows]
   isError: false
 ---
 send:
   r: |
     result <- .console$sql_last_result()
-    stopifnot(identical(names(result), "id"), nrow(result) == 0L)
+    stopifnot(identical(names(result), c("id", "payload")), nrow(result) == 0L)
+    stopifnot(inherits(result$payload, "blob"))
     writeLines("empty DBI frame preserves columns")
 result:
   content:

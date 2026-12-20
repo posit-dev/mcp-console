@@ -34,6 +34,11 @@ actions.add_argument("--list", action="store_true")
 actions.add_argument("--locate", metavar="CLASS[.CASE]")
 profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument(
+    "--pr",
+    action="store_true",
+    help="native acceptance plus the shared pull request cases",
+)
+profiles.add_argument(
     "--full",
     action="store_true",
     help="native acceptance plus all applicable shared boundary cases",
@@ -45,13 +50,13 @@ parser.add_argument("selectors", nargs="*", metavar="CLASS[.CASE]")
 parser.add_argument(
     "--jobs",
     type=int,
-    help="shared transcript concurrency; use with --full or a boundary selector",
+    help="shared transcript concurrency; use with --pr, --full or a boundary selector",
 )
 parser.add_argument("--timeout", type=float, help="shared case deadline in seconds")
 parser.add_argument(
     "--update",
     action="store_true",
-    help="update shared snapshots with --full or a boundary selector",
+    help="update shared snapshots with --pr, --full or a boundary selector",
 )
 options = parser.parse_args()
 if options.jobs is not None and options.jobs <= 0:
@@ -59,9 +64,11 @@ if options.jobs is not None and options.jobs <= 0:
 if options.timeout is not None and options.timeout <= 0:
     parser.error("--timeout must be positive")
 if (options.jobs is not None or options.timeout is not None or options.update) and (
-    not options.full or options.selectors
+    not (options.full or options.pr) or options.selectors
 ):
-    parser.error("shared transcript options require --full or a boundary selector")
+    parser.error(
+        "shared transcript options require --pr, --full or a boundary selector"
+    )
 if options.locate and options.selectors:
     parser.error("--locate does not accept additional selectors")
 
@@ -95,14 +102,16 @@ if options.list or options.locate:
             if options.locate
             else label
         )
-    if options.list and options.full and not selectors:
+    if options.list and (options.full or options.pr) and not selectors:
+        # Finish the native list before the child writes to the same stream.
+        sys.stdout.flush()
         raise SystemExit(
             subprocess.call(
                 [
                     sys.executable,
                     str(ROOT / "tests/boundaries/_run.py"),
                     "--bootstrap",
-                    "--full",
+                    "--full" if options.full else "--pr",
                     "--list",
                 ]
             )
@@ -111,4 +120,7 @@ else:
     from checkout_workflow import main
 
     sys.argv.insert(1, "test")
-    main()
+    main(
+        native_selectors=options.selectors,
+        run_transcripts=(options.full or options.pr) and not options.selectors,
+    )

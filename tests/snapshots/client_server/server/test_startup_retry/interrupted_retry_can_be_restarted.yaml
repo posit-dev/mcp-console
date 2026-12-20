@@ -1,7 +1,8 @@
 ---
 !same-as python-only MCP initialization for this execution mode
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text
@@ -21,13 +22,18 @@ result:
 ---
 send:
   control: interrupt
+  timeout_ms: 0
 result:
   content:
     - type: text
-      text: "[worker starting]"
+      text: |-
+
+        [phase: dependency preparation]
+        [worker starting]
   isError: false
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text

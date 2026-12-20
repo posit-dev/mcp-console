@@ -98,7 +98,7 @@ result:
   isError: false
 ---
 send:
-  code: '"answer" in globals()'
+  code: "\"answer\" in globals()"
 result:
   content:
     - type: text

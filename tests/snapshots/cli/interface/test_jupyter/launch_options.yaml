@@ -1,60 +1,20 @@
 ---
 command: mcp-console serve --help
-stdout: |
-  Run the MCP server over standard input and output
+stdout: "Run the MCP server over standard input and output\n\nUsage: mcp-console serve [OPTIONS]\n\nOptions:\n      --no-project-config\n          Skip launch-directory project configuration; still load global\n          configuration and apply -c overrides.\n          Automatic project configuration is trusted launcher input: it can\n          select executables, child environments, and sandbox permissions.\n          Trusting sandboxed code is not equivalent to trusting it to define the\n          sandbox.\n          Global settings supply defaults, not a mandatory security ceiling;\n          projects may override them. Integrations opening unfamiliar projects\n          should use this flag until they authorize project configuration.\n\n      --no-global-config\n          Skip global configuration; still load project configuration and apply\n          -c overrides\n\n      --no-config\n          Skip global and project configuration; still apply --default-config\n          and -c settings\n\n      --config-file <PATH>\n          Use only the selected YAML or JSON files; repeat for ordered layers\n          before -c overrides\n\n      --optional-config-file <PATH>\n          Allow a selected --config-file path to be absent; paths match before\n          expansion\n\n      --default-config <KEY=VALUE>\n          Supply defaults below configuration files; repeat for ordered dotted\n          KEY=VALUE assignments\n\n  -c, --config <KEY=VALUE>\n          Override layered global and project configuration; repeat for ordered\n          dotted KEY=VALUE assignments\n\n      --no-sandbox\n          Run evaluated code and dependency resolution with host permissions\n\n      --writable-root <PATH>\n          Allow writes to an additional path (temporary launch option)\n\n      --jupyter-kernel <NAME>\n          Run an installed local Jupyter kernel instead of the built-in worker\n\n      --jupyter-python <PATH>\n          Python with jupyter_client installed (defaults to python3)\n\n      --jupyter-transport <JUPYTER_TRANSPORT>\n          Jupyter transport (auto selects a private sandbox transport)\n          \n          [possible values: auto, tcp, ipc]\n\n  -h, --help\n          Print help (see a summary with '-h')\n"
+---
+command: >-
+  mcp-console serve --jupyter-kernel python3 --control-socket control.sock
+exit_code: 2
+stdout: ""
+stderr: >
+  error: the argument '--jupyter-kernel <NAME>' cannot be used with
+  '--control-socket <PATH>'
 
-  Usage: mcp-console serve [OPTIONS]
 
-  Options:
-        --no-project-config
-            Skip launch-directory project configuration; still load global
-            configuration and apply -c overrides.
-            Automatic project configuration is trusted launcher input: it can
-            select executables, child environments, and sandbox permissions.
-            Trusting sandboxed code is not equivalent to trusting it to define the
-            sandbox.
-            Global settings supply defaults, not a mandatory security ceiling;
-            projects may override them. Integrations opening unfamiliar projects
-            should use this flag until they authorize project configuration.
+  Usage: mcp-console serve --jupyter-kernel <NAME>
 
-        --no-global-config
-            Skip global configuration; still load project configuration and apply
-            -c overrides
 
-        --no-config
-            Skip global and project configuration; still apply --default-config
-            and -c settings
-
-        --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
-
-        --default-config <KEY=VALUE>
-            Supply defaults below configuration files; repeat for ordered dotted
-            KEY=VALUE assignments
-
-    -c, --config <KEY=VALUE>
-            Override layered global and project configuration; repeat for ordered
-            dotted KEY=VALUE assignments
-
-        --no-sandbox
-            Run evaluated code and dependency resolution with host permissions
-
-        --writable-root <PATH>
-            Allow writes to an additional path (temporary launch option)
-
-        --jupyter-kernel <NAME>
-            Run an installed local Jupyter kernel instead of the built-in worker
-
-        --jupyter-python <PATH>
-            Python with jupyter_client installed (defaults to python3)
-
-        --jupyter-transport <JUPYTER_TRANSPORT>
-            Jupyter transport (auto selects a private sandbox transport)
-            
-            [possible values: auto, tcp, ipc]
-
-    -h, --help
-            Print help (see a summary with '-h')
+  For more information, try '--help'.
 ---
 command: mcp-console serve --jupyter-python python3
 exit_code: 2
@@ -79,8 +39,8 @@ stderr: |
   For more information, try '--help'.
 ---
 command: >-
-  mcp-console serve --no-config --no-sandbox --jupyter-kernel
-  unused-kernel -c startup={code: '1', language: python}
+  mcp-console serve --no-config --no-sandbox --jupyter-kernel unused-kernel -c
+  startup={code: '1', language: python}
 exit_code: 1
 stdout: ""
 stderr: >
@@ -88,8 +48,8 @@ stderr: >
   installed kernelspec instead
 ---
 command: >-
-  mcp-console serve --no-config --no-sandbox --jupyter-kernel
-  unused-kernel -c python={managed: {}}
+  mcp-console serve --no-config --no-sandbox --jupyter-kernel unused-kernel -c
+  python={managed: {}}
 exit_code: 1
 stdout: ""
 stderr: >
@@ -97,19 +57,19 @@ stderr: >
   installed kernelspec instead
 ---
 command: >-
-  mcp-console serve --no-config --no-sandbox --jupyter-kernel
-  unused-kernel -c r={resolution: disabled}
+  mcp-console serve --no-config --no-sandbox --jupyter-kernel unused-kernel -c
+  r={resolution: disabled}
 exit_code: 1
 stdout: ""
 stderr: >
-  r settings cannot be combined with --jupyter-kernel; configure the
-  installed kernelspec instead
+  r settings cannot be combined with --jupyter-kernel; configure the installed
+  kernelspec instead
 ---
 command: >-
-  mcp-console serve --no-config --no-sandbox --jupyter-kernel
-  unused-kernel -c languages=[r]
+  mcp-console serve --no-config --no-sandbox --jupyter-kernel unused-kernel -c
+  languages=[r]
 exit_code: 1
 stdout: ""
 stderr: >
-  languages settings cannot be combined with --jupyter-kernel; configure
-  the installed kernelspec instead
+  languages settings cannot be combined with --jupyter-kernel; configure the
+  installed kernelspec instead

@@ -15,10 +15,11 @@ from boundaries.server_relay._harness import (
     ServerRelayClient,
 )
 from support.assertions import tool_text
-from support.checkpoints import FifoCheckpoint
+from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.client import stop_client
 from support.execution import DIRECT, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
+from support.previews import live_recording_events, session_directory
 from support.records import Transcript
 from support.requirements import NATIVE_FIXTURES, PTHREAD_RUNTIME_PARKING, requires
 from support.suites import run_this_suite
@@ -74,18 +75,33 @@ def test_withholding_attached_cell_preserves_idle_input(
             prelude.release()
             processed.wait("the idle input request reached the controller")
             assert (
-                tool_text(client.send())
+                tool_text(client.send(session="default"))
                 == '[input requested: "idle> "]\n[waiting for stdin]'
             )
             pending = client.send(r="withheld cell", timeout_ms=0)
             assert pending["isError"] is False, pending
             attached.wait("the pending cell owns the idle callback input request")
-            assert tool_text(client.send()) == "\n[waiting for stdin]"
+            assert tool_text(client.send(session="default")) == "\n[waiting for stdin]"
             client.send(control="interrupt", timeout_ms=0)
             release.release()
-            # A withheld source has no executed-cell log. The public completion
-            # wait proves detachment before returning the idle callback's input.
-            settled = client.send(timeout_ms=60000)
+            # Polling can still report the attached idle input until dispatch
+            # settles. This is the only source call so far; its recorded finish
+            # follows detachment and restoration of the idle callback's input.
+            journal = session_directory(client.client) / "capture/events.jsonl"
+            wait_for_checkpoint(
+                lambda: (
+                    journal
+                    if any(
+                        event["event"] == "source_finished"
+                        for event in live_recording_events(journal.parent.parent)
+                    )
+                    else None
+                ),
+                "withheld source detached before returning idle callback input",
+                root=journal,
+                client=client.client,
+            )
+            settled = client.send(session="default", timeout_ms=60000)
             assert tool_text(settled) == "[done]", settled
             reply = client.send(stdin="answer\n")
             assert reply["isError"] is False, reply
@@ -93,7 +109,9 @@ def test_withholding_attached_cell_preserves_idle_input(
                 received.wait("InputReceived was accepted without replacing the worker")
             except AssertionError as error:
                 capture = client._read_capture(client._capture_path())
-                raise AssertionError((reply, client.send(), capture)) from error
+                raise AssertionError(
+                    (reply, client.send(session="default"), capture)
+                ) from error
             assert (
                 tool_text(client.send(r="fresh cell")) == "original worker survived\n"
             )

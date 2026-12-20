@@ -22,6 +22,7 @@ from support.client import McpClient
 from support.checkpoints import FifoCheckpoint
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code
+from support.python import python_script_header
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript
 from support.r import r_test_environment
@@ -698,6 +699,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                 raise AssertionError("resolver reached a disallowed download host")
             approved = os.environ.get("RESOLVER_TEST_APPROVED")
             if approved:
+                assert protected in Path(os.environ["TMPDIR"]).parents
                 Path(approved).joinpath("created").write_text("custom grant")
                 try:
                     Path(os.environ["IR_CACHE_DIR"]).joinpath("denied").write_text("excluded cache")
@@ -717,7 +719,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             }))
             os.execv(os.environ["RESOLVER_TEST_UV"], ["uv", *sys.argv[1:]])
             """)
-        (tools / "uv").write_text(f"#!{sys.executable}\n" + probe, encoding="utf-8")
+        (tools / "uv").write_text(python_script_header() + probe, encoding="utf-8")
         (tools / "uv").chmod(0o755)
         (protected / "readable").write_text("host read")
         env = dict(
@@ -750,6 +752,8 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             env["RESOLVER_TEST_ALLOWED_URL"] = f"http://127.0.0.1:{origin.server_port}/"
             approved = root / "approved"
             approved.mkdir()
+            worker_temp = root / "worker temp"
+            worker_temp.mkdir()
             excluded = root / "excluded-cache"
             excluded.mkdir()
             env["IR_CACHE_DIR"] = str(excluded)
@@ -757,9 +761,13 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
             config.write_text(
                 json.dumps(
                     {
+                        "sandbox": {
+                            "tempdir": {"managed": {"parent": str(worker_temp)}}
+                        },
                         "resolver": {
                             "environment": {"RESOLVER_TEST_APPROVED": str(approved)},
                             "sandbox": {
+                                "tempdir": {"managed": {"parent": str(protected)}},
                                 "filesystem": {
                                     "read_only": ["/"],
                                     "read_write": ["uv-cache", "approved"],
@@ -776,7 +784,7 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                                     }
                                 },
                             },
-                        }
+                        },
                     }
                 )
             )
@@ -796,16 +804,23 @@ def permissions(binary: Path, *, tailored: bool) -> Transcript:
                 client.send(control="restart")
                 client.send(python="import six; print(six.__name__)")
                 assert last_tool_text(client).endswith("six\n"), last_tool_text(client)
+                client.expect(
+                    lambda output: worker_temp in Path(output.strip()).parents,
+                    python="import tempfile; print(tempfile.gettempdir())",
+                )
             client.finish()
         assert not (protected / "denied").exists()
         result = json.loads((cache / "probe.json").read_text())
         if tailored:
+            assert list(protected.iterdir()) == [protected / "readable"]
+            assert list(worker_temp.iterdir()) == []
             assert (approved / "created").read_text() == "custom grant"
             assert not (excluded / "denied").exists()
             result.update(
                 custom_write=True,
                 replaced_cache_grants=True,
                 custom_download_host=True,
+                worker_and_resolver_temp_cleaned=True,
                 captured_policy=True,
             )
         return [result]

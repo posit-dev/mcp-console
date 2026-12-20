@@ -84,7 +84,14 @@ def default_sandbox_session(
             ]
             language = "R"
         (specification / "kernel.json").write_text(
-            json.dumps({"argv": argv, "display_name": name, "language": language}),
+            json.dumps(
+                {
+                    "argv": argv,
+                    "display_name": name,
+                    "language": language,
+                    "interrupt_mode": "message" if language == "R" else "signal",
+                }
+            ),
             encoding="utf-8",
         )
         environment = dict(os.environ)
@@ -108,6 +115,10 @@ def default_sandbox_session(
                 {"tcp_port": tcp.getsockname()[1], "unix_path": str(unix_path)}
             ),
         )
+        if sys.platform == "linux":
+            environment.pop("JUPYTER_PATH")
+            environment.pop("JUPYTER_DATA_DIR", None)
+            environment["XDG_DATA_HOME"] = str(root)
         with McpClient(
             binary,
             SANDBOXED.serve(

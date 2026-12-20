@@ -13,14 +13,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.requirements import NATIVE_FIXTURES, POSIX, R, command, requires
+from support.requirements import POSIX, R, command, requires
 from support.checkpoints import FifoCheckpoint
 from support.assertions import last_result_text
 from support.progress import elapsed_progress, without_elapsed_result
 from support.client import McpClient
 from support.execution import DIRECT, Execution, executions
 from support.normalization import code, normalize_process_diagnostic
-from support.native import LOADER_VARIABLE, build_interposer
 from support.records import Transcript
 from support.r import r_test_environment
 from support.discovery import DiscoveryGate, discovery_environment
@@ -32,10 +31,8 @@ def gated_discovery(
     binary: Path,
     *,
     r_home: Path | None = None,
-    server_environment: dict[str, str] | None = None,
 ) -> Iterator[tuple[McpClient, DiscoveryGate]]:
     with discovery_environment(r_home=r_home) as (environment, discovery):
-        environment.update(server_environment or {})
         with McpClient(
             binary, ("serve", "--no-sandbox"), environment, response_timeout=5
         ) as client:
@@ -194,50 +191,29 @@ def test_reports_discovery_failure_without_losing_mcp(binary: Path) -> Transcrip
         )
 
 
-@requires(POSIX, NATIVE_FIXTURES, command("rustc"))
+@requires(POSIX, command("rustc"))
 def test_standalone_requirements_wait_for_discovery(binary: Path) -> Transcript:
-    with (
-        tempfile.TemporaryDirectory() as directory,
-        closing(FifoCheckpoint.create(Path(directory) / "recorded")) as recorded,
-    ):
-        root = Path(directory)
-        armed = root / "armed"
-        environment = {
-            LOADER_VARIABLE: str(build_interposer(root, "startup_request_recorded")),
-            "MCP_CONSOLE_TEST_REQUEST_ARMED": str(armed),
-            "MCP_CONSOLE_TEST_REQUEST_RECORDED": str(recorded.path),
-        }
-        with gated_discovery(binary, server_environment=environment) as (
-            client,
-            release,
-        ):
-            return standalone_requirements_during_discovery(
-                client, release, armed, recorded
-            )
+    with gated_discovery(binary) as (client, release):
+        return standalone_requirements_during_discovery(client, release)
 
 
 def standalone_requirements_during_discovery(
-    client: McpClient,
-    release: DiscoveryGate,
-    armed: Path,
-    recorded: FifoCheckpoint,
+    client: McpClient, release: DiscoveryGate
 ) -> Transcript:
     client.transcript.append(
         {
             "scenario": "Standalone preparation waits for initial discovery even with timeout_ms=0.",
-            "fixture": "The R discovery probe is held at a loopback socket and fails after release. A native checkpoint observes the request recorder returning to its pool before a ping acknowledges readiness-wait dispatch.",
+            "fixture": "The R discovery probe is held at a loopback socket and fails after release. A ping sent after the request acknowledges readiness-wait dispatch.",
         }
     )
     client.initialize_and_list_tools()
-    armed.touch()
     pending = client.start_send(
         requirements={"action": "set", "r": ["must-not-resolve"]},
         timeout_ms=0,
     )
-    # The recorder's completion wakes the send handler before the later ping
-    # enters the current-thread runtime's FIFO ready queue. The handler runs
-    # through validation to its readiness wait before that ping can reply.
-    recorded.wait("standalone request recorder returned to its blocking pool")
+    # The send handler enters the current-thread runtime's FIFO ready queue at
+    # receipt, before the later ping. It runs through validation to its
+    # readiness wait before that ping can reply.
     ping = client.start_request("ping")
     client.receive(ping)
     assert ping["result"] == {}, ping
@@ -302,7 +278,7 @@ def test_cancelled_send_does_not_cancel_shared_discovery(binary: Path) -> Transc
         client.notify("notifications/cancelled", requestId=pending["id"])
         client.request("ping")
         release.release()
-        result = client.send()
+        result = client.send(session="default")
         assert result["isError"], result
         assert "fixture R discovery failed" in str(result), result
         transcript, errors = client.finish_with_standard_error(expected_exit_status=1)
@@ -312,7 +288,7 @@ def test_cancelled_send_does_not_cancel_shared_discovery(binary: Path) -> Transc
         )
 
 
-def wait_for_send_admission(client: McpClient) -> None:
+def wait_for_send_admission(client: McpClient, *, session: str = "default") -> None:
     # Writing a request does not mean its handler has reserved the cell yet.
     # Startup is gated, so an empty observation can only report startup or
     # the pending send's exclusive wait claim. Never submit a competing cell
@@ -320,7 +296,7 @@ def wait_for_send_admission(client: McpClient) -> None:
     deadline = time.monotonic() + 30
     first_poll = len(client.transcript)
     while True:
-        result = client.send(timeout_ms=0)
+        result = client.send(session=session, timeout_ms=0)
         if result.get("isError"):
             assert result == {
                 "content": [
@@ -379,7 +355,7 @@ def test_queued_r_cell_executes_once_after_discovery(binary: Path) -> Transcript
         client.request("ping")
         release.release()
         evaluated.wait("the accepted R cell executed", timeout=600)
-        client.send(timeout_ms=10_000)
+        client.send(session="default", timeout_ms=10_000)
         assert last_result_text(client) == "[1] 1\n", client.transcript[-1]
         client.send(r="started")
         assert last_result_text(client) == "[1] 1\n", last_result_text(client)
@@ -403,7 +379,7 @@ def test_cancelled_wait_preserves_admitted_cell_after_discovery(
         assert "already evaluating" in str(client.transcript[-1]["result"])
         client.notify("notifications/cancelled", requestId=pending["id"])
         client.request("ping")
-        client.send(timeout_ms=250)
+        client.send(session="default", timeout_ms=250)
         age, silent = elapsed_progress(last_result_text(client))
         assert age >= 0.2 and silent
         release.release()
@@ -411,7 +387,7 @@ def test_cancelled_wait_preserves_admitted_cell_after_discovery(
         # cell to finish. Keep the raw cancellation/poll exchange intact.
         client.response_timeout = 600
         try:
-            client.send(timeout_ms=600_000)
+            client.send(session="default", timeout_ms=600_000)
         finally:
             client.response_timeout = 5
         assert last_result_text(client) == "[done]", client.transcript[-1]

@@ -30,19 +30,25 @@ pub(crate) fn resolve_python_manifest(
     configuration: &super::ManagedPythonResolverConfiguration,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<ManagedPython, String> {
-    resolve_python_manifest_for_host(requirements, configuration, None, on_started)
+    resolve_python_manifest_for_host(
+        requirements,
+        configuration,
+        None,
+        &ResolverProcess::new(),
+        on_started,
+    )
 }
 
 pub(crate) fn resolve_python_manifest_for_host(
     requirements: crate::worker_protocol::PythonRequirementManifest,
     configuration: &super::ManagedPythonResolverConfiguration,
     selected_python: Option<&Path>,
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<ManagedPython, String> {
     crate::python_requirement::validate_all(&requirements.packages)?;
     crate::python_requirement::validate_version_constraints(&requirements.python_version)?;
     let requirements = requirements.normalized();
-    let resolver = ResolverProcess::new();
     let mut on_started = Some(on_started);
     let resolved_python = if let Some(selected) = selected_python {
         if !selected.is_absolute() || !selected.is_file() {
@@ -56,7 +62,7 @@ pub(crate) fn resolve_python_manifest_for_host(
             .ok_or("running Python executable is not UTF-8")?
             .to_owned()
     } else {
-        let versions = resolve_python_versions_with(configuration, &resolver, &mut on_started)?;
+        let versions = resolve_python_versions_with(configuration, resolver, &mut on_started)?;
         versions
             .resolve(&requirements.python_version)
             .map_err(|error| {
@@ -69,7 +75,7 @@ pub(crate) fn resolve_python_manifest_for_host(
         &resolved_python,
         output_path.path(),
         configuration,
-        &resolver,
+        resolver,
         &mut on_started,
     )?;
     if !output.status.success() {
@@ -112,7 +118,7 @@ uv output:
             python.display()
         ));
     }
-    warm_matplotlib(&python, &resolver, &mut on_started)?;
+    warm_matplotlib(&python, resolver, &mut on_started)?;
     Ok(ManagedPython {
         python,
         requirements,

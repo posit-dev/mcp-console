@@ -148,7 +148,8 @@ impl ResolverProcess {
             events,
             event_receiver,
             control: Arc::new(AtomicU8::new(CONTROL_NONE)),
-            cleanup: Arc::new(AtomicBool::new(false)),
+            // Setup can fail before spawn, when there is no child to retire.
+            cleanup: Arc::new(AtomicBool::new(true)),
             waiting: Arc::new(Mutex::new(false)),
             terminal: Arc::new(Mutex::new(None)),
         }
@@ -183,13 +184,21 @@ impl ResolverProcess {
         Err(error)
     }
 
+    fn spawn_child(&self, command: &mut Command) -> io::Result<std::process::Child> {
+        // Require retirement as soon as the OS creates a child. Windows can
+        // still fail while assigning that child to its Job.
+        let child = command.spawn()?;
+        self.cleanup.store(false, Ordering::SeqCst);
+        Ok(child)
+    }
+
     pub(crate) fn spawn(
         &self,
         command: &mut Command,
         input: Option<Vec<u8>>,
     ) -> io::Result<ResolverInvocation> {
         let endpoints = native::prepare_io(command, input.is_some())?;
-        let child = native::spawn_resolver(command);
+        let child = native::spawn_resolver(command, self);
         // Command owns the synchronous child endpoints, too. Release them on
         // both spawn results before any I/O or EOF observation can begin.
         command
@@ -197,7 +206,6 @@ impl ResolverProcess {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let child = child?;
-        self.cleanup.store(false, Ordering::SeqCst);
         *self.waiting.lock().expect("resolver phase lock") = true;
         let events = self.events.clone();
         let observation = match ChildExitWaiter::start_cancellable(child.id(), move |result| {

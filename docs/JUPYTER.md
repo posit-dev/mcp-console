@@ -72,7 +72,8 @@ Use an MCP client that accepts the `serve` flags to select Jupyter directly; the
 ## Start ark
 
 Download the matching binary from the [published ark release](https://github.com/posit-dev/ark/releases/tag/0.1.252) and install R separately.
-Use ark's `--install` command to register its kernel, or create `.jupyter/kernels/ark/kernel.json` explicitly:
+After registering the kernel with `ark --install`, set `"interrupt_mode": "message"` in its `kernel.json` so that interrupting `readline()` also releases the pending input request.
+Alternatively, create `.jupyter/kernels/ark/kernel.json` explicitly:
 
 ```json
 {
@@ -87,6 +88,7 @@ Use ark's `--install` command to register its kernel, or create `.jupyter/kernel
   ],
   "display_name": "Ark R",
   "language": "R",
+  "interrupt_mode": "message",
   "env": { "RUST_LOG": "error" }
 }
 ```
@@ -113,13 +115,17 @@ Submit native R through `code`:
 
 ## Configuration and ownership
 
-| Option                     | Meaning                                                                                                                                     |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--jupyter-kernel NAME`    | Select a locally discoverable kernelspec by name.                                                                                           |
-| `--jupyter-python PATH`    | Python 3.11+ with `jupyter_client`; defaults to `python3` on PATH. This is the adapter interpreter, not necessarily the kernel interpreter. |
-| `--jupyter-transport auto` | Default: private Unix sockets on restricted macOS; private namespace TCP on restricted Linux; ordinary loopback TCP with host permissions.  |
-| `--jupyter-transport tcp`  | Authenticated loopback TCP using the standard connection file.                                                                              |
-| `--jupyter-transport ipc`  | Unix-domain sockets in private temporary storage; requires kernel IPC support.                                                              |
+| Option | Meaning |
+| --- | --- |
+| `--jupyter-kernel NAME` | Select a locally discoverable kernelspec by name. |
+| `--jupyter-python PATH` | Python 3.11+ with `jupyter_client`; defaults to `python3` on PATH. This is the adapter interpreter, not necessarily the kernel interpreter. |
+| `--jupyter-transport auto` | Default: private Unix sockets on restricted macOS; private namespace TCP on restricted Linux; ordinary loopback TCP with host permissions. |
+| `--jupyter-transport tcp` | Authenticated loopback TCP using the standard connection file. |
+| `--jupyter-transport ipc` | Unix-domain sockets in private temporary storage; requires kernel IPC support. |
+
+The integrator socket accepts R, Python, and SQL cells.
+Console rejects `--control-socket` together with `--jupyter-kernel` at launch.
+Each named session runs a separate kernel of the selected kind and has its own state.
 
 Kernel selection is currently a `serve` launch option, not a YAML setting.
 Built-in `startup`, `python`, `r`, and `languages` settings conflict with this mode rather than silently changing meaning.
@@ -137,7 +143,9 @@ Readiness requires a matching kernel-information reply and IOPub status within 3
 Replies and idle messages remain correlated across readiness retries, so a delayed channel does not invalidate an earlier request.
 Readiness forwards received startup text and errors through process stdout/stderr before announcing the worker ready.
 Messages published before subscription and startup rich displays are not guaranteed to be captured.
-Interrupting startup retires the acquired child and discards the pending source before evaluation.
+An accepted interruption during initial startup retires the acquired child and discards the pending source before evaluation.
+A restart already in progress can reject a second control request.
+In that case, code submitted with the restart can still run.
 Native sandbox supervision retains ownership of descendants.
 Outside a sandbox, neither arbitrary kernel subprocesses nor an adapter killed externally with `SIGKILL` have a general descendant-cleanup guarantee.
 
@@ -154,21 +162,21 @@ It also increases the number of externally selected components; it does not curr
 
 ## Differences from the built-in worker
 
-| Area             | Jupyter behavior and limitation                                                                                                                                                                                                                                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Languages        | One kernel's native language per session. The adapter does not combine kernels or expose a cross-language bridge.                                                                                                                                                                                                                 |
-| R/Python objects | Console's custom cross-language helpers and conversion behavior are not installed. Standalone ipykernel has no automatic R bridge.                                                                                                                                                                                                |
-| Packages         | No host-side preparation, automatic missing-import installation, live dependency activation, version selection, or managed DuckDB extensions. `requirements={action: "get"}` reports an empty Console declaration, not an installed-package inventory. Mutation requests fail before code, input, or control effects.             |
-| SQL              | No `sql` source field, selected connection registry, automatic data-frame registration, or retained last-query result. Installed language packages can execute SQL explicitly.                                                                                                                                                    |
-| Startup          | Lazy kernel launch on the first operation requiring it. Kernelspec launch failures and a 30-second readiness timeout fail the worker. Built-in startup scripts and interpreter discovery do not run. `warmup` does not select or exercise this mode; a configured client's background warmup may only validate its MCP handshake. |
-| Text and errors  | Kernel streams and tracebacks are preserved. Ordinary language errors complete the cell without an MCP tool error, as in the built-in worker. Formatting, ANSI escapes, warnings, execution counts, and traceback frames differ by kernel/version.                                                                                |
-| Rich output      | PNG, JPEG, GIF, and WebP are forwarded. Otherwise the kernel's `text/plain` representation is used. HTML, SVG, PDF, JavaScript, widgets, comms, debugger/UI integrations, and shell payloads are not implemented. Displays without a supported representation produce an omission notice.                                         |
-| Display updates  | `update_display_data` appends a marked update; `clear_output` adds a notice and retains earlier output. Previously delivered MCP content cannot be replaced. There is no persistent notebook display-ID model.                                                                                                                    |
-| Input            | Jupyter `input_request` receives one newline-terminated UTF-8 reply. Partial lines wait; extra lines remain queued. Direct kernel reads from OS stdin see EOF. Password prompts use the same recorded stdin interface; it is not a secret-input channel.                                                                          |
-| Interrupt        | The adapter uses the kernelspec's signal or control-message interrupt mode. Kernel and native-library behavior determine responsiveness.                                                                                                                                                                                          |
-| Ordering         | Completion waits for the matching shell reply and IOPub idle, independent of their arrival order. Late output remains visible, but output from background work may arrive after a cell or during another cell; Jupyter does not supply a universal cross-channel chronology.                                                      |
-| Output volume    | Console's response and recording limits still apply after translation. The adapter bounds its event queue by count, but Jupyter messages, ZeroMQ queues, MIME bundles, and queued stdin have additional allocations. This is not an end-to-end bounded-memory guarantee.                                                          |
-| Platforms        | Native ark and ipykernel were tested on macOS arm64 and Linux x86_64, including the default read-only sandbox. Native Windows is unavailable. Other kernels require their own validation.                                                                                                                                         |
+| Area | Jupyter behavior and limitation |
+| --- | --- |
+| Languages | One kernel's native language per session. The adapter does not combine kernels or expose a cross-language bridge. |
+| R/Python objects | Console's custom cross-language helpers and conversion behavior are not installed. Standalone ipykernel has no automatic R bridge. |
+| Packages | No host-side preparation, automatic missing-import installation, live dependency activation, version selection, or managed DuckDB extensions. `requirements={action: "get"}` reports an empty Console declaration, not an installed-package inventory. Mutation requests fail before code, input, or control effects. |
+| SQL | No `sql` source field, selected connection registry, automatic data-frame registration, or retained last-query result. Installed language packages can execute SQL explicitly. |
+| Startup | Lazy kernel launch on the first operation requiring it. Kernelspec launch failures and a 30-second readiness timeout fail the worker. Built-in startup scripts and interpreter discovery do not run. `warmup` does not select or exercise this mode; a configured client's background warmup may only validate its MCP handshake. |
+| Text and errors | Kernel streams and tracebacks are preserved. Ordinary language errors complete the cell without an MCP tool error, as in the built-in worker. Formatting, ANSI escapes, warnings, execution counts, and traceback frames differ by kernel/version. |
+| Rich output | PNG, JPEG, GIF, and WebP are forwarded. Otherwise the kernel's `text/plain` representation is used. HTML, SVG, PDF, JavaScript, widgets, comms, debugger/UI integrations, and shell payloads are not implemented. Displays without a supported representation produce an omission notice. |
+| Display updates | `update_display_data` appends a marked update; `clear_output` adds a notice and retains earlier output. Previously delivered MCP content cannot be replaced. There is no persistent notebook display-ID model. |
+| Input | Jupyter `input_request` receives one newline-terminated UTF-8 reply. Partial lines wait; extra lines remain queued. Direct kernel reads from OS stdin see EOF. Password prompts use the same recorded stdin interface; it is not a secret-input channel. |
+| Interrupt | The adapter uses the kernelspec's signal or control-message interrupt mode. Kernel and native-library behavior determine responsiveness. |
+| Ordering | Completion waits for the matching shell reply and IOPub idle, independent of their arrival order. Late output remains visible, but output from background work may arrive after a cell or during another cell; Jupyter does not supply a universal cross-channel chronology. |
+| Output volume | Console's response and recording limits still apply after translation. The adapter bounds its event queue by count, but Jupyter messages, ZeroMQ queues, MIME bundles, and queued stdin have additional allocations. This is not an end-to-end bounded-memory guarantee. |
+| Platforms | Native ark and ipykernel were tested on macOS arm64 and Linux x86_64, including the default read-only sandbox. Native Windows is unavailable. Other kernels require their own validation. |
 
 Jupyter IOPub uses ZeroMQ publish/subscribe delivery.
 [ZeroMQ can drop published messages](https://libzmq.readthedocs.io/en/latest/zmq_socket.html#zmq-pub) when a subscriber's queue reaches its high-water limit; the adapter has no replay or delivery acknowledgment mechanism.
@@ -254,13 +262,13 @@ The optional Python extra moves Jupyter client dependencies into the selected Py
 
 Measured external footprints on this macOS arm64 host:
 
-| Component                                |                  Size |
-| ---------------------------------------- | --------------------: |
-| Published ark arm64 ZIP                  |       8,456,517 bytes |
-| Unpacked ark executable                  |      24,592,144 bytes |
-| `jupyter_client` 8.10.0 and dependencies |  12,448 KiB allocated |
-| ipykernel + client + NumPy               |  97,876 KiB allocated |
-| The same environment plus matplotlib     | 162,180 KiB allocated |
+| Component | Size |
+| --- | ---: |
+| Published ark arm64 ZIP | 8,456,517 bytes |
+| Unpacked ark executable | 24,592,144 bytes |
+| `jupyter_client` 8.10.0 and dependencies | 12,448 KiB allocated |
+| ipykernel + client + NumPy | 97,876 KiB allocated |
+| The same environment plus matplotlib | 162,180 KiB allocated |
 
 Directory figures are `du -sk` observations of temporary installations, not wheel download sizes or incremental physical disk use.
 The Python environment rows overlap: the ipykernel and matplotlib rows already include the client dependencies and should not be summed.

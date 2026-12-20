@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Value, json};
 
-use super::SandboxSettings;
+use super::{IF_EXISTS, SandboxSettings};
 
 // Option means omitted, not an explicit YAML null.
 pub(super) fn supplied<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -154,27 +154,52 @@ pub(crate) fn apply_workspace_profile(policy: &mut SandboxSettings) {
     );
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
-#[serde(rename_all = "snake_case")]
 pub(crate) enum Tempdir {
-    #[default]
-    Managed,
+    Managed(Option<String>),
     ReadWrite,
     ReadOnly,
 }
 
+impl Default for Tempdir {
+    fn default() -> Self {
+        Self::Managed(None)
+    }
+}
+
+impl<'de> Deserialize<'de> for Tempdir {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case", deny_unknown_fields)]
+        enum Selection {
+            Managed { parent: String },
+            ReadWrite,
+            ReadOnly,
+        }
+        let value = Value::deserialize(deserializer)?;
+        if super::native_variant_name(&value) == Some("managed") {
+            return Ok(Self::default());
+        }
+        match serde_path_to_error::deserialize(value).map_err(D::Error::custom)? {
+            Selection::Managed { parent } => Ok(Self::Managed(Some(parent))),
+            Selection::ReadWrite => Ok(Self::ReadWrite),
+            Selection::ReadOnly => Ok(Self::ReadOnly),
+        }
+    }
+}
+
 impl Tempdir {
     pub(crate) fn from_settings(settings: &SandboxSettings) -> Self {
-        settings.get("tempdir").map_or(Self::Managed, |value| {
+        settings.get("tempdir").map_or_else(Self::default, |value| {
             serde_json::from_value(value.clone()).expect("captured tempdir choice")
         })
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(super) fn configuration(&self) -> Value {
         match self {
-            Self::Managed => "managed",
-            Self::ReadWrite => "read_write",
-            Self::ReadOnly => "read_only",
+            Self::Managed(None) => "managed".into(),
+            Self::Managed(Some(parent)) => json!({"managed": {"parent": parent}}),
+            Self::ReadWrite => "read_write".into(),
+            Self::ReadOnly => "read_only".into(),
         }
     }
 }
@@ -185,6 +210,8 @@ struct Filesystem {
     read_only: Vec<String>,
     read_write: Vec<String>,
     deny: Vec<String>,
+    read_only_if_exists: Vec<String>,
+    deny_if_exists: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -209,7 +236,7 @@ impl<'de> Deserialize<'de> for Network {
         } else {
             if !value.is_object() {
                 return Err(D::Error::custom(
-                    "expected restricted, enabled, or a mapping containing proxy",
+                    "expected enabled, restricted, a boolean, a destination pattern or list, a mapping containing proxy, or null",
                 ));
             }
             serde_path_to_error::deserialize(value)
@@ -350,7 +377,7 @@ impl<'de> Deserialize<'de> for UnixSockets {
 }
 
 impl Sandbox {
-    pub(super) fn compile(self, resolver: bool) -> Result<SandboxSettings, String> {
+    pub(super) fn compile(mut self, resolver: bool) -> Result<SandboxSettings, String> {
         if resolver
             && self
                 .profile
@@ -365,7 +392,19 @@ impl Sandbox {
             "sandbox"
         };
         let mut policy = SandboxSettings::new();
-        policy.insert("tempdir".into(), self.tempdir.name().into());
+        if let Tempdir::Managed(Some(parent)) = &mut self.tempdir {
+            let field = format!("{prefix}.tempdir.managed.parent");
+            let path = crate::console_paths::expand_home(Path::new(parent))
+                .map_err(|error| format!("{field}: {error}"))?;
+            if !path.is_absolute() {
+                return Err(format!("{field} must be an absolute path"));
+            }
+            *parent = path
+                .into_os_string()
+                .into_string()
+                .map_err(|_| format!("{field}: expanded path must be UTF-8"))?;
+        }
+        policy.insert("tempdir".into(), self.tempdir.configuration());
         if matches!(
             self.profile,
             Some(ProfileSelection::Named(Profile::Workspace))
@@ -377,6 +416,8 @@ impl Sandbox {
                 (filesystem.read_only, "read"),
                 (filesystem.read_write, "write"),
                 (filesystem.deny, "deny"),
+                (filesystem.read_only_if_exists, "read_only_if_exists"),
+                (filesystem.deny_if_exists, "deny_if_exists"),
             ]
             .into_iter()
             .flat_map(|(paths, access)| {
@@ -386,7 +427,17 @@ impl Sandbox {
                     let path = path.to_str().ok_or_else(|| {
                         format!("{prefix}.filesystem: expanded path must be UTF-8")
                     })?;
-                    Ok(json!({"path": {"type": "path", "path": path}, "access": access}))
+                    let native_access = match access {
+                        "read_only_if_exists" => "read",
+                        "deny_if_exists" => "deny",
+                        _ => access,
+                    };
+                    let mut entry =
+                        json!({"path": {"type": "path", "path": path}, "access": native_access});
+                    if matches!(access, "read_only_if_exists" | "deny_if_exists") {
+                        entry[IF_EXISTS] = true.into();
+                    }
+                    Ok(entry)
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -621,6 +672,12 @@ pub(crate) fn capture_filesystem_paths(
     {
         let mut captured = Vec::with_capacity(entries.len());
         for mut entry in entries.drain(..) {
+            let if_exists = context == PolicyContext::Launch
+                && entry
+                    .as_object_mut()
+                    .expect("filesystem entry")
+                    .remove(IF_EXISTS)
+                    .is_some();
             let write = entry.get("access").and_then(Value::as_str) == Some("write");
             let mut guarded = false;
             if entry.pointer("/path/type").and_then(Value::as_str) == Some("path")
@@ -636,6 +693,28 @@ pub(crate) fn capture_filesystem_paths(
                     guarded = root.guarded;
                 } else {
                     *path = resolve_writable_root(PathBuf::from(&*path), workspace)?;
+                }
+                if if_exists {
+                    // Inspect the runner's lexical target, including a final symlink.
+                    // Keep the original spelling for native validation. The host
+                    // can still change the path between capture and mount setup.
+                    let target = normalize_permission_path(Path::new(path));
+                    match std::fs::symlink_metadata(target) {
+                        Ok(_) => {}
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(error) => {
+                            return Err(format!(
+                                "cannot inspect conditional filesystem path '{path}': {error}"
+                            ));
+                        }
+                    }
                 }
             }
             if guarded {

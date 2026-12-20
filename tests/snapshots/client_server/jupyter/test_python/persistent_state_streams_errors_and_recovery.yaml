@@ -1,8 +1,8 @@
 ---
 scenario: A published ipykernel kernel executes persistent cells.
 fixture: >-
-  An isolated kernelspec selects the test host's installed release using
-  IPC transport.
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport.
 ---
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
 ---
@@ -44,11 +44,42 @@ send:
   code: |-
     answer = 40
     answer + 2
+  note: default cell
 result:
   content:
     - type: text
       text: |
         42
+  isError: false
+---
+send:
+  session: other
+  code: |-
+    answer = 7
+    answer
+result:
+  content:
+    - type: text
+      text: |
+        7
+  isError: false
+---
+send:
+  session: other
+  note: other note
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  code: answer
+result:
+  content:
+    - type: text
+      text: |
+        40
   isError: false
 ---
 send:
@@ -90,7 +121,7 @@ result:
       text: |
         ---------------------------------------------------------------------------
         ValueError                                Traceback (most recent call last)
-        Cell In[4], line 1
+        Cell In[5], line 1
         ----> 1 raise ValueError("intentional kernel error")
 
         ValueError: intentional kernel error

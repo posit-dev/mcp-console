@@ -280,7 +280,8 @@ class Adapter:
                 self.input_buffer.extend(message)
                 await self.input_reply()
             elif channel == "interrupt":
-                await self.cancel_input()
+                # A kernel can ignore SIGINT. Keep its prompt live until a
+                # reply, a replacement prompt, or execution completion.
                 if self.child.returncode is None:
                     if self.interrupt_mode == "message":
                         await self.send_message(
@@ -332,7 +333,7 @@ class Adapter:
                 elif current and channel == "shell" and kind == "execute_reply":
                     current.reply = content
                 elif current and channel == "stdin" and kind == "input_request":
-                    assert not self.input_pending, "overlapping Jupyter input requests"
+                    await self.cancel_input()
                     self.input_pending = True
                     await self.emit("input_requested", prompt=content["prompt"])
                     await self.input_reply()

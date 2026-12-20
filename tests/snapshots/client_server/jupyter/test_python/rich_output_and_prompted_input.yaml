@@ -1,8 +1,8 @@
 ---
 scenario: A published ipykernel kernel executes persistent cells.
 fixture: >-
-  An isolated kernelspec selects the test host's installed release using
-  IPC transport.
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport.
 ---
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
 ---
@@ -20,14 +20,29 @@ result:
   isError: false
 ---
 send:
-  code: |-
+  code: |
+    import signal
+
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     name = input("Name: ")
+    signal.signal(signal.SIGINT, previous)
     print("hello", name)
 result:
   content:
     - type: text
       text: |-
         [input requested: "Name: "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
         [waiting for stdin]
   isError: false
 ---

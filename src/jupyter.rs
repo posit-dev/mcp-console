@@ -52,9 +52,10 @@ impl Configuration {
         }
         #[cfg(target_os = "macos")]
         if transport == Transport::Ipc {
-            if crate::settings::Tempdir::from_settings(settings)
-                != crate::settings::Tempdir::Managed
-            {
+            if !matches!(
+                crate::settings::Tempdir::from_settings(settings),
+                crate::settings::Tempdir::Managed(_)
+            ) {
                 return Err("Jupyter private IPC requires sandbox.tempdir: managed".into());
             }
             if settings

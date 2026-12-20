@@ -37,6 +37,7 @@ impl Configuration {
         mut self,
         inherited: Option<Policy>,
         python: Option<&crate::settings::PythonChoice>,
+        jupyter: Option<&crate::jupyter::Configuration>,
     ) -> Result<Self, String> {
         let selected = self
             .profile
@@ -99,6 +100,7 @@ impl Configuration {
             self.cache.clone(),
             self.no_sandbox,
             python,
+            jupyter,
             &mut self.resolver,
             &mut self.policy,
         )?;
@@ -131,6 +133,11 @@ impl Inheritance {
         self.profile
             .as_ref()
             .is_some_and(ProfileSelection::inherits_codex)
+    }
+
+    #[cfg(unix)]
+    pub fn captured(&self) -> bool {
+        self.captured.get().is_some()
     }
 
     pub fn capture(&self, metadata: &RequestMetaObject) -> Result<(), String> {

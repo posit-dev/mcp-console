@@ -1,9 +1,9 @@
 ---
 scenario: A published ipykernel kernel executes persistent cells.
 fixture: >-
-  An isolated kernelspec selects the test host's installed release using
-  IPC transport. A file marker proves that an interruptible Python
-  evaluation reached its gate.
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport. A file marker proves that an interruptible Python evaluation
+  reached its gate.
 ---
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
 ---
@@ -68,7 +68,7 @@ result:
   isError: false
 ---
 send:
-  code: '"answer" in globals()'
+  code: "\"answer\" in globals()"
 result:
   content:
     - type: text

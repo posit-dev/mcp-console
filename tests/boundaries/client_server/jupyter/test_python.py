@@ -32,7 +32,18 @@ def test_ipc_kernel_with_explicit_socket_permissions(
     binary: Path, execution: Execution
 ) -> Transcript:
     with jupyter_client(binary, execution=execution) as (client, _):
-        client.expect("42\n", code="6 * 7")
+        client.expect(
+            "42\n",
+            # fmt: python
+            code=code("""
+                import os
+                import tempfile
+                from pathlib import Path
+
+                assert Path(os.environ["MPLCONFIGDIR"]).is_relative_to(tempfile.gettempdir())
+                6 * 7
+                """),
+        )
         return client.finish()
 
 
@@ -42,6 +53,8 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
         schema = client.transcript[-1]["result"]["tools"][0]["inputSchema"]
         assert set(schema["properties"]) == {
             "code",
+            "note",
+            "session",
             "stdin",
             "control",
             "timeout_ms",
@@ -62,7 +75,10 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
             "exclude_newer": None,
         }, state
         assert state["runtime_requirements"] == {"r": [], "python": []}, state
-        client.expect("42\n", code="answer = 40\nanswer + 2")
+        client.expect("42\n", code="answer = 40\nanswer + 2", note="default cell")
+        client.expect("7\n", session="other", code="answer = 7\nanswer")
+        client.expect("[done]", session="other", note="other note")
+        client.expect("40\n", code="answer")
         large_source = "# " + "x" * (100 * 1024) + "\nanswer + 2"
         client.expect("42\n", code=large_source)
         client.transcript[-1]["send"]["code"] = compact_text(large_source, "x")
@@ -96,8 +112,16 @@ def test_persistent_state_streams_errors_and_recovery(binary: Path) -> Transcrip
         client.expect("42\n", code="answer + 2")
         transcript = client.finish()
         (recording,) = (workspace / ".agents/console/sessions").iterdir()
-        (document,) = (recording / "sessions").glob("*.qmd")
-        quarto = document.read_text(encoding="utf-8")
+        quarto, other = [
+            p.read_text(encoding="utf-8")
+            for p in sorted((recording / "sessions").glob("*.qmd"))
+        ]
+        assert "default cell" in quarto and "other note" not in quarto
+        assert "other note" in other and "default cell" not in other
+        assert (
+            "  jupyter-kernel: console-ipykernel\n" in other
+            and "```text\nanswer = 7" in other
+        )
         assert "  jupyter-kernel: console-ipykernel\n" in quarto, quarto
         assert "execute:\n  eval: false\n" in quarto, quarto
         assert "\nir:\n" not in quarto and "ir render" not in quarto, quarto
@@ -171,8 +195,17 @@ def test_rich_output_and_prompted_input(binary: Path) -> Transcript:
             '[input requested: "Name: "]\n[waiting for stdin]',
             "ipykernel input request",
             completion_timeout_seconds=30,
-            code='name = input("Name: ")\nprint("hello", name)',
+            # fmt: python
+            code=code("""
+                import signal
+
+                previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+                name = input("Name: ")
+                signal.signal(signal.SIGINT, previous)
+                print("hello", name)
+                """),
         )
+        client.send(control="interrupt", timeout_ms=0)
         client.expect("hello Ada\n", stdin="Ada\n")
         client.expect("'Ada'\n", code="name")
         return client.finish()

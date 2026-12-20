@@ -129,7 +129,14 @@ def jupyter_client(
             language = "R"
             environment["RUST_LOG"] = "error"
         (specification / "kernel.json").write_text(
-            json.dumps({"argv": argv, "display_name": name, "language": language}),
+            json.dumps(
+                {
+                    "argv": argv,
+                    "display_name": name,
+                    "language": language,
+                    "interrupt_mode": "message" if language == "R" else "signal",
+                }
+            ),
             encoding="utf-8",
         )
         with McpClient(

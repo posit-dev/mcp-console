@@ -8,6 +8,7 @@ pub(crate) fn configure(
     selection: Option<Cache>,
     no_sandbox: bool,
     python: Option<&crate::settings::PythonChoice>,
+    jupyter: Option<&crate::jupyter::Configuration>,
     resolver: &mut SandboxSettings,
     worker: &mut SandboxSettings,
 ) -> Result<(), String> {
@@ -76,11 +77,29 @@ pub(crate) fn configure(
     .filter(|(name, _)| *name != "PYTHONUSERBASE" || !explicit_python)
     .map(|(name, relative)| Ok((name.to_owned(), path(relative)?)))
     .collect::<Result<SandboxSettings, String>>()?;
-    for settings in [&mut *resolver, worker] {
+    for (settings, kernel) in [(&mut *resolver, None), (worker, jupyter)] {
+        if kernel.is_some() {
+            // A user kernelspec is installed outside Console's dependency cache.
+            // Preserve Jupyter's data root before redirecting XDG_DATA_HOME.
+            #[cfg(target_os = "linux")]
+            if environment_path(settings, "JUPYTER_DATA_DIR").is_none() {
+                let data = environment_path(settings, "XDG_DATA_HOME").or_else(|| {
+                    environment_path(settings, "HOME").map(|home| home.join(".local/share"))
+                });
+                if let Some(data) = data {
+                    settings.entry("environment").or_insert_with(|| json!({}))["JUPYTER_DATA_DIR"] =
+                        json!(data.join("jupyter"));
+                }
+            }
+        }
         let values = settings.entry("environment").or_insert_with(|| json!({}));
         if let Value::Object(values) = values {
             // Preserve malformed native values for the runner's validation.
             for (name, path) in &environment {
+                // The adapter provides a disposable default for plots.
+                if kernel.is_some() && name == "MPLCONFIGDIR" {
+                    continue;
+                }
                 if values.get(name).is_none_or(Value::is_string) {
                     values.insert(name.clone(), path.clone());
                 }
