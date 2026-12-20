@@ -101,12 +101,7 @@ impl Client {
         }
         active.ensure_startup_delivered()?;
         self.ensure_evaluation_admission(&generation, control)?;
-        let connection = self
-            .0
-            .lifecycle
-            .lock()
-            .expect("worker lifecycle lock")
-            .worker_connection();
+        let memory_retirements = self.0.memory_retirements.load(Ordering::Acquire);
         let startup = self.reserve_worker_startup(&generation)?;
         // Serialize retry cancellation with publishing its accepted cell.
         // Its preparation has already committed and is not rolled back here.
@@ -157,7 +152,7 @@ impl Client {
                 evaluator,
                 generation,
                 startup,
-                connection,
+                memory_retirements,
                 initial_requirements,
                 readiness,
             );
@@ -217,8 +212,18 @@ impl Client {
         }
     }
 
+    fn ensure_memory_continuity(&self, admitted: usize) -> Result<(), SendFailure> {
+        if self.0.memory_retirements.load(Ordering::Acquire) != admitted {
+            return Err(SendFailure::from(
+                "worker stopped before execution; input and code were not sent".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn write_idle_stdin(
         &self,
+        memory_retirements: usize,
         stdin: String,
         generation: WorkerGeneration,
     ) -> Result<(), SendFailure> {
@@ -229,7 +234,7 @@ impl Client {
         let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            client.write_idle_stdin_blocking(stdin, generation)
+            client.write_idle_stdin_for(stdin, generation, None, memory_retirements)
         })
         .await
         .map_err(|error| SendFailure::from(format!("worker stdin task failed: {error}")))?
@@ -249,7 +254,22 @@ impl Client {
         generation: WorkerGeneration,
         control: Option<&ControlledSendAdmission>,
     ) -> Result<(), SendFailure> {
-        self.with_worker(&generation, |worker| {
+        self.write_idle_stdin_for(
+            stdin,
+            generation,
+            control,
+            self.0.memory_retirements.load(Ordering::Acquire),
+        )
+    }
+
+    fn write_idle_stdin_for(
+        &self,
+        stdin: String,
+        generation: WorkerGeneration,
+        control: Option<&ControlledSendAdmission>,
+        memory_retirements: usize,
+    ) -> Result<(), SendFailure> {
+        self.with_worker(&generation, memory_retirements, |worker| {
             // Startup may block; accept stdin only after it settles, using the
             // same cancellation boundary as a retry's following cell.
             let _admission = match control {
@@ -277,7 +297,7 @@ impl Client {
         evaluation: Arc<Evaluation>,
         generation: WorkerGeneration,
         startup: Option<Arc<lifecycle::WorkerStartupAdmission>>,
-        connection: Option<platform::WorkerShutdownHandle>,
+        memory_retirements: usize,
         initial_requirements: Arc<Mutex<Option<Requirements>>>,
         readiness: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
     ) {
@@ -316,15 +336,7 @@ impl Client {
                 .lock()
                 .map_err(|_| SendFailure::from("worker lock poisoned".to_string()))?;
             self.ensure_generation(&generation)?;
-            // Idle retirement can end a connection without changing the
-            // logical generation. Never replay an admitted cell on its successor.
-            if let Some(expected) = &connection
-                && !matches!(&*worker, WorkerState::Running(running) if running.shutdown_handle().is_same_connection(expected))
-            {
-                return Err(SendFailure::from(
-                    "worker connection changed before evaluation; code was not run".to_string(),
-                ));
-            }
+            self.ensure_memory_continuity(memory_retirements)?;
             // Only an established worker can publish idle output in the admission
             // gap. A new worker's startup output remains part of this call.
             let capture_idle_prelude = matches!(*worker, WorkerState::Running(_));
@@ -403,6 +415,7 @@ impl Client {
     fn with_worker<T>(
         &self,
         generation: &WorkerGeneration,
+        memory_retirements: usize,
         operation: impl FnOnce(&mut platform::Worker) -> Result<T, SendFailure>,
     ) -> Result<T, SendFailure> {
         self.ensure_generation(generation)
@@ -416,6 +429,7 @@ impl Client {
         self.ensure_generation(generation)
             .map_err(SendFailure::from)?;
 
+        self.ensure_memory_continuity(memory_retirements)?;
         self.start_ordinary_worker(&mut worker, generation)?;
         let WorkerState::Running(running) = &mut *worker else {
             unreachable!("worker should be running");

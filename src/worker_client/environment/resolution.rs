@@ -53,6 +53,8 @@ fn classify_resolver_result<T>(
     })
 }
 
+use super::super::lifecycle::ResolverOwner;
+
 impl Client {
     // Compare explicit requirements with the accepted baseline. Best-effort
     // startup can omit packages and extensions from the configured defaults.
@@ -76,11 +78,24 @@ impl Client {
         Resolution {
             client: self,
             generation,
+            owner: ResolverOwner::Preparation,
+        }
+    }
+
+    pub(super) fn callback_resolution<'a>(
+        &'a self,
+        generation: &'a WorkerGeneration,
+    ) -> Resolution<'a> {
+        Resolution {
+            client: self,
+            generation,
+            owner: ResolverOwner::WorkerCallback,
         }
     }
 }
 
 pub(super) struct Resolution<'a> {
+    owner: ResolverOwner,
     client: &'a Client,
     generation: &'a WorkerGeneration,
 }
@@ -100,7 +115,7 @@ impl Resolution<'_> {
         let result = run(&|current| {
             handle.replace(Some(current.clone()));
             self.client
-                .register_resolver_stop_handle(self.generation, current)
+                .register_resolution(self.generation, current, self.owner)
         });
         let handle = handle.into_inner();
         self.client

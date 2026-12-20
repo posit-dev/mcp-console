@@ -327,6 +327,10 @@ impl Client {
     }
 
     async fn send_inner(&self, request: SendRequest) -> Result<SendResponse, SendFailure> {
+        let memory_retirements = self
+            .0
+            .memory_retirements
+            .load(std::sync::atomic::Ordering::Acquire);
         let SendRequest {
             cell,
             stdin,
@@ -412,7 +416,9 @@ impl Client {
                         return Ok(SendResponse::Failed(failure));
                     }
                     if let Some(stdin) = stdin
-                        && let Err(failure) = self.write_idle_stdin(stdin, generation.clone()).await
+                        && let Err(failure) = self
+                            .write_idle_stdin(memory_retirements, stdin, generation.clone())
+                            .await
                     {
                         match self.generation_status(&generation)? {
                             lifecycle::GenerationStatus::CurrentReady => {

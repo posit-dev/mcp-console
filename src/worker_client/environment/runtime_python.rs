@@ -82,7 +82,7 @@ impl Client {
         if current.requirements() == &retained_requirements && import_resolution.is_none() {
             self.ensure_generation(&generation)?;
             let inspected = self
-                .resolution(&generation)
+                .callback_resolution(&generation)
                 .inspect_managed_python(&current, resolver)
                 .map_err(|failure| failure.into_message())?;
             return Ok((current, inspected));
@@ -107,7 +107,7 @@ impl Client {
             // executable, just like a reached import. Do not select a newer
             // interpreter while the worker retains the current library.
             let (candidate, inspected) = self
-                .resolution(&generation)
+                .callback_resolution(&generation)
                 .resolve_live_native_python(
                     &environment,
                     requirements,
@@ -147,7 +147,7 @@ impl Client {
                 return Err("requirement changes are unavailable until session restart".into());
             }
             let (candidate, inspected) = self
-                .resolution(&generation)
+                .callback_resolution(&generation)
                 .resolve_live_native_python(&environment, expected, &environment.duckdb_extensions)
                 .map_err(|failure| failure.into_message())?;
             return Ok((candidate, inspected));
@@ -160,7 +160,7 @@ impl Client {
         }
 
         let managed = self
-            .resolution(&generation)
+            .callback_resolution(&generation)
             .call(|started| {
                 crate::resolver::execution::resolve_python_manifest(
                     requirements,
@@ -174,7 +174,7 @@ impl Client {
             .map_err(|failure| failure.into_message())?;
         self.ensure_generation(&generation)?;
         let inspected = self
-            .resolution(&generation)
+            .callback_resolution(&generation)
             .inspect_managed_python(&managed, resolver)
             .map_err(|failure| failure.into_message())?;
         Ok((
@@ -216,7 +216,7 @@ impl Client {
             return Err(policy.denial("Python", "runtime version resolution"));
         }
         let result = self
-            .resolution(&generation)
+            .callback_resolution(&generation)
             .call(|started| {
                 crate::resolver::execution::resolve_python_version(
                     request.constraints,

@@ -1381,7 +1381,11 @@ impl WorkerShutdownHandle {
             let lifecycle = client.0.lifecycle.lock().expect("worker lifecycle lock");
             lifecycle
                 .worker_connection()
-                .filter(|worker| worker.is_same_connection(self))
+                .filter(|worker| {
+                    worker.is_same_connection(self)
+                        && lifecycle.processes.resolver_owner
+                            == super::lifecycle::ResolverOwner::WorkerCallback
+                })
                 .and_then(|_| lifecycle.processes.resolver.clone())
         };
         if let Some(resolver) = resolver
