@@ -47,7 +47,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<string>", line 458, in initialize_managed_connection
-          File "<string>", line 760, in _mcp_console_without_automatic_resolution
+          File "<string>", line 802, in _mcp_console_without_automatic_resolution
           File "<string>", line 427, in _ensure_managed_connection
           File "<SQL open checkpoint>", line 8, in fail_once
         RuntimeError: first open failed

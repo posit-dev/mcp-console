@@ -55,7 +55,9 @@ SandboxFilesystem <- S7::new_class(
   properties = list(
     read_only = config_string_list(),
     read_write = config_string_list(),
-    deny = config_string_list()
+    deny = config_string_list(),
+    read_only_if_exists = config_string_list(),
+    deny_if_exists = config_string_list()
   )
 )
 
@@ -184,6 +186,8 @@ config_mapping <- function(fields) {
     "read_only",
     "read_write",
     "deny",
+    "read_only_if_exists",
+    "deny_if_exists",
     "allow",
     "unix_sockets",
     "packages",

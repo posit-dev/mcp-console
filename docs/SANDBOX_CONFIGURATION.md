@@ -82,11 +82,11 @@ sandbox:
 ```
 
 Create `./output` before launch.
-The [field reference](CONFIGURATION.md#sandbox-settings) defines the `read_only`, `read_write`, and `deny` lists.
+The [field reference](CONFIGURATION.md#sandbox-settings) defines the filesystem lists.
 Paths are concrete paths, not globs.
 They resolve against the captured launch directory, not the configuration file.
 A leading `~` follows the shared [path rules](CONFIGURATION.md#paths).
-Paths do not expand environment-variable references, create directories, grant parent directories, or erase symlink components.
+Path expansion leaves environment-variable references and symlink components intact and grants no access to parent directories.
 
 Worker entries modify the host-read/private-write baseline.
 When the resolved configuration contains neither a `profile` nor `read_write`, it grants no workspace writes.
@@ -117,6 +117,38 @@ This requires MXC support for denying access to a path.
 The next launch checks whether the path now exists and can be granted read-only access.
 Create intended writable directories first.
 Console does not grant extra paths or switch backends to make an unsupported policy work.
+
+### Protect only existing paths
+
+On Linux, protecting a missing path with `read_only`, `deny`, or the `workspace` profile can create an empty mount target on the host.
+The target is visible while the sandbox runs and can remain after forced termination.
+An empty `.git` directory can change which directory other tools treat as the project root.
+
+To allow project writes while protecting only existing metadata and hiding existing secrets, use the `read_only` base with an explicit write grant:
+
+```yaml
+sandbox:
+  profile: read_only
+  filesystem:
+    read_write: [.]
+    read_only_if_exists: [.git, .agents, .codex, .aws, .claude]
+    deny_if_exists: [./secrets, ./.env]
+```
+
+Console checks these paths once when it selects the sandbox policy.
+All worker sessions on a connection share that selection, including when the client profile falls back to a local profile.
+Each preparation sandbox checks its own lists at launch.
+Existing paths receive the usual `read_only` or `deny` rules.
+Missing paths keep their parent permissions.
+In this example, sandboxed code can create a missing `.git` or read and change a `.env` file that the host creates later.
+Configuration export preserves both lists so the next launch checks the paths again.
+
+On Linux and macOS, making an existing `.git` file read-only also protects the Git directory it points to.
+On Windows, include that directory in `read_only_if_exists` if it lies under a write grant.
+The `workspace` profile protects referenced Git metadata on all three platforms.
+
+These lists leave other rules and inherited permissions in effect.
+Keep the `workspace` profile or use ordinary `read_only` or `deny` entries to prevent creation of missing paths.
 
 ### Grant writes to one directory
 

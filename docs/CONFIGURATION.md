@@ -102,6 +102,8 @@ Neither policy hides readable host secrets by default.
 | `sandbox.filesystem.read_only`               | List of paths permitting reads without writes. Default within a supplied filesystem mapping: `[]`.                                                                                                                                      |
 | `sandbox.filesystem.read_write`              | List of paths permitting reads, creation, edits, and deletion. Default within a supplied filesystem mapping: `[]`.                                                                                                                      |
 | `sandbox.filesystem.deny`                    | List of paths denying reads and writes. Default within a supplied filesystem mapping: `[]`.                                                                                                                                             |
+| `sandbox.filesystem.read_only_if_exists`     | Apply `read_only` to listed paths that exist when Console selects the policy. Defaults to `[]`.                                                                                                                                         |
+| `sandbox.filesystem.deny_if_exists`          | Apply `deny` to listed paths that exist when Console selects the policy. Defaults to `[]`.                                                                                                                                              |
 | `sandbox.tempdir`                            | `managed` (default) or `{managed: {parent: PATH}}` for private writable storage removed after cleanup. `read_write` grants writes to existing host temporary directories. `read_only` omits automatic temporary write grants.           |
 | `sandbox.tempdir.managed.parent`             | Existing directory, absolute after `~` expansion. Plain `managed` uses the runner's system temporary directory. See [temporary directory permissions](SANDBOX_CONFIGURATION.md#temporary-storage).                                      |
 | `sandbox.network`                            | `true` / `enabled` for direct networking; `false` / `restricted` for restricted networking without a proxy; a hostname pattern or sequence of patterns for a managed proxy; or a mapping below. `null` omits this field from its layer. |
@@ -124,6 +126,7 @@ Workspace profiles decline automatic writes at a filesystem root, home, or an an
 
 Filesystem paths are concrete paths, not globs; create intended output directories before launch.
 Narrower rules override broader ones; at the same path, deny wins over write, then read.
+The [conditional lists](SANDBOX_CONFIGURATION.md#protect-only-existing-paths) leave missing paths subject to their parent permissions, even if created later.
 Domain patterns are hostnames rather than URLs: `*.example.org` matches subdomains and `**.example.org` also matches the apex.
 An empty network sequence selects an empty proxy allow list.
 For example, to allow report writes and one API:
