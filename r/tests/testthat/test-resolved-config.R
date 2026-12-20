@@ -61,6 +61,41 @@ test_that("loading resolves cache paths without creating directories", {
   })
 })
 
+test_that("loading preserves conditional paths for workers and preparation", {
+  with_sandbox_directory({
+    dir.create("existing")
+    paths <- c("existing", "missing")
+    config <- load_console_config(
+      global_file = NULL,
+      project_file = NULL,
+      overrides = list(
+        sandbox = list(
+          filesystem = list(
+            read_only_if_exists = paths,
+            deny_if_exists = character()
+          )
+        ),
+        resolver = list(
+          sandbox = list(
+            filesystem = list(
+              read_only_if_exists = character(),
+              deny_if_exists = paths
+            )
+          )
+        )
+      ),
+      path = sandbox_test_binary()
+    )
+    worker <- config@sandbox@filesystem
+    preparation <- config@resolver@sandbox@filesystem
+    expect_identical(worker@read_only_if_exists, paths)
+    expect_identical(worker@deny_if_exists, character())
+    expect_identical(preparation@read_only_if_exists, character())
+    expect_identical(preparation@deny_if_exists, paths)
+    expect_false(file.exists("missing"))
+  })
+})
+
 test_that("loading retains the configured client inheritance policy", {
   with_sandbox_directory({
     binary <- sandbox_test_binary()

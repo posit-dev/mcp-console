@@ -108,6 +108,7 @@ impl ConsoleServer {
             .is_some_and(crate::settings::ProfileSelection::inherits_codex);
         let inheritance = Arc::new(sandbox::Inheritance::new(sandbox.profile.clone()));
         let startup_inheritance = inheritance.clone();
+        let inherited_sandbox = Mutex::new(None);
         let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
             input_closed,
@@ -116,9 +117,17 @@ impl ConsoleServer {
             session_pool,
             move |started, diagnostics| {
                 let sandbox = if uses_client_profile {
-                    sandbox
-                        .clone()
-                        .configure(startup_inheritance.policy(), python.as_ref())?
+                    // Overlapping starts and retries must share the same selection
+                    // of conditional paths. Leave failed configuration retryable.
+                    let mut selected = inherited_sandbox.lock().expect("inherited sandbox lock");
+                    if selected.is_none() {
+                        *selected = Some(
+                            sandbox
+                                .clone()
+                                .configure(startup_inheritance.policy(), python.as_ref())?,
+                        );
+                    }
+                    selected.as_ref().expect("configured sandbox").clone()
                 } else {
                     sandbox.clone()
                 };

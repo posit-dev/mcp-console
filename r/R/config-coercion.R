@@ -213,6 +213,8 @@ config_coerce_value <- function(class, name, value, path) {
         "read_only",
         "read_write",
         "deny",
+        "read_only_if_exists",
+        "deny_if_exists",
         "allow",
         "unix_sockets"
       )
