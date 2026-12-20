@@ -22,6 +22,7 @@ from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import (
+    installed_r_library,
     r_duckdb_snapshot_environment,
     r_test_environment,
     use_standard_r_library,
@@ -126,6 +127,41 @@ def test_reset_opens_python_duckdb_after_custom_startup(
             )
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             client.send(control="restart")
+            client.expect(r=".console$sql_connection(NULL)")
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return client.finish()
+
+
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_reset_uses_python_prepared_after_r_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env, _ = r_test_environment()
+        library = installed_r_library(env, "RSQLite")
+        r_without_duckdb(root, env)
+        env.update(R_LIBS=str(library), MCP_CONSOLE_LANGUAGES="r,sql")
+        # fmt: r
+        startup = code("""
+            custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            .console$sql_connection(custom)
+            """)
+        config = configure(root, "r", startup)
+        args = execution.serve(
+            "-c",
+            'languages=["r","sql"]',
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python.managed.packages=[]",
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(r="stopifnot(identical(.console$sql_connection(), custom))")
+            client.expect("[prepared]", requirements={"python": ["duckdb"]})
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
             return client.finish()

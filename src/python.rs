@@ -133,7 +133,16 @@ pub(crate) fn reinstall_services() -> Result<(), String> {
     Ok(())
 }
 
+enum InterpreterSelection {
+    AllowDiscovery,
+    SelectedOnly,
+}
+
 pub(crate) fn ensure_initialized() -> Result<bool, String> {
+    initialize(InterpreterSelection::AllowDiscovery)
+}
+
+fn initialize(policy: InterpreterSelection) -> Result<bool, String> {
     if library::runtime_configured()? {
         return Ok(true);
     }
@@ -141,9 +150,25 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
         .get()
         .ok_or("Python capability is not configured")?;
     let materialized = requirements::materialized();
-    // An existing R runtime can have failed native startup. Check its status
-    // before Python selection enters R, even with a selected interpreter.
-    if crate::worker::r_initialized() || (materialized.is_none() && selection.python.is_none()) {
+    let unselected = materialized.is_none() && selection.python.is_none();
+    let consult_r = match policy {
+        // An existing R runtime can have failed native startup. Check its status
+        // before Python selection enters R, even with a selected interpreter.
+        InterpreterSelection::AllowDiscovery => crate::worker::r_initialized() || unselected,
+        InterpreterSelection::SelectedOnly => {
+            if unselected {
+                return Ok(false);
+            }
+            // SQL can use a prepared environment or the launch selection without
+            // discovery. Adopt CPython if native R startup already initialized it.
+            harp::parse_eval_base(
+                r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
+            )
+            .and_then(bool::try_from)
+            .map_err(|error| error.to_string())?
+        }
+    };
+    if consult_r {
         crate::worker::ensure_r()?;
         let adapter = adapter().ok_or("R selection adapter is unavailable")?;
         match adapter.select_for_python(crate::worker::bootstrapping())? {
@@ -255,31 +280,12 @@ pub(crate) fn r_sql_connection_selected() -> Result<bool, String> {
 }
 
 pub(crate) fn initialize_managed_sql() -> Result<crate::sql::ManagedStartup, String> {
-    let ready = if crate::worker::r_available() && !library::runtime_configured()? {
-        // The R provider failed to open. Only try the Python environment
-        // selected before worker launch. Bare R needs no Python discovery.
-        let selection = SELECTION
-            .get()
-            .ok_or("Python capability is not configured")?;
-        let Some(python) = &selection.python else {
-            return Ok(crate::sql::ManagedStartup::Unavailable);
-        };
-        // Native R startup may already have initialized CPython. Adopt it
-        // through the existing selection path before touching libpython.
-        let attached = harp::parse_eval_base(
-            r#"isNamespaceLoaded("reticulate") && reticulate::py_available(initialize = FALSE)"#,
-        )
-        .and_then(bool::try_from)
-        .map_err(|error| error.to_string())?;
-        if attached {
-            ensure_initialized()?
-        } else {
-            python.initialize(selection.reticulate_python.clone())?
-        }
+    let policy = if crate::worker::r_available() {
+        InterpreterSelection::SelectedOnly
     } else {
-        ensure_initialized()?
+        InterpreterSelection::AllowDiscovery
     };
-    if ready && library::runtime_configured()? {
+    if initialize(policy)? && library::runtime_configured()? {
         library::initialize_managed_sql()
     } else {
         Ok(crate::sql::ManagedStartup::Unavailable)
