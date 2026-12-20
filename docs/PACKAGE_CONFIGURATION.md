@@ -122,7 +122,10 @@ By default, it removes the complete `dependencies` directory after 14 days since
 Set [`retention.cache_days`](CONFIGURATION.md#environment-and-caches) to change that interval, or `null` to disable resets.
 The first launch with retention support starts the interval without removing an existing cache.
 
-Keep cache roots independent. Never put another cache or external environment inside a managed `dependencies` tree.
+Keep cache roots independent.
+Never put another cache or external environment inside a managed `dependencies` tree.
+External environments also need an interpreter outside that tree. A reset breaks links to managed interpreters.
+Console must be able to rename `dependencies` during a reset. If using a dedicated volume, mount it at the cache root.
 Active Console processes retain their cache even while idle.
 If another process is using it when a reset is due, cleanup waits for a later launch after those users have exited.
 Continuous overlapping sessions can therefore postpone cleanup beyond the configured interval.

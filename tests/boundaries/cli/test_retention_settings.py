@@ -17,7 +17,11 @@ def resolve(binary: Path, root: Path, *arguments: str) -> subprocess.CompletedPr
     return subprocess.run(
         [binary, "config", "resolve", "--no-config", "--format", "json", *arguments],
         cwd=root,
-        env=os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
+        env=os.environ
+        | {
+            "MCP_CONSOLE_HOME": str(root / "console-home"),
+            "MCP_CONSOLE_CACHE_DIR": str(root / "cache"),
+        },
         capture_output=True,
         text=True,
         timeout=15,
