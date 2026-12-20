@@ -10,7 +10,7 @@ use std::sync::mpsc;
 
 use super::ProcessMemory;
 
-/// None means retirement cancelled the scan; an empty map means the root vanished.
+/// None means retirement cancelled the scan; an empty map means the root was unavailable.
 pub(super) fn snapshot(
     root_pid: u32,
     cancelled: &mpsc::Receiver<()>,

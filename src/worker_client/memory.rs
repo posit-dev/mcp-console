@@ -77,15 +77,25 @@ impl MemoryMonitor {
                             (
                                 pid.as_u32(),
                                 ProcessMemory {
-                                    parent: process.parent().map(|parent| parent.as_u32()),
+                                    // Windows preserves the creator PID even after reuse.
+                                    parent: process
+                                        .parent()
+                                        .filter(|parent| {
+                                            system.process(*parent).is_some_and(|creator| {
+                                                creator.start_time() <= process.start_time()
+                                            })
+                                        })
+                                        .map(|parent| parent.as_u32()),
                                     resident_bytes: process.memory(),
                                 },
                             )
                         })
                         .collect()
                 };
+                // An unreadable root is not evidence of exit. The retirement
+                // owner cancels sampling before reaping the launcher.
                 if !processes.contains_key(&root_pid) {
-                    return;
+                    continue;
                 }
 
                 if total == 0 {
