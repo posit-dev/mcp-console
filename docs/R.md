@@ -60,26 +60,24 @@ If the executable rejects an option such as `deny_if_exists`, [check which versi
 ## Choose the workspace and settings
 
 Pass `project` to select the directory where Console starts.
-Without an explicit `config`, Console discovers global and project configuration files.
-For example:
-
-```r
-tools <- console_tools(project = "/path/to/project")
-```
-
 The directory must already exist.
 Relative paths in Console use this directory without changing the calling R session's working directory.
 
-To allow project writes while keeping the credential restrictions above, change the profile on the same `ConsoleConfig` object.
+To allow project writes while keeping the credential restrictions above, change the profile on the same `ConsoleConfig` object and register the new tools with the chat.
 
 ```r
 config@sandbox@profile <- "workspace"
 tools <- console_tools(config = config, project = "/path/to/project")
+chat$register_tools(tools)
 ```
 
+`console_tools()` starts a fresh Console session, so objects from the earlier session don't carry over.
+Here the `workspace` profile allows ordinary project writes.
+Network access is configured separately.
+
+Without an explicit `config`, as in `console_tools(project = "/path/to/project")`, Console discovers global and project configuration files.
 `ConsoleConfig()` accepts named fields or a parsed mapping, such as `ConsoleConfig(yaml12::read_yaml("config.yaml"))`.
 Use `load_console_config(global_file = ..., project_file = ..., overrides = ...)` to combine selected sources once before launch.
-Here the `workspace` profile allows ordinary project writes; network access is configured separately.
 [Configure a Console session](https://posit-dev.github.io/mcp-console/r/articles/configuration/) covers file selection, defaults, and inspecting, editing, saving, and reusing settings.
 The [R API](https://posit-dev.github.io/mcp-console/r/reference/) documents the complete configuration interface.
 
