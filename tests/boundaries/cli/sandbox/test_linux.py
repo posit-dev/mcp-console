@@ -7,6 +7,7 @@ import signal
 import socket
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -38,7 +39,7 @@ def test_optional_read_only_paths_leave_no_host_mount_targets_after_sigkill(
         print("ready", flush=True)
         assert sys.stdin.readline() == "exit\\n"
         """)
-    with TemporaryDirectory() as directory:
+    with TemporaryDirectory() as directory, ExitStack() as pidfds:
         workspace = Path(directory).resolve() / "workspace"
         workspace.mkdir()
         process = subprocess.Popen(
@@ -80,8 +81,11 @@ def test_optional_read_only_paths_leave_no_host_mount_targets_after_sigkill(
             while pending:
                 identity = pending.pop()
                 descriptor = os.pidfd_open(identity[0])
+                pidfds.callback(os.close, descriptor)
+                # Only verified descriptors may receive signals, even during cleanup.
+                if capture_process_identity(identity[0]) != identity:
+                    raise AssertionError(f"PID {identity[0]} was reused")
                 descriptors.append(descriptor)
-                assert capture_process_identity(identity[0]) == identity
                 signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
                 pending.extend(child_process_identities(identity))
             for descriptor in descriptors:
@@ -100,7 +104,6 @@ def test_optional_read_only_paths_leave_no_host_mount_targets_after_sigkill(
                 for descriptor, _ in events:
                     poll.unregister(descriptor)
                     descriptors.remove(descriptor)
-                    os.close(descriptor)
             assert process.returncode == -signal.SIGKILL, process.returncode
             assert process.stderr.read() == ""
             assert sorted(path.name for path in workspace.iterdir()) == ["ordinary"]
@@ -110,7 +113,6 @@ def test_optional_read_only_paths_leave_no_host_mount_targets_after_sigkill(
                     signal.pidfd_send_signal(descriptor, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                os.close(descriptor)
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=15)
