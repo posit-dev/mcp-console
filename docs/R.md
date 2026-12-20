@@ -18,20 +18,25 @@ The [read-only sandbox](SANDBOX.md#default-permissions) also lets the worker rea
 The following example turns off inheritance, skips R startup files and blocks the worker from reading ellmer's configuration directory, which can contain saved credentials.
 Passing an explicit `config` skips global and project configuration files.
 
-On Linux, make sure the directory exists before calling `console_tools()`.
-If you create it later, the worker may be able to read credentials saved there.
+The example creates ellmer's directory if needed.
+On Linux, the worker may be able to read credentials in a directory created after launch.
+Using the absolute path keeps the rule in effect when Console starts in a different directory.
 
 ```r
 library(ellmer)
 library(mcp.console)
 
+ellmer_dir <- tools::R_user_dir("ellmer", "config")
+if (!dir.exists(ellmer_dir)) {
+  stopifnot(dir.create(ellmer_dir, recursive = TRUE, mode = "0700"))
+}
+ellmer_dir <- normalizePath(ellmer_dir, mustWork = TRUE)
+
 config <- ConsoleConfig(
   inherit_environment = FALSE,
   environment = c(HOME = path.expand("~"), PATH = Sys.getenv("PATH")),
   r = list(vanilla = TRUE),
-  sandbox = list(
-    filesystem = list(deny = tools::R_user_dir("ellmer", "config"))
-  )
+  sandbox = list(filesystem = list(deny = ellmer_dir))
 )
 
 chat <- chat_openai()

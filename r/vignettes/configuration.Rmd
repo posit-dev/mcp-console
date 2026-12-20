@@ -283,15 +283,22 @@ tools <- console_tools(config, project = "/path/to/project")
 The workspace profile declines automatic writes when `project` is a filesystem root, the home directory, or an ancestor of home.
 Explicit filesystem rules can add or restrict access within either base profile.
 
-Keep filesystem and network rules under their respective sections:
+Keep filesystem and network rules under their respective sections.
+Use an absolute path for ellmer's configuration directory so the rule applies even when `project` differs from the calling R session's working directory.
 
 ```r
+ellmer_dir <- tools::R_user_dir("ellmer", "config")
+if (!dir.exists(ellmer_dir)) {
+  stopifnot(dir.create(ellmer_dir, recursive = TRUE, mode = "0700"))
+}
+ellmer_dir <- normalizePath(ellmer_dir, mustWork = TRUE)
+
 config <- ConsoleConfig(
   sandbox = list(
     filesystem = list(
       read_only = "./data",
       read_write = "./output",
-      deny = c("~/.ssh", tools::R_user_dir("ellmer", "config"))
+      deny = c("~/.ssh", ellmer_dir)
     ),
     network = list(
       proxy = list(

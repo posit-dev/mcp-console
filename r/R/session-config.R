@@ -247,9 +247,9 @@ SessionsConfig <- S7::new_class(
 #'   (the default), `"workspace"` (project writes with metadata protection),
 #'   and `"inherit_codex"` (client permissions). The default allows host reads.
 #'   Use the `filesystem` path vectors `read_only`, `read_write`, and `deny`
-#'   to change access. For example, `deny = tools::R_user_dir("ellmer", "config")`
-#'   blocks worker access to ellmer's configuration directory. On Linux,
-#'   make sure the directory exists before launch. The optional
+#'   to change access. To block worker access to
+#'   [ellmer's configuration directory](https://posit-dev.github.io/mcp-console/r-guide/#add-console-to-a-chat),
+#'   create it if needed and pass its absolute path to `deny`. The optional
 #'   `read_only_if_exists` and `deny_if_exists` vectors apply the corresponding
 #'   rules only to paths present when Console selects the policy. Missing paths
 #'   keep their parent permissions even if created later. These options require

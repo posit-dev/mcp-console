@@ -49,6 +49,12 @@ On Windows, a managed proxy also permits local binding because MXC's host-loopba
 Explicitly disabling local binding with a managed proxy is unsupported there; see [Windows networking](https://posit-dev.github.io/mcp-console/sandbox_configuration/#unix-sockets-and-local-binding).
 
 ```{r config}
+ellmer_dir <- tools::R_user_dir("ellmer", "config")
+if (!dir.exists(ellmer_dir)) {
+  stopifnot(dir.create(ellmer_dir, recursive = TRUE, mode = "0700"))
+}
+ellmer_dir <- normalizePath(ellmer_dir, mustWork = TRUE)
+
 config <- ConsoleConfig(
   languages = "r",
   inherit_environment = FALSE,
@@ -65,7 +71,7 @@ config <- ConsoleConfig(
     filesystem = list(
       read_only = "./data",
       read_write = "./reports",
-      deny = c("~/.ssh", tools::R_user_dir("ellmer", "config"))
+      deny = c("~/.ssh", ellmer_dir)
     ),
     network = "api.example.com"
   )
@@ -84,6 +90,7 @@ The launcher still uses its trusted host environment to locate executables and p
 There is one detail to keep in mind when scoping file access: Console's sandbox allows reads of host files by default.
 `read_only = "./data"` does not hide other readable files.
 The `deny` entry blocks the worker from reading `~/.ssh` and ellmer's configuration directory, which can contain saved credentials.
+We use the absolute path to ellmer's directory because the calling R session may be outside `project`.
 On Linux, make sure the directories you want to protect exist before launch.
 The worker may be able to read files in directories created later.
 Add other sensitive locations, such as `.Renviron` files that contain keys.
