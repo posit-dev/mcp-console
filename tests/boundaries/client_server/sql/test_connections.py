@@ -159,6 +159,49 @@ def test_reset_opens_python_duckdb_after_custom_startup(
             return client.finish()
 
 
+@requires(R, POSIX, SQL, command("ir"), command("uv"))
+@executions(RUNTIME)
+def test_r_selection_during_default_open_controls_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        preseeded_duckdb_python(root)
+        env, _ = r_test_environment()
+        env["R_LIBS"] = str(installed_r_library(env, "RSQLite", "duckdb"))
+        # fmt: r
+        startup = code("""
+            custom <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            .console$sql_connection(custom)
+            selected <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+            suppressMessages(trace(
+              "dbConnect",
+              where = asNamespace("DBI"),
+              print = FALSE,
+              tracer = function() {
+                .console$sql_connection(selected)
+                stop("R open failed")
+              }
+            ))
+            """)
+        config = configure(root, "r", startup)
+        args = execution.serve(
+            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect("Error: R open failed\n", r=".console$sql_connection(NULL)")
+            client.expect(
+                r='suppressMessages(invisible(untrace("dbConnect", where = asNamespace("DBI"))))'
+            )
+            client.expect(sql="CREATE TABLE chosen AS SELECT 42 AS answer")
+            client.expect(
+                r='stopifnot(DBI::dbGetQuery(selected, "SELECT answer FROM chosen")$answer == 42)'
+            )
+            return client.finish()
+
+
 @requires(R, POSIX, SQL, command("uv"))
 @executions(RUNTIME)
 def test_selection_during_default_open_controls_sql(

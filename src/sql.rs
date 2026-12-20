@@ -33,9 +33,22 @@ thread_local! {
     // Only workers launched with installed R libraries have a choice of
     // default. Startup source can defer that choice until the first reset.
     static DEFAULT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Either provider can run a callback that selects a connection, including
+    // before the Python adapter exists. Only explicit selections advance this.
+    static SELECTION_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) fn close_r_result() -> Result<(), String> {
+fn selection_changed() {
+    SELECTION_EPOCH.set(SELECTION_EPOCH.get() + 1);
+}
+
+pub(crate) fn select_python_connection() -> Result<(), String> {
+    close_r_result()?;
+    selection_changed();
+    Ok(())
+}
+
+fn close_r_result() -> Result<(), String> {
     let backend = R_BACKEND.with(|slot| slot.get().cloned());
     if let Some(backend) = backend {
         backend.close_result()?;
@@ -72,18 +85,23 @@ fn initialize_default() -> Result<ManagedStartup, String> {
         return crate::python::initialize_managed_sql();
     }
     let pending = DEFAULT_PENDING.replace(false);
+    let selection = SELECTION_EPOCH.get();
     let mut outcome = r_backend().and_then(|backend| backend.initialize_managed());
-    if pending && matches!(outcome, Ok(ManagedStartup::Unavailable)) {
+    if pending
+        && selection == SELECTION_EPOCH.get()
+        && matches!(outcome, Ok(ManagedStartup::Unavailable))
+    {
         outcome = crate::python::initialize_managed_sql();
     }
-    DEFAULT_PENDING.set(
-        pending
-            && !matches!(
-                outcome,
-                Ok(ManagedStartup::Ready | ManagedStartup::Reselected)
-            ),
-    );
-    outcome
+    DEFAULT_PENDING.set(pending && !matches!(outcome, Ok(ManagedStartup::Ready)));
+    match outcome? {
+        ManagedStartup::Ready | ManagedStartup::Unavailable
+            if selection != SELECTION_EPOCH.get() =>
+        {
+            Ok(ManagedStartup::Reselected)
+        }
+        outcome => Ok(outcome),
+    }
 }
 
 pub(crate) fn resolve_default() -> Result<ManagedStartup, String> {

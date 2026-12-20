@@ -24,6 +24,7 @@ pub(super) fn dispatch(source: &str) -> Result<Provider, String> {
 #[harp::register]
 pub extern "C-unwind" fn mcp_console_sql_use_r() -> harp::Result<SEXP> {
     crate::python::use_r_sql().map_err(|error| harp::anyhow!("{error}"))?;
+    super::selection_changed();
     unsafe { Ok(libr::R_NilValue) }
 }
 

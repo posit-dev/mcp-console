@@ -122,7 +122,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         return selected
 
     if connection is None:
-        _services.close_r_sql_result()
+        _services.select_python_connection()
         _invalidate_result()
         _r_selected = False
         _connection = None
@@ -130,7 +130,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         return None
 
     _validate_connection(connection)
-    _services.close_r_sql_result()
+    _services.select_python_connection()
     _invalidate_result()
     _r_selected = False
     _connection = connection
@@ -438,13 +438,12 @@ def _ensure_managed_connection():
 
 
 def initialize_managed_connection() -> int:
-    epoch = _result_epoch
     try:
         import importlib.metadata
         import importlib.util
 
-        spec = importlib.util.find_spec("duckdb")
-        if spec is None or not spec.submodule_search_locations:
+        specification = importlib.util.find_spec("duckdb")
+        if specification is None or not specification.submodule_search_locations:
             return 0
         try:
             distribution = importlib.metadata.distribution("duckdb")
@@ -453,12 +452,13 @@ def initialize_managed_connection() -> int:
         path = _os.path.realpath(distribution.locate_file("duckdb"))
         # A workspace package can shadow an installed optional provider. Bootstrap
         # must not execute that candidate or enter managed missing-import resolution.
-        if list(map(_os.path.realpath, spec.submodule_search_locations)) != [path]:
+        if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
+            path
+        ]:
             return 0
         _runtime.without_automatic_resolution(_ensure_managed_connection)
         enable_native()
-        # An R reset must not overwrite a selection made by provider code.
-        return 1 if epoch == _result_epoch else 2
+        return 1
     except KeyboardInterrupt:
         raise
     except BaseException:
