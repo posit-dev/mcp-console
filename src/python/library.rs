@@ -1245,13 +1245,18 @@ impl PythonApi {
                 (self.call_function_obj_args)(function, argument, std::ptr::null_mut::<PyObject>());
             (self.dec_ref)(argument);
             if result.is_null() {
-                // Database errors are normally caught by the Python adapter.
-                // Escaping exceptions such as KeyboardInterrupt remain ordinary
-                // console output and must not fall through to an R provider.
-                crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
-                    "SQLError",
-                    "SQL evaluation failed",
-                ));
+                // Provider setup and dispatch hooks can be interrupted outside
+                // the Python evaluator. Preserve the type before displaying it.
+                use crate::worker_protocol::ExecutionError;
+                let error = if (self.err_exception_matches)(
+                    self.keyboard_interrupt as *mut PyObject,
+                ) != 0
+                {
+                    ExecutionError::new("KeyboardInterrupt", "")
+                } else {
+                    ExecutionError::new("SQLError", "SQL evaluation failed")
+                };
+                crate::worker::record_execution_error(error);
                 self.display_pending_exception();
                 return Ok(super::SqlProvider::Handled);
             }

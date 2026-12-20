@@ -1,0 +1,27 @@
+---
+request:
+  id: "1"
+  op: evaluate
+  language: sql
+  code: SELECT 41
+  busy: wait
+  wait_ms: 30000
+response:
+  id: "1"
+  result:
+    resultType: complete
+    content:
+      - type: text
+        text: |
+          [input requested: "Opening DuckDB> "]
+          Traceback (most recent call last):
+            File "<string>", line 372, in dispatch
+            File "<string>", line 802, in _mcp_console_without_automatic_resolution
+            File "<string>", line 356, in _dispatch
+            File "<string>", line 514, in _current_connection
+          KeyboardInterrupt
+    isError: false
+    execution_error:
+      ename: KeyboardInterrupt
+      evalue: ""
+      traceback: []

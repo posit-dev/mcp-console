@@ -19,6 +19,7 @@ from support.requirements import NATIVE_FIXTURES, POSIX, R, SQL, command, requir
 from support.assertions import last_tool_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient, stop_client
+from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.r import (
@@ -35,6 +36,7 @@ from support.resolvers import (
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
+from boundaries.client_server.integrations.test_control import wait_for_pending_text
 from boundaries.client_server.sql.test_startup import captured_configuration, configure
 
 
@@ -101,9 +103,10 @@ def test_uses_installed_python_duckdb_when_r_lacks_duckdb(
 @executions(RUNTIME)
 def test_reset_opens_python_duckdb_after_custom_startup(
     binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as directory:
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
+        endpoint = root / "control.sock"
         preseeded_duckdb_python(root)
         env, _ = r_test_environment()
         r_without_duckdb(root, env)
@@ -127,7 +130,12 @@ def test_reset_opens_python_duckdb_after_custom_startup(
             """)
         config = configure(root, "python", startup)
         args = execution.serve(
-            "-c", "r.resolution=disabled", "-c", "python=provider/bin/python"
+            "--control-socket",
+            str(endpoint),
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "python=provider/bin/python",
         )
         with McpClient(binary, args, env, root) as client:
             client.transcript.append(captured_configuration(config))
@@ -156,7 +164,31 @@ def test_reset_opens_python_duckdb_after_custom_startup(
             client.expect(python="assert _console.sql_connection() is custom")
             client.expect(r=".console$sql_connection(NULL)")
             client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
-            return client.finish()
+            client.send(control="restart")
+            client.expect(python="_console.sql_connection(None)")
+            with (
+                ControlClient(endpoint) as evaluator,
+                ControlClient(endpoint) as control,
+            ):
+                pending = evaluator.start(
+                    op="evaluate",
+                    language="sql",
+                    code="SELECT 41",
+                    busy="wait",
+                    wait_ms=30000,
+                )
+                wait_for_pending_text(endpoint, "Opening DuckDB> ")
+                evaluation = control.request(op="status")["result"]["evaluation"]
+                accepted = control.request(
+                    op="interrupt", evaluation_id=evaluation["id"]
+                )
+                assert accepted["result"] == {"accepted": True}, accepted
+                result = evaluator.receive(pending)["result"]
+                assert result["execution_error"]["ename"] == "KeyboardInterrupt", result
+            client.expect("answer\n------\n42\n", sql="SELECT 42::INTEGER AS answer")
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": evaluator.transcript}
+            )
 
 
 @requires(R, POSIX, SQL, command("ir"), command("uv"))
