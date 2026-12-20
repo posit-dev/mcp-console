@@ -83,11 +83,14 @@ The launcher still uses its trusted host environment to locate executables and p
 
 There is one detail to keep in mind when scoping file access: Console's sandbox allows reads of host files by default.
 `read_only = "./data"` does not hide other readable files.
-The `deny` entry blocks the agent from reading `~/.ssh` and ellmer's configuration directory, which can contain saved credentials.
+The `deny` entry blocks the worker from reading `~/.ssh` and ellmer's configuration directory, which can contain saved credentials.
+On Linux, make sure the directories you want to protect exist before launch.
+The worker may be able to read files in directories created later.
 Add other sensitive locations, such as `.Renviron` files that contain keys.
 See [Sandbox configuration](https://posit-dev.github.io/mcp-console/sandbox_configuration/) for the full policy.
 
-Package preparation has separate permissions and may download packages at startup or while the agent is working.
+The package resolver has separate permissions and can still read these files by default.
+It may download packages at startup or while the agent is working.
 See [Package settings](https://posit-dev.github.io/mcp-console/package_configuration/#preparation-permissions) if you need to configure that access too.
 
 ## Add a writable directory and an allowed domain

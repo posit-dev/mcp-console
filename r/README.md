@@ -40,8 +40,9 @@ Pass the same choice to `load_console_config()` and `console_tools()`.
 Console 0.4.0 and some older development builds report `deny_if_exists` and `read_only_if_exists` as unknown fields even when the R package accepts them.
 To use these options, [build Console from the same revision as the R package](https://posit-dev.github.io/mcp-console/build_from_source/) and select it with `path`.
 These [conditional rules](https://posit-dev.github.io/mcp-console/sandbox_configuration/#protect-only-existing-paths) skip paths absent at launch, even if created later.
-Use `deny` or `read_only` to cover missing paths too.
+Use `deny` or `read_only` to prevent the worker from creating missing paths inside a writable directory.
 Both work with 0.4.0.
+On Linux, a denied path outside the worker's writable directories may still be readable if it first appears after launch.
 
 See [supported platforms](https://posit-dev.github.io/mcp-console/clients/#supported-platforms) for installation requirements.
 

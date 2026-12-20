@@ -35,7 +35,8 @@ and \code{"fixed"}. \code{list(first_available = list(...))} tries existing path
 \code{"active_venv"}, and an optional managed choice, last, in order.}
 
 \item{resolver}{A list with \code{environment}, \code{inherit_environment}, and
-\code{sandbox}, controlling package preparation separately from executed code.}
+\code{sandbox}, controlling package preparation separately from executed code.
+The resolver can read host files by default.}
 
 \item{sandbox}{A permission list with \code{profile}, \code{filesystem}, \code{network},
 and \code{tempdir}, or \code{FALSE} for host execution. Profiles are \code{"read_only"}
@@ -43,7 +44,8 @@ and \code{tempdir}, or \code{FALSE} for host execution. Profiles are \code{"read
 and \code{"inherit_codex"} (client permissions). The default allows host reads.
 Use the \code{filesystem} path vectors \code{read_only}, \code{read_write}, and \code{deny}
 to change access. For example, \code{deny = tools::R_user_dir("ellmer", "config")}
-blocks worker access to ellmer's configuration directory. The optional
+blocks worker access to ellmer's configuration directory. On Linux,
+make sure the directory exists before launch. The optional
 \code{read_only_if_exists} and \code{deny_if_exists} vectors apply the corresponding
 rules only to paths present when Console selects the policy. Missing paths
 keep their parent permissions even if created later. These options require

@@ -18,6 +18,9 @@ The [read-only sandbox](SANDBOX.md#default-permissions) also lets the worker rea
 The following example turns off inheritance, skips R startup files and blocks the worker from reading ellmer's configuration directory, which can contain saved credentials.
 Passing an explicit `config` skips global and project configuration files.
 
+On Linux, make sure the directory exists before calling `console_tools()`.
+If you create it later, the worker may be able to read credentials saved there.
+
 ```r
 library(ellmer)
 library(mcp.console)
@@ -39,7 +42,7 @@ chat$chat("Explore mtcars with Console. Keep the data for follow-up.")
 
 With inheritance off, supply an absolute `HOME` for the [default package cache](ENVIRONMENT.md#cache-and-data-locations) and a `PATH` where child processes can find tools such as `uv`.
 Add other private files or directories to `deny`, including any `.Renviron` files that contain keys.
-[Package preparation](PACKAGE_CONFIGURATION.md#preparation-permissions) has separate filesystem permissions.
+The [package resolver](PACKAGE_CONFIGURATION.md#preparation-permissions) has separate permissions and can still read these files by default.
 
 The tools share one Console connection.
 Keep them available while the chat is using them.

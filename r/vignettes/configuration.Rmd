@@ -305,7 +305,9 @@ config <- ConsoleConfig(
 Workers have a host-read baseline, so `read_only = "./data"` does not hide other host files.
 Turning off environment inheritance still leaves files readable.
 Here `deny` blocks the worker from reading SSH files and ellmer's configuration directory, which can contain saved credentials.
+The package resolver can still read them by default.
 Create output directories before launch.
+On Linux, do the same for directories you want to protect.
 Filesystem `deny` wins at an identical path; more specific paths override broader grants, subject to platform limits.
 Proxy domain `deny` wins over matching `allow`; unmatched destinations are denied.
 Use `network = TRUE` (or `"enabled"`) for direct networking and `network = FALSE` (or `"restricted"`) to deny ordinary direct network access.

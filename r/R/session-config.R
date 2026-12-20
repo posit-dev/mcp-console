@@ -241,13 +241,15 @@ SessionsConfig <- S7::new_class(
 #'   `"active_venv"`, and an optional managed choice, last, in order.
 #' @param resolver A list with `environment`, `inherit_environment`, and
 #'   `sandbox`, controlling package preparation separately from executed code.
+#'   The resolver can read host files by default.
 #' @param sandbox A permission list with `profile`, `filesystem`, `network`,
 #'   and `tempdir`, or `FALSE` for host execution. Profiles are `"read_only"`
 #'   (the default), `"workspace"` (project writes with metadata protection),
 #'   and `"inherit_codex"` (client permissions). The default allows host reads.
 #'   Use the `filesystem` path vectors `read_only`, `read_write`, and `deny`
 #'   to change access. For example, `deny = tools::R_user_dir("ellmer", "config")`
-#'   blocks worker access to ellmer's configuration directory. The optional
+#'   blocks worker access to ellmer's configuration directory. On Linux,
+#'   make sure the directory exists before launch. The optional
 #'   `read_only_if_exists` and `deny_if_exists` vectors apply the corresponding
 #'   rules only to paths present when Console selects the policy. Missing paths
 #'   keep their parent permissions even if created later. These options require
