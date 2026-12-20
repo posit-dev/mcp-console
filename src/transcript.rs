@@ -732,12 +732,8 @@ impl ActiveTranscript {
             .map_err(|e| format!("failed to create {}: {e}", directory.display()))?;
         // Retain ownership even if relocating or publishing capture later fails.
         self.retention_lease = Some(
-            crate::retention::recordings::Lease::new(
-                &directory,
-                sessions,
-                self.retention.recordings_days,
-            )
-            .map_err(|e| format!("failed to protect recording {}: {e}", directory.display()))?,
+            crate::retention::recordings::Lease::new(&directory)
+                .map_err(|e| format!("failed to protect recording {}: {e}", directory.display()))?,
         );
         self.writer.flush().map_err(|e| e.to_string())?;
         self.storage.relocate(&directory)?;
@@ -760,7 +756,12 @@ impl ActiveTranscript {
             .map_err(|_| "recording path lock poisoned")? = public;
         self.published = true;
         self.storage.finish_publication()?;
-        self.append(Event::RecordingActivated, Utc::now())
+        self.append(Event::RecordingActivated, Utc::now())?;
+        self.retention_lease
+            .as_mut()
+            .expect("published recording lease")
+            .published(sessions, self.retention.recordings_days);
+        Ok(())
     }
     fn append(&mut self, event: Event<'_>, at: DateTime<Utc>) -> Result<(), String> {
         if self.finished {

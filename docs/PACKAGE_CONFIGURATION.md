@@ -134,6 +134,7 @@ Subdirectories may be absent after a reset.
 Console detaches expired storage before deleting it.
 Deletion can delay initialization on large caches.
 If deletion fails, Console reports the remaining `.expired-*` directory for manual cleanup and proceeds with a fresh cache.
+If Console exits during deletion, the detached directory may remain without a warning. After stopping Console, check its contents before removing it manually.
 The next preparation may need to download and install them again.
 Host caches, existing external Python environments, the companion's build cache, and other files beside `dependencies` are preserved.
 Before using automatic cleanup with a shared cache, stop older Console versions that do not participate in its lifetime locks.

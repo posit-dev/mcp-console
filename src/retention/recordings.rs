@@ -16,11 +16,7 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
-    pub(crate) fn new(
-        directory: &Path,
-        sessions: std::path::PathBuf,
-        days: Option<NonZeroU32>,
-    ) -> io::Result<Self> {
+    pub(crate) fn new(directory: &Path) -> io::Result<Self> {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create_new(true);
         #[cfg(unix)]
@@ -31,9 +27,16 @@ impl Lease {
         let mut file = options.open(directory.join(MARKER))?;
         file.lock()?;
         file.write_all(SIGNATURE)?;
+        Ok(Self {
+            file,
+            cleanup: None,
+        })
+    }
+
+    pub(crate) fn published(&mut self, sessions: std::path::PathBuf, days: Option<NonZeroU32>) {
         // Keep recursive I/O off the bounded recording queue. Finalization
         // joins this one scan so shutdown cannot abandon normal cleanup.
-        let cleanup = days.and_then(|days| {
+        self.cleanup = days.and_then(|days| {
             match std::thread::Builder::new().spawn(move || prune(&sessions, days)) {
                 Ok(handle) => Some(handle),
                 Err(error) => {
@@ -42,7 +45,6 @@ impl Lease {
                 }
             }
         });
-        Ok(Self { file, cleanup })
     }
 
     pub(crate) fn finish(self) -> io::Result<()> {
