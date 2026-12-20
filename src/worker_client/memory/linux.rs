@@ -4,11 +4,25 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use super::ProcessMemory;
+
+// MemTotal is the first line. Avoid reading unrelated per-CPU statistics.
+pub(super) fn total_memory() -> Option<u64> {
+    let mut input = BufReader::new(fs::File::open("/proc/meminfo").ok()?);
+    let bytes = input.fill_buf().ok()?;
+    let line = std::str::from_utf8(bytes.split(|byte| *byte == b'\n').next()?).ok()?;
+    let kib: u64 = line
+        .strip_prefix("MemTotal:")?
+        .strip_suffix(" kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
+}
 
 /// None means retirement cancelled the scan; an empty map means the root was unavailable.
 pub(super) fn snapshot(

@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use sysinfo::{MemoryRefreshKind, System};
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
@@ -41,15 +41,17 @@ impl MemoryMonitor {
                 }
                 // A Windows process record can retain an unavailable handle.
                 // Start each sample fresh so a transient failure can recover.
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let mut system = System::new();
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 let total = {
                     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
                     system.total_memory()
                 };
                 #[cfg(target_os = "macos")]
                 let total = macos::total_memory();
+                #[cfg(target_os = "linux")]
+                let total = linux::total_memory().unwrap_or(0);
                 #[cfg(target_os = "linux")]
                 let snapshot = linux::snapshot(root_pid, &cancelled);
                 #[cfg(target_os = "macos")]
