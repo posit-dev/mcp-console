@@ -11,7 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::events::{
-    OperationResult, ReadyCommitOutcome, WorkerEvent, WorkerEventDispatcher, WorkerOperationState,
+    OperationResult, ReadyCommitOutcome, RetirementCause, WorkerEvent, WorkerEventDispatcher,
+    WorkerOperationState,
 };
 use super::memory::MemoryMonitor;
 use super::output::SendFailure;
@@ -962,13 +963,15 @@ impl Worker {
         self.ready_commit
             .finish(ReadyCommitOutcome::Failed(message.clone()));
         let retirement = self.shutdown_after_failure();
-        let message = self
-            .shutdown_handle()
-            .take_memory_failure()
-            .unwrap_or(message);
+        // The guard reserved shutdown before restart could own this
+        // launch. Its reason belongs to the retiring response in either case.
+        let failure = match self.shutdown_handle().take_memory_failure() {
+            Some(reason) => SendFailure::from(reason).preceded_restart(),
+            None => SendFailure::from(message),
+        };
         match retirement {
-            Ok(outcome) => SendFailure::from(message).worker_outcome(outcome),
-            Err(error) => error.attach_to(SendFailure::from(message)),
+            Ok(outcome) => failure.worker_outcome(outcome),
+            Err(error) => error.attach_to(failure),
         }
     }
 }
@@ -1145,7 +1148,10 @@ impl RelayCommandSender {
     fn retire_operation(&self, deadline: Instant, error: String) -> Result<(), String> {
         let (reached, wait) = mpsc::sync_channel(1);
         self.events
-            .send(WorkerEvent::RetireOperation { error, reached })
+            .send(WorkerEvent::RetireOperation {
+                error,
+                cause: RetirementCause::Barrier(reached),
+            })
             .map_err(|_| {
                 "worker event dispatcher stopped before ordered operation retirement".to_string()
             })?;
@@ -1388,7 +1394,10 @@ impl WorkerShutdownHandle {
         }
         // Startup has its own waiter; preserve the same reason in its ordered
         // event stream before shutdown can produce transport/exit diagnostics.
-        let _ = self.commands.events.send(WorkerEvent::MemoryLimit(message));
+        let _ = self.commands.events.send(WorkerEvent::RetireOperation {
+            error: message,
+            cause: RetirementCause::MemoryLimit,
+        });
         self.request_shutdown(deadline, relay_retirement_deadline(deadline));
         // A synchronous resolution can occupy the dispatcher ahead of our
         // event. Release only the resolver registered to this connection.

@@ -524,6 +524,15 @@ impl WorkerOperationState {
         }
     }
 
+    pub(super) fn retire_for_memory(&self, error: String) {
+        // Keep routing late output until the relay closes. Ordinary failure
+        // removes the operation and loses its cell and recording ownership.
+        if let Ok(mut state) = self.0.state.lock() {
+            state.failure.get_or_insert_with(|| error.clone());
+        }
+        self.retire_operation(error);
+    }
+
     pub(in crate::worker_client) fn retire_operation(&self, error: String) {
         let result = {
             let Ok(mut state) = self.0.state.lock() else {

@@ -63,7 +63,7 @@ impl Client {
         initial_requirements: Option<Requirements>,
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), String> {
         let memory_retirements = control
-            .and_then(|owner| owner.memory_retirements(&generation))
+            .map(ControlledSendAdmission::memory_retirements)
             .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         self.start_evaluation_owned(
             cell,
@@ -259,7 +259,7 @@ impl Client {
         control: Option<&ControlledSendAdmission>,
     ) -> Result<(), SendFailure> {
         let memory_retirements = control
-            .and_then(|owner| owner.memory_retirements(&generation))
+            .map(ControlledSendAdmission::memory_retirements)
             .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         self.write_idle_stdin_for(stdin, generation, control, memory_retirements)
     }

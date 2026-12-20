@@ -366,7 +366,7 @@ struct RestartContext {
 
 /// Reserves lifecycle admission for one inline-control `send` call.
 pub(super) struct ControlledSendAdmission {
-    memory_retirements: usize,
+    memory_retirements: std::sync::atomic::AtomicUsize,
     client: Client,
     token: Arc<()>,
     generation: WorkerGeneration,
@@ -374,12 +374,8 @@ pub(super) struct ControlledSendAdmission {
 }
 
 impl ControlledSendAdmission {
-    // An interrupt follows its original connection across response delivery.
-    // Explicit restart instead admits work in a new generation.
-    pub(super) fn memory_retirements(&self, generation: &WorkerGeneration) -> Option<usize> {
-        self.generation
-            .is(generation)
-            .then_some(self.memory_retirements)
+    pub(super) fn memory_retirements(&self) -> usize {
+        self.memory_retirements.load(Ordering::Acquire)
     }
 
     pub(super) fn generation(&self) -> WorkerGeneration {
@@ -849,6 +845,14 @@ impl Client {
                 generation: None,
             });
         }
+        // Prior retirement has settled. Bind bundled input and code before
+        // the replacement can become ready and retire independently.
+        if let Some(control) = control {
+            control.memory_retirements.store(
+                self.0.memory_retirements.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+        }
         match self.replace_worker(
             &mut restart.evaluation,
             restart.generation.clone(),
@@ -1281,7 +1285,9 @@ impl Client {
         let token = Arc::new(());
         lifecycle.controlled_send = Some(token.clone());
         Ok(ControlledSendAdmission {
-            memory_retirements: self.0.memory_retirements.load(Ordering::Acquire),
+            memory_retirements: std::sync::atomic::AtomicUsize::new(
+                self.0.memory_retirements.load(Ordering::Acquire),
+            ),
             client: self.clone(),
             token,
             generation: lifecycle.generation.clone(),

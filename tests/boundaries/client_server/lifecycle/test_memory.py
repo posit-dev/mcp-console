@@ -324,5 +324,38 @@ def test_limit_cancels_automatic_resolution(
             return client.finish()
 
 
+@requires(NATIVE_FIXTURES)
+@executions(DIRECT)
+def test_memory_retirement_drains_output(
+    binary: Path, execution: Execution
+) -> Transcript:
+    relay = (
+        Path(__file__).resolve().parents[3]
+        / "fixtures/server_relay/memory_retirement.py"
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env = {
+            **os.environ,
+            "TMPDIR": directory,
+            "MCP_CONSOLE_TEST_MEMORY_ROOT": directory,
+            LOADER_VARIABLE: str(build_interposer(root, "worker_memory")),
+        }
+        with (
+            closing(FifoCheckpoint.create(root / "sampled")),
+            McpClient(
+                binary,
+                execution.serve("--worker", str(binary), "--relay", str(relay)),
+                env,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            result = client.send(r="42", timeout_ms=30000)
+            assert result["isError"] and last_result_text(client).startswith(
+                "last output\n" + MEMORY_BANNER
+            ), result
+            return client.finish()
+
+
 if __name__ == "__main__":
     run_this_suite(__file__)
