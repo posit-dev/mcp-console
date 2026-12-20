@@ -761,6 +761,12 @@ fn evaluate_function(source: &str, filename: &str, mode: EvaluationMode) -> Resu
     })
 }
 
+// Once installed, the adapter owns the selection and resolves the default
+// inside the same exception boundary as the SQL cell.
+pub(crate) fn sql_unselected_before_python() -> Result<bool, String> {
+    Ok(!PENDING_R_SQL.get() && installed_sql_api()?.is_none())
+}
+
 pub(super) fn dispatch_sql(source: &str) -> Result<super::SqlProvider, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(super::SqlProvider::R);

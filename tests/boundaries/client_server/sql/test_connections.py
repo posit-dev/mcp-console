@@ -1253,7 +1253,7 @@ def test_interrupts_selected_python_dbapi_connection(
 
 @requires(R, SQL)
 @executions(DIRECT, SANDBOXED)
-@requires(NATIVE_FIXTURES)
+@requires(NATIVE_FIXTURES, command("ir"))
 def test_interrupts_python_dbapi_provider_probe(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -1282,10 +1282,24 @@ def test_interrupts_python_dbapi_provider_probe(
             capture_output=True,
             text=True,
         )
-        environment = os.environ.copy()
+        # A startup connection leaves the managed default unopened. Interrupt
+        # the very first provider call with installed R libraries.
+        root = Path(temporary_directory)
+        environment, _ = r_test_environment()
+        environment["R_LIBS"] = str(installed_r_library(environment, "reticulate"))
         environment["TMPDIR"] = temporary_directory
         environment["MCP_CONSOLE_SQL_PROBE_LIBRARY"] = str(library)
-        client = McpClient(binary, execution.serve(), environment)
+        # fmt: python
+        startup = code("""
+            import sqlite3
+
+            _console.sql_connection(sqlite3.connect(":memory:"))
+            """)
+        config = configure(root, "python", startup)
+        client = McpClient(
+            binary, execution.serve("-c", "r.resolution=disabled"), environment, root
+        )
+        client.transcript.append(captured_configuration(config))
         checkpoints: list[FifoCheckpoint] = []
         release = None
         passed = False
@@ -1669,6 +1683,14 @@ def test_optional_sql_warmup_failure_preserves_runtime(
                 client.send(sql="SELECT 42 AS answer")
                 assert "42" in last_tool_text(client), client.transcript[-1]
                 client.expect(python="_console.sql_connection(None)")
+                if provider == "fallback":
+                    # Fail the first open after reset too. The next SQL cell
+                    # must still be able to open DuckDB without another reset.
+                    client.expect(
+                        python="import sitecustomize; sitecustomize.observed = False"
+                    )
+                    client.send(sql="SELECT 41 AS withheld")
+                    assert "optional SQL warmup failed" in last_tool_text(client)
             client.send(sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
             if provider == "r" and behavior == "error":

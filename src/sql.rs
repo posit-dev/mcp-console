@@ -68,12 +68,12 @@ fn initialize_default() -> Result<ManagedStartup, String> {
         return crate::python::initialize_managed_sql();
     }
     let pending = DEFAULT_PENDING.replace(false);
-    let mut outcome = r_backend()?.initialize_managed()?;
-    if pending && outcome == ManagedStartup::Unavailable {
-        outcome = crate::python::initialize_managed_sql()?;
+    let mut outcome = r_backend().and_then(|backend| backend.initialize_managed());
+    if pending && matches!(outcome, Ok(ManagedStartup::Unavailable)) {
+        outcome = crate::python::initialize_managed_sql();
     }
-    DEFAULT_PENDING.set(pending && outcome != ManagedStartup::Ready);
-    Ok(outcome)
+    DEFAULT_PENDING.set(pending && !matches!(outcome, Ok(ManagedStartup::Ready)));
+    outcome
 }
 
 pub(crate) fn resolve_default() -> Result<(), String> {
@@ -83,10 +83,8 @@ pub(crate) fn resolve_default() -> Result<(), String> {
     Ok(())
 }
 
-fn needs_default() -> Result<bool, String> {
-    Ok(DEFAULT_PENDING.get()
-        && !crate::python::has_selected_sql_connection()?
-        && !crate::python::r_sql_connection_selected()?)
+fn needs_default_before_python() -> Result<bool, String> {
+    Ok(DEFAULT_PENDING.get() && crate::python::sql_unselected_before_python()?)
 }
 
 /// Worker-facing SQL runtime router.
@@ -138,7 +136,7 @@ impl Bridge {
             );
             return Ok(());
         }
-        if needs_default()? && initialize_default()? == ManagedStartup::Interrupted {
+        if needs_default_before_python()? && initialize_default()? == ManagedStartup::Interrupted {
             crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
                 "KeyboardInterrupt",
                 "",

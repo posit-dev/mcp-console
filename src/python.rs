@@ -6,6 +6,7 @@ mod reticulate;
 mod startup;
 
 pub(crate) use inspection::{NativePython, explicit_executable, inspect_native};
+pub(crate) use library::sql_unselected_before_python;
 pub(crate) use requirements::{ActivationFailure, ensure_libpython_compatible};
 #[cfg(all(test, unix))]
 pub(crate) use requirements::{ActivationInput, activate_managed_environment};

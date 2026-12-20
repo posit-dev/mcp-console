@@ -30,7 +30,7 @@ pub extern "C-unwind" fn mcp_console_sql_use_r() -> harp::Result<SEXP> {
 #[allow(clippy::result_large_err)]
 #[harp::register]
 pub extern "C-unwind" fn mcp_console_sql_has_python_connection() -> harp::Result<SEXP> {
-    if super::needs_default().map_err(|error| harp::anyhow!("{error}"))? {
+    if super::needs_default_before_python().map_err(|error| harp::anyhow!("{error}"))? {
         super::resolve_default().map_err(|error| harp::anyhow!("{error}"))?;
     }
     let selected =

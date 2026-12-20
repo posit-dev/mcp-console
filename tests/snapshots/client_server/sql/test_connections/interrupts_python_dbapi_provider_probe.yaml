@@ -1,4 +1,12 @@
 ---
+config:
+  startup:
+    language: python
+    code: |
+      import sqlite3
+
+      _console.sql_connection(sqlite3.connect(":memory:"))
+---
 !same-as MCP initialization for this execution mode
 ---
 send:

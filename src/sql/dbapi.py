@@ -139,7 +139,7 @@ def sql_connection(connection: object = _UNSET) -> object:
 
 
 def has_selected_connection() -> bool:
-    return _connection is not None or (_native_enabled and not _r_selected)
+    return _connection is not None or (not _r_selected and _python_default())
 
 
 def use_r():
@@ -358,7 +358,7 @@ def _dispatch(source):
         _evaluate(source)
         return _PROVIDER_HANDLED
     if _restore_managed and not _native_enabled:
-        use_r()
+        take_managed_restore_request()
         return _PROVIDER_MANAGED
     return _PROVIDER_HANDLED if _native_enabled else _PROVIDER_R
 
@@ -462,7 +462,7 @@ def initialize_managed_connection() -> bool:
 def _select_native_connection():
     global _connection
 
-    if not _native_enabled:
+    if not _python_default():
         return False
     try:
         _connection = _ensure_managed_connection()
