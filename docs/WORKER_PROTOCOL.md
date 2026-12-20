@@ -124,7 +124,8 @@ The [Jupyter adapter](JUPYTER.md) maps a public `code` cell to `evaluate` with `
 Dependency changes are rejected by the server before dispatch; the adapter implements no preparation callbacks.
 
 `ready` follows Jupyter's kernel and IOPub readiness handshake.
-The active execution's `busy` status produces `cell_started`.
+The first matching `busy` status or input request produces `cell_started`.
+The input request can arrive first because stdin and IOPub use separate channels.
 Both its shell `execute_reply` and IOPub `idle` status must arrive before `completed`, so a shell reply cannot discard pending IOPub results.
 Kernel language errors remain diagnostic output followed by completion.
 Jupyter input requests consume newline-terminated strings from the generation's queued stdin; direct kernel-process stdin is unavailable.

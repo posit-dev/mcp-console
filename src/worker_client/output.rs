@@ -165,7 +165,7 @@ impl Response {
         !self.is_empty() || self.is_error
     }
 
-    pub(crate) fn discard_empty_idle(&mut self) -> bool {
+    pub(crate) fn settle_empty_idle(&mut self) -> bool {
         let empty = !self.is_error
             && matches!(self.terminal, Some(TerminalState::Idle))
             && matches!(self.preview.render_recorded().0.as_slice(),

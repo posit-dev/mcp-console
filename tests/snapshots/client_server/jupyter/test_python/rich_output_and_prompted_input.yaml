@@ -57,12 +57,14 @@ result:
   isError: false
 ---
 send:
-  code: >-
-    display({"image/png": "%%%", "text/plain": "fallback"}, raw=True)
+  code: |
+    for image in ("%%%", ""):
+        display({"image/png": image, "text/plain": "fallback"}, raw=True)
 result:
   content:
     - type: text
       text: |
+        fallback
         fallback
   isError: false
 ---

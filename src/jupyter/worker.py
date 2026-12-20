@@ -220,6 +220,8 @@ class Adapter:
                     image = base64.b64decode(value, validate=True)
                 except (ValueError, binascii.Error):
                     continue
+                if not image:
+                    continue
                 await self.emit(
                     "image",
                     data=base64.b64encode(image).decode("ascii"),
@@ -281,6 +283,12 @@ class Adapter:
         )
         self.current = Execution(request)
 
+    async def mark_started(self) -> None:
+        # A matching prompt can arrive over stdin before IOPub reports busy.
+        if not self.started:
+            self.started = True
+            await self.emit("cell_started")
+
     async def dispatch(self) -> None:
         assert self.client is not None and self.child is not None
         while True:
@@ -336,20 +344,20 @@ class Adapter:
                         if current is not None:
                             current.error_seen = True
                     elif current and kind == "status":
-                        if content["execution_state"] == "busy" and not self.started:
-                            self.started = True
-                            await self.emit("cell_started")
+                        if content["execution_state"] == "busy":
+                            await self.mark_started()
                         elif content["execution_state"] == "idle":
                             current.idle = True
                 elif current and channel == "shell" and kind == "execute_reply":
                     current.reply = content
                 elif current and channel == "stdin" and kind == "input_request":
+                    await self.mark_started()
                     await self.cancel_input()
                     self.input_pending = True
                     await self.emit("input_requested", prompt=content["prompt"])
                     await self.input_reply()
             if self.current and self.current.idle and self.current.reply is not None:
-                assert self.started, "kernel completed without publishing busy status"
+                assert self.started, "kernel completed before reporting cell entry"
                 await self.cancel_input()
                 reply = self.current.reply
                 if reply["status"] == "error" and not self.current.error_seen:

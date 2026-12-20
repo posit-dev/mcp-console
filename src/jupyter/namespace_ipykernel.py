@@ -6,6 +6,13 @@ enumeration. It is safe here only because all interfaces belong to the private
 namespace, with no host loopback or external route. Never use this on the host.
 """
 
+import sys
+
+# Match ipykernel_launcher's import isolation before loading the bootstrap.
+# IPython restores workspace imports for submitted code.
+if sys.path[0] == "":
+    del sys.path[0]
+
 import runpy
 from typing import Any
 

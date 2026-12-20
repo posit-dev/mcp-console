@@ -116,6 +116,9 @@ def default_sandbox_session(
             ),
         )
         if sys.platform == "linux":
+            (workspace / "zmq.py").write_text(
+                "raise ImportError('workspace module')", encoding="utf-8"
+            )
             environment.pop("JUPYTER_PATH")
             environment.pop("JUPYTER_DATA_DIR", None)
             environment["XDG_DATA_HOME"] = str(root)

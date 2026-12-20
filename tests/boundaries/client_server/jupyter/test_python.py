@@ -211,8 +211,12 @@ def test_rich_output_and_prompted_input(binary: Path) -> Transcript:
         client.send(control="interrupt", timeout_ms=0)
         client.expect("hello Ada\n", stdin="Ada\n")
         client.expect(
-            "fallback\n",
-            code='display({"image/png": "%%%", "text/plain": "fallback"}, raw=True)',
+            "fallback\nfallback\n",
+            # fmt: python
+            code=code("""
+                for image in ("%%%", ""):
+                    display({"image/png": image, "text/plain": "fallback"}, raw=True)
+                """),
         )
         client.expect("'Ada'\n", code="name")
         return client.finish()

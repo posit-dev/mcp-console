@@ -441,20 +441,22 @@ impl ConsoleServer {
             });
         }
         let mut observed = std::collections::BTreeMap::new();
+        let mut dormant_default = false;
         while let Some((name, runtime, mut response)) = polls.next().await {
             if response.is_empty_stopped() {
                 continue;
             }
+            // Settle the synthetic observation before awaiting another
+            // session. Cancellation must not recover it as real output.
+            if self.languages.kernel
+                && name == "default"
+                && runtime.worker.session_status() == "stopped"
+            {
+                dormant_default = response.settle_empty_idle();
+            }
             observed.insert(name, (runtime, response));
         }
-        // The default kernel launches lazily. Preserve an ordinary idle
-        // response when alone and never discard pending output or errors.
-        if self.languages.kernel
-            && observed.len() > 1
-            && let Some((runtime, response)) = observed.get_mut("default")
-            && runtime.worker.session_status() == "stopped"
-            && response.discard_empty_idle()
-        {
+        if dormant_default && observed.len() > 1 {
             observed.remove("default");
         }
         let responses = observed
