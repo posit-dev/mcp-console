@@ -472,6 +472,17 @@ def bare_runtime_environment(
     return environment
 
 
+def environment_without_r_preparation(directory: Path) -> dict[str, str]:
+    """Remove resolver executables and the installed reticulate bootstrap."""
+    if R.available:
+        environment, _ = r_test_environment()
+    else:
+        environment = os.environ.copy()
+    library = directory / "empty-library"
+    library.mkdir()
+    return bare_runtime_environment(environment, library)
+
+
 def python_inventory_client(
     binary: Path,
     execution: Execution,

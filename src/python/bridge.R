@@ -115,9 +115,91 @@ base::local(
       config
     }
 
-    install_managed_python <- function(...) {
+    # Read-only adapters have no transition callbacks. Project the current
+    # accepted requirements on each read, including subsequent MCP additions.
+    project_retained_requirements <- function(requirements) {
       managed <- .Call("mcp_console_python_retained_manifest")
+      seed <- jsonlite::fromJSON(managed)
+      packages <- unlist(seed$packages, use.names = FALSE)
+      python_version <- unlist(seed$python_version, use.names = FALSE)
+      if (!length(python_version)) {
+        python_version <- NULL
+      }
+      changed <- !identical(
+        manifest(
+          requirements$packages,
+          requirements$python_version,
+          requirements$exclude_newer
+        ),
+        manifest(packages, python_version, seed$exclude_newer)
+      )
+      if (changed) {
+        requirements$packages <- packages
+        requirements$python_version <- python_version
+        requirements$exclude_newer <- seed$exclude_newer
+        requirements$history <- c(
+          requirements$history,
+          list(list(
+            requested_from = "mcp-console",
+            env_is_package = FALSE,
+            packages = packages,
+            python_version = python_version,
+            exclude_newer = seed$exclude_newer,
+            exclude_newer_supplied = !is.null(seed$exclude_newer),
+            action = "set"
+          ))
+        )
+      }
+      requirements
+    }
+
+    install_managed_python <- function(replace_binding, compatible) {
       namespace <- asNamespace("reticulate")
+      bindings <- names(namespace)
+      # Even printing py_require() can look up a version. Only the host
+      # resolver owns the executable and its environment.
+      if ("resolve_python_version" %in% bindings) {
+        replace_binding(
+          "resolve_python_version",
+          function(constraints = NULL, uv = NULL) {
+            .Call(
+              "mcp_console_resolve_python_version",
+              version_request_json(constraints)
+            )
+          }
+        )
+      }
+      if (!compatible) {
+        read_only <- function(...) {
+          stop(
+            "installed reticulate lacks the hooks required for managed Python declarations",
+            call. = FALSE
+          )
+        }
+        # Older reticulate can prepare an environment before writing its
+        # manifest. Neither operation can proceed without the managed adapter.
+        if ("uv_get_or_create_env" %in% bindings) {
+          replace_binding("uv_get_or_create_env", read_only)
+        }
+        # Native startup may already have imported py_require. Keep its
+        # manifest readable but reject writes from every copy of the function.
+        if ("py_require" %in% bindings) {
+          requirements <- namespace$py_require()
+          rm(list = "python_requirements", envir = namespace$.globals)
+          makeActiveBinding(
+            "python_requirements",
+            function(value) {
+              if (missing(value)) {
+                return(project_retained_requirements(requirements))
+              }
+              read_only()
+            },
+            namespace$.globals
+          )
+        }
+        return(invisible())
+      }
+
       current_requirements <- function() {
         reticulate:::py_reqs_get()
       }
@@ -146,48 +228,8 @@ base::local(
           )
         )
       }
-      resolve_version <- function(constraints = NULL, uv = NULL) {
-        # The host resolver owns its executable and environment; worker code
-        # supplies only version constraints.
-        .Call(
-          "mcp_console_resolve_python_version",
-          version_request_json(constraints)
-        )
-      }
-      seed <- jsonlite::fromJSON(managed)
-      packages <- unlist(seed$packages, use.names = FALSE)
-      python_version <- unlist(seed$python_version, use.names = FALSE)
-      if (!length(python_version)) {
-        python_version <- NULL
-      }
       globals <- get(".globals", envir = namespace)
-      requirements <- reticulate:::py_reqs_get()
-      changed <- !identical(
-        manifest(
-          requirements$packages,
-          requirements$python_version,
-          requirements$exclude_newer
-        ),
-        manifest(packages, python_version, seed$exclude_newer)
-      )
-      if (changed) {
-        requirements$packages <- packages
-        requirements$python_version <- python_version
-        requirements$exclude_newer <- seed$exclude_newer
-        requirements$history <- c(
-          requirements$history,
-          list(list(
-            requested_from = "mcp-console",
-            env_is_package = FALSE,
-            packages = packages,
-            python_version = python_version,
-            exclude_newer = seed$exclude_newer,
-            exclude_newer_supplied = !is.null(seed$exclude_newer),
-            action = "set"
-          ))
-        )
-        globals$python_requirements <- requirements
-      }
+      requirements <- project_retained_requirements(current_requirements())
       stopifnot(
         !bindingIsActive("python_requirements", globals),
         !bindingIsLocked("python_requirements", globals)
@@ -212,18 +254,6 @@ base::local(
         globals
       )
 
-      replace_binding <- function(name, value) {
-        was_locked <- bindingIsLocked(name, namespace)
-        if (was_locked) {
-          unlockBinding(name, namespace)
-        }
-        on.exit(
-          if (was_locked) lockBinding(name, namespace),
-          add = TRUE
-        )
-        assign(name, value, envir = namespace)
-        invisible()
-      }
       # Keep reticulate's declaration checks and conversion metadata. The
       # native owner supplies the inspected identity and activates it.
       live_python_version <- function() {
@@ -324,7 +354,6 @@ base::local(
         )
       }
       replace_binding("uv_get_or_create_env", resolve)
-      replace_binding("resolve_python_version", resolve_version)
       transition <- function(current, request, initialized) {
         if (!is.null(.Call("mcp_console_running_python"))) {
           # A declaration against a live interpreter needs its R compatibility
@@ -413,14 +442,6 @@ base::local(
 
     if (!is.na(managed)) {
       Sys.unsetenv("MCP_CONSOLE_MANAGED_PYTHON")
-      setHook(
-        packageEvent("reticulate", "onLoad"),
-        install_managed_python,
-        action = "append"
-      )
-      if ("reticulate" %in% loadedNamespaces()) {
-        install_managed_python()
-      }
     }
 
     check_python_setup <- function(completed) {
@@ -499,7 +520,19 @@ base::local(
       invisible()
     }
     evaluate_impl <- function() {
+      if (identical(source, "select_for_bridge")) {
+        # Requested bridge access uses the normal R package resolution policy.
+        loadNamespace("reticulate")
+        return(selected_python())
+      }
       if (source %in% c("select", "select_optional")) {
+        # Standalone Python can use the selected interpreter even if an
+        # installed reticulate cannot load. Interrupts still propagate.
+        if (
+          !requireNamespace("reticulate", quietly = TRUE, lib.loc = .libPaths())
+        ) {
+          return("adapter_unavailable")
+        }
         return(selected_python(optional = identical(source, "select_optional")))
       }
       if (identical(source, "attach")) {

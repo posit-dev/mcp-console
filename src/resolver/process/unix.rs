@@ -67,8 +67,11 @@ pub(crate) fn resolver_command(program: &Path) -> Command {
     command
 }
 
-pub(crate) fn spawn_resolver(command: &mut Command) -> io::Result<Child> {
-    command.spawn()
+pub(crate) fn spawn_resolver(
+    command: &mut Command,
+    resolver: &super::ResolverProcess,
+) -> io::Result<Child> {
+    resolver.spawn_child(command)
 }
 
 pub(super) fn interrupt_resolver(child: &mut Child) -> io::Result<ResolverInterrupt> {

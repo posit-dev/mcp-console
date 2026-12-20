@@ -93,6 +93,7 @@ impl ClientConfiguration {
                 local_runtime: None,
                 custom_worker: true,
                 duckdb_extensions: Default::default(),
+                started_with_installed_r: false,
                 duckdb_r_targets: Vec::new(),
                 python: None,
                 r: None,
@@ -207,7 +208,7 @@ impl ClientConfiguration {
                 })
                 .transpose()?;
             let (preparation, snapshot) = Preparation::open_local(
-                if skip_python { Mode::R } else { Mode::Auto },
+                if skip_python { Mode::ROnly } else { Mode::Auto },
                 resolver_settings.clone(),
                 no_sandbox,
                 configured_python.as_deref(),
@@ -221,10 +222,7 @@ impl ClientConfiguration {
         };
         if discovery.selections.r_home.is_some()
             && !discovery.managed
-            && matches!(
-                r_settings.resolution,
-                crate::settings::Resolution::Explicit | crate::settings::Resolution::Fixed
-            )
+            && r_settings.resolution.requires_r_tooling()
         {
             let error = format!(
                 "r.resolution={} requires R startup preparation support",
@@ -386,6 +384,7 @@ impl ClientConfiguration {
                 local_runtime: Some(runtime),
                 custom_worker: false,
                 duckdb_extensions: Default::default(),
+                started_with_installed_r: false,
                 duckdb_r_targets: Vec::new(),
                 python,
                 r: None,

@@ -103,11 +103,25 @@ Installing or inspecting the helpers does not initialize Python, and ordinary R 
 For help, use `help("import", package = "reticulate")` for `py_import()`.
 The other helpers use their matching reticulate help topics, for example `help("py_run_string", package = "reticulate")`.
 
-`py_require()` without arguments returns the current R-side Python declarations.
+When reticulate provides `py_require()`, calling it without arguments returns the current R-side Python declarations.
 Evaluated declarations can authorize preparation under managed Python's `explicit` and `implicit` policies.
 The [`send` reference](API.md#python-declarations-from-r) owns acceptance, live changes, and restart requirements.
 
 Ordinary Python does not need to attach reticulate, and R can run without Python.
+Console can start the selected Python interpreter even when R cannot load reticulate or the installed version lacks the hooks Console uses for interoperability.
+If [native R startup](RUNTIME_CONFIGURATION.md#native-r-startup) initializes Python first through an incompatible version of reticulate, Console cannot verify the running interpreter.
+R remains usable.
+To run Python cells, remove the call that initializes Python from R startup and restart the session.
+
+With an incompatible version, calls to `py_import()`, `py_eval()`, and `py_run_string()` report a bridge error.
+Accessing attributes or items through `r`, Console's `py` proxy, or `reticulate::py` reports the same error.
+
+Console installs these checks after native R startup, so they also apply to later imports of `py`.
+If R attaches reticulate or a package imports `py` during startup, those earlier bindings can retain reticulate's original behavior.
+For example, with reticulate 1.46 and managed Python, reading `py$answer` through an earlier binding can return `NULL` even when `answer` exists in Python.
+
+For managed Python, `py_require()`, when available, shows the requirements Console accepted but cannot change them.
+If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting-and-replacing-requirements) by sending `{"requirements":{"action":"get"}}`.
 
 ## SQL and DuckDB
 

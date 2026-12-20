@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use super::{Discovery, Input, Mode, Operation, Output, Selections};
+use super::{Discovery, Input, Mode, Operation, Output, RLibraryFallback, Selections};
 #[cfg(unix)]
 use crate::process_io::{Io, duplicate};
 use crate::resolver::{self, ResolverControlOutcome, ResolverStopHandle};
@@ -14,6 +14,7 @@ struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    /// Cached only after the selected R preparation tools pass validation.
     #[serde(skip)]
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
@@ -51,11 +52,14 @@ impl Context {
             mode
         };
         let configured_python = std::env::var_os("RETICULATE_PYTHON");
-        let managed_python = !configured_python
-            .as_deref()
-            .is_some_and(|python| !python.is_empty() && python != OsStr::new("managed"));
+        // An R-only session can still use uv to run ir, but it does not need
+        // uv to prepare Python if that bootstrap fails.
+        let managed_python = !matches!(mode, Mode::ROnly)
+            && configured_python
+                .as_deref()
+                .is_none_or(|python| python.is_empty() || python == OsStr::new("managed"));
         let configured_python = configured_python.and_then(|python| python.into_string().ok());
-        if !matches!(mode, Mode::R) {
+        if !matches!(mode, Mode::R | Mode::ROnly) {
             let python =
                 resolver::ManagedPythonResolverConfiguration::capture().without_r_bootstrap();
             let has_uv = python.has_uv();
@@ -148,23 +152,32 @@ impl Context {
             Operation::R {
                 requirements,
                 defaults,
+                fallback,
             } => {
-                let configuration = self.prepare_r(on_started)?;
-                let (r, _) = resolver::defaults::resolve(
-                    "R package",
-                    requirements,
-                    defaults,
-                    |requirements, started| {
-                        resolver::resolve_r_with(configuration, requirements, started)
-                    },
-                    on_started,
-                    report,
-                )?;
+                let prepared = self.prepare_r(requirements, defaults, on_started, report);
+                let r = match (prepared, fallback) {
+                    (Ok(r), _) => Some(r),
+                    (
+                        Err(resolver::defaults::Failure::Unavailable(error)),
+                        RLibraryFallback::UseInstalled { require_tooling },
+                    ) if !require_tooling || self.r.is_some() => {
+                        report(format!(
+                            "Using installed R libraries after package preparation failed: {error}\n"
+                        ))?;
+                        None
+                    }
+                    (Err(error), _) => return Err(error.into()),
+                };
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }
             Operation::ResolveRStandalone { requirements } => {
                 let r = if let Some(configuration) = &self.r {
-                    resolver::resolve_r_with(configuration, requirements, on_started)?
+                    resolver::resolve_r_with(
+                        configuration,
+                        requirements,
+                        &resolver::process::ResolverProcess::new(),
+                        on_started,
+                    )?
                 } else {
                     resolver::resolve_r(requirements, on_started, |configuration| {
                         self.r = Some(configuration);
@@ -185,13 +198,14 @@ impl Context {
                     "Python package",
                     requirements.packages.clone(),
                     defaults,
-                    |packages, started| {
+                    |packages, process, started| {
                         let mut requirements = requirements.clone();
                         requirements.packages = packages;
                         resolver::resolve_python_manifest_for_host(
                             requirements,
                             &self.python,
                             selected_python.as_deref(),
+                            process,
                             started,
                         )
                     },
@@ -211,12 +225,6 @@ impl Context {
                 serde_json::to_value(crate::python::inspect_native(&executable, on_started)?)
                     .map_err(|error| error.to_string())
             }
-            Operation::Uv { r } => {
-                let r = r.on_host(self.rscript());
-                self.prepare_uv(Some(&r), on_started)?;
-                serde_json::to_value(self.python.selected_uv().expect("prepared uv"))
-                    .map_err(|error| error.to_string())
-            }
             Operation::Duckdb {
                 r,
                 extensions,
@@ -227,11 +235,11 @@ impl Context {
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
-                        resolver::resolve_duckdb_extensions(&r, &extensions, started)
+                        resolver::resolve_duckdb_extensions(&r, &extensions, process, started)
                     },
                     on_started,
                     report,
@@ -257,7 +265,7 @@ impl Context {
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
@@ -265,6 +273,7 @@ impl Context {
                             &python,
                             &extensions,
                             &extension_directory,
+                            process,
                             started,
                         )
                     },
@@ -276,20 +285,47 @@ impl Context {
         }
     }
 
-    // A session can start from prepared packages without invoking ir. Bootstrap
-    // its private resolver only when it first needs to resolve more packages.
     fn prepare_r(
         &mut self,
+        requirements: Vec<String>,
+        defaults: Vec<String>,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<&resolver::ManagedRResolverConfiguration, String> {
-        if self.r.is_none() {
-            let bootstrap = self
-                .bootstrap
-                .as_ref()
-                .ok_or("dynamic environment resolution is unavailable")?;
-            self.r = Some(bootstrap.prepare(&mut self.python, on_started)?);
-        }
-        Ok(self.r.as_ref().expect("prepared R resolver"))
+        report: &dyn Fn(String) -> Result<(), String>,
+    ) -> Result<resolver::ManagedR, resolver::defaults::Failure> {
+        use resolver::defaults::{Failure, attempt};
+        let configuration = match &self.r {
+            Some(r) => r,
+            None => {
+                let bootstrap = self.bootstrap.as_ref().ok_or_else(|| {
+                    Failure::Operation("dynamic environment resolution is unavailable".into())
+                })?;
+                let selected = attempt(on_started, |process, started| {
+                    bootstrap.prepare(&mut self.python, process, started)
+                })
+                .map_err(|failure| {
+                    // Python still needs a successful reticulate bootstrap if
+                    // it is the only source of uv for both package managers.
+                    if bootstrap.needs_ambient_uv() && self.managed_python && !self.python.has_uv()
+                    {
+                        Failure::Operation(failure.into())
+                    } else {
+                        failure
+                    }
+                })?;
+                self.r.insert(selected)
+            }
+        };
+        resolver::defaults::resolve(
+            "R package",
+            requirements,
+            defaults,
+            |requirements, process, started| {
+                resolver::resolve_r_with(configuration, requirements, process, started)
+            },
+            on_started,
+            report,
+        )
+        .map(|(r, _)| r)
     }
 
     fn prepare_uv(
@@ -301,13 +337,10 @@ impl Context {
             return Err("managed Python requirements are disabled because the session uses a user-selected Python environment".into());
         }
         if !self.python.has_uv() {
-            let r = r.ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
-            let configuration = self.prepare_r(on_started)?.clone();
-            // Bootstrapping ir through reticulate can itself select uv.
-            if !self.python.has_uv() {
-                let uv = configuration.resolve_uv(r, &self.python, on_started)?;
-                self.python.set_resolved_uv(uv);
-            }
+            let rscript = self.rscript.as_ref().ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
+            let uv =
+                resolver::managed_r::resolve_uv(Path::new(rscript), r, &self.python, on_started)?;
+            self.python.set_resolved_uv(uv);
         }
         Ok(())
     }

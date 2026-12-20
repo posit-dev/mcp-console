@@ -83,18 +83,22 @@ pub(crate) struct ManagedRBootstrap {
 }
 
 impl ManagedRBootstrap {
+    pub(super) fn needs_ambient_uv(&self) -> bool {
+        self.ir.is_none()
+    }
+
     pub(crate) fn prepare(
         &self,
         python: &mut super::ManagedPythonResolverConfiguration,
+        resolver: &ResolverProcess,
         on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<ManagedRResolverConfiguration, String> {
-        let resolver = ResolverProcess::new();
         let mut on_started = Some(on_started);
         let ir = match &self.ir {
             Some(ir) => ir.clone(),
             None => {
                 let uv = resolve_uv_with_rscript(
-                    &resolver,
+                    resolver,
                     &mut on_started,
                     &self.rscript,
                     python,
@@ -105,7 +109,7 @@ impl ManagedRBootstrap {
                 IrCommand::through_uv(uv)
             }
         };
-        validate_ir_version(&resolver, &mut on_started, &ir)?;
+        validate_ir_version(resolver, &mut on_started, &ir)?;
         Ok(ManagedRResolverConfiguration {
             ir,
             rscript: self.rscript.clone(),
@@ -119,41 +123,23 @@ pub(crate) struct ManagedRResolverConfiguration {
     rscript: PathBuf,
 }
 
-impl ManagedRResolverConfiguration {
-    pub(crate) fn resolve_uv(
-        &self,
-        managed_r: &ManagedR,
-        configuration: &super::ManagedPythonResolverConfiguration,
-        on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
-    ) -> Result<OsString, String> {
-        let resolver = ResolverProcess::new();
-        let mut on_started = Some(on_started);
-        let mut command = resolver_command(&self.rscript);
-        command.arg("--vanilla");
-        let _program = super::r_program::RProgram::append(&mut command, UV_BINARY_RESOLVER_SOURCE)?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        managed_r.configure_worker(&mut command)?;
-        configuration.configure_uv_bootstrap(&mut command);
-        let invocation = resolver.spawn(&mut command, None).map_err(|error| {
-            format!(
-                "failed to resolve `uv` with `{}`: {error}",
-                self.rscript.display()
-            )
-        })?;
-        let output = collect_resolver_output(
-            &resolver,
-            invocation,
-            &mut on_started,
-            &self.rscript,
-            "`uv`",
-        )?;
-        finish_uv_resolution(output, false)?.ok_or_else(|| {
-            "managed R environment does not provide reticulate `uv` resolution".to_string()
-        })
-    }
+pub(super) fn resolve_uv(
+    rscript: &Path,
+    managed_r: Option<&ManagedR>,
+    configuration: &super::ManagedPythonResolverConfiguration,
+    on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
+) -> Result<OsString, String> {
+    let resolver = ResolverProcess::new();
+    let output = run_uv_program(
+        &resolver,
+        &mut Some(on_started),
+        rscript,
+        configuration,
+        managed_r,
+        false,
+    )?;
+    finish_uv_resolution(output, false)?
+        .ok_or_else(|| "R environment does not provide reticulate `uv` resolution".to_string())
 }
 
 pub(crate) fn discover(
@@ -194,11 +180,11 @@ pub(crate) fn resolve_r(
 pub(crate) fn resolve_r_with(
     configuration: &ManagedRResolverConfiguration,
     requirements: Vec<String>,
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<ManagedR, String> {
-    let resolver = ResolverProcess::new();
     let mut on_started = Some(on_started);
-    resolve_r_with_process(configuration, requirements, &resolver, &mut on_started)
+    resolve_r_with_process(configuration, requirements, resolver, &mut on_started)
 }
 
 fn discover_r_resolver_with(
@@ -309,7 +295,7 @@ fn resolve_uv_with_rscript(
     configuration: &super::ManagedPythonResolverConfiguration,
     unavailable_is_bare: bool,
 ) -> Result<Option<OsString>, String> {
-    let output = run_uv_program(resolver, on_started, rscript, configuration, false)?;
+    let output = run_uv_program(resolver, on_started, rscript, configuration, None, false)?;
     finish_uv_resolution(output, unavailable_is_bare)
 }
 
@@ -319,7 +305,7 @@ fn probe_ambient_uv(
     rscript: &Path,
     configuration: &super::ManagedPythonResolverConfiguration,
 ) -> Result<bool, String> {
-    let output = run_uv_program(resolver, on_started, rscript, configuration, true)?;
+    let output = run_uv_program(resolver, on_started, rscript, configuration, None, true)?;
     if output.status.success() {
         Ok(true)
     } else if matches!(output.status.code(), Some(42 | 43)) {
@@ -334,6 +320,7 @@ fn run_uv_program(
     on_started: &mut Option<impl FnOnce(ResolverStopHandle) -> Result<(), String>>,
     rscript: &Path,
     configuration: &super::ManagedPythonResolverConfiguration,
+    managed_r: Option<&ManagedR>,
     probe_only: bool,
 ) -> Result<ResolverOutput, String> {
     let mut command = resolver_command(rscript);
@@ -343,6 +330,9 @@ fn run_uv_program(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(r) = managed_r {
+        r.configure_worker(&mut command)?;
+    }
     if probe_only {
         command.arg("--probe");
     }

@@ -39,6 +39,15 @@ pub(crate) struct Discovery {
     pub local_has_uv: Option<bool>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(crate) enum RLibraryFallback {
+    #[default]
+    RequireManaged,
+    UseInstalled {
+        require_tooling: bool,
+    },
+}
+
 /// Initial resolver choices, captured before any package operations.
 /// Only the resolver interprets the serialized host context.
 #[derive(Deserialize, Serialize)]
@@ -58,6 +67,8 @@ pub(crate) enum Operation {
         requirements: Vec<String>,
     },
     R {
+        #[serde(default)]
+        fallback: RLibraryFallback,
         requirements: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         defaults: Vec<String>,
@@ -77,9 +88,6 @@ pub(crate) enum Operation {
     },
     InspectPython {
         executable: std::path::PathBuf,
-    },
-    Uv {
-        r: ManagedR,
     },
     Duckdb {
         r: ManagedR,
@@ -103,6 +111,7 @@ pub(crate) enum Operation {
 pub(crate) enum Mode {
     #[default]
     R,
+    ROnly,
     PythonOnly,
     Custom,
     Auto,

@@ -70,7 +70,9 @@ impl Client {
             // Standalone Python discovers its default extensions during preparation.
             prepared.declaration() == prepared.startup_declaration()
         } else {
-            prepared.declaration() == key.declaration
+            // Installed libraries can match an empty declaration even when
+            // preparation failed. Only share a managed R library.
+            prepared.r.is_some() && prepared.declaration() == key.declaration
         };
         if complete {
             let result = Arc::new(PreparedPackages::capture(&prepared));

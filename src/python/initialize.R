@@ -22,15 +22,6 @@ base::local(
         )
     }
 
-    replace_binding <- function(name, value) {
-      was_locked <- bindingIsLocked(name, namespace)
-      if (was_locked) {
-        unlockBinding(name, namespace)
-      }
-      assign(name, value, envir = namespace)
-      if (was_locked) lockBinding(name, namespace)
-    }
-
     select_python <- function(
       required_module = NULL,
       use_environment = NULL,
@@ -214,6 +205,25 @@ base::local(
     }
 
     state$selected_python <- function(optional = FALSE) {
+      if (is.null(namespace)) {
+        # Native R startup can load CPython before Console sees reticulate.
+        # Without a compatible adapter we cannot register its identity or
+        # safely load the selected interpreter alongside it.
+        if (
+          reticulate::py_available(initialize = FALSE) &&
+            is.null(.Call("mcp_console_running_python"))
+        ) {
+          if (optional) {
+            return("null")
+          }
+          message(
+            "Error: R startup initialized Python with an incompatible version of reticulate. ",
+            "Restart without initializing Python in R startup."
+          )
+          return("")
+        }
+        return("adapter_unavailable")
+      }
       # Extend a fresh selection's cleanup through serialization. A cached
       # selection may already belong to a running interpreter.
       pending <- is.null(selected) &&
@@ -333,7 +343,76 @@ base::local(
     }
 
     install_python_initializer <- function(...) {
-      namespace <<- asNamespace("reticulate")
+      candidate <- asNamespace("reticulate")
+      replace_binding <- function(name, value) {
+        if (bindingIsLocked(name, candidate)) {
+          unlockBinding(name, candidate)
+          on.exit(lockBinding(name, candidate))
+        }
+        if (bindingIsActive(name, candidate)) {
+          makeActiveBinding(name, value, candidate)
+        } else {
+          assign(name, value, envir = candidate)
+        }
+      }
+      # Check both installers' targets before installing either adapter,
+      # including when native startup loaded reticulate.
+      hooks <- c(
+        "py",
+        "initialize_python",
+        "ensure_python_initialized",
+        "use_python",
+        "py_inject_hooks",
+        "install_interrupt_handlers"
+      )
+      if (!is.na(state$managed)) {
+        hooks <- c(
+          hooks,
+          "uv_get_or_create_env",
+          "resolve_python_version",
+          "py_reqs_transition"
+        )
+      }
+      bindings <- names(candidate)
+      compatible <- all(hooks %in% bindings) && bindingIsActive("py", candidate)
+      if (!is.na(state$managed)) {
+        state$install_managed_python(replace_binding, compatible)
+      }
+      if (!compatible) {
+        bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
+        unavailable <- function(...) {
+          stop(bridge_error, call. = FALSE)
+        }
+        # Native startup can initialize Python before these hooks run. The
+        # evaluation helpers then skip the initialization check.
+        calls <- c(
+          "ensure_python_initialized",
+          "py_eval_impl",
+          "py_run_string_impl"
+        )
+        for (name in intersect(calls, bindings)) {
+          replace_binding(name, unavailable)
+        }
+        # Even a saved r proxy resolves its environment before evaluating or
+        # assigning. Return a Python error directly through reticulate's callback
+        # restart. Converting an R condition would reenter the disabled bridge.
+        if ("py_resolve_envir" %in% bindings) {
+          replace_binding("py_resolve_envir", function() {
+            invokeRestart("raise_py_exception", bridge_error)
+          })
+        }
+        # library() reads py to check for conflicts. Reject all three forms
+        # of indexing so assignment cannot create an unrelated R list.
+        if ("py" %in% bindings && bindingIsActive("py", candidate)) {
+          proxy <- structure(list(), class = "mcp_console_unavailable_py")
+          for (op in c("$", "$<-", "[", "[<-", "[[", "[[<-")) {
+            registerS3method(op, class(proxy), unavailable, envir = baseenv())
+          }
+          replace_binding("py", function() proxy)
+        }
+        return(invisible())
+      }
+      namespace <<- candidate
       globals <<- get(".globals", envir = namespace)
       if (
         .Platform$OS.type == "windows" &&
@@ -396,33 +475,22 @@ base::local(
       })
       original_py <- activeBindingFunction("py", namespace)
       lazy_main <- NULL
-      was_locked <- bindingIsLocked("py", namespace)
-      if (was_locked) {
-        unlockBinding("py", namespace)
-      }
-      makeActiveBinding(
-        "py",
-        function() {
-          if (!is.null(globals$py_config)) {
-            namespace$ensure_python_initialized()
-            return(original_py())
-          }
-          # Initialization hooks retain reticulate's previous NULL behavior.
-          if (initializing) {
-            return(NULL)
-          }
-          # Package conflict checks read active bindings. A delayed module
-          # attaches only on attribute access, through reticulate's own proxy.
-          if (is.null(lazy_main)) {
-            lazy_main <<- namespace$import_main(delay_load = TRUE)
-          }
-          lazy_main
-        },
-        namespace
-      )
-      if (was_locked) {
-        lockBinding("py", namespace)
-      }
+      replace_binding("py", function() {
+        if (!is.null(globals$py_config)) {
+          namespace$ensure_python_initialized()
+          return(original_py())
+        }
+        # Initialization hooks retain reticulate's previous NULL behavior.
+        if (initializing) {
+          return(NULL)
+        }
+        # Package conflict checks read active bindings. A delayed module
+        # attaches only on attribute access, through reticulate's own proxy.
+        if (is.null(lazy_main)) {
+          lazy_main <<- namespace$import_main(delay_load = TRUE)
+        }
+        lazy_main
+      })
       original_use_python <- get("use_python", envir = namespace)
       replace_binding("use_python", function(python, required = NULL) {
         running <- .Call("mcp_console_running_python")

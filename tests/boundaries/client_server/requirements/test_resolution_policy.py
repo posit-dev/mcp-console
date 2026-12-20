@@ -1,7 +1,6 @@
 """Independent dependency policies at the public MCP boundary."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -44,8 +43,8 @@ from support.requirements import (
 )
 from support.r import r_test_environment
 from support.resolvers import (
-    bare_runtime_environment,
     checkpoint_uv_environment,
+    environment_without_r_preparation,
     ir_run_records,
     recording_ir_environment,
     recording_uv_environment,
@@ -602,9 +601,7 @@ def test_promised_r_startup_requires_tooling(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         selected = venv(root)
-        env, _ = r_test_environment()
-        env = bare_runtime_environment(env, root / "empty-library")
-        env["PATH"] = os.defpath
+        env = environment_without_r_preparation(root)
         for mode, packages in (("explicit", None), ("fixed", [])):
             r = {"resolution": mode}
             if packages is not None:

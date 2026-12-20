@@ -27,23 +27,25 @@ UTF8_LOCALE = (
 )
 
 
+def _selected_rscript(environment: dict[str, str]) -> Path:
+    name = "Rscript.exe" if os.name == "nt" else "Rscript"
+    return Path(environment["R_HOME"]) / "bin" / name
+
+
 def r_test_environment() -> tuple[dict[str, str], Path]:
     environment = os.environ.copy()
     # Keep personal startup code out of isolated fixture libraries.
     for name in ("R_ENVIRON", "R_ENVIRON_USER", "R_PROFILE", "R_PROFILE_USER"):
         environment[name] = os.devnull
-    if r_home := environment.get("R_HOME"):
-        home = Path(r_home)
-    else:
+    if not environment.get("R_HOME"):
         output = subprocess.run(
             [shutil.which("R") or "R", "RHOME"],
             check=True,
             capture_output=True,
             text=True,
         )
-        home = Path(output.stdout.strip())
-        environment["R_HOME"] = str(home)
-    return environment, home / "bin" / ("Rscript.exe" if os.name == "nt" else "Rscript")
+        environment["R_HOME"] = output.stdout.strip()
+    return environment, _selected_rscript(environment)
 
 
 def r_duckdb_snapshot_environment() -> dict[str, str]:
@@ -58,6 +60,31 @@ def r_duckdb_snapshot_environment() -> dict[str, str]:
     # must fail before cancellation if this fixture loses its selected driver.
     environment["IR_EXCLUDE_NEWER"] = "2026-10-22"
     return environment
+
+
+def installed_r_library(environment: dict[str, str], *packages: str) -> Path:
+    """Prepare real packages to supply as an installed R library to a worker."""
+    requirements = []
+    for package in packages:
+        requirements.extend(("--with", package))
+    library = Path(
+        subprocess.check_output(
+            [
+                shutil.which("ir"),
+                "run",
+                "--rscript",
+                _selected_rscript(environment),
+                "--isolated",
+                *requirements,
+                "-e",
+                "cat(.libPaths()[1L])",
+            ],
+            env=environment,
+            text=True,
+        )
+    )
+    assert all((library / package).is_dir() for package in packages)
+    return library
 
 
 def r_duckdb_view_environment() -> dict[str, str]:
@@ -75,11 +102,7 @@ def install_r_startup(
     directory: Path, environment: dict[str, str], source: str
 ) -> Path:
     """Install the shared interactive startup package with a case-specific script."""
-    rscript = (
-        Path(environment["R_HOME"])
-        / "bin"
-        / ("Rscript.exe" if os.name == "nt" else "Rscript")
-    )
+    rscript = _selected_rscript(environment)
     libraries = subprocess.check_output(
         [rscript, "--vanilla", "-e", "writeLines(.libPaths())"],
         env=environment,
@@ -152,8 +175,6 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
 
 def isolate_system_reticulate(environment: dict[str, str], library: Path) -> None:
     """Keep the installation library from bootstrapping uv in bare R cases."""
-    if os.name != "posix":
-        return
     home = environment.get("R_HOME")
     if not home and (r := shutil.which("R", path=environment["PATH"])):
         home = subprocess.check_output([r, "RHOME"], env=environment, text=True).strip()
@@ -164,6 +185,19 @@ def isolate_system_reticulate(environment: dict[str, str], library: Path) -> Non
     # redirected. Keep the selected R and only its standard packages.
     library.mkdir(exist_ok=True)
     environment["R_HOME"] = home
+    if os.name == "nt":
+        # Rterm derives its home from its executable. Copy the installation
+        # without reticulate so Rscript and embedded R see the same library
+        # without requiring symlink privileges.
+        selected = shutil.copytree(
+            home,
+            library / "R",
+            ignore=lambda path, names: (
+                {"reticulate"} if Path(path) == Path(home) / "library" else ()
+            ),
+        )
+        environment.update(R_HOME=str(selected), RHOME=str(selected))
+        return
     selected = isolated_r_home(library, environment)
     packages = selected / "library"
     packages.unlink()
@@ -175,13 +209,7 @@ def isolate_system_reticulate(environment: dict[str, str], library: Path) -> Non
 
 def reference_r_error(environment: dict[str, str], source: str) -> str:
     result = subprocess.run(
-        [
-            Path(environment["R_HOME"])
-            / "bin"
-            / ("Rscript.exe" if os.name == "nt" else "Rscript"),
-            "--vanilla",
-            "-",
-        ],
+        [_selected_rscript(environment), "--vanilla", "-"],
         input=source,
         env=environment,
         stdout=subprocess.PIPE,

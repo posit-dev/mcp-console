@@ -1,7 +1,6 @@
 """Configured startup declarations through the public MCP interface."""
 
 import json
-import os
 import sys
 import tempfile
 from pathlib import Path
@@ -16,7 +15,7 @@ from support.normalization import code
 from support.records import Transcript
 from support.requirements import POSIX, R, command, requires
 from support.resolvers import (
-    bare_runtime_environment,
+    environment_without_r_preparation,
     expose_uv,
     recording_uv_environment,
 )
@@ -377,11 +376,10 @@ def test_requested_r_packages_require_preparation(
         selected = venv(root)
         tools = root / "tools"
         tools.mkdir()
-        environments = {"without R": environment(tools)}
-        bare, _ = r_test_environment()
-        bare = bare_runtime_environment(bare, root / "empty-library")
-        bare["PATH"] = os.defpath
-        environments["without R preparation"] = bare
+        environments = {
+            "without R": environment(tools),
+            "without R preparation": environment_without_r_preparation(root),
+        }
         for label, env in environments.items():
             configure(root, {"existing": str(selected)}, r={"packages": ["praise"]})
             with McpClient(binary, execution.serve(), env, root) as client:

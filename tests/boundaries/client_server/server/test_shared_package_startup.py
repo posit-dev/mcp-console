@@ -103,6 +103,41 @@ def test_reuse_preserves_failed_resolver_barrier(binary: Path) -> Transcript:
 
 
 @requires(POSIX, R, command("ir"))
+@executions(DIRECT)
+def test_retries_r_after_installed_library_fallback(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        env, _ = recording_ir_environment(
+            root,
+            fail_requirement="nanoarrow",
+            failure_output="fixture R resolver unavailable\n",
+        )
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c", "cache=host", "-c", "languages=[r]", "-c", "r.packages=[]"
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            # Both named sessions must reuse the same completed discovery.
+            state = client.send(requirements={"action": "get"})
+            assert not state["structuredContent"]["prepared"], state
+            # Even an empty declaration needs the managed runtime packages.
+            request = {"requirements": {"action": "set"}, "r": "1 + 1"}
+            result = client.expect(None, session="first", **request)
+            assert "Using installed R libraries" in result["content"][0]["text"], result
+            Path(env["MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"]).unlink()
+            client.expect("[1] 2\n", session="second", **request)
+            state = client.send(session="second", requirements={"action": "get"})
+            assert state["structuredContent"]["prepared"], state
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
 @executions(DIRECT, SANDBOXED)
 def test_reuses_startup_r_packages_after_session_additions(
     binary: Path, execution: Execution
