@@ -1,0 +1,35 @@
+---
+scenario: Restart cancels the first cell before preparation selects its worker.
+fixture: >-
+  Hold startup until the cell is admitted, then block uv while it prepares
+  six.
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: import six
+  note: An abandoned import.
+  requirements:
+    python:
+      - six
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [active evaluation stopped by session restart request]
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false

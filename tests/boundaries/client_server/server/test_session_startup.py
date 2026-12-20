@@ -15,31 +15,66 @@ from support.discovery import discovery_environment
 from support.execution import DIRECT
 from support.normalization import normalize_process_diagnostic, normalize_recording
 from support.records import Transcript
-from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, command, requires
+from support.requirements import (
+    NATIVE_FIXTURES,
+    POSIX,
+    PROCESS_EVENTS,
+    command,
+    requires,
+)
 from support.suites import run_this_suite
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.server.test_startup import wait_for_send_admission
 
 
-@requires(command("rustc"))
-def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
+@requires(POSIX, command("rustc"))
+def test_named_discovery_can_finish_before_default(binary: Path) -> Transcript:
     with discovery_environment() as (environment, discovery):
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(binary, DIRECT.serve(), environment) as client:
             client.initialize_and_list_tools()
-            client.expect("42\n", python="42")
-            hidden.rename(discovery.executable)
+            discovery.wait("default is probing R")
+            hidden = discovery.executable.with_name("hidden-R")
+            discovery.executable.rename(hidden)
+            try:
+                client.expect("42\n", session="alpha", python="6 * 7")
+            finally:
+                hidden.rename(discovery.executable)
+                discovery.release()
+
+            # The older attempt still reports its own failure. Its retry can
+            # reuse alpha's completed Python-only discovery despite R on PATH.
+            failed = client.send(session="default")
+            assert failed["isError"] and "fixture R discovery failed" in str(failed), (
+                failed
+            )
+            client.expect(
+                "[runtime discovery retried]\n42\n[done]",
+                control="restart",
+                python="6 * 7",
+            )
+            return json.loads(normalize_process_diagnostic(json.dumps(client.finish())))
+
+
+@requires(command("rustc"))
+def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
+    with discovery_environment(fail_default=True) as (environment, discovery):
+        environment["RETICULATE_PYTHON"] = sys.executable
+        with McpClient(binary, DIRECT.serve(), environment) as client:
+            failure = discovery.fail_default(client)
             pending = client.start_send(
                 session="alpha", python="raise AssertionError('cell executed')"
             )
-            discovery.wait("named runtime discovery is blocked after default is ready")
+            discovery.wait("named runtime discovery is blocked after default failed")
             client.stdin.close()
             client.receive(pending)
             assert pending["result"]["isError"] is True, pending
             assert "cell executed" not in str(pending["result"]), pending
-            transcript = client.finish()
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == failure + "\n", stderr
+            transcript.append({"stderr": stderr})
         return json.loads(
             normalize_process_diagnostic(json.dumps(transcript)).replace(
                 str(discovery.root), "<discovery>"
@@ -51,10 +86,11 @@ def test_closed_input_cancels_named_discovery(binary: Path) -> Transcript:
 def test_cancelled_aggregate_poll_releases_named_startup_observation(
     binary: Path,
 ) -> Transcript:
-    with discovery_environment() as (environment, discovery), ExitStack() as resources:
+    with (
+        discovery_environment(fail_default=True) as (environment, discovery),
+        ExitStack() as resources,
+    ):
         root = discovery.root
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
         environment["RETICULATE_PYTHON"] = sys.executable
         write_reached = resources.enter_context(
             closing(FifoCheckpoint.create(root / "write-reached"))
@@ -78,9 +114,7 @@ def test_cancelled_aggregate_poll_releases_named_startup_observation(
             }
         )
         with McpClient(binary, DIRECT.serve(), environment, root) as client:
-            client.initialize_and_list_tools()
-            client.expect("42\n", python="42")
-            hidden.rename(discovery.executable)
+            failure = discovery.fail_default(client)
             accepted = client.send(session="alpha", python="42", timeout_ms=0)
             assert accepted["isError"] is False, accepted
             discovery.wait("named discovery stays blocked throughout cancellation")
@@ -139,14 +173,22 @@ def test_cancelled_aggregate_poll_releases_named_startup_observation(
                     }, cancelled
                     if selection:
                         armed.touch()
+                        # The held write returns only on release, so the recording
+                        # cannot yet hold this reply's delivery.
+                        client.recording_receipts = False
                     observed = client.send(session="alpha", timeout_ms=0)
+                    client.recording_receipts = True
                     assert observed["isError"] is False, observed
                     assert observed["content"][0]["text"].endswith(
                         "[running; poll with an empty send]"
                     ), observed
             finally:
                 write_release.release()
-            return normalize_recording(client.finish(), root)
+            transcript, stderr = client.finish_with_standard_error(
+                expected_exit_status=1
+            )
+            assert stderr == failure + "\n", stderr
+            return normalize_recording(transcript + [{"stderr": stderr}], root)
 
 
 if __name__ == "__main__":

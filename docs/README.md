@@ -13,7 +13,7 @@ These guides introduce Console through a session with your agent:
 1. [Get started](getting-started.qmd): connect an agent and try a first analysis.
 2. [Sessions and languages](BUILTIN_RUNTIME.md): run code and build on earlier results.
 3. [Packages and environments](REQUIREMENTS.md): use packages without preparing an environment yourself.
-4. [Sandbox and trust](SANDBOX.md): understand what the agent can access.
+4. [Sandbox and capabilities](SANDBOX.md): understand what the agent can access.
 5. [Recordings and reports](RECORDING.md): inspect and reuse the work.
 
 ## I want to… {#task-index}
@@ -27,7 +27,7 @@ These guides introduce Console through a session with your agent:
 | Use Console from Python                                      | [Use Console from Python](PYTHON.md)                      |
 | Explore data across R, Python, and SQL                       | [Sessions and languages](BUILTIN_RUNTIME.md)              |
 | Use packages or an existing Python environment               | [Packages and environments](REQUIREMENTS.md)              |
-| Give the agent access to files or a service                  | [Sandbox and trust](SANDBOX.md)                           |
+| Give the agent access to files or a service                  | [Sandbox and capabilities](SANDBOX.md)                    |
 | Find recorded output or turn an analysis into a report       | [Recordings and reports](RECORDING.md)                    |
 | Prepare a data assistant with its own tools and environment  | [Build a data assistant](BUILD.md#build-a-data-assistant) |
 | Implement a client that submits code and manages the session | [Drive send directly](SEND_OPERATIONS.md)                 |

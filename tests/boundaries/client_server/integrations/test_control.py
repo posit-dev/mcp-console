@@ -2,15 +2,13 @@
 
 import json
 import os
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -19,76 +17,14 @@ from boundaries.client_server.python.test_without_r import selected_environment
 from support.assertions import release_worker_callback_gate
 from support.allocations import AllocationProfile
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
-from support.client import McpClient, TextReader
+from support.client import McpClient
+from support.control import ControlClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_recording
 from support.previews import recording_events
 from support.records import Transcript, TranscriptWithCompanions
 from support.requirements import NATIVE_FIXTURES, POSIX, R, R_EVENT_LOOP, requires
 from support.suites import run_this_suite
-
-
-class ControlClient:
-    def __init__(self, path: Path) -> None:
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(30)
-        self.socket.connect(str(path))
-        self.reader = TextReader(self.socket)
-        self.transcript: list[dict[str, Any]] = []
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.reader.close()
-
-    def start(self, **request: Any) -> dict[str, Any]:
-        request = {"id": str(len(self.transcript) + 1), **request}
-        self.socket.sendall(json.dumps(request).encode() + b"\n")
-        entry = {"request": request}
-        self.transcript.append(entry)
-        return entry
-
-    def receive(
-        self,
-        entry: dict[str, Any],
-        *,
-        invalid: bool = False,
-        timeout: float = 60,
-    ) -> dict[str, Any]:
-        response = json.loads(self.reader.readline(timeout=timeout))
-        assert response["id"] == (None if invalid else entry["request"]["id"]), response
-        assert response.keys() in ({"id", "result"}, {"id", "error"}), response
-        entry["response"] = response
-        return response
-
-    def request(
-        self, *, response_timeout: float = 60, **request: Any
-    ) -> dict[str, Any]:
-        return self.receive(self.start(**request), timeout=response_timeout)
-
-    def wait_for_idle(self, client: McpClient, *, session: str = "default") -> None:
-        """Observe delivery settlement before a nonwaiting integrator operation."""
-        deadline = client.response_deadline()
-        first = len(self.transcript)
-        while True:
-            remaining = deadline - time.monotonic()
-            assert remaining > 0, "MCP response delivery did not settle"
-            response = self.request(
-                op="status", session=session, response_timeout=remaining
-            )
-            status = response["result"]
-            if status["state"] == "idle":
-                assert status == {"state": "idle", "idle": True, "evaluation": None}, (
-                    status
-                )
-                break
-            assert status["state"] in {"busy", "awaiting_result"}, status
-        # Every intermediate observation was checked. Retain the exact final
-        # status while keeping scheduling-dependent poll counts out of snapshots.
-        observed = self.transcript[first]
-        observed["response"] = {**response, "id": observed["request"]["id"]}
-        self.transcript[first:] = [observed]
 
 
 def result_text(response: dict[str, Any]) -> str:
@@ -660,7 +596,7 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
             client.transcript.append(
                 {
                     "scenario": "Cancelled MCP control keeps its error separate from an integrator cell.",
-                    "fixture": "The Python cell ignores SIGINT and waits at a FIFO. A native checkpoint holds the MCP result before journaling so cancellation follows result assembly.",
+                    "fixture": "The Python cell ignores SIGINT and waits at a FIFO. A native checkpoint holds the write of the MCP result so cancellation follows result assembly.",
                 }
             )
             client.initialize_and_list_tools()
@@ -720,14 +656,7 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
                             control="interrupt", python="sentinel = 99"
                         )
                         interrupted.append(request)
-                        result_reached.wait(
-                            "MCP interrupt result owns delivery", client=client
-                        )
-                        client.notify(
-                            "notifications/cancelled", requestId=request["id"]
-                        )
-                        assert client.request("ping")["result"] == {}
-                        result_release.release()
+                        cancel_result(client, request, result_reached, result_release)
                     profile.pause_results(False)
                     preview = inspector.request(op="preview")
                     release.release()
@@ -752,9 +681,6 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
                         ],
                         "isError": True,
                     }, recovered
-                    assert all("result" not in request for request in interrupted), (
-                        interrupted
-                    )
                     client.expect("\n[idle]")
                     client.expect("0\n", python="print(sentinel)")
                     transcript = normalize_recording(client.finish(), root)

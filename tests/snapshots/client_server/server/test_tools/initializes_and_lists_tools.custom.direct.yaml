@@ -13,7 +13,11 @@ result:
     tools: {}
   serverInfo:
     name: mcp-console
+    title: MCP Console
     version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
   instructions: >-
     Persistent custom-worker R, Python, and SQL REPL. Reuse objects across
     calls to inspect results, test hypotheses, and compare approaches.
@@ -26,6 +30,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: >-
         Persistent custom-worker R, Python, and SQL REPL. Reuse objects across
         calls to inspect results, test hypotheses, and compare approaches.
@@ -165,8 +170,9 @@ result:
                   add (default) accumulates up to 64 entries per language per call; bare {} is invalid.
                   set replaces the whole declaration without defaults; omitted lists/constraints are empty,
                   even with only action supplied. reset restores startup defaults and rejects payload fields.
-                  Changed set/reset with a live worker require control="restart"; unchanged declarations are
-                  no-ops. set accepts the complete accumulated manifest without add's per-list limit.
+                  Changed set/reset with a live worker require control="restart". Repeating a prepared
+                  declaration is a no-op. An initial set prepares its entries even when they match startup
+                  defaults. set accepts the complete accumulated manifest without add's per-list limit.
                 type: string
                 enum:
                   - get

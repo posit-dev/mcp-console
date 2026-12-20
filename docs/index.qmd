@@ -21,7 +21,7 @@ You can also use Console from [R](R.md) or [Python](PYTHON.md).
 [Get started](getting-started.qmd){.btn .btn-primary} [Build on Console](BUILD.md){.btn .btn-outline-primary} [Reference](REFERENCE.md){.btn .btn-outline-primary}
 :::
 
-Console provides a unified API across macOS, Linux, and Windows x64.
+Console provides a unified API across macOS, Linux, and Windows on x86-64 and ARM64.
 It is currently a **development preview**.
 
 ## Work iteratively
@@ -54,7 +54,7 @@ An OS-level sandbox enforces limits on file and network access.
 
 The default `read_only` sandbox profile lets the agent's code read your files but prevents it from editing them or connecting to the network.
 You can customize these permissions to allow writes to selected paths, block reads from selected paths, and control network access with domain allowlists or denylists.
-See [Sandbox and trust](SANDBOX.md) for the defaults and how to adapt them to your work.
+See [Sandbox and capabilities](SANDBOX.md) for the defaults and how to adapt them to your work.
 
 <span id="run-commands-in-a-sandbox"></span>
 
@@ -86,7 +86,7 @@ They also provide a starting point for reproducible analyses and reports.
 Replace the complete tool description and instructions, choose which language interfaces and parameters the model can use, and preconfigure the runtime.
 Set sandbox permissions to control access to files and networks.
 
-For example, build a [data chat with only SQL and a selected database connection](BUILD.md#build-a-data-assistant), or a reporting assistant with a prepared R or Python environment.
+For example, build a [Shiny app with ellmer](SHINY.md), a [data chat with only SQL and a selected database connection](BUILD.md#build-a-data-assistant), or a reporting assistant with a prepared R or Python environment.
 
 [Build on Console](BUILD.md) introduces tool customization, prepared sessions, and the R and Python clients.
 

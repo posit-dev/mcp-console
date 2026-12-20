@@ -1,0 +1,37 @@
+---
+fixture: The resolver's TMPDIR does not exist.
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: mre
+  python: 1 + 1
+result:
+  content:
+    - type: text
+      text: |
+        Using installed R libraries after package preparation failed: No such file or directory (os error 2) at path "<temporary path>"
+        2
+  isError: false
+---
+send:
+  session: mre
+  requirements:
+    r:
+      - jsonlite
+  python: ran = True
+result:
+  content:
+    - type: text
+      text: No such file or directory (os error 2) at path "<temporary path>"
+  isError: true
+---
+send:
+  session: mre
+  python: "'ran' in globals()"
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false

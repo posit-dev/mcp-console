@@ -17,7 +17,17 @@ mcp-console:
 
 ```{r}
 #| error: true
-1 + 1
+retained <- 2L
+```
+
+```{python}
+#| error: true
+open("python-ran", "w").close()
+```
+
+```{r}
+#| error: true
+retained
 ```
 
 ```{r}

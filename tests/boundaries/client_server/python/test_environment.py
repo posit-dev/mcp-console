@@ -14,11 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.progress import without_elapsed
 from support.assertions import last_result_text
-from support.checkpoints import FifoCheckpoint
+from support.checkpoints import FifoCheckpoint, wait_for_checkpoint, wait_for_path
 from support.client import McpClient
-from support.events import Events
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
+from support.previews import cell_output_path
+from support.python import write_test_wheel
 from support.records import Transcript
 from support.snapshots import execution_snapshots, platform_snapshots
 from support.requirements import (
@@ -30,6 +31,7 @@ from support.requirements import (
     requires,
 )
 from support.suites import run_this_suite
+from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.server.test_no_r import no_r_environment
 
 
@@ -438,7 +440,6 @@ def test_compacts_native_duckdb_progress_bar(
                 no_r_environment(root),
                 current_directory=root,
             ) as client,
-            Events() as events,
         ):
             client.initialize_and_list_tools()
             # Finish startup and preparation before observing native progress.
@@ -464,19 +465,22 @@ def test_compacts_native_duckdb_progress_bar(
 
                 progress = (root / "progress.bin").read_bytes()
                 session = next((root / ".agents/console/sessions").iterdir())
-                raw = session / "capture/sessions/001/cell-002.txt"
-                events.watch_file(raw)
+                # Preparing DuckDB can replace an unused prewarmed worker.
+                # Follow the recorded owner and gate stdout until capture opens.
+                await_event(client, root, "cell_started", lambda e: e["call_id"] == 2)
+                raw = cell_output_path(session, 2)
+                wait_for_path(raw, "DuckDB cell capture opened", client=client)
                 response = client.start_send(session="default", timeout_ms=220_000)
                 release.release()
                 # Native stdout and completion use independent transports. The
                 # public recording proves the server received every redraw before
                 # the worker is allowed to complete this response interval.
-                deadline = time.monotonic() + 10
-                while raw.read_bytes() != progress:
-                    remaining = deadline - time.monotonic()
-                    assert remaining > 0 and events.wait(remaining), (
-                        "native progress did not reach the server recording"
-                    )
+                wait_for_checkpoint(
+                    lambda: raw if raw.read_bytes() == progress else None,
+                    "native progress reached the server recording",
+                    root=raw,
+                    client=client,
+                )
                 completion.release()
                 client.receive(response)
             finally:
@@ -501,7 +505,7 @@ def test_compacts_native_duckdb_progress_bar(
             return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_uses_200_column_default(binary: Path, execution: Execution) -> Transcript:
     client = McpClient(binary, execution.serve())
     client.initialize_and_list_tools()
@@ -535,7 +539,7 @@ NumPy linewidth: 200
     return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 @requires(R)
 def test_uses_200_column_default_after_r_initializes_python(
     binary: Path,
@@ -578,6 +582,10 @@ def test_prints_requirements_with_host_uv_cache(
         environment = os.environ.copy()
         trusted_cache = temporary / "trusted-uv-cache"
         worker_cache = temporary / "worker-uv-cache"
+        # Exercise a real bootstrap and live addition in a fresh host cache
+        # without downloading the full default package set for each mode.
+        index = write_test_wheel(temporary, "mcp_console_initial", "value = 1")
+        write_test_wheel(temporary, "mcp_console_added", "value = 2")
         uv_record = temporary / "uv-environment.jsonl"
         real_uv = shutil.which("uv")
         assert real_uv is not None, "real uv is required"
@@ -589,12 +597,17 @@ def test_prints_requirements_with_host_uv_cache(
         environment["MCP_CONSOLE_TEST_WORKER_UV_CACHE"] = str(worker_cache)
         environment["UV_CACHE_DIR"] = str(trusted_cache)
         environment["UV_TOOL_DIR"] = str(temporary)
-        environment["UV_DEFAULT_INDEX"] = "https://pypi.org/simple"
+        environment["UV_DEFAULT_INDEX"] = index.as_uri()
         environment["UV_OFFLINE"] = "1"
         client = McpClient(
             binary,
             execution.serve(
-                "-c", "python.managed.resolution=implicit", "-c", "cache=host"
+                "-c",
+                "python.managed.resolution=implicit",
+                "-c",
+                "python.managed.packages=[mcp_console_initial]",
+                "-c",
+                "cache=host",
             ),
             environment,
             current_directory=temporary,
@@ -608,10 +621,11 @@ def test_prints_requirements_with_host_uv_cache(
               UV_CACHE_DIR = worker_cache,
               UV_DEFAULT_INDEX = "file:///worker-selected-index"
             )
-            reticulate::py_require("py-yaml12")
+            reticulate::py_require("mcp_console_added")
             invisible(reticulate::py_config())
             stopifnot(
-              reticulate::py_module_available("yaml12"),
+              reticulate::py_module_available("mcp_console_initial"),
+              reticulate::py_module_available("mcp_console_added"),
               identical(Sys.getenv("UV_CACHE_DIR"), worker_cache),
               identical(
                 Sys.getenv("UV_DEFAULT_INDEX"),
@@ -628,13 +642,13 @@ def test_prints_requirements_with_host_uv_cache(
         assert records, "runtime managed resolution did not invoke uv"
         expected = {
             "UV_CACHE_DIR": str(trusted_cache),
-            "UV_DEFAULT_INDEX": "https://pypi.org/simple",
+            "UV_DEFAULT_INDEX": index.as_uri(),
             "UV_OFFLINE": None,
         }
         assert all(record == expected for record in records), records
         if execution == DIRECT:
             # Bridge attachment checks the bootstrapped declaration before
-            # py_require adds yaml12. This local dry-run inherits worker settings.
+            # py_require adds a package. This local dry-run inherits worker settings.
             diagnostics = [
                 json.loads(line)
                 for line in Path(str(uv_record) + ".diagnostics")
@@ -655,12 +669,7 @@ def test_prints_requirements_with_host_uv_cache(
                 "--no-config",
                 "--python",
             ], diagnostic
-            assert diagnostic["arguments"][11:] == [
-                "numpy",
-                "pandas",
-                "matplotlib",
-                "plotnine",
-            ], diagnostic
+            assert diagnostic["arguments"][11:] == ["mcp_console_initial"], diagnostic
             assert diagnostic["environment"] == {
                 "UV_CACHE_DIR": str(worker_cache),
                 "UV_DEFAULT_INDEX": "file:///worker-selected-index",
