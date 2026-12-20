@@ -13,6 +13,8 @@ When publishing a new recording, Console prunes inactive recordings in that same
 Age starts at recording finalization; abruptly terminated recordings use their publication time.
 Cleanup runs alongside recording and completes at shutdown.
 Use local storage that supports exclusive locks on read-only files. Cleanup can fail on network filesystems with different locking semantics.
+On Windows, automatic cleanup requires a filesystem that supports deleting read-only files without changing their attributes.
+On FAT32, expired recordings may remain and require manual removal.
 Active recordings are preserved even when older than the limit.
 
 Create a `.keep` file inside a recording directory to preserve it, or copy the recording outside Console's session storage.
