@@ -244,11 +244,15 @@ SessionsConfig <- S7::new_class(
 #' @param sandbox A permission list with `profile`, `filesystem`, `network`,
 #'   and `tempdir`, or `FALSE` for host execution. Profiles are `"read_only"`
 #'   (the default), `"workspace"` (project writes with metadata protection),
-#'   and `"inherit_codex"` (client permissions). Filesystem entries are
-#'   `read_only`, `read_write`, and `deny` path vectors. The optional
+#'   and `"inherit_codex"` (client permissions). The default allows host reads.
+#'   Use the `filesystem` path vectors `read_only`, `read_write`, and `deny`
+#'   to change access. For example, `deny = tools::R_user_dir("ellmer", "config")`
+#'   blocks worker access to ellmer's configuration directory. The optional
 #'   `read_only_if_exists` and `deny_if_exists` vectors apply the corresponding
 #'   rules only to paths present when Console selects the policy. Missing paths
-#'   keep their parent permissions even if created later. Temporary storage is
+#'   keep their parent permissions even if created later. These options require
+#'   a [matching executable](https://posit-dev.github.io/mcp-console/r/#select-console).
+#'   Temporary storage is
 #'   `"managed"` (the default), `"read_write"`, or `"read_only"`.
 #'   Set `tempdir = list(managed = list(parent = "/path/to/temp"))` to choose
 #'   a parent for workers' private temporary directories. The path must be
@@ -264,7 +268,9 @@ SessionsConfig <- S7::new_class(
 #' @param environment Named character vector or list of string environment
 #'   values shared by workers and package preparation.
 #' @param inherit_environment Whether child processes inherit the launch
-#'   environment, `TRUE` by default.
+#'   environment, `TRUE` by default. With `FALSE`, supply an absolute `HOME`
+#'   for the default managed cache and a `PATH` for tools such as `uv`, e.g.
+#'   `environment = c(HOME = path.expand("~"), PATH = Sys.getenv("PATH"))`.
 #' @param tool A list with `description`, `instructions`, and `parameters`.
 #'   Each named parameter accepts `enabled`, `description`, and nested
 #'   `parameters`; for example, `list(parameters = list(timeout_ms =

@@ -2,6 +2,9 @@
 
 Add a persistent, sandboxed R, Python, and SQL workbench to an [ellmer](https://ellmer.tidyverse.org/) chat.
 
+By default, the agent's code can read environment variables and host files, including saved credentials.
+[Use Console from R](https://posit-dev.github.io/mcp-console/r-guide/#add-console-to-a-chat) shows how to limit inheritance and block reads of ellmer's configuration directory.
+
 ```r
 pak::pak("github::posit-dev/mcp-console/r")
 
@@ -13,21 +16,32 @@ chat$register_tools(console_tools())
 chat$chat("Explore mtcars with the console. Keep the data for follow-up.")
 ```
 
-The provider's credentials belong in the calling R process.
 The tools share one server connection; keep them reachable while the chat is using them.
 For dependent calls through `chat$chat_async()`, select `tool_mode = "sequential"`.
 
 Install the ellmer and S7 development dependencies declared in `DESCRIPTION` with pak/remotes; `R CMD INSTALL` alone does not process `Remotes`.
-Use a matching Console executable for development configuration features.
 
 ## Select Console
 
-`console_tools()` uses Console on PATH, falling back to the latest published release through `reticulate::uv_run_tool()`.
-Use `path` to select an executable or `version` to select a published release; they are mutually exclusive.
+`console_tools()` uses `mcp-console` on `PATH`, falling back to the latest published release through `reticulate::uv_run_tool()`.
+Updating the R package leaves an installed executable unchanged.
+If you have an executable on `PATH`, check its version from R before launching it.
 
 ```r
-console_tools(path = Sys.which("mcp-console"))
+binary <- Sys.which("mcp-console")
+system2(binary, "--version")
+tools <- console_tools(path = binary)
 ```
+
+Use `path` to select an executable or `version` to select a published release.
+The arguments are mutually exclusive.
+Pass the same choice to `load_console_config()` and `console_tools()`.
+
+Console 0.4.0 and some older development builds report `deny_if_exists` and `read_only_if_exists` as unknown fields even when the R package accepts them.
+To use these options, [build Console from the same revision as the R package](https://posit-dev.github.io/mcp-console/build_from_source/) and select it with `path`.
+These [conditional rules](https://posit-dev.github.io/mcp-console/sandbox_configuration/#protect-only-existing-paths) skip paths absent at launch, even if created later.
+Use `deny` or `read_only` to cover missing paths too.
+Both work with 0.4.0.
 
 See [supported platforms](https://posit-dev.github.io/mcp-console/clients/#supported-platforms) for installation requirements.
 

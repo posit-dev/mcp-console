@@ -155,18 +155,21 @@ Use the CLI's `--no-sandbox` or R's `ConsoleConfig(sandbox = FALSE)` for host ex
 | `cache`                        | `managed` (alias `console`), `host`, `{directory: PATH}`, or `null`. Omission / `null` selects managed caches with sandboxing and host caches without it. Managed caches require sandboxing. |
 | `cache.directory`              | Nonempty path; stores managed dependency caches under `<directory>/dependencies`. Relative paths use the launch directory.                                                                   |
 
-For example, use a separate package source during preparation:
+With `inherit_environment: false`, supply an absolute `HOME` for the [default managed cache](ENVIRONMENT.md#cache-and-data-locations) and a `PATH` where child processes can find tools such as `uv`.
+Use literal values for your host.
+Console does not expand `~`, `$HOME` or `$PATH` in environment values.
+This Linux example also selects a separate package source during preparation.
 
 ```yaml
 inherit_environment: false
 environment:
+  HOME: /home/alex
+  PATH: /home/alex/.local/bin:/usr/local/bin:/usr/bin:/bin
   TZ: UTC
 resolver:
   environment:
     UV_INDEX_URL: https://packages.example.org/simple
     UV_HTTP_TIMEOUT: "120"
-cache:
-  directory: /path/to/console-cache
 ```
 
 Console applies its own runtime/cache/proxy assignments after these values.

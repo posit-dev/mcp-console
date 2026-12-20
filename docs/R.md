@@ -12,26 +12,42 @@ Install the package, including its declared development dependencies on ellmer a
 pak::pak("github::posit-dev/mcp-console/r")
 ```
 
-Register Console's tools with your chat:
+By default, Console's worker and package resolver inherit the calling R session's environment, including any provider keys.
+The [read-only sandbox](SANDBOX.md#default-permissions) also lets the worker read files your account can read.
+
+The following example turns off inheritance, skips R startup files and blocks the worker from reading ellmer's configuration directory, which can contain saved credentials.
+Passing an explicit `config` skips global and project configuration files.
 
 ```r
 library(ellmer)
 library(mcp.console)
 
+config <- ConsoleConfig(
+  inherit_environment = FALSE,
+  environment = c(HOME = path.expand("~"), PATH = Sys.getenv("PATH")),
+  r = list(vanilla = TRUE),
+  sandbox = list(
+    filesystem = list(deny = tools::R_user_dir("ellmer", "config"))
+  )
+)
+
 chat <- chat_openai()
-tools <- console_tools()
+tools <- console_tools(config = config)
 chat$register_tools(tools)
 chat$chat("Explore mtcars with Console. Keep the data for follow-up.")
 ```
 
-Your model provider's credentials belong in the calling R process.
+With inheritance off, supply an absolute `HOME` for the [default package cache](ENVIRONMENT.md#cache-and-data-locations) and a `PATH` where child processes can find tools such as `uv`.
+Add other private files or directories to `deny`, including any `.Renviron` files that contain keys.
+[Package preparation](PACKAGE_CONFIGURATION.md#preparation-permissions) has separate filesystem permissions.
+
 The tools share one Console connection.
 Keep them available while the chat is using them.
 `console_tools()` discovers every advertised tool without requiring a particular name.
 For dependent calls through `chat$chat_async()`, select `tool_mode = "sequential"`.
 
-`console_tools()` uses Console on PATH or launches the latest published release through `reticulate::uv_run_tool()`.
-The [package guide](../r/README.md#select-console) covers selecting an executable or version.
+`console_tools()` uses Console on `PATH` or launches the latest published release through `reticulate::uv_run_tool()`.
+If the executable rejects an option such as `deny_if_exists`, [check which version the R package uses](../r/README.md#select-console).
 
 ## Choose the workspace and settings
 
@@ -46,14 +62,13 @@ tools <- console_tools(project = "/path/to/project")
 The directory must already exist.
 Relative paths in Console use this directory without changing the calling R session's working directory.
 
-To supply settings directly, pass a `ConsoleConfig` object:
+To allow project writes while keeping the credential restrictions above, change the profile on the same `ConsoleConfig` object.
 
 ```r
-config <- ConsoleConfig(sandbox = list(profile = "workspace"))
+config@sandbox@profile <- "workspace"
 tools <- console_tools(config = config, project = "/path/to/project")
 ```
 
-An explicit configuration skips file discovery.
 `ConsoleConfig()` accepts named fields or a parsed mapping, such as `ConsoleConfig(yaml12::read_yaml("config.yaml"))`.
 Use `load_console_config(global_file = ..., project_file = ..., overrides = ...)` to combine selected sources once before launch.
 Here the `workspace` profile allows ordinary project writes; network access is configured separately.
