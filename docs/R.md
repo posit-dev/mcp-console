@@ -63,16 +63,15 @@ Pass `project` to select the directory where Console starts.
 The directory must already exist.
 Relative paths in Console use this directory without changing the calling R session's working directory.
 
-To allow project writes while keeping the credential restrictions above, change the profile on the same `ConsoleConfig` object and register the new tools with the chat.
+To allow ordinary project writes while keeping the credential restrictions above, choose the `workspace` profile before launching Console.
+In the chat example, replace `tools <- console_tools(config = config)` with these two lines.
 
 ```r
 config@sandbox@profile <- "workspace"
 tools <- console_tools(config = config, project = "/path/to/project")
-chat$register_tools(tools)
 ```
 
-`console_tools()` starts a fresh Console session, so objects from the earlier session don't carry over.
-Here the `workspace` profile allows ordinary project writes.
+Continue with `chat$register_tools(tools)` as above.
 Network access is configured separately.
 
 Without an explicit `config`, as in `console_tools(project = "/path/to/project")`, Console discovers global and project configuration files.
