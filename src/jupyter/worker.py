@@ -197,8 +197,11 @@ class Adapter:
                         self.startup_output(message)
                     if request in pending:
                         if channel == "shell" and kind == "kernel_info_reply":
-                            if message["content"].get("status") == "error":
-                                raise RuntimeError(error_text(message["content"]))
+                            content = message["content"]
+                            if content.get("status") != "ok":
+                                raise RuntimeError(
+                                    f"kernel_info_reply status {content.get('status')}: {error_text(content)}"
+                                )
                             replies.add(request)
                         elif (
                             channel == "iopub"
@@ -331,7 +334,12 @@ class Adapter:
                     else None
                 )
                 if channel == "control" and kind == "interrupt_reply":
-                    interrupts.discard(parent)
+                    if parent in interrupts:
+                        interrupts.remove(parent)
+                        if content.get("status") != "ok":
+                            await self.error(content)
+                        if self.current is None and not interrupts:
+                            await self.emit("completed")
                 elif channel == "iopub":
                     if kind == "stream":
                         await self.emit(
@@ -372,13 +380,9 @@ class Adapter:
                     self.input_pending = True
                     await self.emit("input_requested", prompt=content["prompt"])
                     await self.input_reply()
-            # A late control request must not reach a successor execution.
-            if (
-                not interrupts
-                and self.current
-                and self.current.idle
-                and self.current.reply is not None
-            ):
+            # Shell reply and idle close the execution and its prompt.
+            # Only admission of the next cell waits for late control replies.
+            if self.current and self.current.idle and self.current.reply is not None:
                 assert self.started, "kernel completed before reporting cell entry"
                 await self.cancel_input()
                 reply = self.current.reply
@@ -388,8 +392,9 @@ class Adapter:
                     await self.emit(
                         "console_diagnostic", data="[Jupyter execution aborted]\n"
                     )
-                await self.emit("completed")
                 self.current = None
+                if not interrupts:
+                    await self.emit("completed")
 
     async def serve(self, directory: str) -> None:
         import zmq.asyncio

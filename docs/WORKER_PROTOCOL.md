@@ -127,7 +127,8 @@ Dependency changes are rejected by the server before dispatch; the adapter imple
 The first matching `busy` status or input request produces `cell_started`.
 The input request can arrive first because stdin and IOPub use separate channels.
 Both its shell `execute_reply` and IOPub `idle` status must arrive before `completed`, so a shell reply cannot discard pending IOPub results.
-The adapter also waits for matching control replies to all message-mode interrupts for that execution before allowing the next cell.
+The shell reply and idle status close any outstanding input request.
+The adapter reports interrupt failures as diagnostics and waits for all matching interrupt replies before allowing the next cell.
 Kernel language errors remain diagnostic output followed by completion.
 Jupyter input requests consume newline-terminated strings from the generation's queued stdin; direct kernel-process stdin is unavailable.
 

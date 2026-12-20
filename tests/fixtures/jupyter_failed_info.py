@@ -11,7 +11,7 @@ class FailedInfoKernel(IPythonKernel):
             stream,
             "kernel_info_reply",
             {
-                "status": "error",
+                "status": "aborted",
                 "ename": "StartupError",
                 "evalue": "failed handshake",
                 "traceback": [],
