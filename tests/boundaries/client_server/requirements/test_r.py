@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -99,6 +100,53 @@ def test_optional_r_resolver_cannot_start(
                 and "Permission denied" in message
             ), result
             client.expect("[1] 42\n", session="no-exec", r="6 * 7")
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT)
+def test_r_preparation_without_a_temporary_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary).resolve()
+        missing = workspace / "missing"
+        environment, _ = r_test_environment()
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "r.packages=[]",
+                "-c",
+                f"python={sys.executable}",
+                "-c",
+                f"resolver.environment.TMPDIR={missing}",
+            ),
+            environment,
+            workspace,
+        ) as client:
+            client.transcript.append(
+                {"fixture": "The resolver's TMPDIR does not exist."}
+            )
+            client.initialize_and_list_tools()
+            initial = client.expect(None, session="mre", python="1 + 1")
+            message = last_result_text(client)
+            assert "Using installed R libraries" in message and message.endswith(
+                "2\n"
+            ), message
+            required = client.send(
+                session="mre", requirements={"r": ["jsonlite"]}, python="ran = True"
+            )
+            assert required.get("isError"), required
+            for result in (initial, required):
+                output = result["content"][0]
+                output["text"], paths = re.subn(
+                    re.escape(str(missing)) + r"/[\w-]+",
+                    "<temporary path>",
+                    output["text"],
+                )
+                assert paths == 1, output
+            client.expect("False\n", session="mre", python="'ran' in globals()")
             return client.finish()
 
 

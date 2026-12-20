@@ -148,7 +148,8 @@ impl ResolverProcess {
             events,
             event_receiver,
             control: Arc::new(AtomicU8::new(CONTROL_NONE)),
-            cleanup: Arc::new(AtomicBool::new(false)),
+            // Setup can fail before spawn, when there is no child to retire.
+            cleanup: Arc::new(AtomicBool::new(true)),
             waiting: Arc::new(Mutex::new(false)),
             terminal: Arc::new(Mutex::new(None)),
         }
@@ -184,11 +185,11 @@ impl ResolverProcess {
     }
 
     fn spawn_child(&self, command: &mut Command) -> io::Result<std::process::Child> {
-        // Only the OS spawn failure confirms there is no child. Windows can
-        // still fail while assigning a successfully created child to its Job.
-        let child = command.spawn();
-        self.cleanup.store(child.is_err(), Ordering::SeqCst);
-        child
+        // Require retirement as soon as the OS creates a child. Windows can
+        // still fail while assigning that child to its Job.
+        let child = command.spawn()?;
+        self.cleanup.store(false, Ordering::SeqCst);
+        Ok(child)
     }
 
     pub(crate) fn spawn(

@@ -17,7 +17,7 @@ impl From<Failure> for String {
     }
 }
 
-/// A failed spawn or confirmed retirement can release an uncontrolled stage for fallback.
+/// Fallback requires no control request and confirmed cleanup of every child started.
 pub(super) fn attempt<T>(
     on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     prepare: impl FnOnce(
