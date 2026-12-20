@@ -273,5 +273,56 @@ def test_idle_limit_releases_named_capacity_before_poll(
     return memory_case(binary, execution, active=False, named=True)
 
 
+@requires(NATIVE_FIXTURES, PROCESS_EVENTS)
+@executions(DIRECT)
+def test_limit_cancels_automatic_resolution(
+    binary: Path, execution: Execution
+) -> Transcript:
+    from boundaries.client_server.python.test_without_r import (
+        preparation_directory,
+        preparation_environment,
+    )
+    from support.installation import installed_console
+
+    with preparation_directory() as directory, Events() as events:
+        root = Path(directory)
+        env = preparation_environment(root, with_r=False)
+        env["MCP_CONSOLE_TEST_MEMORY_ROOT"] = directory
+        env[LOADER_VARIABLE] = str(build_interposer(root, "worker_memory"))
+        os.mkfifo(root / "alive")
+        with (
+            closing(FifoCheckpoint.create(root / "sampled")),
+            closing(FifoCheckpoint.create(root / "started")) as started,
+            os.fdopen(
+                os.open(root / "alive", os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0
+            ) as alive,
+            McpClient(
+                installed_console(binary),
+                execution.serve(
+                    "-c", "python.managed.resolution=implicit", "-c", "cache=host"
+                ),
+                env,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            client.send(python="import os; print(os.getpid())")
+            pid = int(last_tool_text(client))
+            client.transcript[-1]["result"]["content"][0]["text"] = "<worker pid>\n"
+            events.watch_process(pid)
+            (root / "mode").write_text("interrupt")
+            pending = client.start_send(python="import yaml12", timeout_ms=30000)
+            started.wait("automatic resolver entered", timeout=client.response_timeout)
+            assert alive.read(1) == b"1"
+            (root / "target").write_text(f"{pid} 950")
+            assert events.wait(15) == {pid}
+            client.receive(pending)
+            result = pending["result"]
+            assert result["isError"] and MEMORY_BANNER in last_result_text(client), (
+                result
+            )
+            assert alive.read(1) == b""
+            return client.finish()
+
+
 if __name__ == "__main__":
     run_this_suite(__file__)

@@ -386,7 +386,7 @@ impl WorkerRuntime {
             operation.clone(),
             commands.clone(),
             output.clone(),
-            callbacks,
+            callbacks.clone(),
             startup_sender,
             ready_commit_receiver,
             interrupts.clone(),
@@ -423,7 +423,7 @@ impl WorkerRuntime {
 
         let shutdown = worker.shutdown_handle();
         let memory = MemoryMonitor::start(launcher_pid, move |message| {
-            shutdown.stop_for_memory(message);
+            shutdown.stop_for_memory(message, &callbacks.client);
         });
         worker
             .relay
@@ -1355,7 +1355,7 @@ impl WorkerShutdownHandle {
             .clone()
     }
 
-    fn stop_for_memory(&self, message: String) {
+    fn stop_for_memory(&self, message: String, client: &super::Client) {
         let deadline = Instant::now();
         // Reserve immediate termination before failure wakes a replacement or
         // restart. They must share this deadline and the existing cleanup owner.
@@ -1375,6 +1375,20 @@ impl WorkerShutdownHandle {
         // event stream before shutdown can produce transport/exit diagnostics.
         let _ = self.commands.events.send(WorkerEvent::MemoryLimit(message));
         self.request_shutdown(deadline, relay_retirement_deadline(deadline));
+        // A synchronous resolution can occupy the dispatcher ahead of our
+        // event. Release only the resolver registered to this connection.
+        let resolver = {
+            let lifecycle = client.0.lifecycle.lock().expect("worker lifecycle lock");
+            lifecycle
+                .worker_connection()
+                .filter(|worker| worker.is_same_connection(self))
+                .and_then(|_| lifecycle.processes.resolver.clone())
+        };
+        if let Some(resolver) = resolver
+            && let Err(error) = resolver.stop()
+        {
+            client.0.output.push_failure(SendFailure::from(error));
+        }
     }
 
     pub(super) fn phase_observation(&self) -> Option<&'static str> {

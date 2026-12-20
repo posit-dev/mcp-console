@@ -1507,6 +1507,7 @@ impl Client {
             }
         };
         lifecycle.processes.worker = None;
+        self.0.admission_changed.notify_waiters();
         if !requested.is_empty() {
             return Err(WorkerRetirementFailure::new(
                 requested.join("; additionally "),
@@ -1645,6 +1646,17 @@ impl Client {
                 LifecycleState::Ready | LifecycleState::Restarting { .. }
                     if lifecycle.generation.is(expected) =>
                 {
+                    #[cfg(any(unix, windows))]
+                    if let Some(error) = lifecycle
+                        .processes
+                        .worker
+                        .as_ref()
+                        .and_then(|worker| worker.memory_failure())
+                    {
+                        drop(lifecycle);
+                        handle.stop()?;
+                        return Err(error);
+                    }
                     if lifecycle.startup_interrupted() {
                         "worker startup interrupted"
                     } else {

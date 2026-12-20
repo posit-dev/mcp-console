@@ -101,6 +101,12 @@ impl Client {
         }
         active.ensure_startup_delivered()?;
         self.ensure_evaluation_admission(&generation, control)?;
+        let connection = self
+            .0
+            .lifecycle
+            .lock()
+            .expect("worker lifecycle lock")
+            .worker_connection();
         let startup = self.reserve_worker_startup(&generation)?;
         // Serialize retry cancellation with publishing its accepted cell.
         // Its preparation has already committed and is not rolled back here.
@@ -151,6 +157,7 @@ impl Client {
                 evaluator,
                 generation,
                 startup,
+                connection,
                 initial_requirements,
                 readiness,
             );
@@ -263,12 +270,14 @@ impl Client {
         })?
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_blocking(
         &self,
         cell: crate::cell::Cell,
         evaluation: Arc<Evaluation>,
         generation: WorkerGeneration,
         startup: Option<Arc<lifecycle::WorkerStartupAdmission>>,
+        connection: Option<platform::WorkerShutdownHandle>,
         initial_requirements: Arc<Mutex<Option<Requirements>>>,
         readiness: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
     ) {
@@ -307,6 +316,15 @@ impl Client {
                 .lock()
                 .map_err(|_| SendFailure::from("worker lock poisoned".to_string()))?;
             self.ensure_generation(&generation)?;
+            // Idle retirement can end a connection without changing the
+            // logical generation. Never replay an admitted cell on its successor.
+            if let Some(expected) = &connection
+                && !matches!(&*worker, WorkerState::Running(running) if running.shutdown_handle().is_same_connection(expected))
+            {
+                return Err(SendFailure::from(
+                    "worker connection changed before evaluation; code was not run".to_string(),
+                ));
+            }
             // Only an established worker can publish idle output in the admission
             // gap. A new worker's startup output remains part of this call.
             let capture_idle_prelude = matches!(*worker, WorkerState::Running(_));
@@ -346,7 +364,14 @@ impl Client {
         self.0.unused_default.store(false, Ordering::Release);
         let result = running
             .evaluate(cell, evaluation.clone(), capture_idle_prelude)
-            .map_err(|message| evaluation.classify_failure(message));
+            .map_err(|message| {
+                #[cfg(any(unix, windows))]
+                let message = running
+                    .shutdown_handle()
+                    .memory_failure()
+                    .unwrap_or(message);
+                evaluation.classify_failure(message)
+            });
         let mut failure = match result {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
