@@ -30,6 +30,14 @@ send:
   session: r
   r: |
     managed <- .console$sql_connection()
+    options(reticulate.python.beforeInitialized = function() {
+      options(reticulate.python.beforeInitialized = NULL)
+      message <- tryCatch(.console$sql_connection(), error = conditionMessage)
+      stopifnot(identical(
+        message,
+        "Cannot access Python SQL during reticulate's beforeInitialized callback"
+      ))
+    })
     setHook(
       "reticulate.onPyInit",
       function() reticulate::py_run_string("_console.sql_connection(r.managed)"),

@@ -113,10 +113,27 @@ base::local(
       selected_connection
     }
 
+    python_sql <- function() {
+      # The lazy py binding is NULL until the beforeInitialized callback returns.
+      if (is.null(reticulate::py)) {
+        stop(
+          "Cannot access Python SQL during reticulate's beforeInitialized callback",
+          call. = FALSE
+        )
+      }
+      if (!isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
+        # An R-first hook can request SQL before Console's onPyInit hook.
+        # Enter the same runtime setup used for explicit bridge access.
+        services <- reticulate::import("_mcp_console_services", convert = FALSE)
+        services$attach_r()
+      }
+      reticulate::import("_mcp_console_sql", convert = FALSE)
+    }
+
     sql_connection <- function(connection) {
       if (missing(connection)) {
         if (.Call("mcp_console_sql_has_python_connection")) {
-          python <- reticulate::import("_mcp_console_sql", convert = FALSE)
+          python <- python_sql()
           # Attaching reticulate can run a hook that selects an R connection.
           if (.Call("mcp_console_sql_has_python_connection")) {
             return(python$sql_connection())
@@ -132,7 +149,7 @@ base::local(
         # before validation; unrelated capsules remain invalid connections.
         connection <- reticulate::py_to_r(connection)
       } else if (inherits(connection, "python.builtin.object")) {
-        python <- reticulate::import("_mcp_console_sql", convert = FALSE)
+        python <- python_sql()
         python$sql_connection(connection)
         return(invisible(NULL))
       }

@@ -109,6 +109,11 @@ impl Adapter {
             let finished = super::finish_initialization();
             let completed = result?;
             finished?;
+            // A reticulate hook can borrow the bridge before a later hook
+            // fails. Only cache completion after the outer initialization.
+            if completed && self.bridge.call0_integer(c"attachment_in_progress")? != 0 {
+                return Ok(true);
+            }
             self.completed.set(completed);
         }
         Ok(self.completed.get())

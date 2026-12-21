@@ -106,6 +106,14 @@ def test_getters_follow_selection_during_bridge_attachment(
             # fmt: r
             r=code("""
                 managed <- .console$sql_connection()
+                options(reticulate.python.beforeInitialized = function() {
+                  options(reticulate.python.beforeInitialized = NULL)
+                  message <- tryCatch(.console$sql_connection(), error = conditionMessage)
+                  stopifnot(identical(
+                    message,
+                    "Cannot access Python SQL during reticulate's beforeInitialized callback"
+                  ))
+                })
                 setHook(
                   "reticulate.onPyInit",
                   function() reticulate::py_run_string("_console.sql_connection(r.managed)"),
@@ -127,6 +135,52 @@ def test_getters_follow_selection_during_bridge_attachment(
         )
         client.expect(
             session="python", python="assert _console.sql_connection() is native"
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
+def test_failed_attachment_blocks_nested_sql_access(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(python="borrowed = None")
+        client.expect(None, sql="SELECT 42 AS answer")
+        client.expect(
+            # fmt: r
+            r=code("""
+                managed <- .console$sql_connection()
+                options(reticulate.python.afterInitialized = function() {
+                  reticulate::py_run_string("borrowed = _console.sql_connection()")
+                  stop("failed after nested access")
+                })
+                first <- tryCatch(reticulate::py_config(), error = conditionMessage)
+                stopifnot(identical(first, "failed after nested access"))
+                """),
+        )
+        client.expect(
+            "Error: R/Python attachment is incomplete; restart required\n",
+            # fmt: python
+            python=code("""
+                assert borrowed is not None
+                try:
+                    _console.sql_connection(borrowed)
+                except RuntimeError as error:
+                    assert str(error) == "Python bridge failed during R evaluation"
+                else:
+                    raise AssertionError("used an incomplete bridge")
+                """),
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(
+                  identical(.console$sql_connection(), managed),
+                  .console$sql_last_result()$answer == 42
+                )
+                """),
         )
         return client.finish()
 

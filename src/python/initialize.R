@@ -253,6 +253,8 @@ base::local(
       0L
     }
 
+    state$attachment_in_progress <- function() as.integer(initializing)
+
     finish_python_initialization <- function() {
       invisible(.Call("mcp_console_finish_python_initialization"))
     }
