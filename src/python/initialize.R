@@ -553,8 +553,8 @@ base::local(
         ))
         finish_python_initialization()
         install_console_services()
-        workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
-        state$r_proxy <- reticulate::py_get_item(workspace, "r", silent = TRUE)
+        # Native R startup may already have shadowed reticulate's r.
+        namespace$py_inject_r()
         state$install_bridge_services()
       }
       # Already-live interpreters need their retained identity registered
