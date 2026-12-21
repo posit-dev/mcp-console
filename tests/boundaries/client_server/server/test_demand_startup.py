@@ -499,7 +499,11 @@ def test_adopts_captured_python_initialized_by_r_startup(
         profile = workspace / "profile.R"
         profile.write_text('reticulate::py_run_string("profile_value = 41")\n')
         environment, _ = r_test_environment()
-        environment["R_PROFILE_USER"] = str(profile)
+        environment.update(
+            R_PROFILE_USER=str(profile),
+            PYTHONHOME="unused-python-home",
+            PYTHONPLATLIBDIR="unused-python-layout",
+        )
         with McpClient(
             binary,
             execution.serve(

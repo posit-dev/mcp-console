@@ -311,6 +311,15 @@ impl WorkerRuntime {
         }
         if let Some(runtime) = local_runtime {
             runtime.configure(&mut command)?;
+            // An R profile can invoke the selected Python before the worker
+            // inspects it. Inherited layout overrides would affect that probe.
+            if runtime.python.is_some()
+                || matches!(python, Some(super::PythonEnvironment::UserSelected(_)))
+            {
+                command
+                    .env_remove("PYTHONHOME")
+                    .env_remove("PYTHONPLATLIBDIR");
+            }
         }
         command.env_remove("MCP_CONSOLE_R_LIBRARY");
         if let Some(managed_r) = managed_r {

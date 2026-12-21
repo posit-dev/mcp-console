@@ -139,9 +139,6 @@ impl Selection {
             .map_err(|error| format!("cannot encode runtime selections: {error}"))?,
         );
         if let Some(python) = &self.python {
-            command
-                .env_remove("PYTHONHOME")
-                .env_remove("PYTHONPLATLIBDIR");
             if let Some(explicit) = &python.explicit {
                 command.env("RETICULATE_PYTHON", explicit);
             } else if !python.managed {
