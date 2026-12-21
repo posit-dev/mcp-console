@@ -49,10 +49,20 @@ On Windows, a managed proxy also permits local binding because MXC's host-loopba
 Explicitly disabling local binding with a managed proxy is unsupported there; see [Windows networking](https://posit-dev.github.io/mcp-console/sandbox_configuration/#unix-sockets-and-local-binding).
 
 ```{r config}
+ellmer_dir <- tools::R_user_dir("ellmer", "config")
+if (!dir.exists(ellmer_dir)) {
+  stopifnot(dir.create(ellmer_dir, recursive = TRUE, mode = "0700"))
+}
+ellmer_dir <- normalizePath(ellmer_dir, mustWork = TRUE)
+
 config <- ConsoleConfig(
   languages = "r",
   inherit_environment = FALSE,
-  environment = c(TZ = "UTC"),
+  environment = c(
+    HOME = path.expand("~"),
+    PATH = Sys.getenv("PATH"),
+    TZ = "UTC"
+  ),
   r = list(
     vanilla = TRUE,
     packages = c("rmarkdown", "httr2")
@@ -61,7 +71,7 @@ config <- ConsoleConfig(
     filesystem = list(
       read_only = "./data",
       read_write = "./reports",
-      deny = "~/.ssh"
+      deny = c("~/.ssh", ellmer_dir)
     ),
     network = "api.example.com"
   )
@@ -74,15 +84,20 @@ Packages already available in the new session's R libraries can also be used wit
 The default `resolution = "implicit"` lets Console prepare missing packages as the agent loads them, for example with `library()` or `::`.
 
 We also set `inherit_environment = FALSE` so the worker and package resolver don't inherit environment variables from the calling process, such as credentials intended for another service.
-The explicit `environment` sets the time zone, and Console supplies its own runtime variables.
+We supply an absolute `HOME` for the default package cache, keep `PATH` so package tools can find programs such as `uv`, and set the time zone to UTC.
 The launcher still uses its trusted host environment to locate executables and prepare dependencies.
 
 There is one detail to keep in mind when scoping file access: Console's sandbox allows reads of host files by default.
 `read_only = "./data"` does not hide other readable files.
-The `deny` entry blocks access to `~/.ssh`; add other sensitive locations as needed.
+The `deny` entry blocks the worker from reading `~/.ssh` and ellmer's configuration directory, which can contain saved credentials.
+We use the absolute path to ellmer's directory because the calling R session may be outside `project`.
+On Linux, make sure the directories you want to protect exist before launch.
+The worker may be able to read files in directories created later.
+Add other sensitive locations, such as `.Renviron` files that contain keys.
 See [Sandbox configuration](https://posit-dev.github.io/mcp-console/sandbox_configuration/) for the full policy.
 
-Package preparation has separate permissions and may download packages at startup or while the agent is working.
+The package resolver has separate permissions and can still read these files by default.
+It may download packages at startup or while the agent is working.
 See [Package settings](https://posit-dev.github.io/mcp-console/package_configuration/#preparation-permissions) if you need to configure that access too.
 
 ## Add a writable directory and an allowed domain
@@ -149,7 +164,7 @@ The sandbox describes what the agent is allowed to do.
 The chat prompt describes the work we'd like it to do within those limits.
 Let's give it the report task and register the tools so it can use R to investigate the data.
 This step requires an ellmer provider and its credentials in the calling R process; this example uses OpenAI.
-Those credentials are not forwarded to Console's workers unless you include them in the configuration.
+With the settings above, the worker doesn't inherit your `OPENAI_API_KEY` environment variable.
 
 ```{r chat}
 chat <- ellmer::chat_openai(

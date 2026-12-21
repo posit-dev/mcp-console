@@ -6,7 +6,7 @@ Variables interpreted only by R, Python, compilers, or imported packages retain 
 
 ## Where to set variables
 
-The [environment field reference](CONFIGURATION.md#environment-and-caches) lists shared and resolver-specific values and inheritance settings.
+The [environment field reference](CONFIGURATION.md#environment-and-caches) lists shared and resolver-specific settings and shows how to supply `HOME` and `PATH` when inheritance is off.
 
 **Server settings** must be present in the environment launching `mcp-console serve`.
 For example, setting `MCP_CONSOLE_HOME` inside a cell or YAML `environment` does not move the running server's configuration or recordings.

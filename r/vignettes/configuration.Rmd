@@ -172,7 +172,8 @@ Exporting with `jsonlite::write_json(as.list(config), "config.json", auto_unbox 
 config <- load_console_config(
   overrides = list(
     r = list(packages = c("rmarkdown", "httr2")),
-    inherit_environment = FALSE
+    inherit_environment = FALSE,
+    environment = c(HOME = path.expand("~"), PATH = Sys.getenv("PATH"))
   ),
   project = "/path/to/report"
 )
@@ -189,7 +190,7 @@ File discovery ends when the loader returns.
 Editing a source file or changing `MCP_CONSOLE_HOME` afterward does not change that object's settings or cause another file read at launch or worker restart.
 Use the same `project`, and the same Console `path` or `version`, when loading and launching.
 `project` is a working directory for those operations, not a field stored in the configuration object.
-During development, use a matching checkout binary.
+If the executable rejects a setting that the R package accepts, [check the executable version](https://posit-dev.github.io/mcp-console/r/#select-console).
 
 ## Environment variables and file selection
 
@@ -206,7 +207,11 @@ Child environment settings are separate from source discovery:
 ```r
 config <- ConsoleConfig(
   inherit_environment = FALSE,
-  environment = list(TZ = "UTC"),
+  environment = c(
+    HOME = path.expand("~"),
+    PATH = Sys.getenv("PATH"),
+    TZ = "UTC"
+  ),
   resolver = list(environment = list(UV_INDEX_URL = "https://pypi.org/simple"))
 )
 ```
@@ -214,7 +219,8 @@ config <- ConsoleConfig(
 By default, workers and preparation processes inherit the launch environment.
 Shared `environment` values override inherited values; `resolver.environment` adds overrides for preparation.
 Console supplies its own runtime variables afterward.
-`inherit_environment = FALSE` controls child inheritance, while the launcher still uses its host environment for its own work.
+With `inherit_environment = FALSE`, supply an absolute `HOME` for the default managed cache and a `PATH` that lets package tools find programs such as `uv`.
+The launcher still uses its host environment for its own work.
 Setting `MCP_CONSOLE_HOME` inside `environment` does not move the files the loader reads.
 A loaded config captures file settings, not a snapshot of inherited environment variables or a package lock.
 See [environment variables](https://posit-dev.github.io/mcp-console/environment/) for runtime selection and other controls.
@@ -277,15 +283,22 @@ tools <- console_tools(config, project = "/path/to/project")
 The workspace profile declines automatic writes when `project` is a filesystem root, the home directory, or an ancestor of home.
 Explicit filesystem rules can add or restrict access within either base profile.
 
-Keep filesystem and network rules under their respective sections:
+Keep filesystem and network rules under their respective sections.
+Use an absolute path for ellmer's configuration directory so the rule applies even when `project` differs from the calling R session's working directory.
 
 ```r
+ellmer_dir <- tools::R_user_dir("ellmer", "config")
+if (!dir.exists(ellmer_dir)) {
+  stopifnot(dir.create(ellmer_dir, recursive = TRUE, mode = "0700"))
+}
+ellmer_dir <- normalizePath(ellmer_dir, mustWork = TRUE)
+
 config <- ConsoleConfig(
   sandbox = list(
     filesystem = list(
       read_only = "./data",
       read_write = "./output",
-      deny = "~/.ssh"
+      deny = c("~/.ssh", ellmer_dir)
     ),
     network = list(
       proxy = list(
@@ -297,7 +310,11 @@ config <- ConsoleConfig(
 ```
 
 Workers have a host-read baseline, so `read_only = "./data"` does not hide other host files.
+Turning off environment inheritance still leaves files readable.
+Here `deny` blocks the worker from reading SSH files and ellmer's configuration directory, which can contain saved credentials.
+The package resolver can still read them by default.
 Create output directories before launch.
+On Linux, do the same for directories you want to protect.
 Filesystem `deny` wins at an identical path; more specific paths override broader grants, subject to platform limits.
 Proxy domain `deny` wins over matching `allow`; unmatched destinations are denied.
 Use `network = TRUE` (or `"enabled"`) for direct networking and `network = FALSE` (or `"restricted"`) to deny ordinary direct network access.
