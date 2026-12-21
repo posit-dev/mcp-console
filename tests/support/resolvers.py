@@ -453,8 +453,12 @@ def matplotlib_test_environment(cache_home: Path) -> dict[str, str]:
 
 
 def bare_runtime_environment(
-    environment: dict[str, str], library: Path
+    environment: dict[str, str],
+    directory: Path,
+    *,
+    installed_library: Path | None = None,
 ) -> dict[str, str]:
+    """Isolate R in a disposable directory, optionally using installed packages."""
     environment = environment.copy()
     environment["PATH"] = os.pathsep.join(
         entry
@@ -466,9 +470,10 @@ def bare_runtime_environment(
     )
     environment.pop("RETICULATE_UV", None)
     environment.pop("RETICULATE_PYTHON", None)
+    library = installed_library if installed_library is not None else directory
     for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
         environment[name] = str(library)
-    isolate_system_reticulate(environment, library)
+    isolate_system_reticulate(environment, directory)
     return environment
 
 

@@ -149,7 +149,7 @@ def sample(
             env = no_r_environment(tools, inherited=env)
         elif not variant.managed and not variant.disable_r:
             assert library is not None
-            env = bare_runtime_environment(env, library)
+            env = bare_runtime_environment(env, root, installed_library=library)
         if variant.uv:
             expose_uv(tools)
             env["PATH"] = os.pathsep.join((str(tools), env["PATH"]))
@@ -279,7 +279,11 @@ def main() -> None:
     parser.add_argument("--candidate-revision")
     parser.add_argument("--baseline-revision")
     parser.add_argument("--python", type=Path, default=Path(sys.executable))
-    parser.add_argument("--r-library", type=Path)
+    parser.add_argument(
+        "--r-library",
+        type=Path,
+        help="Installed library for plain R and existing-environment R samples",
+    )
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--warm-calls", type=int, default=20)
@@ -314,6 +318,9 @@ def main() -> None:
                     env=inherited,
                 )
             )
+        library = library.absolute()
+        if not library.is_dir():
+            parser.error(f"R library is not a directory: {library}")
     binaries = {"candidate": options.binary.resolve()}
     if options.baseline:
         binaries["baseline"] = options.baseline.resolve()
@@ -420,11 +427,15 @@ def main() -> None:
                     ],
                 }
                 if rscript:
+                    plain_r = bare_runtime_environment(
+                        inherited, Path(directory), installed_library=library
+                    )
+                    launcher = str(Path(plain_r["R_HOME"]) / "bin" / rscript.name)
                     commands.update(
                         {
-                            "r-visible": [str(rscript), "--vanilla", "-e", "1 + 1"],
+                            "r-visible": [launcher, "--vanilla", "-e", "1 + 1"],
                             "r-silent": [
-                                str(rscript),
+                                launcher,
                                 "--vanilla",
                                 "-e",
                                 'x = 1 + 1; cat("done\\n")',
@@ -432,11 +443,7 @@ def main() -> None:
                         }
                     )
                 for name, command in commands.items():
-                    env = (
-                        bare_runtime_environment(inherited, library)
-                        if name.startswith("r-")
-                        else inherited
-                    )
+                    env = plain_r if name.startswith("r-") else inherited
                     row = plain(command, env, Path(directory))
                     if round_number >= 0:
                         result["plain"][name].append(row)
