@@ -352,9 +352,24 @@ def test_updates_quarto_without_rereading_journal(
             journal = session / "capture" / "events.jsonl"
             journal.chmod(0o200)
             journal_read_disabled = True
+            # The harness cannot read this journal for a delivery receipt, so
+            # wait for the projection itself.
+            client.recording_receipts = False
 
             client.send(python="echo second")
-            quarto = (session / "sessions/session-001.qmd").read_text(encoding="utf-8")
+            projection = session / "sessions/session-001.qmd"
+            wait_for_checkpoint(
+                lambda: (
+                    projection
+                    if "echo second" in projection.read_text(encoding="utf-8")
+                    else None
+                ),
+                "second cell projected",
+                root=projection.parent,
+                client=client,
+                timeout=client.response_timeout,
+            )
+            quarto = projection.read_text(encoding="utf-8")
 
             journal.chmod(0o600)
             journal_read_disabled = False
@@ -833,17 +848,30 @@ def test_flushes_calls_and_keeps_unpolled_images(
             "zod-evaluation-started",
             client,
         )
+        client.await_received(waiting)
         session = next((workspace / ".agents/console" / "sessions").iterdir())
         journal = session / "capture" / "events.jsonl"
-
-        def live_events() -> list[dict]:
-            # Protocol capture can append after a response arrives. Decode only
-            # newline-terminated records, including when the tail splits UTF-8.
-            return [json.loads(line) for line in journal.read_bytes().split(b"\n")[:-1]]
-
         markdown = session / "transcript.md"
-        quarto = session / "sessions/session-001.qmd"
-        before_release = live_events()
+
+        def wait_for_link(target: str) -> None:
+            # The worker can run ahead of the recording writer. Each link
+            # follows both the file it names and the corresponding journal entry.
+            link = f"](<{target}>)".encode()
+            wait_for_checkpoint(
+                lambda: (
+                    markdown
+                    if markdown.exists() and link in markdown.read_bytes()
+                    else None
+                ),
+                f"{target} linked in the live transcript",
+                root=markdown,
+                client=client,
+            )
+
+        source = "sessions/session-001.qmd"
+        wait_for_link(source)
+        quarto = session / source
+        before_release = live_recording_events(session)
         assert [event["event"] for event in call_events(before_release)] == [
             "recording_started",
             "tool_call",
@@ -862,7 +890,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
 
         (started.parent / "zod-release-evaluation").touch()
         client.receive(waiting)
-        after_release = live_events()
+        after_release = live_recording_events(session)
         assert [event["event"] for event in call_events(after_release)] == [
             "recording_started",
             "tool_call",
@@ -898,9 +926,10 @@ def test_flushes_calls_and_keeps_unpolled_images(
             client,
         )
         (image_started.parent / "zod-release-image").touch()
-        wait_for_marker(temporary, "zod-image-processed", client)
+        image = "capture/sessions/001/cell-002-001.png"
+        wait_for_link(image)
 
-        final_events = live_events()
+        final_events = live_recording_events(session)
         assert [event["event"] for event in call_events(final_events)] == [
             "recording_started",
             "tool_call",
@@ -919,7 +948,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
         } == {
             "artifact_id": 1,
             "call_id": 2,
-            "path": "capture/sessions/001/cell-002-001.png",
+            "path": image,
             "mime_type": "image/png",
             "bytes": len(base64.b64decode(PNG_1X1)),
         }, artifact
@@ -945,7 +974,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
             # Completion belongs to call 2 even when it precedes the next poll.
             if any(
                 event.get("event") == "cell_output" and event.get("call_id") == 2
-                for event in live_events()
+                for event in live_recording_events(session)
             ):
                 return journal
             return None
@@ -953,10 +982,10 @@ def test_flushes_calls_and_keeps_unpolled_images(
         wait_for_checkpoint(
             completed_image_output,
             "unpolled cell completion recorded",
-            root=journal.parent,
+            root=journal,
             client=client,
         )
-        completed_events = live_events()
+        completed_events = live_recording_events(session)
         completed_semantic = call_events(completed_events)
         assert [event["event"] for event in completed_semantic] == [
             *[event["event"] for event in call_events(final_events)],
@@ -969,7 +998,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
             "content": [{"type": "image", "data": PNG_1X1, "mimeType": "image/png"}],
             "isError": False,
         }, poll_result
-        polled_events = live_events()
+        polled_events = live_recording_events(session)
         polled_semantic = call_events(polled_events)
         assert [event["event"] for event in polled_semantic] == [
             *[event["event"] for event in completed_semantic],

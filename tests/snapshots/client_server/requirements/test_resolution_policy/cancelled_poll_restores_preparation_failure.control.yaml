@@ -1,0 +1,34 @@
+---
+request:
+  id: "1"
+  op: prepare
+  requirements:
+    python:
+      - packaging
+response:
+  id: "1"
+  result:
+    requirements:
+      r: []
+      python:
+        - packaging
+      duckdb: []
+      python_version:
+        - "3.13"
+      exclude_newer: ~
+    prepared: false
+    runtime_requirements:
+      r: []
+      python: []
+    worker_id: 0
+    status: failed
+    message: worker startup failed. Collect Console output before retrying
+---
+request:
+  id: "2"
+  op: restart
+response:
+  id: "2"
+  error:
+    code: execution_failed
+    message: worker startup failed. Collect Console output before retrying

@@ -14,6 +14,7 @@ mod execution;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod integrator;
 mod lifecycle;
+mod operation;
 mod output;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod priority;
@@ -36,8 +37,8 @@ mod platform;
 mod platform;
 
 use crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS;
-pub(crate) use configuration::ClientConfiguration;
 use configuration::RResolver;
+pub(crate) use configuration::{BuiltinSettings, ClientConfiguration};
 pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
@@ -45,6 +46,7 @@ use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
 use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
+use operation::SessionOperation;
 pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
 #[cfg(unix)]
@@ -142,8 +144,14 @@ struct ClientInner {
     startup_generation: WorkerGeneration,
     /// Disposable presentation fact; admission still uses the startup outcome.
     startup_observation_complete: AtomicBool,
-    /// The one evaluation occupying this session, independently of who is polling it.
-    evaluation: Mutex<Option<ActiveEvaluation>>,
+    /// The one operation occupying this session, independently of who is polling it.
+    ///
+    /// Lock order is `operation`, `lifecycle`, then an evaluation's own state.
+    /// Guards on all three cover state changes and bounded local bookkeeping,
+    /// never a wait for a worker, a resolver, a client, or a response deadline.
+    /// Status readers rely on that: they block on these locks rather than omit
+    /// an observation because of contention.
+    operation: Mutex<SessionOperation>,
     priority: Mutex<Option<priority::Request>>,
     /// Wakes queued integrator admissions after response delivery or lifecycle changes.
     admission_changed: Arc<tokio::sync::Notify>,
@@ -153,8 +161,6 @@ struct ClientInner {
     output: OutputTape,
     lifecycle: Mutex<LifecycleControl>,
     recording: Mutex<Option<crate::transcript::Transcript>>,
-    startup_failed: AtomicBool,
-    startup_stdin: Mutex<String>,
 }
 
 impl std::ops::Deref for ClientInner {
@@ -318,6 +324,21 @@ struct ActiveEvaluation {
     initial_requirements: Arc<Mutex<Option<Requirements>>>,
 }
 
+impl ActiveEvaluation {
+    fn associate_if_prepared(&self) {
+        // A declaration admitted during prelaunch can replace the unused
+        // worker. Its source must wait until preparation selects a worker.
+        if self
+            .initial_requirements
+            .lock()
+            .expect("initial requirements lock")
+            .is_none()
+        {
+            self.evaluation.associate_waiting_session();
+        }
+    }
+}
+
 impl Client {
     pub(crate) fn pending(slot: SessionSlot) -> Self {
         Self::pending_session(SessionKind::Default, slot)
@@ -337,7 +358,7 @@ impl Client {
             startup: Mutex::new(startup),
             startup_generation,
             startup_observation_complete: AtomicBool::new(false),
-            evaluation: Mutex::new(None),
+            operation: Mutex::new(SessionOperation::Idle),
             priority: Mutex::new(None),
             admission_changed: Arc::new(tokio::sync::Notify::new()),
             admission: tokio::sync::RwLock::new(()),
@@ -345,8 +366,6 @@ impl Client {
             output: OutputTape::new(),
             lifecycle: Mutex::new(lifecycle),
             recording: Mutex::new(None),
-            startup_failed: AtomicBool::new(false),
-            startup_stdin: Mutex::new(String::new()),
         }))
     }
 
@@ -382,16 +401,9 @@ impl Client {
         self.0.admission_changed.notify_waiters();
     }
 
-    fn take_startup_failure(&self, generation: &WorkerGeneration) -> Result<bool, String> {
-        let lifecycle = self
-            .0
-            .lifecycle
-            .lock()
-            .map_err(|_| "worker lifecycle lock poisoned")?;
-        lifecycle.ensure_generation(generation)?;
-        Ok(self.0.startup_failed.swap(false, Ordering::AcqRel))
-    }
-
+    /// Wait for the shared discovery task to settle. Once configuration is
+    /// available, launch errors belong to the session operation, so inspection
+    /// can read the retained requirements without collecting a failure.
     pub(crate) async fn ready(&self) -> Result<(), String> {
         Self::wait_for_startup(self.startup_result()).await
     }
@@ -435,15 +447,15 @@ impl Client {
     }
 
     pub(crate) fn retry_failed_startup(&self) -> bool {
-        assert!(!self.is_configured());
-        let active = self.0.evaluation.lock().expect("worker evaluation lock");
+        let active = self.0.operation.lock().expect("session operation lock");
+        let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
         let mut startup = self.0.startup.lock().expect("startup result lock");
         if !matches!(*startup.borrow(), Some(Err(_))) {
             return false;
         }
         // Match early admission's evaluation/startup lock order. Keep the failed
         // cell pollable, but exclude its declaration from the new attempt.
-        if let Some(active) = active.as_ref() {
+        if let Some(active) = active.cell() {
             *active
                 .initial_requirements
                 .lock()
@@ -455,11 +467,7 @@ impl Client {
         self.0
             .startup_observation_complete
             .store(false, Ordering::Release);
-        self.0
-            .startup_stdin
-            .lock()
-            .expect("startup stdin lock")
-            .clear();
+        lifecycle.startup_stdin = Some(String::new());
         true
     }
 
@@ -468,24 +476,20 @@ impl Client {
     pub(crate) fn prelaunch(&self, generation: &WorkerGeneration) {
         let result = (|| -> Result<(), SendFailure> {
             self.ensure_startup(generation)?;
-            // An already admitted declaration selects the initial candidate through
-            // the same transaction the evaluator uses after readiness.
+            // Only valid declarations select the initial candidate. Leave
+            // rejected ones with the evaluator so it can report validation
+            // and any default preparation failure in the same response.
             if let Some(active) = self.current_evaluation()? {
                 let requirements = active
                     .initial_requirements
                     .lock()
                     .map_err(|_| "initial requirements lock poisoned".to_string())?
-                    .take();
+                    .take_if(|requirements| {
+                        self.validate_initial_cell(active.language, Some(requirements))
+                            .is_ok()
+                    });
                 if let Some(requirements) = requirements {
-                    if let Err(error) = self
-                        .validate_language(active.language)
-                        .and_then(|()| self.validate_requirements(&requirements))
-                    {
-                        Response::tool_error(error).recover_to(self.0.output.clone());
-                        active.evaluation.complete_cell(Ok(()));
-                    } else {
-                        self.prepare_cell_requirements(requirements, generation)?;
-                    }
+                    self.prepare_cell_requirements(requirements, generation)?;
                 }
             }
             let _preparation = self.0.preparation.blocking_read();
@@ -494,31 +498,16 @@ impl Client {
                 .worker
                 .lock()
                 .map_err(|_| "worker lock poisoned".to_string())?;
-            if let Err(mut failure) = self.start_worker(
+            self.start_worker(
                 &mut worker,
                 generation.clone(),
                 false,
                 |handle| self.register_stop_handle(generation, handle),
                 || Ok(()),
-            ) {
-                if let Err(error) = self.clear_worker_stop_handle(generation) {
-                    failure.message.push_str(&format!("; {error}"));
-                }
-                return Err(failure);
-            }
-            Ok(())
+            )
         })();
         if let Err(failure) = result {
-            let lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
-            if lifecycle.state == lifecycle::LifecycleState::Ready
-                && lifecycle.generation.is(generation)
-            {
-                if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                    recording.startup_failed(&failure.message);
-                }
-                self.0.output.push_failure(failure);
-                self.0.startup_failed.store(true, Ordering::Release);
-            }
+            self.fail_prelaunch(generation, failure);
         }
     }
 
@@ -550,9 +539,9 @@ impl WorkerCallbacks {
     ) -> Result<(), String> {
         // Keep the receipt cutoff atomic with cell publication, including an
         // evaluator that has not attached to the worker operation yet.
-        let active = self.client.evaluation()?;
+        let active = self.client.operation()?;
         let evaluation = active
-            .as_ref()
+            .cell()
             .filter(|active| active.evaluation.admission.generation.is(&self.generation))
             .map(|active| active.evaluation.as_ref());
         let result = operation.finish_bootstrap(interrupted, evaluation);

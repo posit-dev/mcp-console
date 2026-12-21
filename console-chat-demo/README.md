@@ -1,0 +1,231 @@
+# Console Chat
+
+A Shiny for Python demo of a data analysis agent with MCP Console.
+Each visitor gets a separate chatlas conversation and sandboxed Console, with persistent R, Python and SQL.
+One server process can serve several visitors at once.
+
+[Run locally](#run-locally) or [deploy on Posit Connect](#deploy-on-posit-connect).
+
+Ask a question in plain English.
+The agent writes and runs code to join and filter data, draw plots, fit models, and present selected rows or summaries.
+It can pass results between R, Python and SQL and build on earlier work; its code and output are visible in the chat.
+The starter questions demonstrate the agent's SQL summaries, R plots and Python models.
+Each answer offers **Visualize**, **Investigate**, and **Model**, with small language badges: one R, one Python, and one SQL choice.
+Visualize alternates R and Python; Investigate uses SQL; Model uses the other language.
+The agent starts with a SQL cell, retains a focused query result as a named R data frame, and reuses it from Python through `r.`.
+The prompt keeps joins and SQL summaries in SQL cells, including for Python modeling questions.
+The buttons describe the analytical task; the agent handles data preparation.
+Plots appear inline in the chat, with captions and figures in the order the cell produced them.
+**Format code** changes only the displayed code, using Air, Ruff or SQLGlot; it does not change what runs.
+If SQL formatting would change the query's DuckDB tokens, the app shows the original SQL.
+**Table views** lets you browse the five source tables and named views the agent creates.
+Hover over the card and choose **Expand** to fill the window with the table.
+**Download report** exports Quarto source and the Parquet data in a zip.
+
+The interface builds on [querychat](https://posit-dev.github.io/querychat/py/)'s chat and data-view workflow.
+Console handles code execution, persistent state, cross-language access, plot capture and sandbox enforcement.
+Chatlas handles the model and tool calls.
+Its conversation history supplies report prose.
+Console records the submitted code.
+The app adds code formatting, table views, follow-up choices and portable report setup.
+The app uses public Console tools; it does not need the [Shiny fixture's](../tests/fixtures/control_shiny/README.md) private control socket.
+
+## Run locally
+
+Use macOS or Linux with R and [uv](https://docs.astral.sh/uv/).
+The Python requirements install the Console 0.4.0 wheel, including its executable and sandbox companion.
+
+The default session uses preinstalled R packages, including `DBI` and `duckdb` at startup.
+From this directory, install the R packages in a library visible to the account running the app.
+Generate the five Parquet files once per checkout with [data/nycflights13.R](data/nycflights13.R).
+Only this step needs the `nycflights13` R package.
+
+```sh
+Rscript -e 'install.packages(c(readLines("deploy/r-packages.txt"), "nycflights13"), repos = "https://cloud.r-project.org")'
+Rscript data/nycflights13.R
+mkdir -p .runtime/tmp
+export TMPDIR="$PWD/.runtime/tmp"
+export UV_CACHE_DIR="$PWD/.runtime/uv-cache"
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+.venv/bin/python -B run.py --warmup
+.venv/bin/python -B run.py --renviron ~/.Renviron
+```
+
+`--warmup` checks R, Python and SQL with the prepared packages.
+After starting the app, open <http://127.0.0.1:8000>.
+Keep the default local address because the app has no authentication or billing controls.
+
+The launcher reads only `ANTHROPIC_API_KEY` from the specified file; it does not execute the file or copy the key to disk.
+Alternatively, set `ANTHROPIC_API_KEY` in the server environment and omit `--renviron`.
+The model is `claude-opus-5-5` through chatlas's `ChatAnthropic()` with low reasoning effort.
+`ANTHROPIC_BASE_URL` routes requests through a gateway, such as the one [Posit Connect](#deploy-on-posit-connect) supplies.
+Console uses the R installation selected by `R_HOME` or finds R on `PATH`.
+
+The [nycflights13](https://github.com/tidyverse/nycflights13) data (CC0) describe scheduled flights from Newark, JFK and LaGuardia in 2013, including cancellations:
+
+| Table    |    Rows |
+| -------- | ------: |
+| flights  | 336,776 |
+| weather  |  26,115 |
+| planes   |   3,322 |
+| airports |   1,458 |
+| airlines |      16 |
+
+Clients share the five read-only Parquet files in `data/nycflights13/`.
+Console's startup code creates a DuckDB connection, `nyc` in R, with a view for each table.
+SQL and dbplyr scan the files as needed.
+Each session starts in its own directory with a `nycflights13/` link for direct reads.
+Opening another session does not load another full copy of the dataset into RAM.
+The OS file cache is shared, while queries, collected results and user-created objects still use memory per session.
+
+Join flights to weather on `origin` and `time_hour_utc`.
+The local `time_hour` column in the weather table shows 01:00 twice on November 3, when New York switched back to standard time.
+
+The Table views tab uses another read-only DuckDB connection over the same Parquet files.
+Its queries run in the app process with access limited to those five files and configuration locked.
+It cannot see objects created inside Console.
+The app shares previews of up to 1,000 rows per source table; each agent-created view retains at most 5,000 rows for that viewer.
+Grid filters apply to the displayed preview; ask the agent to filter the full dataset.
+Reusing a view title replaces that view, and earlier named views remain selectable.
+
+Objects and managed temporary files persist until the browser disconnects, work is stopped, or a new session starts.
+The export uses Console's recorded QMD source and adds an R setup chunk to open the bundled Parquet files.
+It selects knitr even for SQL-only or Python-only conversations, because the setup uses R.
+When you render the report, each SQL cell runs once in DuckDB.
+The report keeps the final statement's result in memory and displays up to ten rows.
+R cells can retrieve that result with `.console$sql_last_result()` and Python cells can reuse the named R data frame.
+If the SQL cell fails or returns no result, the helper raises an error.
+If you fetch a result in batches with `.console$sql_last_result(n)`, later batches can have different R row names and pandas indexes in Console and the report.
+Console fetches rows from the driver as needed, while the report slices the full result in memory.
+Use an explicit key column to identify rows or `.iloc` to select by position within an ordered batch.
+
+Named sessions and restarts produce separate documents (`analysis.qmd`, `analysis-2.qmd`, etc.); render each separately to preserve their independent state.
+Table-view queries appear as notes, not executable chunks.
+After each answer, the app waits up to five seconds for Console to record the answer and finish processing submitted cells across all sessions.
+If a cell is still running or the recording falls behind, the app withholds the download and checks again after the next answer.
+The report can include code that failed or that Console rejected before execution.
+[Review the code](../docs/RECORDING.md) before rendering because Quarto runs it outside the Console sandbox.
+Prepare the required packages and inputs.
+Files created by the agent are not bundled.
+Other Console-specific helpers may need adapting for a standalone report.
+Download the report before ending the session.
+
+## Concurrent sessions
+
+Shiny's nonblocking chat stream lets other clients progress while one client waits for a model or executes code.
+Each Shiny session creates its own chatlas conversation on the first question.
+The app opens one `AsyncMCPConsole` connection and gives chatlas the tools returned by [`mcp_console.chatlas.tools()`](https://posit-dev.github.io/mcp-console/python/reference/chatlas.tools/).
+The adapter preserves the live schema and passes Console's identity from MCP `_meta` to the UI in `ContentToolResult.extra`.
+The handshake and tool discovery have a 30-second deadline.
+Disconnect, Stop and New session close both the connection and the conversation, even during startup.
+Chatlas tool callbacks track analysis state.
+ShinyChat renders each result as a card and opens cards with plots automatically.
+The app adds display options to a copy so the model gets the original text and images.
+The app does not limit the number of concurrent conversations.
+The model and tool loop has a three-minute deadline per turn, or ten minutes with dynamic packages, and a maximum of sixteen tool calls.
+
+Console manages the sandboxed processes and their temporary storage.
+The app removes each conversation's configuration, recordings and package cache after the connection closes.
+
+## Sandbox boundary
+
+Evaluated code uses Console's `read_only` profile with managed temporary storage.
+There is no workspace write grant; use R's `tempdir()` or Python's `tempfile` for temporary files.
+Direct networking is restricted.
+Console starts from an explicit configuration file, clears inherited worker environment variables, and starts R with `--vanilla`.
+The server's API key is never passed to Console.
+The agent can use all Console tool parameters, including SQL, named sessions, interactive input and, in dynamic sessions, explicit package requests.
+Each client can run up to four Console sessions.
+
+By default, sessions use prepared packages, so startup does no package preparation.
+Python runs in the app's own environment, which includes the analysis packages in `requirements.txt`.
+R uses its installation's libraries and any library in the server's `R_LIBS`; Console's R package preparation is disabled.
+Package requests fail in these sessions.
+
+The **Allow package installs** checkbox applies to the next session.
+Console then prepares a managed Python environment and R dependencies separately for that client, and accepts explicit requests for additional packages.
+Preparation has its own sandbox and can download packages from configured sources; package installation and builds can run code, so use trusted packages and sources.
+Each client has its own preparation cache, which is removed when the client disconnects; cold starts can take minutes and substantial disk space.
+On the tested macOS host, a client cache reached roughly 1 GiB.
+
+Console's read-only profile permits host-file reads.
+The app denies access to its private configuration and recordings and to common credential paths.
+It cannot discover arbitrary secrets on your machine.
+To exclude additional files or directories, use `--private-path` locally or `DEMO_PRIVATE_PATHS` on Connect.
+These paths must exist when the app starts.
+
+Separate Console processes keep each visitor's variables independent.
+Visitors sharing an account may still be able to read one another's temporary files and package caches.
+The model receives prompts and the tool output it requests, including data and plots.
+Treat the model provider as a recipient of that data.
+
+## Deploy on Posit Connect
+
+This example uses [Shiny for Python](https://docs.posit.co/connect/user/shiny-python/) with local execution on Linux.
+Check that the server offers Python 3.13 and R and allows [Console's Linux sandbox](../docs/LINUX_COMPATIBILITY.md#host-and-container-setup), including unprivileged user namespaces.
+For Shiny in R, see [Shiny with ellmer](../docs/SHINY.md#deploy-on-posit-connect).
+
+### Publish the app
+
+Use an R version available on Connect.
+Install `renv` 1.1.0 or later and the R packages listed in [Run locally](#run-locally) on the publishing machine.
+From `console-chat-demo/`, stage the app and data in a fresh directory and snapshot the installed versions of the [R packages used by the app](deploy/r-packages.txt).
+Replace `SERVER` with your [configured server name](https://docs.posit.co/rsconnect-python/commands/add/).
+
+```sh
+Rscript data/nycflights13.R
+bundle="$(mktemp -d)/console-chat"
+mkdir -p "$bundle/data"
+cp app.py runtime.py requirements.txt .python-version "$bundle/"
+cp -R data/nycflights13 "$bundle/data/"
+Rscript - "$bundle/renv.lock" <<'EOF'
+packages <- readLines("deploy/r-packages.txt")
+for (pkg in packages) find.package(pkg)
+renv::snapshot(packages = packages, lockfile = commandArgs(TRUE)[1])
+EOF
+uvx --python 3.13 --from 'rsconnect-python>=1.30.0' rsconnect deploy shiny -n SERVER --entrypoint app:app "$bundle"
+```
+
+[rsconnect-python](https://docs.posit.co/rsconnect-python/deploying/#r-dependencies-renvlock) reads `renv.lock` alongside `requirements.txt` and includes both environments in the deployment manifest.
+Connect installs Console from the Python wheel and supplies [`R_HOME` and `R_LIBS`](https://docs.posit.co/connect/user/rpy2/) for the selected R installation and restored packages.
+
+### Configure and check the app
+
+Keep access restricted while you configure the [content settings](https://docs.posit.co/connect/user/content-settings/).
+Use a dedicated run-as account with access only to the files the app needs.
+
+- Attach an [Anthropic integration](https://docs.posit.co/connect/user/integrations/) that supplies `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL`, or set `ANTHROPIC_API_KEY` as a content environment variable.
+- Set `DEMO_SESSION_DIR=/tmp/console-chat` for temporary session files.
+- Set `DEMO_PRIVATE_PATHS` to a JSON list of existing directories to exclude from analysis, including the job directory that holds the Connect session token.
+  For the default mount paths, use `["/opt/rstudio-connect/mnt/job", "/opt/rstudio-connect/mnt/app-data"]`.
+- Set `DEMO_DYNAMIC_PACKAGES=0` to hide **Allow package installs** and use the restored packages.
+- Size **Max connections per process** and **Max processes** for the host's CPU, memory and disk capacity.
+
+Try **Which airlines have the longest delays?** and ask for a plot of those results.
+Check that the plot appears and **Download report** includes the data.
+If the greeting loads but the first question fails, check the Connect logs.
+Console starts on the first question.
+Review the [sandbox boundary](#sandbox-boundary) before inviting viewers.
+
+## Validate
+
+Complete the setup in [Run locally](#run-locally) through the warmup step first.
+
+```sh
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+.venv/bin/python -B -m pytest --basetemp=.runtime/pytest
+```
+
+The process tests use a dummy API key and exercise persistent R/Python state, concurrent execution, protected recordings and credentials, read-only working directories, managed temporary writes, and cleanup after disconnect or cancellation against real Console processes.
+
+With the app [running locally](#run-locally), run [the browser checks](tests/browser_check.py) from `console-chat-demo/` in a second terminal.
+Replace the example path with the path to Chrome or Chromium on your machine.
+
+```sh
+.venv/bin/python -B tests/browser_check.py \
+  --browser '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+```
+
+The default checks run without calling a model.
+**Adding `--live` or `--lifecycle` makes billable model requests using the running app's credentials.**

@@ -81,8 +81,9 @@ def main() -> None:
         stream.write("\n")
 
     fail = os.environ.get("MCP_CONSOLE_TEST_IR_FAIL_REQUIREMENT")
-    if fail is not None and fail in arguments:
-        if failure := os.environ.get("MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT"):
+    failure = os.environ.get("MCP_CONSOLE_TEST_IR_FAILURE_OUTPUT")
+    if fail in arguments and (failure is None or Path(failure).exists()):
+        if failure:
             sys.stderr.buffer.write(Path(failure).read_bytes())
         else:
             print(f"synthetic `ir` failure for {fail}", file=sys.stderr)

@@ -1,36 +1,25 @@
-# Sandbox permissions
+# Sandbox configuration
 
 Use this reference to choose which files code can read or change, which network connections it can make, and where it can write temporary files.
-For an introduction to the trust model, read [Sandbox and trust](SANDBOX.md).
+For an overview of what sandboxed code can access, read [Sandbox and capabilities](SANDBOX.md).
 For command-line examples, see [Run commands in a sandbox](SANDBOX_COMMAND.md).
 [Configuration files](CONFIGURATION.md) explains where to put these settings and how files and command-line overrides combine.
 
 ## Which permissions to configure
 
-| Node               | Accepted values   | Applies to                                                                 |
-| ------------------ | ----------------- | -------------------------------------------------------------------------- |
-| `sandbox`          | Mapping or `null` | Code evaluated in Console, standalone commands, and their child processes. |
-| `resolver.sandbox` | Mapping or `null` | Runtime inspection and package preparation.                                |
+`sandbox` controls evaluated code and standalone commands; `resolver.sandbox` independently controls runtime inspection and package preparation.
+Examples below use `sandbox`; the same fields apply to `resolver.sandbox`, except `inherit_codex`.
+Worker defaults allow host reads, including readable secrets, and private temporary writes, with workspace writes and direct networking restricted.
+Preparation also permits cache writes and approved downloads; see [Package settings](PACKAGE_CONFIGURATION.md).
 
-The two policies are independent.
-Examples below configure `sandbox`; the same fields are accepted under `resolver.sandbox`, except for the `inherit_codex` profile.
-Defaults below apply after launch defaults, configuration files, and command-line overrides have been combined.
-Worker defaults permit host reads, including readable secrets, and private temporary writes, with ordinary workspace writes and direct networking restricted.
-Preparation defaults also permit dependency-cache writes and approved downloads; see [Package settings](PACKAGE_CONFIGURATION.md).
-
-Configuration is trusted launcher input and can widen these permissions.
-Setting either whole permission node to `null` clears inherited settings and restores that context's built-in defaults; enforcement remains enabled.
-Child nodes such as `filesystem` and `network.proxy` require their documented types and cannot remain `null` in the final configuration.
-To disable enforcement, see [Run without the sandbox](#run-without-the-sandbox).
-
-[`warmup`](CLI.md#check-your-installation) prepares dependencies with host permissions and the configured caches; its runtime checks retain the worker sandbox.
+Configuration is trusted launcher input and can widen permissions.
+Clearing a whole policy with `null` restores its defaults while retaining enforcement; [merge rules](CONFIGURATION.md#merge-rules) define valid child values.
+Use [host execution](#run-without-the-sandbox) to disable enforcement.
+[`warmup`](CLI.md#check-your-installation) prepares dependencies with host permissions, then checks runtimes under the worker sandbox.
 
 ## Choose a base profile {#profiles-and-temporary-storage}
 
-| Node                       | Accepted values                                                                  | Meaning and default                                                                            |
-| -------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `sandbox.profile`          | `read_only`, `workspace`, `inherit_codex`, an `inherit_codex` mapping, or `null` | Select the base profile. Omitted, `null`, or `read_only`: host reads without workspace writes. |
-| `resolver.sandbox.profile` | `read_only`, `workspace`, or `null`                                              | Select a preparation profile. Omitted, `null`, or `read_only`: no workspace profile.           |
+The [permission field reference](CONFIGURATION.md#sandbox-settings) lists profiles and defaults for workers and preparation.
 
 For evaluated code, `read_only` keeps private writable temporary storage and restricted networking without a proxy by default.
 It does not deny host reads.
@@ -57,35 +46,16 @@ This also applies when `workspace` is the fallback for unavailable client metada
 The same root check applies to `resolver.sandbox.profile: workspace`.
 Explicit absolute write grants, network settings, and temporary-storage settings still apply.
 
-| Access             | With `profile: workspace`                                                                                                                                                                                            |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host files         | Read files allowed by the host's own permissions, including readable secrets.                                                                                                                                        |
-| Workspace files    | Create, edit, and delete ordinary files throughout the workspace. These files persist after the session ends.                                                                                                        |
-| Workspace metadata | Read but do not write `.git`, `.agents`, `.codex`, `.aws`, or `.claude` at the workspace root. Missing metadata paths are protected from creation too. Referenced Git worktree/submodule metadata is also protected. |
-| Temporary storage  | Keep the default private writable storage with `tempdir: managed`; shared host temporary directories receive no automatic write grant.                                                                               |
-| Network            | Keep restricted direct networking unless configured separately.                                                                                                                                                      |
+| Path                                                | Workspace access                                                                                                             |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Host files                                          | Read access allowed by the host's own permissions, including readable secrets.                                               |
+| Ordinary workspace files                            | Create, edit, and delete files; changes persist after the session ends.                                                      |
+| Root `.git`, `.agents`, `.codex`, `.aws`, `.claude` | Read-only, including protection against creating missing paths. Referenced Git worktree/submodule metadata is protected too. |
 
-For example, an agent can read `data.csv`, update `analysis.py`, and save `plot.png` in the workspace.
-It cannot edit `.agents/console/config.yaml`, delete `.git`, or write ordinary files outside the workspace and private temporary storage without another grant.
-Package preparation retains its [independent policy](PACKAGE_CONFIGURATION.md).
-
-To construct the same permissions without selecting a profile, use:
-
-```yaml
-sandbox:
-  filesystem:
-    read_write: [.]
-    read_only: [.git, .agents, .codex, .aws, .claude]
-```
-
-The worker's default host reads, managed temporary storage, and restricted networking supply the rest.
-The explicit read-only entries protect those fixed workspace paths, including absent paths and when a broader write root is added.
-Both forms retain native Git pointer protections for the writable root.
-
-When the resolved configuration contains neither a `profile` nor explicit write grants, it retains the host-read baseline without workspace writes.
-Explicit filesystem entries compose with the profile: narrower rules override ancestors, and at the same path deny wins over write, then read.
-An explicit write at a protected metadata path or beneath it can therefore permit changes there; these defaults are not an unchangeable ceiling.
-Network and temporary-storage selections remain independent.
+Private temporary storage and networking keep their defaults unless configured separately.
+Explicit filesystem rules compose with the profile using [path precedence](#filesystem).
+An explicit write grant at or beneath protected metadata can permit changes there; the profile is not an unchangeable permission ceiling.
+Package preparation retains its independent policy.
 
 ### Allow workspace writes across projects
 
@@ -95,9 +65,8 @@ To select workspace writes for future launches across projects, update the globa
 uvx mcp-console configure-client claude -- -c sandbox.profile=workspace
 ```
 
-The profile uses each future launch directory as the workspace; running setup does not bind it to the setup directory.
-The `-c` setting overrides profiles selected in configuration files or inherited from the client.
-Use this option when you want that write policy across projects.
+The profile uses each future launch directory as the workspace.
+The `-c` setting overrides configuration files and client inheritance.
 An existing project client entry may take precedence over the global entry; see [client configuration](CLI.md#configure-a-client).
 
 ## Grant or restrict file access {#filesystem}
@@ -113,20 +82,11 @@ sandbox:
 ```
 
 Create `./output` before launch.
-`sandbox.filesystem` and `resolver.sandbox.filesystem` each require a mapping.
-Fields within that mapping are:
-
-| Field        | Accepted values      | Access to each path and its descendants                             |
-| ------------ | -------------------- | ------------------------------------------------------------------- |
-| `read_only`  | List of path strings | Permit reads, with no writes at that path.                          |
-| `read_write` | List of path strings | Permit reads and writes, including creation, editing, and deletion. |
-| `deny`       | List of path strings | Deny reads and writes.                                              |
-
-Each list defaults to `[]` within a supplied mapping.
+The [field reference](CONFIGURATION.md#sandbox-settings) defines the filesystem lists.
 Paths are concrete paths, not globs.
 They resolve against the captured launch directory, not the configuration file.
 A leading `~` follows the shared [path rules](CONFIGURATION.md#paths).
-Paths do not expand environment-variable references, create directories, grant parent directories, or erase symlink components.
+Path expansion leaves environment-variable references and symlink components intact and grants no access to parent directories.
 
 Worker entries modify the host-read/private-write baseline.
 When the resolved configuration contains neither a `profile` nor `read_write`, it grants no workspace writes.
@@ -136,9 +96,8 @@ Relative `read_write` paths and `--writable-root` arguments that resolve to a fi
 This applies to both worker and resolver filesystem settings.
 This includes `.` when Console starts from one of those directories, parent paths such as `..`, and symlinks to those roots.
 To grant writes there explicitly, supply an absolute path.
-The check includes absent paths that would grant writes to home or its ancestors.
-Console checks relative grants again before every native launch, including after worker replacement, so a changed symlink cannot turn one into a broad grant.
-Absolute grants retain their explicit authority and the native runner's path validation.
+The check includes absent paths and is repeated at native launch so a changed symlink cannot widen a relative grant.
+Absolute paths retain their explicit authority and undergo native validation.
 
 Narrower native rules take precedence.
 At equal paths, deny wins over write, then read.
@@ -153,8 +112,43 @@ Platform behavior matters.
 macOS and Linux can grant individual files.
 macOS can grant creation at absent paths; Linux skips absent write roots until a later launch.
 Linux cannot reliably reopen a narrower read beneath a broader denied mount.
+On Windows, a read-only exception inside a writable directory remains inaccessible for the duration of the launch if the path was absent at setup.
+This requires MXC support for denying access to a path.
+The next launch checks whether the path now exists and can be granted read-only access.
 Create intended writable directories first.
 Console does not grant extra paths or switch backends to make an unsupported policy work.
+
+### Protect only existing paths
+
+On Linux, protecting a missing path with `read_only`, `deny`, or the `workspace` profile can create an empty mount target on the host.
+The target is visible while the sandbox runs and can remain after forced termination.
+An empty `.git` directory can change which directory other tools treat as the project root.
+
+To allow project writes while protecting only existing metadata and hiding existing secrets, use the `read_only` base with an explicit write grant:
+
+```yaml
+sandbox:
+  profile: read_only
+  filesystem:
+    read_write: [.]
+    read_only_if_exists: [.git, .agents, .codex, .aws, .claude]
+    deny_if_exists: [./secrets, ./.env]
+```
+
+Console checks these paths once when it selects the sandbox policy.
+All worker sessions on a connection share that selection, including when the client profile falls back to a local profile.
+Each preparation sandbox checks its own lists at launch.
+Existing paths receive the usual `read_only` or `deny` rules.
+Missing paths keep their parent permissions.
+In this example, sandboxed code can create a missing `.git` or read and change a `.env` file that the host creates later.
+Configuration export preserves both lists so the next launch checks the paths again.
+
+On Linux and macOS, making an existing `.git` file read-only also protects the Git directory it points to.
+On Windows, include that directory in `read_only_if_exists` if it lies under a write grant.
+The `workspace` profile protects referenced Git metadata on all three platforms.
+
+These lists leave other rules and inherited permissions in effect.
+Keep the `workspace` profile or use ordinary `read_only` or `deny` entries to prevent creation of missing paths.
 
 ### Grant writes to one directory
 
@@ -170,33 +164,25 @@ The client chooses Console's launch directory, and Console resolves `output` the
 The `read_only` base restricts ordinary workspace writes; `--writable-root` adds the explicit grant.
 Other configured filesystem permissions still apply.
 `--writable-root PATH` may be repeated.
-It adds filesystem grants without selecting the workspace profile, does not create missing directories, and remains subject to more specific permission rules.
-See the [path rules above](#filesystem) for explicit exclusions and more specific permissions.
+It adds a filesystem grant without creating directories or selecting the workspace profile; more specific rules still apply.
 
 ## Configure network access {#network-choices}
 
-The value of `sandbox.network` or `resolver.sandbox.network` selects the network policy:
-
-| Value                   | Effect                                                 |
-| ----------------------- | ------------------------------------------------------ |
-| `network: restricted`   | Restricted native networking, without a managed proxy. |
-| `network: enabled`      | Host networking; filesystem enforcement remains.       |
-| `network: {proxy: {…}}` | Restricted native networking with a managed proxy.     |
+The value of `sandbox.network` or `resolver.sandbox.network` selects the network policy.
+The [permission field reference](CONFIGURATION.md#sandbox-settings) lists the boolean, string, sequence, and mapping forms.
 
 Worker networking defaults to restricted without a proxy.
 Resolver networking defaults to its [download proxy](PACKAGE_CONFIGURATION.md#expanded-public-default).
-Explicit scalar values also remove that generated resolver proxy.
+The `enabled` and `restricted` modes, including their boolean aliases, replace that generated resolver proxy.
 
 A managed mapping requires a non-null `proxy` mapping.
-There is no `network: full` shortcut or public proxy-enabled boolean.
+`enabled` and `restricted` are reserved mode names; use a list such as `[enabled]` for a literal destination.
+For the equivalent R value use `list("enabled")`, since a one-element character vector is also a scalar string.
 
-Fields within a network mapping are:
-
-| Field                 | Accepted values                 | Meaning and default                                                                                                             |
-| --------------------- | ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `proxy`               | Required mapping                | Managed HTTP/HTTPS and optional SOCKS proxy. See [Proxy settings](#proxy-modes-and-destinations).                               |
-| `sockets`             | Mapping                         | Direct Unix-socket permissions. Omission grants no Unix sockets.                                                                |
-| `allow_local_binding` | `auto`, `null`, `true`, `false` | Local binding and related native socket access. Omission selects `auto`; see [Local services](#unix-sockets-and-local-binding). |
+Destination lists and strings normalize to `proxy.domains.allow` before layers merge.
+They replace that list while retaining other proxy and socket settings; `[]` allows no destinations.
+`network: null` preserves the earlier layer.
+See [merge rules](CONFIGURATION.md#merge-rules) for clearing inherited settings.
 
 ### Proxy settings {#proxy-modes-and-destinations}
 
@@ -212,15 +198,6 @@ sandbox:
         deny: [blocked.example.org]
 ```
 
-Fields under `sandbox.network.proxy` or `resolver.sandbox.network.proxy`:
-
-| Field                  | Accepted values                                    | Meaning and default                                                                                                        |
-| ---------------------- | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `mode`                 | `full`, `limited`                                  | Proxy methods and protocols. Default: `full`.                                                                              |
-| `socks5`               | `disabled`, `tcp`; `tcp_udp` is currently rejected | SOCKS support in full mode. Default: `tcp`. Omit this field in limited mode.                                               |
-| `allow_upstream_proxy` | `true`, `false`                                    | Permit onward routing through the trusted launch environment's proxy. Default: `false`.                                    |
-| `domains`              | Mapping                                            | Destination allow/deny rules. Omission permits no worker destinations or uses the resolver's generated download allowlist. |
-
 Full mode supports HTTP/HTTPS proxying and the selected SOCKS mode.
 `socks5: disabled` disables SOCKS; `tcp` enables SOCKS5 TCP.
 The schema recognizes `tcp_udp`, but Console currently rejects it on every platform.
@@ -230,13 +207,6 @@ It rejects POST, HTTPS CONNECT, and SOCKS; every explicitly supplied `socks5` fi
 It is not read-only HTTPS, does not intercept TLS, and does not guarantee side-effect-free requests.
 
 ### Allow or block destinations {#destination-rules}
-
-Fields under `sandbox.network.proxy.domains` or `resolver.sandbox.network.proxy.domains`:
-
-| Field   | Accepted values                          | Meaning and default                                               |
-| ------- | ---------------------------------------- | ----------------------------------------------------------------- |
-| `allow` | List of hostname patterns or IP literals | Permitted destinations. Default within an explicit mapping: `[]`. |
-| `deny`  | List of hostname patterns or IP literals | Blocked destinations; matching deny rules win. Default: `[]`.     |
 
 Domain rules use hostnames, not URLs, paths, or host-and-port restrictions.
 Exact names match that host only; `*.example.org` matches subdomains but not the apex, and `**.example.org` matches both.
@@ -265,7 +235,7 @@ sandbox:
     allow_local_binding: true
 ```
 
-The `sandbox.network.sockets` and `resolver.sandbox.network.sockets` mappings each have one field, `unix_sockets`:
+`network.sockets.unix_sockets` controls direct Unix-socket access:
 
 | Value                                                      | Direct Unix-socket access                                                                      |
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -277,7 +247,7 @@ There are no deny lists or globs.
 Native macOS direct-socket grants use subpath matching, so this is not an exact-path firewall across every socket route.
 Filesystem permissions still apply.
 
-`sandbox.network.allow_local_binding` and `resolver.sandbox.network.allow_local_binding` accept:
+`network.allow_local_binding` controls local binding:
 
 | Value                      | Behavior                                                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -300,18 +270,44 @@ Limited mode therefore does not restrict every granted channel to GET/HEAD/OPTIO
 
 ```yaml
 sandbox:
-  profile: workspace
-  tempdir: managed
+  tempdir:
+    managed:
+      parent: /absolute/path/to/pa-temp
 ```
 
 `sandbox.tempdir` and `resolver.sandbox.tempdir` select automatic temporary-storage grants.
-Each accepts one of the following strings:
+With the configuration above, each sandbox launch gets a fresh writable directory under `pa-temp`.
+The parent must already exist and be writable by the account running Console.
+The sandbox grants the workload write access to the new child directory.
+Other filesystem grants still apply.
+Ensure untrusted accounts cannot rename or replace the parent or any of its ancestor directories.
+On Unix, choose a parent owned by a trusted account.
+If untrusted accounts can write there, set the sticky bit, as on `/tmp`, so they cannot rename or delete the runner's directories.
+On macOS and Windows, the runner's directories and their contents can inherit access control entries from the parent.
+Ensure those entries limit access to accounts you trust with the workload's files.
+Plain `tempdir: managed` uses the runner's system temporary directory as the parent.
 
-| `tempdir`           | Behavior                                                                                                                                                                               |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `managed` (default) | Create private storage, grant writes there, redirect temporary environment variables, and remove the storage after retirement.                                                         |
-| `read_write`        | Preserve configured/inherited temporary environment variables and grant writes to their host locations and the platform default temp location. Console does not own those directories. |
-| `read_only`         | Preserve temporary environment variables, create no managed storage, and add no temporary write grants.                                                                                |
+Set `resolver.sandbox.tempdir` separately to choose a parent for package preparation.
+Keep that parent outside directories the worker can write to, including a writable workspace.
+Otherwise a worker running as the same user can modify the resolver's temporary files during package preparation.
+See the [package preparation trust boundary](PACKAGE_CONFIGURATION.md#trust-boundary).
+
+For R workers and R package preparation, choose a parent whose full path contains no whitespace.
+R 4.3 and later require this on Unix.
+On Windows, R can also use a path containing whitespace if Windows supplies a whitespace-free short name for it.
+On Unix, a non-ASCII parent path in a non-UTF-8 locale can prevent R worker startup or managed plot capture.
+Use an ASCII-only path or run the worker in an installed UTF-8 locale, for example with `-c environment.LC_ALL=en_US.UTF-8`.
+R's native environment files, including `.Renviron`, can change its temporary-directory selection.
+An invalid effective path can terminate the worker during native R initialization.
+Correct the setting or startup file and restart the session; changing Console configuration requires relaunching Console.
+Native initialization cannot resume in the same worker, and replacement discards its R and Python state.
+
+For managed R plots, keep `%` out of the full parent path because R treats it as part of the PNG filename template.
+
+For managed DuckDB connections on Unix, choose a parent whose full path contains no literal backslashes (`\`).
+DuckDB can interpret them as path separators when opening spill files.
+
+The [permission field reference](CONFIGURATION.md#sandbox-settings) compares `managed`, `read_write`, and `read_only` storage.
 
 ### Host temporary directories
 
@@ -331,6 +327,7 @@ R needs a writable temporary directory and can fail to initialize in that mode.
 `serve` and ordinary `sandbox` use the same policy and defaults.
 `--no-sandbox` uses normal runtime temporary-directory selection without general-purpose managed storage or temporary-environment redirection.
 Console guarantees temporary-storage cleanup only with an active sandbox and `tempdir: managed`; the native runner retires that storage after the workload exits.
+Managed DuckDB connections keep spill files and persistent secrets under the runner's directory even if a startup file or cell changes `TMPDIR`.
 In other modes, Console adds no temporary-directory cleanup guarantees.
 R runs its normal best-effort shutdown, including its session `Rtmp` cleanup.
 On Unix that cleanup uses `rm` from the workload's `PATH` and can leave files when that command is unavailable or a subtree is not writable.
@@ -378,27 +375,18 @@ Explicit filesystem entries compose with the selected base using the ordinary sp
 Explicit network and temporary-storage settings apply to the selected base; without a network override, the Codex network mode applies.
 Create writable directories such as `./output` before launch.
 
-The `sandbox.profile.inherit_codex` mapping has one option:
-
-| Field      | Accepted values          | Default                                   |
-| ---------- | ------------------------ | ----------------------------------------- |
-| `fallback` | `read_only`, `workspace` | `read_only` when metadata is unavailable. |
-
-Omitting `fallback`, including with `profile: inherit_codex` or `profile: {inherit_codex: {}}`, selects `read_only` when inheritance is unavailable.
-Unknown profiles, unknown options, and nested fallbacks are errors.
+The [field reference](CONFIGURATION.md#sandbox-settings) defines fallback values and validation.
+Omitting `fallback` selects `read_only` when inheritance is unavailable.
 A failure to prepare runtimes or start the selected sandbox is an error; it does not select the fallback.
 The standalone `sandbox` command has no client metadata, so it silently uses the configured fallback, defaulting to `read_only`.
 `config resolve` preserves the selection policy and automatic cache choice without selecting a runtime profile or preparing interpreters.
 Broad-root checks and their warnings apply at launch, so resolving configuration from a broad root does not replace the configured workspace permissions.
 
-In R, use `SandboxPolicy(profile = "inherit_codex")` or `SandboxPolicy(profile = InheritCodexSandboxProfile(fallback = "workspace"))`.
-
 ### Metadata and permission translation
 
-When the `inherit_codex` profile is configured, Console advertises the experimental `codex/sandbox-state` capability and its older `codex/sandbox-state-meta` alias.
-It reads that key from the first `send` call's `_meta`, before runtime discovery, dependency preparation, or worker startup.
-Initialization, tool discovery, and pings remain available while waiting for that call.
-Metadata belongs to the MCP request, outside the tool's `arguments`.
+Console reads the first `send` request's sandbox metadata before runtime discovery, preparation, or startup.
+Initialization, discovery, and pings remain available while it waits.
+The capability names, accepted metadata shape, and path validation live in the [Codex permission adapter](../src/server/sandbox.rs).
 
 Console translates the current `permissionProfile` and uses `sandboxCwd` to resolve symbolic project roots:
 
@@ -410,26 +398,19 @@ Console translates the current `permissionProfile` and uses `sandboxCwd` to reso
 | Disabled enforcement (full access) | Disable Console's worker and preparation sandboxes, as with `--no-sandbox`.                                                                     |
 | Restricted or enabled network      | Apply that worker network mode unless `sandbox.network` is explicitly configured.                                                               |
 
-Concrete paths accept absolute native paths or local `file:` URIs.
-Symbolic project roots use the client's sandbox working directory, which can differ from Console's launch directory; inheritance does not change the worker's working directory.
-Symbolic subpaths must be relative and cannot contain parent-directory components, drive prefixes, or NUL characters.
-Root, minimal, and temporary-path entries use Console's corresponding native permissions.
-Existing local grants and denials retain their normal specificity and conflict precedence.
-Console's host-read baseline and temporary-storage setting remain in effect for restricted profiles.
-This translates permissions rather than reproducing every Codex restriction.
+Symbolic project roots use the client's sandbox working directory, which may differ from Console's launch directory; inheritance does not change the worker's working directory.
+Local grants and denials retain their normal precedence.
+Console's host-read baseline and temporary-storage settings still apply to restricted profiles, so inheritance does not reproduce every Codex restriction.
 
-The current Codex metadata does not contain proxy endpoints, destination rules, credentials, or proxy approval settings.
-Console retains an explicitly configured managed proxy, including its destination rules and `allow_upstream_proxy` choice.
-Proxy environment variables passed to the server follow the ordinary environment-inheritance rules; metadata alone cannot reconstruct the client's proxy.
+Client metadata does not supply proxy endpoints, destination rules, credentials, or proxy approvals.
+Console keeps explicit proxy configuration and normally inherited proxy environment variables; metadata alone cannot reconstruct the client's proxy.
 Dependency preparation retains its separate resolver policy unless inherited full access disables sandboxing.
 Full access defaults to host caches; managed caches, including custom cache directories, require sandboxing.
 Inherited full access disables enforcement of local filesystem and network restrictions too.
 
-Missing metadata, an unsupported client profile, an invalid profile shape, or a malformed or unsupported filesystem entry makes the whole `inherit_codex` profile unavailable.
-Console does not drop permission entries individually: omitting a denial could widen access.
-Unknown additional fields and client backend or launcher selections are ignored.
-Console always uses its own pinned runner; metadata cannot select an executable or change its backend.
-Supported translated permissions still undergo ordinary native validation.
+Malformed or unsupported permission entries make the whole inherited profile unavailable: dropping one denial could widen access.
+Unknown additional fields and client backend/launcher selections are ignored.
+Console uses its own pinned runner and validates the translated policy; metadata cannot choose an executable or backend.
 
 ### Policy lifetime
 
@@ -460,11 +441,11 @@ See [Cache selection](PACKAGE_CONFIGURATION.md#cache-locations) for clearing inh
 
 ## Platform support {#native-capabilities}
 
-| Platform | Important limits                                                                                                                                                             |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS    | Seatbelt enforcement and managed proxy supported. Console rejects `tcp_udp`.                                                                                                 |
-| Linux    | Bubblewrap enforcement; managed bridge is TCP-only. Nonempty Unix-socket path lists and `tcp_udp` are rejected. Socket allow-all is supported, but is not path-specific.     |
-| Windows  | Windows x64 requires MXC for workers and preparation. TCP proxies resolve local binding to true under `auto`; explicit false is rejected. UDP and Unix sockets are rejected. |
+| Platform | Important limits                                                                                                                                                         |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| macOS    | Seatbelt enforcement and managed proxy supported. Console rejects `tcp_udp`.                                                                                             |
+| Linux    | Bubblewrap enforcement; managed bridge is TCP-only. Nonempty Unix-socket path lists and `tcp_udp` are rejected. Socket allow-all is supported, but is not path-specific. |
+| Windows  | Windows requires MXC for workers and preparation. TCP proxies resolve local binding to true under `auto`; explicit false is rejected. UDP and Unix sockets are rejected. |
 
 A common schema does not imply equal native capabilities.
 Console rejects unsupported explicit requests rather than silently ignoring them.
@@ -477,25 +458,13 @@ Unsupported hosts and policies fail before the workload executes; there is no ba
 Explicit `serve --no-sandbox` remains available.
 
 The host must support native process security environments and the requested filesystem policy; read-deny rules need native deny-path support.
-The runner probes actual creation and closure, not just exported API names.
+Console probes actual creation and closure.
 Update Windows if that probe fails.
+MXC needs no account provisioning, UAC setup, or persistent state directory.
 
-MXC requires no account provisioning, UAC setup, or persistent state directory.
-Only fresh hosts are supported.
-Previously provisioned hosts require independent removal of legacy Console sandbox accounts, stored account credentials, and persistent firewall rules before use.
-MXC runs as the host identity, so a workload can decrypt readable DPAPI-protected legacy passwords.
-The runner does not detect or clean up legacy state.
-
-Workload environment settings apply after native setup, so clearing inheritance does not remove the launcher's Windows platform variables.
-Configured temporary-directory values reach the workload unchanged.
-Inherited Windows shell metadata whose names start with `=`, such as Command Prompt's `=ExitCode`, is omitted from the workload environment.
-Explicitly configured names containing `=` remain invalid.
-Working directories can contain Windows 8.3 aliases, including aliases in the system temporary path.
-
-Dependency preparation uses a separate MXC policy with host reads, dependency-cache and private temporary writes, and a managed download proxy by default.
-`resolver.sandbox` configures those permissions independently of evaluated code; see [Package preparation](PACKAGE_CONFIGURATION.md).
-Native setup or launch failure stops preparation without falling back to host execution.
-Package downloads, installation hooks, and cache writes use these resolver permissions.
+Only clean hosts are supported: remove any legacy Console sandbox accounts, stored credentials, and firewall rules independently before use.
+MXC runs as the host identity and can decrypt readable DPAPI-protected credentials; the runner neither detects nor cleans up legacy state.
+Environment setup and Windows path handling are documented beside [runner launch](../src/sandbox/runner.rs).
 
 Windows process-creation error 4551 indicates host application-control policy.
 The host must permit the executable and downloaded interpreter DLLs; this is separate from Console's sandbox settings.
@@ -531,8 +500,7 @@ There is no independent recovery process.
 Runner death, a stopped or hung runner, or a forced frontend kill does not guarantee descendant termination, temporary-storage deletion, or terminal restoration.
 Surviving sandboxed processes retain their native enforcement.
 
-Console guarantees temporary-storage cleanup only with an active sandbox and managed storage.
-Other modes use normal runtime cleanup without an added Console guarantee; see [Temporary storage](#temporary-storage) and [Run without the sandbox](#run-without-the-sandbox).
+These guarantees require an active sandbox and managed storage; [other temporary-storage modes](#temporary-storage) use normal runtime cleanup.
 
 ## Supply configuration through an environment variable {#explicit-complete-policy}
 

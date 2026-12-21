@@ -20,8 +20,10 @@ from support.processes import (
     live_processes,
 )
 from support.normalization import code
+from support.python import python_script_header
 from support.native import LOADER_VARIABLE, build_interposer
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
+from support.resolvers import recording_ir_environment
 from support.requirements import (
     NATIVE_FIXTURES,
     POSIX,
@@ -66,7 +68,9 @@ def warmup(
 @executions(RUNTIME)
 def test_checks_all_languages(binary: Path, execution: Execution) -> Transcript:
     with TemporaryDirectory() as temporary:
-        result = warmup(binary, Path(temporary), execution)
+        workspace = Path(temporary)
+        (workspace / ".agents/console").mkdir(parents=True)
+        result = warmup(binary, workspace, execution)
         assert result.returncode == 0 and result.stderr == "", result
         assert result.stdout == (
             "MCP Console warmup\n"
@@ -77,6 +81,37 @@ def test_checks_all_languages(binary: Path, execution: Execution) -> Transcript:
             "Shutdown: OK\n"
             "All checks passed. Runtime caches are warm.\n"
         ), result
+        recordings = list((workspace / ".agents/console/sessions").iterdir())
+        assert len(recordings) == 1, recordings
+        events = [
+            json.loads(line)
+            for line in (recordings[0] / "capture/events.jsonl")
+            .read_text()
+            .splitlines()
+        ]
+        requests = [
+            event["message"]["params"]
+            for event in events
+            if event["event"] == "protocol"
+            and event["direction"] == "received"
+            and event["message"].get("method") in {"server/discover", "tools/list"}
+        ]
+        requests += [
+            event["request"] for event in events if event["event"] == "tool_call"
+        ]
+        assert requests, events
+        version = subprocess.check_output([binary, "--version"], text=True).strip()
+        identity = {
+            "name": "mcp-console-warmup",
+            "version": version.removeprefix("mcp-console "),
+        }
+        for request in requests:
+            metadata = request["_meta"]
+            assert (
+                metadata["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+            ), request
+            assert metadata["io.modelcontextprotocol/clientInfo"] == identity, request
+            assert metadata["io.modelcontextprotocol/clientCapabilities"] == {}, request
         return [{"stdout": result.stdout}]
 
 
@@ -87,7 +122,7 @@ def trusted_warmup_environment(workspace: Path) -> dict[str, str]:
     uv.unlink()
     variables = (*CACHE_VARIABLES, "XDG_CACHE_HOME", "MPLCONFIGDIR")
     uv.write_text(
-        f"#!{sys.executable}\n"
+        python_script_header()
         # fmt: python
         + code(f"""
             import errno
@@ -198,6 +233,10 @@ def test_respects_configuration_and_disabled_languages(
             json.dumps(
                 {
                     "languages": ["r", "python"],
+                    # The startup hook only uses the standard library. Keep
+                    # cold package preparation out of this configuration check.
+                    "r": {"resolution": "disabled"},
+                    "python": {"existing": sys.executable},
                     "tool": {
                         "parameters": {
                             "r": {"enabled": False},
@@ -448,6 +487,38 @@ def test_missing_r_does_not_skip_requested_packages(
         assert "requested startup packages require R" in result.stdout, result
         assert "SKIP (not installed)" not in result.stdout, result
         assert "All checks passed" not in result.stdout, result
+        return [
+            {
+                "exit_code": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            }
+        ]
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_reports_r_cache_preparation_failure(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        environment, _ = recording_ir_environment(
+            workspace, fail_requirement="nanoarrow"
+        )
+        result = warmup(
+            binary,
+            workspace,
+            execution,
+            "-c",
+            "languages=[r]",
+            "-c",
+            f"python={sys.executable}",
+            environment=environment,
+        )
+        assert result.returncode == 1, result
+        assert "R: FAIL\n" in result.stdout, result
+        assert "synthetic `ir` failure for nanoarrow" in result.stdout, result
         return [
             {
                 "exit_code": result.returncode,

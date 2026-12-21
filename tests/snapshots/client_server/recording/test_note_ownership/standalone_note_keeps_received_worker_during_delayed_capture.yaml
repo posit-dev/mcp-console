@@ -11,16 +11,6 @@ result:
   isError: false
 ---
 send:
-  control: interrupt
-result:
-  content:
-    - type: text
-      text: |-
-
-        [idle]
-  isError: false
----
-send:
   note: The first worker has completed its baseline measurement.
 result:
   content:
@@ -28,21 +18,14 @@ result:
       text: "[done]"
   isError: false
 ---
-input:
-  method: ping
-result: {}
----
 send: {}
 result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: stopped]
         [worker sideband read failed: worker sideband closed]
         [worker terminated by signal 9]
         [worker stopped: in-memory state lost]
-  structuredContent:
-    sessions: []
   isError: true
 ---
 send:

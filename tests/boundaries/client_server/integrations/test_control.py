@@ -2,91 +2,29 @@
 
 import json
 import os
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.output.test_recovery import cancel_result
 from boundaries.client_server.python.test_without_r import selected_environment
+from support.assertions import release_worker_callback_gate
 from support.allocations import AllocationProfile
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
-from support.client import McpClient, TextReader
+from support.client import McpClient
+from support.control import ControlClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_recording
 from support.previews import recording_events
 from support.records import Transcript, TranscriptWithCompanions
-from support.requirements import NATIVE_FIXTURES, POSIX, R, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, R, R_EVENT_LOOP, requires
 from support.suites import run_this_suite
-
-
-class ControlClient:
-    def __init__(self, path: Path) -> None:
-        self.socket = socket.socket(socket.AF_UNIX)
-        self.socket.settimeout(30)
-        self.socket.connect(str(path))
-        self.reader = TextReader(self.socket)
-        self.transcript: list[dict[str, Any]] = []
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        self.reader.close()
-
-    def start(self, **request: Any) -> dict[str, Any]:
-        request = {"id": str(len(self.transcript) + 1), **request}
-        self.socket.sendall(json.dumps(request).encode() + b"\n")
-        entry = {"request": request}
-        self.transcript.append(entry)
-        return entry
-
-    def receive(
-        self,
-        entry: dict[str, Any],
-        *,
-        invalid: bool = False,
-        timeout: float = 60,
-    ) -> dict[str, Any]:
-        response = json.loads(self.reader.readline(timeout=timeout))
-        assert response["id"] == (None if invalid else entry["request"]["id"]), response
-        assert response.keys() in ({"id", "result"}, {"id", "error"}), response
-        entry["response"] = response
-        return response
-
-    def request(
-        self, *, response_timeout: float = 60, **request: Any
-    ) -> dict[str, Any]:
-        return self.receive(self.start(**request), timeout=response_timeout)
-
-    def wait_for_idle(self, client: McpClient, *, session: str = "default") -> None:
-        """Observe delivery settlement before a nonwaiting integrator operation."""
-        deadline = client.response_deadline()
-        first = len(self.transcript)
-        while True:
-            remaining = deadline - time.monotonic()
-            assert remaining > 0, "MCP response delivery did not settle"
-            response = self.request(
-                op="status", session=session, response_timeout=remaining
-            )
-            status = response["result"]
-            if status["state"] == "idle":
-                assert status == {"state": "idle", "idle": True, "evaluation": None}, (
-                    status
-                )
-                break
-            assert status["state"] in {"busy", "awaiting_result"}, status
-        # Every intermediate observation was checked. Retain the exact final
-        # status while keeping scheduling-dependent poll counts out of snapshots.
-        observed = self.transcript[first]
-        observed["response"] = {**response, "id": observed["request"]["id"]}
-        self.transcript[first:] = [observed]
 
 
 def result_text(response: dict[str, Any]) -> str:
@@ -94,6 +32,19 @@ def result_text(response: dict[str, Any]) -> str:
     assert not result.get("isError"), result
     assert all(block["type"] == "text" for block in result["content"]), result
     return "".join(block["text"] for block in result["content"])
+
+
+def wait_for_pending_text(endpoint: Path, text: str) -> None:
+    """Wait until the server holds `text` as pending output, without collecting it."""
+    with ControlClient(endpoint) as observer:
+        subscribed = observer.request(op="subscribe")
+        assert subscribed.get("result") == {"subscribed": True}, subscribed
+        while True:
+            # Each frame replaces the previous preview; the latest retains text.
+            event = json.loads(observer.reader.readline(timeout=30))
+            assert event["event"] == "preview", event
+            if text in result_text(event):
+                return
 
 
 def wait_for_queued_integrator(client: McpClient, root: Path, source: str) -> None:
@@ -127,6 +78,7 @@ def wait_for_queued_integrator(client: McpClient, root: Path, source: str) -> No
         "integrator request waiting in its captured generation",
         root=recordings,
         recursive=True,
+        watch_files=lambda: recordings.glob("*/capture/events.jsonl"),
         client=client,
     )
 
@@ -161,6 +113,7 @@ def wait_for_cell_started(client: McpClient, root: Path, source: str) -> None:
         "controller observed foreground cell entry",
         root=recordings,
         recursive=True,
+        watch_files=lambda: recordings.glob("*/capture/events.jsonl"),
         client=client,
     )
 
@@ -372,6 +325,9 @@ def test_previews_and_busy_policies_preserve_mcp_delivery(
                     "agent output captured before integrator preview",
                     root=recordings,
                     recursive=True,
+                    watch_files=lambda: recordings.glob(
+                        "*/capture/sessions/*/cell-*.txt"
+                    ),
                     client=client,
                 )
                 with ControlClient(endpoint) as control:
@@ -640,7 +596,7 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
             client.transcript.append(
                 {
                     "scenario": "Cancelled MCP control keeps its error separate from an integrator cell.",
-                    "fixture": "The Python cell ignores SIGINT and waits at a FIFO. A native checkpoint holds the MCP result before journaling so cancellation follows result assembly.",
+                    "fixture": "The Python cell ignores SIGINT and waits at a FIFO. A native checkpoint holds the write of the MCP result so cancellation follows result assembly.",
                 }
             )
             client.initialize_and_list_tools()
@@ -689,6 +645,9 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
                         "integrator output captured before preview",
                         root=recordings,
                         recursive=True,
+                        watch_files=lambda: recordings.glob(
+                            "*/capture/sessions/*/cell-*.txt"
+                        ),
                         client=client,
                     )
                     profile.pause_results(True)
@@ -697,14 +656,7 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
                             control="interrupt", python="sentinel = 99"
                         )
                         interrupted.append(request)
-                        result_reached.wait(
-                            "MCP interrupt result owns delivery", client=client
-                        )
-                        client.notify(
-                            "notifications/cancelled", requestId=request["id"]
-                        )
-                        assert client.request("ping")["result"] == {}
-                        result_release.release()
+                        cancel_result(client, request, result_reached, result_release)
                     profile.pause_results(False)
                     preview = inspector.request(op="preview")
                     release.release()
@@ -729,9 +681,6 @@ def test_cancelled_mcp_control_keeps_recovery_out_of_integrator_result(
                         ],
                         "isError": True,
                     }, recovered
-                    assert all("result" not in request for request in interrupted), (
-                        interrupted
-                    )
                     client.expect("\n[idle]")
                     client.expect("0\n", python="print(sentinel)")
                     transcript = normalize_recording(client.finish(), root)
@@ -806,6 +755,7 @@ def test_disconnect_withdraws_waiting_code(
                     "disconnected request settled before releasing the runner",
                     root=recordings,
                     recursive=True,
+                    watch_files=lambda: recordings.glob("*/capture/events.jsonl"),
                     client=client,
                 )
                 release.release()
@@ -888,6 +838,7 @@ def test_disconnect_keeps_admitted_result_journaled(
                     "admitted result recorded after socket disconnect",
                     root=recordings,
                     recursive=True,
+                    watch_files=lambda: recordings.glob("*/capture/events.jsonl"),
                     client=client,
                 )
                 client.expect("\n[idle]")
@@ -1153,6 +1104,82 @@ def test_requires_private_socket_directory(binary: Path) -> Transcript:
                 "stderr": result.stderr.replace(str(root), "<workspace>"),
             }
         ]
+
+
+@requires(NATIVE_FIXTURES, R_EVENT_LOOP)
+def test_preview_keeps_recovered_output_before_later_idle_output(
+    binary: Path,
+) -> Transcript:
+    with tempfile.TemporaryDirectory(
+        dir="/tmp", prefix="console-control-"
+    ) as directory:
+        root = Path(directory)
+        endpoint = root / "control.sock"
+        with (
+            closing(FifoCheckpoint.create(root / "result-reached")) as result_reached,
+            closing(FifoCheckpoint.create(root / "result-release")) as result_release,
+            closing(AllocationProfile(root)) as profile,
+            McpClient(
+                binary,
+                DIRECT.serve("--control-socket", str(endpoint)),
+                {
+                    **os.environ,
+                    **profile.environment,
+                    "MCP_CONSOLE_TEST_RESULT_REACHED": str(result_reached.path),
+                    "MCP_CONSOLE_TEST_RESULT_RELEASE": str(result_release.path),
+                },
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            client.send(requirements={"r": ["later"]})
+            # fmt: r
+            r = code(r"""
+                callback_gate <- tempfile("mcp-console-callback-gate-")
+                callback_checkpoint <- tempfile("mcp-console-callback-checkpoint-")
+                callback_release <- tempfile("mcp-console-callback-release-")
+                run_callback <- function() {
+                  if (!file.exists(callback_gate)) {
+                    later::later(run_callback, delay = 0.01)
+                    return(invisible(NULL))
+                  }
+                  cat("early idle\n")
+                  stopifnot(file.create(callback_checkpoint))
+                  while (!file.exists(callback_release)) {
+                    Sys.sleep(0.01)
+                  }
+                  cat("late idle\n")
+                }
+                later::later(run_callback, delay = 0.01)
+                cat(callback_gate, callback_checkpoint, callback_release, sep = "\n")
+                """)
+            client.send(r=r)
+            (callback_release,) = release_worker_callback_gate(
+                client, "blocked idle callback", ("release",)
+            )
+            wait_for_pending_text(endpoint, "early idle\n")
+            # The worker reads the cell only after its callback returns. The
+            # running response takes the early output; cancelling its delivery
+            # returns that response to the evaluation.
+            profile.pause_results(True)
+            pending = client.start_send(r="print(42)", timeout_ms=10)
+            cancel_result(client, pending, result_reached, result_release)
+            profile.pause_results(False)
+            callback_release.touch()
+            wait_for_pending_text(endpoint, "[1] 42\n")
+            with ControlClient(endpoint) as control:
+                preview = result_text(control.request(op="preview"))
+            # The preview follows MCP delivery order: the recovered response,
+            # then output the worker wrote after it.
+            assert preview.startswith("early idle\n"), preview
+            assert preview.endswith("late idle\n[1] 42\n"), preview
+            # MCP delivers the recovered response first, then the cell.
+            client.expect(
+                "early idle\n\n[running; poll with an empty send]", session="default"
+            )
+            client.expect(
+                "late idle\n[output produced while idle]\n[1] 42\n", session="default"
+            )
+            return client.finish()
 
 
 if __name__ == "__main__":

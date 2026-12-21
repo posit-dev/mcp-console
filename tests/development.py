@@ -12,7 +12,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from support.ci import step_command
 from support.normalization import code
+from support.python import python_script_header
 from support.requirements import command, gnu_tar
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -63,24 +65,28 @@ edition = "2021"
                 timeout=60,
             )
 
-        build = ("cargo", "build", "--offline", "--target-dir", "target")
-        executable = (
-            self.root
-            / "target/debug"
-            / ("mcp-console.exe" if os.name == "nt" else "mcp-console")
-        )
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency cached\n")
-        dependency = next(
-            (self.root / "target/debug/deps").glob("libcache_fixture-*.rlib")
-        )
-        dependency_time = dependency.stat().st_mtime_ns
+        def build(expected: str) -> dict[Path, int]:
+            dependencies = {}
+            for profile, flags in (("debug", []), ("release", ["--release"])):
+                run("cargo", "build", "--offline", "--target-dir", "target", *flags)
+                output = self.root / "target" / profile
+                executable = output / (
+                    "mcp-console.exe" if os.name == "nt" else "mcp-console"
+                )
+                self.assertEqual(
+                    run(str(executable)), f"dependency {expected}\n", profile
+                )
+                # Cargo 1.100 moved dependency artifacts into per-package directories.
+                (dependency,) = output.rglob("libcache_fixture-*.rlib")
+                dependencies[dependency] = dependency.stat().st_mtime_ns
+            return dependencies
+
+        dependencies = build("cached")
         modified = (self.root / "src/main.rs").stat().st_mtime_ns
         self.write("src/main.rs", source.replace("cached", "source"))
         # A cache restored after checkout can contain newer compiler fingerprints.
         os.utime(self.root / "src/main.rs", ns=(modified, modified))
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency cached\n")
+        self.assertEqual(build("cached"), dependencies)
 
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text()
         job = "windows" if os.name == "nt" else "check"
@@ -90,25 +96,25 @@ edition = "2021"
             step = section.split(f"      - name: {name}\n", 1)[1].split(
                 "\n      - ", 1
             )[0]
-            paths = step.split("          path: |\n", 1)[1].split(
-                "\n          key:", 1
-            )[0]
+            paths = step.split("          path:", 1)[1].split("\n          key:", 1)[0]
             return {
                 Path(path.strip())
                 for path in paths.splitlines()
                 if path.strip().startswith("target/")
             }
 
-        restore = (
-            "Restore Windows build and dependency caches"
+        caches = (
+            ("Windows debug dependencies", "Windows release dependencies")
             if os.name == "nt"
-            else "Restore Rust build data"
+            else ("Rust build data",)
         )
-        save = "Save Windows caches" if os.name == "nt" else "Save Rust build data"
+        paths = set()
+        for name in caches:
+            paths |= cache_paths(f"Restore {name}") & cache_paths(f"Save {name}")
         cached_target = self.root / "cached-target"
         (self.root / "target").rename(cached_target)
         # Restore only what CI saves, including Cargo's target-directory marker.
-        for path in cache_paths(save) & cache_paths(restore):
+        for path in paths:
             source = cached_target / path.relative_to("target")
             destination = self.root / path
             if source.is_dir():
@@ -116,21 +122,16 @@ edition = "2021"
             elif source.is_file():
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-        step = section.partition(
-            "      - name: Discard restored Console build artifacts\n"
-        )[2]
-        if step:
-            program = (
-                step.split("\n      - ", 1)[0].split("        run: ", 1)[1].strip()
+        for kind in ("build", "release"):
+            program = step_command(
+                section, f"Discard restored Console {kind} artifacts"
             )
             arguments = shlex.split(program)
             arguments[0] = str(Path(arguments[0]))
             subprocess.run(
                 arguments, shell=os.name == "nt", cwd=self.root, check=True, timeout=60
             )
-        run(*build)
-        self.assertEqual(run(str(executable)), "dependency source\n")
-        self.assertEqual(dependency.stat().st_mtime_ns, dependency_time)
+        self.assertEqual(build("source"), dependencies)
 
     @unittest.skipUnless(os.name == "nt", "native Windows CI archive paths")
     def test_windows_ci_source_archive_round_trip(self) -> None:
@@ -138,10 +139,9 @@ edition = "2021"
             if not requirement.available:
                 self.skipTest(requirement.reason)
         workflow = (ROOT / ".github/workflows/ci.yaml").read_text()
-        step = workflow.split(
-            "      - name: Prepare native Windows sandbox source archive\n", 1
-        )[1].split("\n      - name:", 1)[0]
-        program = code(step.split("        run: |\n", 1)[1])
+        program = step_command(
+            workflow, "Prepare native Windows sandbox source archive"
+        )
         scripts = self.root / "scripts"
         scripts.mkdir()
         shutil.copy2(
@@ -236,11 +236,17 @@ edition = "2021"
 
         outputs = step("Restore native Windows sandbox outputs")
         build = step("Restore native Windows sandbox build intermediates")
-        downloads = step("Restore Windows Cargo downloads")
-        for path in ("~/.cargo/registry", "~/.cargo/git"):
-            self.assertIn(path, downloads)
-            self.assertIn(path, step("Save Windows Cargo downloads"))
-            self.assertNotIn(path, step("Restore Windows build and dependency caches"))
+        for action in ("Restore", "Save"):
+            downloads = step(f"{action} Windows Cargo downloads")
+            debug = step(f"{action} Windows debug dependencies")
+            release = step(f"{action} Windows release dependencies")
+            for path in ("~/.cargo/registry/cache", "~/.cargo/git/db"):
+                self.assertIn(path, downloads)
+                self.assertNotIn(path, debug + release)
+            self.assertNotIn("console-windows-cache", debug + release)
+            self.assertNotIn("target/release", debug)
+            self.assertIn("env.CHECK_PROFILE == '--full'", release)
+            self.assertIn("target/release", release)
         for path in ("wheel-data/data", "target/sandbox-runner-build.json"):
             self.assertIn(path, outputs)
             self.assertIn(path, step("Save native Windows sandbox outputs"))
@@ -260,12 +266,19 @@ edition = "2021"
                 ".sandbox-runner-source/codex-rs/rust-toolchain.toml",
             ):
                 self.assertIn(identity, cache)
-        for input in (
-            "sandbox-runner.json",
-            "scripts/stage-sandbox-runner",
+        for path in (
+            "scripts/checkout_workflow.py",
+            "scripts/checkout_windows.py",
             "build.rs",
         ):
-            self.assertIn(input, outputs)
+            self.assertNotIn(f"'{path}'", outputs)
+        for path in (
+            "sandbox-runner.json",
+            ".cargo/config.toml",
+            "scripts/stage-sandbox-runner",
+            "scripts/stage-sandbox-runner.cmd",
+        ):
+            self.assertIn(f"'{path}'", outputs)
         staging = step("Stage native Windows sandbox")
         for cache in ("sandbox-cache", "sandbox-build-cache"):
             self.assertIn(f"steps.{cache}.outputs.cache-hit != 'true'", staging)
@@ -291,7 +304,7 @@ edition = "2021"
                 windows.index(name),
                 windows.index("Probe MXC and run Windows sandbox contracts"),
             )
-        self.assertIn("scripts/check.cmd --full", windows)
+        self.assertIn("scripts/check.cmd ${{ env.CHECK_PROFILE }}", windows)
         source = step("Prepare native Windows sandbox source archive")
         self.assertIn("--exclude=./.git", source)
         self.assertIn("--exclude=./codex-rs/target", source)
@@ -442,7 +455,7 @@ unstaged
         for name in ("uv", "cargo", "rustup", "R", "Rscript"):
             self.write(
                 f"commands/{name}",
-                f"#!{sys.executable}\n"
+                python_script_header()
                 # fmt: python
                 + code(r"""
                     import json
@@ -568,7 +581,7 @@ exit 9
         self.assertIn("no installed toolchain", report["tools"]["cargo"]["error"])
         self.write(
             "commands/cargo",
-            f"#!{sys.executable}\n"
+            python_script_header()
             # fmt: python
             + code("""
                 import signal

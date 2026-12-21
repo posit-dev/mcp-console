@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
-use super::environment::{Environment, RequirementDelta};
+use super::environment::Environment;
 use super::evaluation::{EvaluationReservation, RestartDelivery};
 use super::output::{Response, ResponseAcknowledgment, SendFailure};
 use super::{Client, WorkerRetirement, WorkerRetirementFailure, WorkerState, platform};
@@ -40,6 +40,8 @@ pub(super) struct LifecycleControl {
     pub(super) requirement_changes: RequirementChangeState,
     pub(super) processes: ProcessStopHandles,
     startup: Option<WorkerStartup>,
+    /// Input admitted before the current attempt publishes its worker transport.
+    pub(super) startup_stdin: Option<String>,
     // Registration transfers interrupt ownership before transport readiness.
     startup_transport: Option<Weak<AtomicBool>>,
 }
@@ -178,8 +180,26 @@ impl LifecycleControl {
             requirement_changes: RequirementChangeState::Available,
             processes: ProcessStopHandles::default(),
             startup: None,
+            startup_stdin: Some(String::new()),
             startup_transport: None,
         }
+    }
+
+    /// Release this attempt's interrupt and input targets before its result
+    /// can be claimed. An early evaluator may still hold a startup lease.
+    pub(super) fn finish_failed_startup(&mut self) {
+        if self
+            .processes
+            .worker
+            .as_ref()
+            .is_some_and(platform::WorkerShutdownHandle::retirement_confirmed)
+        {
+            self.session.worker_retired();
+        }
+        self.processes.worker = None;
+        self.startup = None;
+        self.startup_transport = None;
+        self.startup_stdin = None;
     }
 
     fn start_restart(
@@ -198,6 +218,7 @@ impl LifecycleControl {
         self.generation = WorkerGeneration::new();
         self.processes.resolver = None;
         self.startup = None;
+        self.startup_stdin = Some(String::new());
         self.startup_transport = None;
         (stop_handles, deadline, self.generation.clone())
     }
@@ -388,15 +409,12 @@ struct WorkerReplacement {
 }
 
 impl RestartFailure {
-    fn new(message: String) -> Self {
-        Self {
-            message,
-            response: Response::default(),
-        }
+    fn new(message: String) -> Box<Self> {
+        Self::with_response(message, Response::default())
     }
 
-    fn with_response(message: String, response: Response) -> Self {
-        Self { message, response }
+    pub(super) fn with_response(message: String, response: Response) -> Box<Self> {
+        Box::new(Self { message, response })
     }
 }
 
@@ -522,7 +540,7 @@ impl Client {
         if input.is_empty() {
             return Ok(());
         }
-        let lifecycle = self
+        let mut lifecycle = self
             .0
             .lifecycle
             .lock()
@@ -533,19 +551,27 @@ impl Client {
                 .unused_default
                 .store(false, std::sync::atomic::Ordering::Release);
             worker.write_startup_stdin(input)
-        } else {
-            self.0
-                .startup_stdin
-                .lock()
-                .map_err(|_| "startup stdin lock poisoned")?
-                .push_str(&input);
+        } else if let Some(buffer) = &mut lifecycle.startup_stdin {
+            buffer.push_str(&input);
             Ok(())
+        } else {
+            Err("worker startup failed. Retry stdin after startup settles".into())
         }
     }
     pub(crate) async fn cancel_startup(&self, deadline: Instant) -> Result<(), String> {
         let processes = self.close_lifecycle(deadline)?.unwrap_or_default();
+        let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let errors = processes.request_shutdown(deadline);
+            // Prelaunch may be blocked in the resolver while EOF waits for readiness.
+            if let Some(configuration) = client.0.configuration.get()
+                && let Some(host) = &*configuration
+                    .resolver_preparation
+                    .lock()
+                    .expect("preparation lock")
+            {
+                host.request_close();
+            }
             processes.finish_shutdown(errors)
         })
         .await
@@ -614,14 +640,14 @@ impl Client {
         &self,
         evaluation_id: u64,
     ) -> Result<IntegratorInterrupt, super::IntegratorError> {
-        let active = self.evaluation()?;
+        let active = self.operation()?;
         let mut lifecycle = self
             .0
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
         let evaluation = &active
-            .as_ref()
+            .cell()
             .filter(|active| active.evaluation.id() == evaluation_id)
             .ok_or(super::IntegratorError::StaleEvaluation)?
             .evaluation;
@@ -629,7 +655,7 @@ impl Client {
         if evaluation.admission.outcome()?.is_some() {
             return Err(super::IntegratorError::StaleEvaluation);
         }
-        Self::select_interrupt_locked(false, &active, &mut lifecycle)
+        Self::select_interrupt_locked(false, active.cell(), &mut lifecycle)
             .map(IntegratorInterrupt)
             .map_err(Into::into)
     }
@@ -644,22 +670,22 @@ impl Client {
         // Select once under publication/lifecycle locks. The selected connection
         // survives completion, lost acknowledgment and same-generation replacement.
         // No receipt wait or resolver I/O may hold these guards.
-        let active = self.evaluation()?;
+        let active = self.operation()?;
         let mut lifecycle = self
             .0
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
-        Self::select_interrupt_locked(controlled, &active, &mut lifecycle)
+        active.ensure_startup_delivered()?;
+        Self::select_interrupt_locked(controlled, active.cell(), &mut lifecycle)
     }
 
     fn select_interrupt_locked(
         controlled: bool,
-        active: &Option<super::ActiveEvaluation>,
+        active: Option<&super::ActiveEvaluation>,
         lifecycle: &mut LifecycleControl,
     ) -> Result<SelectedInterruptTarget, String> {
         let evaluation = active
-            .as_ref()
             .filter(|active| {
                 active
                     .evaluation
@@ -857,7 +883,9 @@ impl Client {
         self.ensure_generation(&generation)?;
         let action = requirements.action;
         let call_id = requirements.call_id;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = self
+            .initial_requirement_delta(&generation, &mut environment, requirements)
+            .map_err(|failure| failure.into_message())?;
         let resolved = if delta.is_empty() {
             if action == super::RequirementsAction::Add {
                 drop(environment);
@@ -890,7 +918,7 @@ impl Client {
         resolved: Environment,
         control: Option<&ControlledSendAdmission>,
     ) -> Result<RestartContext, String> {
-        let mut evaluation = self.evaluation()?;
+        let mut operation = self.operation()?;
         let mut lifecycle = self
             .0
             .lifecycle
@@ -915,22 +943,14 @@ impl Client {
                 return Err("worker is shutting down".to_string());
             }
         }
+        let evaluation = operation.take_for_restart()?;
         lifecycle.processes.resolver = None;
-        let evaluation = evaluation
-            .take()
-            .map(|active| active.evaluation.reserve_for_restart())
-            .transpose()?;
         *environment = resolved;
         self.record_accepted_python(environment);
         self.publish_replacement_requirements(environment);
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::DiscardForReplacement);
         self.0.admission_changed.notify_waiters();
-        self.0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
         Ok(RestartContext {
             processes,
             deadline,
@@ -950,7 +970,7 @@ impl Client {
         generation: WorkerGeneration,
         launch: RestartLaunch,
         retiring_worker: Option<&platform::WorkerShutdownHandle>,
-    ) -> Result<WorkerReplacement, RestartFailure> {
+    ) -> Result<WorkerReplacement, Box<RestartFailure>> {
         let mut worker = self
             .0
             .worker
@@ -972,7 +992,11 @@ impl Client {
         }
         self.clear_restart_stop_handle()
             .map_err(RestartFailure::new)?;
-        if matches!(retirement, WorkerRetirement::NeverStarted) {
+        // A failed first preparation leaves the worker eligible for prestart
+        // requirements. Only an explicit stop should mark it stopped.
+        if matches!(retirement, WorkerRetirement::NeverStarted)
+            && matches!(launch, RestartLaunch::OnNextSend)
+        {
             *worker = WorkerState::Stopped;
         }
         let retired_worker = matches!(retirement, WorkerRetirement::Stopped { .. });
@@ -1050,7 +1074,7 @@ impl Client {
         &self,
         mut evaluation: Option<EvaluationReservation>,
         retired_worker: bool,
-    ) -> Result<Response, RestartFailure> {
+    ) -> Result<Response, Box<RestartFailure>> {
         let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
             || (self.0.output.take(), Response::default()),
             |evaluation| evaluation.take_output(&self.0.output),
@@ -1184,30 +1208,6 @@ impl Client {
             .lock()
             .map_err(|_| "worker lock poisoned".to_string())?;
         worker.finish_retirement()
-    }
-
-    pub(crate) fn take_prelaunch_failure(&self) -> Result<Option<super::Response>, String> {
-        // Admission and idle collection acquire evaluation before lifecycle.
-        // Retain both guards so an accepted cell keeps ownership of its failure.
-        let evaluation = self.evaluation()?;
-        let lifecycle = self
-            .0
-            .lifecycle
-            .lock()
-            .map_err(|_| "worker lifecycle lock poisoned")?;
-        if lifecycle.state != LifecycleState::Ready || lifecycle.controlled_send.is_some() {
-            return Ok(None);
-        }
-        // An accepted cell owns its startup failure and the accompanying output.
-        if evaluation.is_some()
-            || !self
-                .0
-                .startup_failed
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            return Ok(None);
-        }
-        Ok(Some(self.0.output.take()))
     }
 
     pub(crate) fn admit(&self) -> Result<WorkerGeneration, String> {
@@ -1348,7 +1348,7 @@ impl Client {
         grace: Duration,
         control: Option<&ControlledSendAdmission>,
     ) -> Result<RestartContext, String> {
-        let mut evaluation = self.evaluation()?;
+        let mut operation = self.operation()?;
         let mut lifecycle = self
             .0
             .lifecycle
@@ -1383,18 +1383,10 @@ impl Client {
         if !owns_control {
             return Err("session control is in progress".to_string());
         }
-        let evaluation = evaluation
-            .take()
-            .map(|active| active.evaluation.reserve_for_restart())
-            .transpose()?;
+        let evaluation = operation.take_for_restart()?;
         let (processes, deadline, generation) =
             lifecycle.start_restart(grace, OldGenerationCommitDisposition::Commit);
         self.0.admission_changed.notify_waiters();
-        self.0
-            .startup_stdin
-            .lock()
-            .map_err(|_| "startup stdin lock poisoned")?
-            .clear();
         Ok(RestartContext {
             processes,
             deadline,
@@ -1539,14 +1531,8 @@ impl Client {
                         lifecycle.startup = None;
                         #[cfg(any(unix, windows))]
                         {
-                            let input = std::mem::take(
-                                &mut *self
-                                    .0
-                                    .startup_stdin
-                                    .lock()
-                                    .map_err(|_| "startup stdin lock poisoned")?,
-                            );
-                            if !input.is_empty() {
+                            let input = lifecycle.startup_stdin.take();
+                            if let Some(input) = input.filter(|input| !input.is_empty()) {
                                 self.0
                                     .unused_default
                                     .store(false, std::sync::atomic::Ordering::Release);
@@ -1583,15 +1569,7 @@ impl Client {
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
         if lifecycle.state == LifecycleState::Ready && lifecycle.generation.is(expected) {
-            if lifecycle
-                .processes
-                .worker
-                .as_ref()
-                .is_some_and(platform::WorkerShutdownHandle::retirement_confirmed)
-            {
-                lifecycle.session.worker_retired();
-            }
-            lifecycle.processes.worker = None;
+            lifecycle.finish_failed_startup();
         }
         Ok(())
     }

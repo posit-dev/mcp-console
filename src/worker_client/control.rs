@@ -336,9 +336,9 @@ impl Client {
                 }
                 PriorEvaluation::Failed(response) => Ok(self.return_controlled_response(response)),
                 PriorEvaluation::None => match self.take_idle_response(&generation) {
-                    Ok(response) => {
-                        Ok(self.return_controlled_response(output::render_response(response)))
-                    }
+                    Ok(response) => Ok(ControlledEvaluation::Returned(output::render_response(
+                        response,
+                    ))),
                     Err(failure) => {
                         Ok(self.return_controlled_failure(Response::default(), failure))
                     }
@@ -522,7 +522,6 @@ impl Client {
             return Ok(self.return_controlled_response(response));
         };
         if !initial_restart {
-            self.0.startup_failed.store(false, Ordering::Release);
             self.finish_startup(Ok(()));
         }
         self.ensure_controlled_generation(control, &generation)?;
@@ -610,8 +609,8 @@ impl Client {
         control: &ControlledSendAdmission,
         cell_follows: bool,
     ) -> Result<PriorEvaluation, String> {
-        let mut active = self.evaluation()?;
-        let Some(current) = active.as_ref() else {
+        let mut active = self.operation()?;
+        let Some(current) = active.cell() else {
             return Ok(PriorEvaluation::None);
         };
         self.ensure_controlled_generation(control, generation)?;
@@ -635,7 +634,7 @@ impl Client {
         let Some(reservation) = reservation else {
             return Ok(PriorEvaluation::Active(evaluation));
         };
-        *active = None;
+        *active = super::SessionOperation::Idle;
         drop(active);
         match self.settle_reserved_evaluation(Some(reservation), false) {
             Ok(response) => Ok(if outcome == Some(super::admission::CellOutcome::Failed) {

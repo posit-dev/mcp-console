@@ -147,7 +147,7 @@ def test_retry_retains_preparation_startup_and_idle_output(
             wait_for_checkpoint(
                 lambda: journal if preparation_capture() == preparation * 2 else None,
                 "retry preparation remains process output before worker launch",
-                root=recording,
+                root=journal,
                 client=client,
             )
             client.receive(restart)
@@ -186,7 +186,7 @@ def test_retry_retains_preparation_startup_and_idle_output(
                     log if log.exists() and log.read_bytes() == expected_raw else None
                 ),
                 "post-repair idle text is retained outside the completed cell",
-                root=log.parent,
+                root=log,
                 client=client,
             )
             client.send(session="default")
@@ -458,53 +458,67 @@ def test_restart_repairs_missing_selected_python(
 
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
-def test_named_code_retries_missing_selected_python(
+def test_discovery_failure_and_retry_are_session_local(
     binary: Path, execution: Execution
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         python = root / "selected-python"
-        python.symlink_to(sys.executable)
         environment = without_r(root)
         environment["RETICULATE_PYTHON"] = str(python)
         with McpClient(binary, execution.serve(), environment, root) as client:
             client.initialize_and_list_tools()
-            client.expect(python="default_value = 42")
-            python.unlink()
-            failure = client.send(session="alpha", python="rejected_cell = True")
+            failure = client.send(session="default", python="rejected_cell = True")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
+            for name in ("alpha", "beta"):
+                assert (
+                    client.send(session=name, python="rejected_cell = True") == failure
+                )
+
             python.symlink_to(sys.executable)
+            client.expect(
+                "42\n", session="gamma", python="private = 42; print(private)"
+            )
+            assert (
+                client.send(session="default", python="rejected_cell = True") == failure
+            )
             assert client.send(session="alpha") == failure
             assert client.send(session="alpha", stdin="rejected input\n") == failure
+
+            # Later starts reuse gamma's successful Python-only selection.
+            launcher = root / "R"
+            launcher.write_text("#!/bin/sh\nexit 17\n")
+            launcher.chmod(0o755)
             client.expect(
                 '[input requested: "retry> "]\naccepted input\n',
                 session="alpha",
                 # fmt: python
                 python=code("""
-                    assert "rejected_cell" not in globals()
-                    answer = input("retry> ")
-                    print(answer)
+                    assert "rejected_cell" not in globals() and "private" not in globals()
+                    print(input("retry> "))
                     """),
                 stdin="accepted input\n",
             )
-            client.expect("42\n", python="default_value")
-            python.unlink()
-            failure = client.send(session="beta", python="rejected_cell = True")
-            assert failure.get("isError"), failure
-            assert "selected Python executable is not an absolute file" in str(failure)
-            python.symlink_to(sys.executable)
             client.expect(
-                "\n[stopped]",
-                session="beta",
+                "[runtime discovery retried]\n42\n[done]",
+                session="default",
                 control="restart",
+                python="assert 'rejected_cell' not in globals(); 6 * 7",
             )
+            client.expect("\n[stopped]", session="beta", control="restart")
             client.expect("\n[stopped]", session="beta")
-            assert client.send(timeout_ms=0)["structuredContent"] == {
-                "sessions": [
-                    {"session": "alpha", "status": "idle"},
-                    {"session": "default", "status": "idle"},
-                ]
+            client.expect("42\n", session="gamma", python="private")
+            assert client.send(timeout_ms=0) == {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '[session: "alpha"; status: idle]\n\n[idle]\n'
+                        '[session: "default"; status: idle]\n\n[idle]\n'
+                        '[session: "gamma"; status: idle]\n\n[idle]',
+                    }
+                ],
+                "isError": False,
             }
             return json.loads(
                 json.dumps(client.finish()).replace(str(root), "<workspace>")
@@ -683,6 +697,10 @@ def retry_inspection(
                                 assert reached.write(b"1") == 1
                             if mode == "interrupt":
                                 assert signal.sigwait({{signal.SIGINT}}) == signal.SIGINT
+                                with Path({str(reached.path)!r}).open("wb", buffering=0) as reached:
+                                    assert reached.write(b"1") == 1
+                                with Path({str(release.path)!r}).open("rb", buffering=0) as release:
+                                    assert release.read(1) == b"1"
                                 os._exit(130)
                             with Path({str(release.path)!r}).open("rb", buffering=0) as release:
                                 assert release.read(1) == b"1"
@@ -861,7 +879,7 @@ def test_cancelled_restart_shares_retry_and_preserves_next_cell(
         wait_for_checkpoint(
             cancellation_recorded,
             "cancelled restart stops waiting before shared inspection completes",
-            root=journal.parent,
+            root=journal,
             client=client,
         )
         next_cell = client.start_send(
@@ -992,7 +1010,7 @@ def cancelled_retry_preparation(
             wait_for_checkpoint(
                 cancellation_recorded,
                 "retry cancellation is recorded while changed preparation is gated",
-                root=journal.parent,
+                root=journal,
                 client=client,
             )
             release.release()
@@ -1029,7 +1047,7 @@ def cancelled_retry_preparation(
             wait_for_checkpoint(
                 retry_finished,
                 "retry cancellation result is recovered before further admission",
-                root=journal.parent,
+                root=journal,
                 client=client,
             )
             client.transcript[poll_start:] = [client.transcript[-1]]
@@ -1075,22 +1093,26 @@ def test_interrupted_retry_can_be_restarted(
     with retry_inspection(binary, execution, interruptible=True) as (
         client,
         reached,
-        _,
+        release,
         attempts,
     ):
         pending = client.start_send(control="restart", python="rejected_cell = True")
         reached.wait("retried Python inspection can receive interrupt")
-        interrupt = client.start_send(control="interrupt")
-        client.receive_many([pending, interrupt])
+        interrupt = client.start_send(control="interrupt", timeout_ms=0)
+        reached.wait("retried inspection received interrupt and remains owned")
+        client.receive(interrupt)
         observation = interrupt["result"]
-        assert not observation.get("isError"), observation
-        assert observation["content"] in (
-            [{"type": "text", "text": "[worker starting]"}],
-            [{"type": "text", "text": "\n[phase: startup]\n[worker starting]"}],
-        ), observation
-        # The phase announcement depends on which response observes startup
-        # first; the interrupted inspection and subsequent retry settle below.
-        observation["content"] = [{"type": "text", "text": "[worker starting]"}]
+        assert observation == {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "\n[phase: dependency preparation]\n[worker starting]",
+                }
+            ],
+            "isError": False,
+        }, observation
+        release.release()
+        client.receive(pending)
         failure = pending["result"]
         assert failure == {
             "content": [
@@ -1103,8 +1125,10 @@ def test_interrupted_retry_can_be_restarted(
         }, failure
         assert client.send(session="default") == failure
         (attempts.parent / "inspection-mode").write_text("ready")
-        repaired = client.send(
-            control="restart", python="assert 'rejected_cell' not in globals(); 42"
+        repaired = client.expect(
+            "[runtime discovery retried]\n42\n[done]",
+            control="restart",
+            python="assert 'rejected_cell' not in globals(); 42",
         )
         assert repaired["content"] == [
             {"type": "text", "text": "[runtime discovery retried]\n42\n[done]"}

@@ -18,9 +18,10 @@ from support.snapshots import execution_snapshots
 from support.normalization import code
 from support.records import Transcript
 from support.progress import RUNNING
-from support.requirements import POSIX, R, SANDBOX, requires
+from support.requirements import POSIX, R, SANDBOX, SQL, requires
 from support.r import r_test_environment
 from support.resolvers import bare_runtime_environment
+from boundaries.client_server.sql.test_startup import captured_configuration, configure
 
 
 def startup_environment(root: Path, *, managed: bool = False) -> dict[str, str]:
@@ -584,6 +585,56 @@ def test_interrupted_profile_is_not_replayed(
             profile.write_text("native_repaired <- TRUE\n")
             client.send(control="restart")
             client.expect("[1] TRUE\n", r="native_repaired")
+            return client.finish()
+
+
+@requires(R, SQL)
+@executions(DIRECT, SANDBOXED)
+def test_python_selection_respects_interrupted_native_r_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        config = configure(
+            root, "r", ".console$sql_connection(DBI::dbConnect(duckdb::duckdb()))"
+        )
+        profile = root / ".Rprofile"
+        environment, _ = r_test_environment()
+        environment.update(
+            R_PROFILE_USER=str(profile), RETICULATE_PYTHON=sys.executable
+        )
+        profile.write_text(
+            # fmt: r
+            code("""
+                options(reticulate.python.beforeInitialized = function() {
+                  stop("Python selection reentered interrupted R")
+                })
+                readline("native startup> ")
+                """)
+        )
+        with McpClient(
+            binary,
+            startup_arguments(execution),
+            environment,
+            current_directory=root,
+            use_r_startup_files=True,
+        ) as client:
+            client.transcript.append(captured_configuration(config))
+            client.initialize_and_list_tools()
+            client.expect(
+                '[input requested: "native startup> "]\n[waiting for stdin]',
+                sql="SELECT 42",
+            )
+            client.send(control="interrupt")
+            result = client.send(python='raise AssertionError("Python cell ran")')
+            assert result["isError"], result
+            assert "R initialization is incomplete; restart required" in str(result), (
+                result
+            )
+            assert "Python selection reentered interrupted R" not in str(result), result
+            profile.write_text("options(duckdb.home = tempdir())\n")
+            client.send(control="restart")
+            client.expect("42\n", python="6 * 7")
             return client.finish()
 
 

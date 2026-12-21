@@ -7,6 +7,7 @@ mod terminal;
 mod preview;
 mod tape;
 use preview::{Part, Preview};
+pub(super) use tape::CellEntryGap;
 use tape::OutputTapeState;
 
 pub(super) const WORKER_STARTING_NOTICE: &str = "starting new worker";
@@ -47,6 +48,9 @@ pub(crate) struct Response {
     delivery: Option<Box<ResponseDeliveryTarget>>,
     terminal: Option<TerminalState>,
     phase: Option<super::status::Source>,
+    /// The phase `settle_recording` read. The reply renders this one, so its
+    /// omission marker is the one that wait examined.
+    settled_phase: Option<Option<&'static str>>,
     execution_error: Option<Box<crate::worker_protocol::ExecutionError>>,
 }
 
@@ -56,7 +60,7 @@ pub(super) enum ResponseAcknowledgment {
 }
 
 enum ResponseDeliveryTarget {
-    Evaluation(
+    Operation(
         SyncSender<ResponseAcknowledgment>,
         Arc<tokio::sync::Notify>,
         OutputTape,
@@ -87,6 +91,10 @@ pub(crate) enum Content {
 #[derive(Default)]
 pub(super) struct ResponseBuilder {
     response: Response,
+    /// Whether earlier text of the same stream, already sealed into another
+    /// interval, ended mid-line. Notices start on their own line regardless of
+    /// where polls cut the stream.
+    continues_open_line: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -152,24 +160,28 @@ impl SendFailure {
 }
 
 impl Response {
+    /// Inspect drained output before adding a synthetic status observation.
+    pub(super) fn has_pending_output(&self) -> bool {
+        !self.is_empty() || self.is_error
+    }
+
+    pub(crate) fn is_empty_stopped(&mut self) -> bool {
+        !self.is_error
+            && matches!(self.terminal, Some(TerminalState::Stopped))
+            && matches!(self.preview.render_recorded().0.as_slice(),
+                [Content::Text(text)] if text == "\n[stopped]")
+    }
+
     /// Combine session previews under the ordinary complete-result bounds while
     /// keeping each session's original response available for delivery recovery.
+    /// The caller holds the returned copy until `settle_recording` has seen it.
     pub(crate) fn append_session(
         &mut self,
         name: &str,
         status: &str,
         mut response: Self,
     ) -> Option<ResponseDelivery> {
-        let phase = response
-            .phase
-            .as_ref()
-            .filter(|_| {
-                matches!(
-                    response.terminal,
-                    Some(TerminalState::Running | TerminalState::WorkerStarting)
-                )
-            })
-            .and_then(|source| source.phase());
+        let phase = response.observed_phase();
         let delivery = response.delivery.take().map(|target| ResponseDelivery {
             target: Some(target),
             unclaimed: Some(Response {
@@ -177,28 +189,22 @@ impl Response {
                 is_error: response.is_error,
                 terminal: response.terminal,
                 phase: response.phase.take(),
+                settled_phase: None,
                 delivery: None,
                 execution_error: response.execution_error.clone(),
             }),
         });
-        let empty_stopped = !response.is_error
-            && matches!(response.terminal, Some(TerminalState::Stopped))
-            && matches!(response.preview.render_recorded().0.as_slice(),
-                [Content::Text(text)] if text == "\n[stopped]");
-        if !empty_stopped {
-            self.push_notice_line(format!(
-                "session: {}; status: {status}",
-                serde_json::json!(name)
-            ));
-            if let Some(phase) = phase {
-                response.preview.bound();
-                response.preview.phase_before_terminal(
-                    phase,
-                    matches!(response.terminal, Some(TerminalState::Running)),
-                );
-            }
-            self.extend(response);
+        self.push_notice_line(format!(
+            "session: {}; status: {status}",
+            serde_json::json!(name)
+        ));
+        if let Some(phase) = phase {
+            response.preview.bound();
+            response
+                .preview
+                .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
+        self.extend(response);
         delivery
     }
 
@@ -246,12 +252,13 @@ impl Response {
             delivery: None,
             terminal: None,
             phase: None,
+            settled_phase: None,
             execution_error: self.execution_error.clone(),
         }
     }
 
-    pub(super) fn preview(&self) -> Vec<Content> {
-        self.preview.inspection_copy().render_preview()
+    pub(super) fn preview(&self, writer: crate::transcript::WriterState) -> Vec<Content> {
+        self.preview.inspection_copy().render_preview(writer)
     }
 
     /// The integrator collector owns its result even if its socket disconnects.
@@ -268,6 +275,36 @@ impl Response {
         response
     }
 
+    /// Give the recording writer a bounded chance to catch up before a reply
+    /// names retained files. Other replies never wait for it; see
+    /// `Transcript::settle`. `sessions` are an aggregate reply's sessions, each
+    /// holding the copy that returns its output to the session if this reply
+    /// is not delivered.
+    pub(crate) async fn settle_recording(
+        &mut self,
+        transcript: &crate::transcript::Transcript,
+        sessions: &mut [ResponseDelivery],
+    ) {
+        let phase = self.observed_phase();
+        self.settled_phase = Some(phase);
+        // A phase notice can itself push the reply past its text budget.
+        let phase = phase.map(|phase| (phase, self.phase_joins_cell_clock()));
+        if !self.preview.cites_recording(phase) {
+            return;
+        }
+        let recorder = transcript.clone();
+        let writer = tokio::task::spawn_blocking(move || recorder.settle())
+            .await
+            .expect("recording settle task");
+        // A cancelled aggregate reply returns each session's copy, which must
+        // still report the file failures this wait collected.
+        let recoverable = sessions
+            .iter_mut()
+            .filter_map(|session| session.unclaimed.as_mut())
+            .map(|response| &mut *response.preview);
+        self.preview.recording_settled(writer, recoverable);
+    }
+
     /// Consumes the response for the MCP adapter.
     pub(crate) fn into_parts(
         mut self,
@@ -279,24 +316,15 @@ impl Response {
     ) {
         // Phase observations are rendered inside the ordinary complete-response
         // budget, but never enter retained output or delivery recovery history.
-        let (content, recorded_parts) = match self
-            .phase
-            .as_ref()
-            .filter(|_| {
-                matches!(
-                    self.terminal,
-                    Some(TerminalState::Running | TerminalState::WorkerStarting)
-                )
-            })
-            .and_then(|source| source.phase())
-        {
+        let phase = self
+            .settled_phase
+            .take()
+            .unwrap_or_else(|| self.observed_phase());
+        let (content, recorded_parts) = match phase {
             Some(phase) => {
                 self.preview.bound();
                 let mut preview = self.preview.clone();
-                preview.phase_before_terminal(
-                    phase,
-                    matches!(self.terminal, Some(TerminalState::Running)),
-                );
+                preview.phase_before_terminal(phase, self.phase_joins_cell_clock());
                 preview.render_recorded()
             }
             None => self.preview.render_recorded(),
@@ -310,10 +338,28 @@ impl Response {
                 delivery: None,
                 terminal: self.terminal,
                 phase: self.phase.take(),
+                settled_phase: None,
                 execution_error: self.execution_error.take(),
             }),
         });
         (content, is_error, delivery, recorded_parts)
+    }
+
+    /// The phase notice this response would carry if rendered now.
+    fn observed_phase(&self) -> Option<&'static str> {
+        self.phase
+            .as_ref()
+            .filter(|_| {
+                matches!(
+                    self.terminal,
+                    Some(TerminalState::Running | TerminalState::WorkerStarting)
+                )
+            })
+            .and_then(|source| source.phase())
+    }
+
+    fn phase_joins_cell_clock(&self) -> bool {
+        matches!(self.terminal, Some(TerminalState::Running))
     }
 
     pub(super) fn observe_phase(&mut self, source: Option<super::status::Source>) {
@@ -332,6 +378,15 @@ impl Response {
         self.with_builder(|builder| builder.append_logical_region(other));
     }
 
+    /// Appends later output from the same session stream.
+    ///
+    /// Recovered replies and earlier prelude regions may end with a notice,
+    /// which occupies its own line; output that ended mid-line continues
+    /// that line.
+    pub(super) fn extend_stream(&mut self, other: Self) {
+        self.with_builder(|builder| builder.append_stream(other));
+    }
+
     /// Appends cell output after this response's owned idle prelude.
     ///
     /// The canonical builder inserts the separator only when both regions are
@@ -340,21 +395,24 @@ impl Response {
         self.with_builder(|builder| builder.append_cell_after_idle_prelude(other));
     }
 
-    pub(super) fn acknowledge_with(
+    /// The operation retains its slot until the transport delivers this reply
+    /// or returns it for collection by the next observer.
+    pub(super) fn track_delivery(
         &mut self,
-        acknowledgment: SyncSender<ResponseAcknowledgment>,
         changed: Arc<tokio::sync::Notify>,
         output: OutputTape,
-    ) {
+    ) -> std::sync::mpsc::Receiver<ResponseAcknowledgment> {
         assert!(
             self.delivery.is_none(),
             "a response can carry only one acknowledgment"
         );
-        self.delivery = Some(Box::new(ResponseDeliveryTarget::Evaluation(
+        let (acknowledgment, receipt) = std::sync::mpsc::sync_channel(1);
+        self.delivery = Some(Box::new(ResponseDeliveryTarget::Operation(
             acknowledgment,
             changed,
             output,
         )));
+        receipt
     }
 
     pub(super) fn recover_to(&mut self, output: OutputTape) {
@@ -369,7 +427,7 @@ impl Response {
         self.preview.is_empty()
     }
 
-    fn is_error(&self) -> bool {
+    pub(super) fn is_error(&self) -> bool {
         self.is_error
     }
 
@@ -421,7 +479,10 @@ impl ResponseBuilder {
     }
 
     pub(super) fn from_response(response: Response) -> Self {
-        Self { response }
+        Self {
+            response,
+            continues_open_line: false,
+        }
     }
 
     pub(super) fn finish(self) -> Response {
@@ -470,6 +531,16 @@ impl ResponseBuilder {
         self.append_response(&mut other);
     }
 
+    fn append_stream(&mut self, mut other: Response) {
+        if matches!(self.response.preview.last_visible(), Some(Part::Notice(_)))
+            && !self.response.preview.ends_with_newline()
+            && other.preview.starts_with_text()
+        {
+            self.response.preview.notice("\n".to_owned());
+        }
+        self.append_response(&mut other);
+    }
+
     pub(super) fn append_cell_after_idle_prelude(&mut self, mut cell: Response) {
         if !self.response.is_empty() && !cell.is_empty() {
             self.notice_line("output produced while idle");
@@ -486,11 +557,7 @@ impl ResponseBuilder {
     }
 
     fn control_text(&mut self, text: String) {
-        let prefix = if !self.response.is_empty() && self.needs_line_break() {
-            "\n"
-        } else {
-            ""
-        };
+        let prefix = if self.line_open() { "\n" } else { "" };
         self.response.preview.notice(format!("{prefix}{text}"));
     }
 
@@ -524,7 +591,11 @@ impl ResponseBuilder {
             }
             TerminalState::Running => self.state_banner("running; poll with an empty send"),
             TerminalState::StdinNeeded => {
-                let prefix = if self.needs_line_break() { "\n" } else { "" };
+                let prefix = if self.response.preview.ends_with_newline() {
+                    ""
+                } else {
+                    "\n"
+                };
                 self.response
                     .preview
                     .notice(format!("{prefix}{}", render_notice("waiting for stdin")));
@@ -550,8 +621,31 @@ impl ResponseBuilder {
             .notice(format!("\n{}", render_notice(state)));
     }
 
-    fn needs_line_break(&self) -> bool {
-        !self.response.preview.ends_with_newline()
+    /// Whether output appended next continues a partial line of this stream.
+    pub(super) fn line_open(&self) -> bool {
+        if self.response.is_empty() {
+            self.continues_open_line
+        } else {
+            !self.response.preview.ends_with_newline()
+        }
+    }
+
+    /// Starts the next interval of the same stream.
+    pub(super) fn continuation(&self) -> Self {
+        let continues_open_line = if self.response.is_empty() {
+            self.continues_open_line
+        } else {
+            self.response.preview.ends_with_partial_text_line()
+        };
+        Self {
+            response: Response::default(),
+            continues_open_line,
+        }
+    }
+
+    /// Records that a separator line has ended the stream's open line.
+    pub(super) fn start_line(&mut self) {
+        self.continues_open_line = false;
     }
 }
 
@@ -596,6 +690,7 @@ impl Drop for Response {
             delivery: None,
             terminal: self.terminal,
             phase: self.phase.take(),
+            settled_phase: None,
             execution_error: self.execution_error.take(),
         };
         target.unclaimed(response);
@@ -604,7 +699,7 @@ impl Drop for Response {
 
 impl ResponseDeliveryTarget {
     fn delivered(self) {
-        if let Self::Evaluation(acknowledgment, changed, output) = self {
+        if let Self::Operation(acknowledgment, changed, output) = self {
             let _ = acknowledgment.send(ResponseAcknowledgment::Delivered);
             changed.notify_waiters();
             output.notify_observers();
@@ -613,7 +708,7 @@ impl ResponseDeliveryTarget {
 
     fn unclaimed(self, response: Response) {
         match self {
-            Self::Evaluation(acknowledgment, changed, output) => {
+            Self::Operation(acknowledgment, changed, output) => {
                 let _ = acknowledgment.send(ResponseAcknowledgment::Unclaimed(response));
                 changed.notify_waiters();
                 output.notify_observers();

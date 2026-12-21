@@ -19,6 +19,7 @@ from support.client import McpClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, RUNTIME, Execution, executions
 from support.normalization import normalize_process_diagnostic
+from support.progress import without_elapsed_result
 from support.previews import recording_events
 from support.processes import (
     ProcessIdentity,
@@ -64,8 +65,9 @@ def test_default_reserves_capacity_and_remains_usable(
             absent = client.send(session="alpha", timeout_ms=0)
             assert absent["isError"] is True, absent
             assert 'unknown session "alpha"' in last_result_text(client)
-            assert client.send(timeout_ms=0)["structuredContent"] == {
-                "sessions": [{"session": "default", "status": "idle"}]
+            assert client.send(timeout_ms=0) == {
+                "content": [{"type": "text", "text": "\n[idle]"}],
+                "isError": False,
             }
             client.expect("42\n", python="retained += 2; print(retained)")
             client.expect(
@@ -120,11 +122,15 @@ def test_stopping_named_session_releases_capacity_for_creation_and_relaunch(
                 client, 2, session="alpha", control="restart", python=rejected_source
             )
             client.expect("\n[stopped]", session="alpha")
-            assert client.send(timeout_ms=0)["structuredContent"] == {
-                "sessions": [
-                    {"session": "beta", "status": "idle"},
-                    {"session": "default", "status": "idle"},
-                ]
+            assert client.send(timeout_ms=0) == {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '[session: "beta"; status: idle]\n\n[idle]\n'
+                        '[session: "default"; status: idle]\n\n[idle]',
+                    }
+                ],
+                "isError": False,
             }
             stopped = client.send(session="beta", control="restart")
             assert stopped["isError"] is False, stopped
@@ -198,16 +204,12 @@ def test_stopped_preparation_reserves_capacity_but_inspection_does_not(
 def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
     binary: Path,
 ) -> Transcript:
-    with discovery_environment() as (environment, discovery):
-        hidden = discovery.executable.with_name("hidden-R")
-        discovery.executable.rename(hidden)
+    with discovery_environment(fail_default=True) as (environment, discovery):
         environment["RETICULATE_PYTHON"] = sys.executable
         with McpClient(
             binary, DIRECT.serve("-c", "sessions.max=2"), environment, discovery.root
         ) as client:
-            client.initialize_and_list_tools()
-            client.expect(python="retained = 40")
-            hidden.rename(discovery.executable)
+            failure = discovery.fail_default(client)
             accepted = client.send(
                 session="alpha", python="rejected = True", timeout_ms=0
             )
@@ -232,18 +234,31 @@ def test_pending_discovery_reserves_capacity_until_failed_preparation_retires(
                 missing = client.send(session=name, timeout_ms=0)
                 assert missing["isError"] is True, missing
                 assert f'unknown session "{name}"' in last_result_text(client)
-            assert client.send(timeout_ms=0)["structuredContent"] == {
-                "sessions": [
-                    {"session": "alpha", "status": "starting"},
-                    {"session": "default", "status": "idle"},
-                ]
-            }
+            observed = without_elapsed_result(client.send(timeout_ms=0))
+            assert observed == {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '[session: "alpha"; status: starting]\n\n[running; poll with an empty send]\n'
+                        f'[session: "default"; status: stopped]\n{failure}',
+                    }
+                ],
+                "isError": True,
+            }, observed
             discovery.release()
             failed = client.send(session="alpha", timeout_ms=60000)
             assert failed["isError"] is True, failed
             assert "fixture R discovery failed" in last_result_text(client)
             discovery.assert_retired()
+            hidden = discovery.executable.with_name("hidden-R")
             discovery.executable.rename(hidden)
+            client.expect(
+                "[runtime discovery retried]\n[done]",
+                control="restart",
+                python="retained = 40",
+            )
+            # A new name reuses the successful retry even when R reappears.
+            hidden.rename(discovery.executable)
             client.expect("42\n", session="beta", python="print(42)")
             assert_limit(
                 client, 2, session="alpha", python="raise AssertionError('ran')"
@@ -395,11 +410,15 @@ def test_named_worker_crash_releases_capacity_after_retirement(
             assert "[starting new worker]" not in last_result_text(client)
             client.expect("\n[stopped]", session="alpha")
             client.expect("42\n", python="print(42)", session="beta")
-            assert client.send(timeout_ms=0)["structuredContent"] == {
-                "sessions": [
-                    {"session": "beta", "status": "idle"},
-                    {"session": "default", "status": "idle"},
-                ]
+            assert client.send(timeout_ms=0) == {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '[session: "beta"; status: idle]\n\n[idle]\n'
+                        '[session: "default"; status: idle]\n\n[idle]',
+                    }
+                ],
+                "isError": False,
             }
             client.expect("default\n", python="print(retained)")
             return client.finish()

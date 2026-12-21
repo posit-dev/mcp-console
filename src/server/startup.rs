@@ -1,4 +1,4 @@
-//! Share initial preparation attempts while the MCP connection owns cancellation.
+//! Own one session's startup and retries under connection cancellation.
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 #[cfg(unix)]
@@ -47,8 +47,8 @@ struct Cancellation {
 }
 
 impl Startup {
-    /// Each name owns preparation and execution; only captured launch settings
-    /// and connection closure are shared with the default session.
+    /// Each name owns startup, preparation and execution. The shared initializer
+    /// retains launch settings and the first successful runtime discovery.
     pub fn named(&self, name: &str) -> Result<Self, String> {
         let runtime = Arc::new(Runtime {
             worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
