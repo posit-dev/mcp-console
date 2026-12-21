@@ -2,7 +2,16 @@
 """Preview the documentation website from the repository root."""
 
 import os
+from pathlib import Path
+import subprocess
 import sys
+
+# Quarto takes its initial watch list before pre-render. On a fresh checkout,
+# generate the reference first so visiting a clean URL doesn't queue a render
+# of every new Python page ahead of the preview client's home page request.
+reference = Path("docs/python/reference/index.qmd")
+if not reference.exists() and {"-h", "--help"}.isdisjoint(sys.argv[1:]):
+    subprocess.run([sys.executable, "docs/_python.py"], check=True)
 
 os.environ["QUARTO_PYTHON"] = sys.executable
 os.environ["MCP_CONSOLE_WEBSITE_PREVIEW"] = "1"
