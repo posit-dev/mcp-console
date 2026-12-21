@@ -20,7 +20,8 @@ from support.assertions import (
 from support.checkpoints import FifoCheckpoint
 from support.processes import host_process_id, process_exists, stop_process_id
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.control import ControlClient
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import (
     code,
     normalize_python_resolution_error,
@@ -29,7 +30,7 @@ from support.normalization import (
 from support.native import build_interposer
 from support.python import runtime_source_line, virtualenv_python
 from support.python_startup import PYTHON_STARTUP
-from support.records import Transcript
+from support.records import Transcript, TranscriptWithCompanions
 from support.snapshots import execution_snapshots
 from support.resolvers import (
     bare_runtime_environment,
@@ -1790,12 +1791,11 @@ def test_reports_r_first_setup_error_without_replaying_hooks(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
-def test_reports_matplotlib_setup_error_once(
-    binary: Path, execution: Execution
-) -> Transcript:
-    source = code("""
+def failing_matplotlib_setup() -> str:
+    # fmt: python
+    return code("""
         import sys
+
 
         class FailingPyplot:
             def show(self, *args):
@@ -1805,12 +1805,19 @@ def test_reports_matplotlib_setup_error_once(
                 sys.modules.pop("matplotlib.pyplot")
                 raise ValueError("matplotlib setup failed")
 
+
         FailingPyplot.show.__module__ = "matplotlib.pyplot"
         sys.modules["matplotlib.pyplot"] = FailingPyplot()
         runtime_identity = object()
         runtime_identity_id = id(runtime_identity)
         """)
-    with startup_client(binary, execution, source) as client:
+
+
+@executions(DIRECT, SANDBOXED)
+def test_reports_matplotlib_setup_error_once(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with startup_client(binary, execution, failing_matplotlib_setup()) as client:
         output = wait_for_evaluation_output(
             client,
             None,
@@ -1824,6 +1831,48 @@ def test_reports_matplotlib_setup_error_once(
         client.send(python="assert id(runtime_identity) == runtime_identity_id; 42")
         assert last_result_text(client) == "42\n", client.transcript[-1]
         return client.finish()
+
+
+@requires(POSIX, SQL)
+@executions(RUNTIME)
+def test_sql_reports_python_setup_failure_to_control(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        endpoint = Path(directory) / "control.sock"
+        with (
+            startup_client(
+                binary,
+                execution,
+                failing_matplotlib_setup(),
+                "--no-config",
+                "--control-socket",
+                str(endpoint),
+                "-c",
+                "r.enabled=false",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+            ) as client,
+            ControlClient(endpoint) as control,
+        ):
+            failed = control.request(
+                op="evaluate",
+                language="sql",
+                code="SELECT 42",
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert failed["result"]["execution_error"] == {
+                "ename": "PythonInitializationError",
+                "evalue": "Python initialization did not complete",
+                "traceback": [],
+            }, failed
+            client.expect(
+                "42\n", python="assert id(runtime_identity) == runtime_identity_id; 42"
+            )
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
 
 
 @executions(DIRECT, SANDBOXED)

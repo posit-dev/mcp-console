@@ -137,7 +137,7 @@ pub(crate) fn reinstall_services() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn ensure_initialized() -> Result<bool, String> {
+fn ensure_initialized() -> Result<bool, String> {
     if library::runtime_configured()? {
         return Ok(true);
     }
@@ -185,6 +185,17 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
     Ok(false)
 }
 
+fn initialize_for_evaluation() -> Result<bool, String> {
+    let ready = ensure_initialized()?;
+    if !ready {
+        crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
+            "PythonInitializationError",
+            "Python initialization did not complete",
+        ));
+    }
+    Ok(ready)
+}
+
 impl Runtime {
     pub(crate) fn new(selection: crate::local_runtime::WorkerSelection) -> Result<Self, String> {
         requirements::configure()?;
@@ -212,11 +223,7 @@ impl Runtime {
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
         let filename = format!("<mcp-console:python:e{}>", self.next_evaluation_id);
         self.next_evaluation_id += 1;
-        if !ensure_initialized()? {
-            crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
-                "PythonInitializationError",
-                "Python initialization did not complete",
-            ));
+        if !initialize_for_evaluation()? {
             return Ok(());
         }
         evaluate_embedded(source, &filename)
@@ -244,7 +251,7 @@ pub(crate) fn install_sql_runtime(source: &str) -> Result<bool, String> {
 }
 
 pub(crate) fn dispatch_sql(source: &str) -> Result<SqlProvider, String> {
-    if !crate::worker::r_available() && !library::runtime_configured()? && !ensure_initialized()? {
+    if !crate::worker::r_available() && !initialize_for_evaluation()? {
         return Ok(SqlProvider::Handled);
     }
     library::dispatch_sql(source)
