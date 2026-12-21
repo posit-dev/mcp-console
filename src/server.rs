@@ -148,6 +148,8 @@ impl ConsoleServer {
                             r: r.clone(),
                             startup: startup.clone(),
                             languages: visibility,
+                            host_cache: sandbox.no_sandbox
+                                || matches!(sandbox.cache, Some(crate::settings::Cache::Host)),
                         },
                         sandbox.resolver,
                         &discovery,

@@ -13,6 +13,7 @@ pub(crate) struct BuiltinSettings {
     pub python: Option<crate::settings::PythonChoice>,
     pub startup: Option<Startup>,
     pub languages: Option<crate::cell::Languages>,
+    pub host_cache: bool,
 }
 
 /// The connection retains successful choices, never a session or a live resolver.
@@ -119,7 +120,14 @@ impl ClientConfiguration {
             python,
             startup: startup_source,
             languages: visibility,
+            host_cache,
         } = settings;
+        let host_extension_override = host_cache
+            && crate::settings::environment_path(
+                &resolver_settings,
+                crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY,
+            )
+            .is_some();
         let python_configured = python.is_some();
         let mut startup = super::environment::StartupRequirements {
             r: r_settings.packages.clone(),
@@ -194,7 +202,15 @@ impl ClientConfiguration {
                 },
                 packages,
             );
-            configuration.duckdb_extension_directory = duckdb_extension_directory;
+            // Preinstalled providers keep DuckDB's native extension location
+            // unless the user explicitly selected a host directory. Resolver
+            // defaults belong to providers that can prepare extensions.
+            if configuration.dynamic_resolution
+                || configuration.python_preparation
+                || host_extension_override
+            {
+                configuration.duckdb_extension_directory = duckdb_extension_directory;
+            }
             configuration.resolver_settings = resolver_settings.clone();
             configuration.resolver_preparation = Mutex::new(preparation);
             configuration.startup_source = startup_source;

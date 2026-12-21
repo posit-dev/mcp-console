@@ -1,5 +1,7 @@
-"""Managed R and no-R DuckDB share semantic defaults, not download lists."""
+"""DuckDB extension locations and default capabilities across providers."""
 
+import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -12,11 +14,15 @@ from support.assertions import last_tool_text, wait_for_worker_ready
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code
-from support.r import r_duckdb_snapshot_environment
+from support.r import (
+    installed_r_library,
+    r_duckdb_snapshot_environment,
+    r_test_environment,
+)
 from support.records import Transcript
-from support.requirements import R, SQL, requires
+from support.requirements import R, SQL, command, requires
 from boundaries.client_server.sql.test_without_r import environment, sql_client
-from support.resolvers import expose_uv
+from support.resolvers import expose_uv, preseeded_duckdb_python
 
 
 def assert_semantic_defaults(
@@ -71,6 +77,88 @@ def assert_semantic_defaults(
     client.send(sql="SELECT count(*) AS events FROM audit.events")
     expected = ["1", "1"] if r_backed else ["1"]
     assert last_tool_text(client).splitlines()[-1].split() == expected
+
+
+@requires(SQL, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
+def test_installed_r_keeps_relative_host_extension_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        (root / "extensions").mkdir()
+        (root / "other").mkdir()
+        env, _ = r_test_environment()
+        env["R_LIBS"] = str(installed_r_library(env, "duckdb"))
+        env["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = "extensions"
+        with McpClient(
+            binary,
+            execution.serve(
+                "--no-config",
+                "-c",
+                "cache=host",
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+            ),
+            env,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] TRUE\n",
+                # fmt: r
+                r=code("""
+                    expected <- normalizePath("extensions")
+                    setwd("other")
+                    directory <- DBI::dbGetQuery(
+                      .console$sql_connection(),
+                      "SELECT current_setting('extension_directory') AS path"
+                    )$path
+                    identical(normalizePath(directory, mustWork = TRUE), expected)
+                    """),
+            )
+            return client.finish()
+
+
+@requires(SQL, command("uv"))
+@executions(DIRECT, SANDBOXED)
+def test_existing_python_keeps_host_extension_directory_without_r(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        python = preseeded_duckdb_python(root)
+        extensions = root / "extensions"
+        extensions.mkdir()
+        with McpClient(
+            binary,
+            execution.serve(
+                "--no-config",
+                "-c",
+                "cache=host",
+                "-c",
+                "r.enabled=false",
+                "-c",
+                "python=" + json.dumps(str(python)),
+            ),
+            dict(os.environ, MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY=str(extensions)),
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "True\n",
+                # fmt: python
+                python=code("""
+                    from pathlib import Path
+
+                    query = "SELECT current_setting('extension_directory')"
+                    (directory,) = _console.sql_connection().execute(query).fetchone()
+                    Path(directory).samefile("extensions")
+                    """),
+            )
+            return client.finish()
 
 
 @requires(SQL, R)

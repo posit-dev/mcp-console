@@ -325,9 +325,7 @@ impl WorkerRuntime {
         if let Some(managed_r) = managed_r {
             managed_r.configure_worker(&mut command)?;
         }
-        // R can open DuckDB from installed libraries before or without a
-        // managed R layer. Its catalog must use the resolver's captured cache.
-        if dynamic_resolution && let Some(directory) = duckdb_extension_directory {
+        if let Some(directory) = duckdb_extension_directory {
             command.env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY, directory);
         }
         command.env(
