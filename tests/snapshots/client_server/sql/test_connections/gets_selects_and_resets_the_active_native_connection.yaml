@@ -37,6 +37,7 @@ send:
     stopifnot(DBI::dbGetQuery(sqlite, "SELECT value FROM chosen")$value == 11)
     closed <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
     invisible(DBI::dbDisconnect(closed))
+    quoted <- quote(invisible(NULL))
     message <- tryCatch(.console$sql_connection(closed), error = conditionMessage)
     stopifnot(identical(.console$sql_connection(), sqlite))
     writeLines(message)
@@ -178,14 +179,15 @@ send:
     except TypeError as error:
         print(error)
     assert _console.sql_connection() is selected
-    try:
-        _console.sql_connection(r.closed)
-    except RuntimeError as error:
-        assert "valid DBIConnection" in str(error)
-    else:
-        raise AssertionError("selected a closed R connection through Python")
+    for invalid in (r.closed, r.quoted):
+        try:
+            _console.sql_connection(invalid)
+        except RuntimeError as error:
+            assert "valid DBIConnection" in str(error)
+        else:
+            raise AssertionError("selected an invalid R connection through Python")
     assert _console.sql_connection() is selected
-    _ = _console.sql_last_result()
+    assert _console.sql_last_result()["rows"] == [(23,)]
     selected.close()
 result:
   content:

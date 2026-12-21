@@ -534,6 +534,7 @@ base::local(
         original_inject_hooks()
         # Install after reticulate's input hook, including R-first startup.
         install_console_services()
+        state$install_bridge_services()
       }
       replace_binding("py_inject_hooks", inject_hooks)
       # Reticulate reinstalls its interrupt handler after injecting hooks.
@@ -550,6 +551,7 @@ base::local(
         install_console_services()
         workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
         state$r_proxy <- reticulate::py_get_item(workspace, "r", silent = TRUE)
+        state$install_bridge_services()
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

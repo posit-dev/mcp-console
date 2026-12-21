@@ -106,7 +106,11 @@ def test_getters_follow_selection_during_bridge_attachment(
             # fmt: r
             r=code("""
                 managed <- .console$sql_connection()
-                setHook("reticulate.onPyInit", function() .console$sql_connection(managed))
+                setHook(
+                  "reticulate.onPyInit",
+                  function() reticulate::py_run_string("_console.sql_connection(r.managed)"),
+                  action = "prepend"
+                )
                 """),
         )
         client.expect(
@@ -162,6 +166,7 @@ def test_gets_selects_and_resets_the_active_native_connection(
             stopifnot(DBI::dbGetQuery(sqlite, "SELECT value FROM chosen")$value == 11)
             closed <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
             invisible(DBI::dbDisconnect(closed))
+            quoted <- quote(invisible(NULL))
             message <- tryCatch(.console$sql_connection(closed), error = conditionMessage)
             stopifnot(identical(.console$sql_connection(), sqlite))
             writeLines(message)
@@ -236,19 +241,20 @@ def test_gets_selects_and_resets_the_active_native_connection(
             except TypeError as error:
                 print(error)
             assert _console.sql_connection() is selected
-            try:
-                _console.sql_connection(r.closed)
-            except RuntimeError as error:
-                assert "valid DBIConnection" in str(error)
-            else:
-                raise AssertionError("selected a closed R connection through Python")
+            for invalid in (r.closed, r.quoted):
+                try:
+                    _console.sql_connection(invalid)
+                except RuntimeError as error:
+                    assert "valid DBIConnection" in str(error)
+                else:
+                    raise AssertionError("selected an invalid R connection through Python")
             assert _console.sql_connection() is selected
-            _ = _console.sql_last_result()
+            assert _console.sql_last_result()["rows"] == [(23,)]
             selected.close()
             """)
-        client.send(python=python)
-        assert last_tool_text(client) == (
-            "`connection` must provide a callable cursor() method or be None\n"
+        client.expect(
+            "`connection` must provide a callable cursor() method or be None\n",
+            python=python,
         )
         client.send(sql="SELECT value FROM chosen")
         assert last_tool_text(client) == "Error: Cannot operate on a closed database.\n"

@@ -30,7 +30,11 @@ send:
   session: r
   r: |
     managed <- .console$sql_connection()
-    setHook("reticulate.onPyInit", function() .console$sql_connection(managed))
+    setHook(
+      "reticulate.onPyInit",
+      function() reticulate::py_run_string("_console.sql_connection(r.managed)"),
+      action = "prepend"
+    )
 result:
   content:
     - type: text

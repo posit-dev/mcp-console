@@ -202,7 +202,12 @@ connection_handle = _console.sql_connection()
 r["DBI::dbGetQuery"](connection_handle, "SELECT 42 AS answer")
 ```
 
-The handle has no DB-API methods; the R function operates on the original DBI connection.
+The R function operates on the original DBI connection.
+The handle has no DB-API methods.
+
+For some drivers, reticulate converts `r.connection` to a Python value such as a list.
+In that case, select the connection in R with `.console$sql_connection(connection)` first.
+In Python, save `connection_handle = _console.sql_connection()` and use that handle for R calls or to select the connection again.
 
 User connections remain user-owned.
 Reset does not close them, commit their transactions, or discard the managed catalog.

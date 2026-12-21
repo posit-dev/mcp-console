@@ -133,3 +133,13 @@ import site as _site
 
 def initialize_site() -> None:
     _site.main()
+
+
+r_capsule_type = None
+_r_sql_connection = None
+
+
+def r_sql_connection(*args: object) -> object:
+    # Use the private callback even if the workspace shadows r.
+    attach_r()
+    return _r_sql_connection(*args)
