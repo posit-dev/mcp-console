@@ -815,7 +815,22 @@ def test_r_startup_validates_active_provider(
               sep = "\n"
             ))
             """),
-        "reselected": reset + "\n.console$sql_connection(native)",
+        # fmt: r
+        "reselected": code("""
+            setHook(
+              "reticulate.onPyInit",
+              function() {
+                db <- reticulate::import("sqlite3", convert = FALSE)$connect(":memory:")
+                .console$sql_connection(db)
+                stopifnot(
+                  reticulate::py_id(.console$sql_connection()) == reticulate::py_id(db)
+                )
+              },
+              action = "prepend"
+            )
+            reticulate::py_run_string("_console.sql_connection(None)")
+            .console$sql_connection(native)
+            """),
     }
     transcripts = {}
     for name, selection in selections.items():

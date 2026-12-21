@@ -477,6 +477,36 @@ base::local(
       TRUE
     }
 
+    bridge_sql_connection <- function(connection) {
+      # R startup can initialize reticulate before installing the SQL helper.
+      if (!missing(connection)) {
+        return(tools$.console$sql_connection(connection))
+      }
+      # Keep DBI objects opaque even for drivers that convert by value.
+      # An initialization hook may already have selected a Python connection.
+      active <- tools$.console$sql_connection()
+      if (inherits(active, "DBIConnection")) {
+        reticulate:::py_capsule(active)
+      } else {
+        active
+      }
+    }
+
+    install_bridge_services <- function() {
+      # A user initialization hook can select an R connection through Python
+      # before Console's onPyInit hook runs.
+      services <- reticulate::import("_mcp_console_services", convert = FALSE)
+      services$`_r_proxy` <- r_module$r
+      services$r_capsule_type <- reticulate:::py_capsule(NULL)$`__class__`
+      # Keep the capsule intact through reticulate's do.call(). Converting
+      # first could evaluate a quoted expression before SQL validates it.
+      services$`_r_sql_connection` <- reticulate::r_to_py(
+        bridge_sql_connection,
+        convert = FALSE
+      )
+      invisible()
+    }
+
     initialize_python_runtime <- function(strict = FALSE) {
       python_config <- attached_python_config()
       if (!check_python_version(python_config, strict)) {

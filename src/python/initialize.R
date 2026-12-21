@@ -253,6 +253,8 @@ base::local(
       0L
     }
 
+    state$attachment_in_progress <- function() as.integer(initializing)
+
     finish_python_initialization <- function() {
       invisible(.Call("mcp_console_finish_python_initialization"))
     }
@@ -362,6 +364,7 @@ base::local(
         "initialize_python",
         "ensure_python_initialized",
         "use_python",
+        "py_inject_r",
         "py_inject_hooks",
         "install_interrupt_handlers"
       )
@@ -505,11 +508,47 @@ base::local(
         }
         original_use_python(python, required)
       })
+      original_inject_r <- namespace$py_inject_r
+      new_r_module <- function() {
+        # Reticulate creates and deletes class R(object) in __main__. Run
+        # its injector in a private module so tracing and background threads
+        # never see temporary bindings or lose writes to the live workspace.
+        module <- reticulate::import("types", convert = FALSE)$ModuleType(
+          "__main__"
+        )
+        builtins <- reticulate::import_builtins(convert = FALSE)
+        inject <- original_inject_r
+        environment(inject) <- list2env(
+          list(
+            import_main = function(convert) module,
+            py_run_string = function(code) {
+              builtins$exec(code, module$`__dict__`)
+            }
+          ),
+          parent = namespace
+        )
+        inject()
+        module
+      }
+      replace_binding("py_inject_r", function() {
+        # Reticulate repeats this for every Python chunk in a knitr document.
+        if (is.null(state$r_module)) {
+          state$r_module <- new_r_module()
+        }
+        # Discard setdefault's result in Python. Even with convert = FALSE,
+        # reticulate would inspect the signature of an existing function.
+        reticulate::import_builtins(convert = FALSE)$exec(
+          "__import__('__main__').__dict__.setdefault('r', r)",
+          state$r_module$`__dict__`
+        )
+        TRUE
+      })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)
       inject_hooks <- function() {
         original_inject_hooks()
         # Install after reticulate's input hook, including R-first startup.
         install_console_services()
+        state$install_bridge_services()
       }
       replace_binding("py_inject_hooks", inject_hooks)
       # Reticulate reinstalls its interrupt handler after injecting hooks.
@@ -524,6 +563,9 @@ base::local(
         ))
         finish_python_initialization()
         install_console_services()
+        # Native R startup may already have shadowed reticulate's r.
+        namespace$py_inject_r()
+        state$install_bridge_services()
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

@@ -2,7 +2,7 @@
 config:
   startup:
     language: r
-    code: |-
+    code: |
       startup_count <- 1L
       native <- DBI::dbConnect(duckdb::duckdb())
       invisible(DBI::dbExecute(native, "CREATE TABLE selected AS SELECT 1 AS answer"))
@@ -10,6 +10,17 @@ config:
       .console$sql_connection(native)
       invisible(DBI::dbExecute(native, "UPDATE selected SET answer = 42"))
 
+      setHook(
+        "reticulate.onPyInit",
+        function() {
+          db <- reticulate::import("sqlite3", convert = FALSE)$connect(":memory:")
+          .console$sql_connection(db)
+          stopifnot(
+            reticulate::py_id(.console$sql_connection()) == reticulate::py_id(db)
+          )
+        },
+        action = "prepend"
+      )
       reticulate::py_run_string("_console.sql_connection(None)")
       .console$sql_connection(native)
 ---

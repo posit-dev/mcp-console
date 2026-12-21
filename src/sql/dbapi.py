@@ -115,9 +115,7 @@ def sql_connection(connection: object = _UNSET) -> object:
     if connection is _UNSET:
         if _connection is None:
             if not _native_enabled:
-                raise RuntimeError(
-                    "The active SQL connection belongs to R; use .console$sql_connection() in R"
-                )
+                return _services.r_sql_connection()
             _connection = _ensure_managed_connection()
         return _connection
 
@@ -127,6 +125,11 @@ def sql_connection(connection: object = _UNSET) -> object:
         _r_selected = False
         _connection = None
         _restore_managed = True
+        return None
+
+    if type(connection) is _services.r_capsule_type:
+        # The R helper unwraps the capsule and validates the native connection.
+        _services.r_sql_connection(connection)
         return None
 
     _validate_connection(connection)
