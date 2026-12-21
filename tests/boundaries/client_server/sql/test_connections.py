@@ -139,7 +139,13 @@ def test_gets_selects_and_resets_the_active_native_connection(
             )
             assert _console.sql_connection(borrowed_r) is None
             print("borrowed R connection retains identity and supports R calls")
-            selected = sqlite3.connect(":memory:")
+
+
+            class PyCapsule(sqlite3.Connection):
+                pass
+
+
+            selected = sqlite3.connect(":memory:", factory=PyCapsule)
             assert _console.sql_connection(connection=selected) is None
             assert _console.sql_connection() is selected
             _ = selected.execute("CREATE TABLE chosen AS SELECT 23 AS value")

@@ -776,6 +776,9 @@ def test_bridged_connections_preserve_results_and_transactions(
             # fmt: r
             r=code("""
                 selected_r <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+                # A list-backed DBI connection must cross the bridge by reference.
+                methods::setClass("ListSQLite", contains = c("SQLiteConnection", "list"))
+                selected_r <- methods::new("ListSQLite", selected_r)
                 invisible(DBI::dbExecute(selected_r, "CREATE TABLE values_table (id INTEGER)"))
                 DBI::dbBegin(selected_r)
                 invisible(DBI::dbExecute(selected_r, "INSERT INTO values_table VALUES (42)"))

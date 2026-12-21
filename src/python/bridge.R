@@ -477,6 +477,15 @@ base::local(
       TRUE
     }
 
+    bridge_sql_connection <- function(connection) {
+      # Resolve the helper at call time. R startup can initialize reticulate
+      # before installing SQL, and a DBI driver may convert by value.
+      if (missing(connection)) {
+        return(reticulate:::py_capsule(tools$.console$sql_connection()))
+      }
+      tools$.console$sql_connection(connection)
+    }
+
     initialize_python_runtime <- function(strict = FALSE) {
       python_config <- attached_python_config()
       if (!check_python_version(python_config, strict)) {
@@ -497,6 +506,13 @@ base::local(
       globals <- get(".globals", envir = asNamespace("reticulate"))
       fields <- c("platform", "pythonpath", "numpy", "ephemeral")
       globals$py_config[fields] <- live[fields]
+      # R can expose handles through r before Python requests attachment.
+      sql <- reticulate::import("_mcp_console_sql", convert = FALSE)
+      sql$`_capsule_type` <- reticulate:::py_capsule(NULL)$`__class__`
+      sql$`_r_connection` <- reticulate::r_to_py(
+        bridge_sql_connection,
+        convert = TRUE
+      )
       invisible(TRUE)
     }
 
@@ -543,13 +559,6 @@ base::local(
       initialize_python_runtime(strict = TRUE)
       services <- reticulate::import("_mcp_console_services", convert = FALSE)
       services$`_r_proxy` <- r_proxy
-      # The onPyInit hook can precede SQL setup. At explicit attachment the
-      # helper is installed, even if Python's workspace has shadowed r.
-      sql <- reticulate::import("_mcp_console_sql", convert = FALSE)
-      sql$`_r_connection` <- reticulate::r_to_py(
-        tools$.console$sql_connection,
-        convert = TRUE
-      )
       invisible()
     }
 

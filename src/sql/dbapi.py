@@ -16,7 +16,7 @@ _PROVIDER_MANAGED = 1
 _PROVIDER_HANDLED = 2
 _UNSET = object()
 _r_selected = False
-_r_connection = None
+_r_connection = _capsule_type = None
 _last_result = None
 _result_epoch = 0
 
@@ -134,7 +134,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         _restore_managed = True
         return None
 
-    if type(connection).__name__ == "PyCapsule":
+    if type(connection) is _capsule_type:
         # Reticulate unwraps R-object capsules before the native DBI validator.
         # R rejects other capsules without routing them back through Python.
         _r_sql_connection(connection)
