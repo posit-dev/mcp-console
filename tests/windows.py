@@ -2118,9 +2118,9 @@ class WindowsConsole(unittest.TestCase):
     def test_python_site_hook_reports_r_profile_embedding_limit(self):
         from support.execution import DIRECT
 
-        # Reticulate's Windows embedding probe is unimplemented. Before
-        # Console's R adapter exists, a native profile therefore cannot attach
-        # reticulate to Python while that Python's site hook is starting R.
+        # Reticulate's Windows embedding probe is unimplemented. The profile
+        # fails before its callback, but Console then attaches the bridge and
+        # the original Python site hook can finish its call to R.
         site_hook_calls_r(
             BINARY,
             DIRECT,
@@ -2128,11 +2128,6 @@ class WindowsConsole(unittest.TestCase):
             expected_profile_error=(
                 'Error in py_set_attr(R, "__getattr__", getter) : \n'
                 "  ModuleNotFoundError: No module named 'rpytools'\n"
-                "Run `reticulate::py_last_error()` for details.\n"
-                "Error in sitecustomize; set PYTHONVERBOSE for traceback:\n"
-                "RuntimeError: reticulate did not install Python-side R access\n"
-                "Error in py_eval_impl(code, convert) : \n"
-                "  AttributeError: module 'builtins' has no attribute 'site_answer'\n"
                 "Run `reticulate::py_last_error()` for details.\n"
             ),
         )

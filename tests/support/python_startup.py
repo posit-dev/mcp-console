@@ -110,30 +110,31 @@ def site_hook_calls_r(
             use_r_startup_files=start_r_in_hook,
         ) as client:
             client.initialize_and_list_tools()
+            expected_calls = 0 if expected_profile_error else 1
             client.expect(
-                expected_profile_error or "[1] 42\n",
+                (expected_profile_error or "") + "[1] 42\n",
                 r=("" if start_r_in_hook else initialize_counter)
                 # fmt: r
-                + code("""
+                + code(f"""
                     answer <- reticulate::py_eval("__import__('builtins').site_answer")
-                    stopifnot(initialization_calls == 1L)
+                    stopifnot(initialization_calls == {expected_calls}L)
                     answer
                     """),
             )
             if expected_profile_error is not None:
-                return client.finish()
-            if start_r_in_hook:
+                client.expect("False\n", python="'profile_started' in globals()")
+            elif start_r_in_hook:
                 client.expect("True\n", python="profile_started")
             client.expect(
                 "42\n",
                 # fmt: python
-                python=code("""
+                python=code(f"""
                     import builtins
                     import numpy as np
 
                     assert builtins.site_calls == 1
                     assert builtins.pth_calls == builtins.pth_calls_before_r > 0
-                    assert int(r["initialization_calls"]) == 1
+                    assert int(r["initialization_calls"]) == {expected_calls}
                     r.callback_array = np.array([40, 2])
                     int(r["sum(callback_array)"])
                     """),
