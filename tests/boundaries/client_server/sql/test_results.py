@@ -786,9 +786,9 @@ def test_bridged_connections_preserve_results_and_transactions(
         client.expect(
             # fmt: python
             python=code("""
-                r = 42
+                r, object = 42, 43
                 borrowed_r = _console.sql_connection()
-                assert r == 42
+                assert (r, object) == (42, 43)
                 """),
         )
         client.expect(r="stopifnot(identical(.console$sql_last_result()$id, 42L))")
@@ -798,6 +798,8 @@ def test_bridged_connections_preserve_results_and_transactions(
             python=code("""
                 _console.sql_connection(borrowed_r)
                 assert r == 42
+                del r
+                assert r["function(con) identical(con, selected_r)"](borrowed_r)
                 """),
         )
         client.expect(

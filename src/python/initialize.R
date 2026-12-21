@@ -362,6 +362,7 @@ base::local(
         "initialize_python",
         "ensure_python_initialized",
         "use_python",
+        "py_inject_r",
         "py_inject_hooks",
         "install_interrupt_handlers"
       )
@@ -505,6 +506,28 @@ base::local(
         }
         original_use_python(python, required)
       })
+      original_inject_r <- namespace$py_inject_r
+      replace_binding("py_inject_r", function() {
+        # Reticulate defines class R(object) in the Python workspace and
+        # skips injection if r exists. Restore any bindings after it runs.
+        main <- reticulate::import_main(convert = FALSE)
+        saved <- list()
+        on.exit({
+          for (name in names(saved)) {
+            reticulate::py_set_attr(main, name, saved[[name]])
+          }
+        })
+        for (name in c("R", "r", "object")) {
+          value <- reticulate::py_get_attr(main, name, silent = TRUE)
+          if (!is.null(value)) {
+            saved[[name]] <- value
+            reticulate::py_del_attr(main, name)
+          }
+        }
+        original_inject_r()
+        state$r_proxy <- main$r
+        TRUE
+      })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)
       inject_hooks <- function() {
         original_inject_hooks()
@@ -524,6 +547,8 @@ base::local(
         ))
         finish_python_initialization()
         install_console_services()
+        main <- reticulate::import_main(convert = FALSE)
+        state$r_proxy <- reticulate::py_get_attr(main, "r", silent = TRUE)
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

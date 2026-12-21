@@ -127,7 +127,9 @@ def test_gets_selects_and_resets_the_active_native_connection(
             assert "_console" not in globals()
             assert "sql_connection" not in vars(builtins)
             assert "console_sql_connection" not in vars(builtins)
+            R = marker = object()
             borrowed_r = _console.sql_connection()
+            assert R is marker
             assert r["function(connection) identical(connection, sqlite)"](borrowed_r)
             assert (
                 r[

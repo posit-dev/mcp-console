@@ -541,6 +541,8 @@ base::local(
       }
       stopifnot(identical(source, "setup"))
       initialize_python_runtime(strict = TRUE)
+      services <- reticulate::import("_mcp_console_services", convert = FALSE)
+      services$`_r_proxy` <- r_proxy
       # The onPyInit hook can precede SQL setup. At explicit attachment the
       # helper is installed, even if Python's workspace has shadowed r.
       sql <- reticulate::import("_mcp_console_sql", convert = FALSE)

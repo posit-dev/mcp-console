@@ -31,9 +31,9 @@ result:
 ---
 send:
   python: |
-    r = 42
+    r, object = 42, 43
     borrowed_r = _console.sql_connection()
-    assert r == 42
+    assert (r, object) == (42, 43)
 result:
   content:
     - type: text
@@ -64,6 +64,8 @@ send:
   python: |
     _console.sql_connection(borrowed_r)
     assert r == 42
+    del r
+    assert r["function(con) identical(con, selected_r)"](borrowed_r)
 result:
   content:
     - type: text

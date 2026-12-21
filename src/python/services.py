@@ -99,17 +99,17 @@ def install_services() -> None:
 
 install_services()
 
+# Attachment retains the real proxy even when a workspace variable hides r.
+_r_proxy = None
+
 
 class _LazyR:
     @staticmethod
     def _bridge() -> Any:
         attach_r()
-        import __main__
-
-        bridge = __main__.__dict__.get("r", builtins.r)
-        if isinstance(bridge, _LazyR):
+        if _r_proxy is None:
             raise RuntimeError("reticulate did not install Python-side R access")
-        return bridge
+        return _r_proxy
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._bridge(), name)
