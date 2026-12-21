@@ -508,24 +508,25 @@ base::local(
       })
       original_inject_r <- namespace$py_inject_r
       replace_binding("py_inject_r", function() {
-        # Reticulate defines class R(object) in the Python workspace and
-        # skips injection if r exists. Restore any bindings after it runs.
-        main <- reticulate::import_main(convert = FALSE)
+        # Reticulate defines class R(object) in the workspace and skips
+        # injection if hasattr(main, "r"). Hide module __getattr__ too, so
+        # that probe only sees real bindings.
+        workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
         saved <- list()
         on.exit({
           for (name in names(saved)) {
-            reticulate::py_set_attr(main, name, saved[[name]])
+            reticulate::py_set_item(workspace, name, saved[[name]])
           }
         })
-        for (name in c("R", "r", "object")) {
-          value <- reticulate::py_get_attr(main, name, silent = TRUE)
+        for (name in c("__getattr__", "R", "r", "object")) {
+          value <- reticulate::py_get_item(workspace, name, silent = TRUE)
           if (!is.null(value)) {
             saved[[name]] <- value
-            reticulate::py_del_attr(main, name)
+            reticulate::py_del_item(workspace, name)
           }
         }
         original_inject_r()
-        state$r_proxy <- main$r
+        state$r_proxy <- reticulate::py_get_item(workspace, "r")
         TRUE
       })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)
@@ -547,8 +548,8 @@ base::local(
         ))
         finish_python_initialization()
         install_console_services()
-        main <- reticulate::import_main(convert = FALSE)
-        state$r_proxy <- reticulate::py_get_attr(main, "r", silent = TRUE)
+        workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
+        state$r_proxy <- reticulate::py_get_item(workspace, "r", silent = TRUE)
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

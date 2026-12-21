@@ -789,9 +789,16 @@ def test_bridged_connections_preserve_results_and_transactions(
         client.expect(
             # fmt: python
             python=code("""
+                def __getattr__(name):
+                    if name in ("R", "r"):
+                        return 123
+                    raise AttributeError(name)
+
+
                 r, object = 42, 43
                 borrowed_r = _console.sql_connection()
                 assert (r, object) == (42, 43)
+                assert "R" not in globals() and __getattr__("R") == 123
                 """),
         )
         client.expect(r="stopifnot(identical(.console$sql_last_result()$id, 42L))")
