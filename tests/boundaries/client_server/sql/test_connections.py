@@ -154,6 +154,7 @@ def test_failed_attachment_blocks_nested_sql_access(
                 managed <- .console$sql_connection()
                 options(reticulate.python.afterInitialized = function() {
                   reticulate::py_run_string("borrowed = _console.sql_connection()")
+                  handle <<- reticulate::py_eval("borrowed", convert = FALSE)
                   stop("failed after nested access")
                 })
                 first <- tryCatch(reticulate::py_config(), error = conditionMessage)
@@ -176,7 +177,9 @@ def test_failed_attachment_blocks_nested_sql_access(
         client.expect(
             # fmt: r
             r=code("""
+                failure <- tryCatch(.console$sql_connection(handle), error = conditionMessage)
                 stopifnot(
+                  identical(failure, "R/Python attachment is incomplete; restart required"),
                   identical(.console$sql_connection(), managed),
                   .console$sql_last_result()$answer == 42
                 )

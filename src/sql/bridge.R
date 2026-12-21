@@ -144,14 +144,15 @@ base::local(
         }
         return(ensure_connection())
       }
-      if (inherits(connection, "python.builtin.PyCapsule")) {
-        # Reticulate wraps native DBI objects in R-object capsules. Unwrap
-        # before validation; unrelated capsules remain invalid connections.
-        connection <- reticulate::py_to_r(connection)
-      } else if (inherits(connection, "python.builtin.object")) {
+      if (inherits(connection, "python.builtin.object")) {
+        # Handles saved by a failed hook require the same attachment check
+        # as Python connections, even when they wrap a native DBI object.
         python <- python_sql()
-        python$sql_connection(connection)
-        return(invisible(NULL))
+        if (!inherits(connection, "python.builtin.PyCapsule")) {
+          python$sql_connection(connection)
+          return(invisible(NULL))
+        }
+        connection <- reticulate::py_to_r(connection)
       }
       if (is.null(connection)) {
         connection <- ensure_managed_connection()
