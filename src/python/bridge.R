@@ -478,12 +478,18 @@ base::local(
     }
 
     bridge_sql_connection <- function(connection) {
-      # Resolve the helper at call time. R startup can initialize reticulate
-      # before installing SQL, and a DBI driver may convert by value.
-      if (missing(connection)) {
-        return(reticulate:::py_capsule(tools$.console$sql_connection()))
+      # R startup can initialize reticulate before installing the SQL helper.
+      if (!missing(connection)) {
+        return(tools$.console$sql_connection(connection))
       }
-      tools$.console$sql_connection(connection)
+      # Keep DBI objects opaque even for drivers that convert by value.
+      # An initialization hook may already have selected a Python connection.
+      active <- tools$.console$sql_connection()
+      if (inherits(active, "DBIConnection")) {
+        reticulate:::py_capsule(active)
+      } else {
+        active
+      }
     }
 
     initialize_python_runtime <- function(strict = FALSE) {

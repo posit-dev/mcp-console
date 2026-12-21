@@ -117,7 +117,10 @@ base::local(
       if (missing(connection)) {
         if (.Call("mcp_console_sql_has_python_connection")) {
           python <- reticulate::import("_mcp_console_sql", convert = FALSE)
-          return(python$sql_connection())
+          # Attaching reticulate can run a hook that selects an R connection.
+          if (.Call("mcp_console_sql_has_python_connection")) {
+            return(python$sql_connection())
+          }
         }
         if (.Call("mcp_console_sql_take_restore_request")) {
           selected_connection <<- NULL

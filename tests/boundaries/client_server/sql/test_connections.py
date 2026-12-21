@@ -77,6 +77,58 @@ def test_prepares_builtin_extensions_without_downloads(
 
 @requires(R, SQL)
 @executions(RUNTIME)
+def test_getters_follow_selection_during_bridge_attachment(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            session="python",
+            # fmt: r
+            r=code("""
+                setHook("reticulate.onPyInit", function() {
+                  reticulate::py_run_string("_console.sql_connection(native)")
+                })
+                """),
+        )
+        client.expect(
+            session="python",
+            # fmt: python
+            python=code("""
+                import sqlite3
+
+                native = sqlite3.connect(":memory:")
+                assert _console.sql_connection() is native
+                """),
+        )
+        client.expect(
+            session="r",
+            # fmt: r
+            r=code("""
+                managed <- .console$sql_connection()
+                setHook("reticulate.onPyInit", function() .console$sql_connection(managed))
+                """),
+        )
+        client.expect(
+            session="r",
+            # fmt: python
+            python=code("""
+                import sqlite3
+
+                _console.sql_connection(sqlite3.connect(":memory:"))
+                """),
+        )
+        client.expect(
+            session="r", r="stopifnot(identical(.console$sql_connection(), managed))"
+        )
+        client.expect(
+            session="python", python="assert _console.sql_connection() is native"
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
 def test_gets_selects_and_resets_the_active_native_connection(
     binary: Path, execution: Execution
 ) -> Transcript:
