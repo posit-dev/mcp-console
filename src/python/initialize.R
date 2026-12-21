@@ -46,13 +46,12 @@ base::local(
       running <- .Call("mcp_console_running_python")
       if (!is.null(running)) {
         identity <- jsonlite::fromJSON(running)
-        requests <- globals$required_python_version
-        # An unchanged hint already selected the captured identity. Resolving
-        # it again after Python changes cwd or PATH would select a new path.
+        # use_python() checks new requests against the running interpreter.
+        # Reticulate retains even requests that lost to the launch selection.
+        # Only resolve a changed environment hint here, since cwd or PATH
+        # may have changed since the interpreter started.
         if (!.Call("mcp_console_python_environment_selection_unchanged")) {
-          requests <- c(Sys.getenv("RETICULATE_PYTHON"), requests)
-        }
-        for (requested in requests) {
+          requested <- Sys.getenv("RETICULATE_PYTHON")
           if (
             nzchar(requested) &&
               (requested == "managed" ||

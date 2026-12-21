@@ -246,6 +246,8 @@ def test_r_startup_preserves_captured_python_selection(
         environment["MCP_CONSOLE_TEST_OTHER_PYTHON"] = str(other)
         environment["R_PROFILE_USER"] = str(profile)
         environment["MCP_CONSOLE_TEST_EXPECTED_PREFIX"] = str(original / "python")
+        # Both environments are intentionally empty. Only convert a scalar.
+        environment["RETICULATE_CHECK_REQUIRED_PACKAGES"] = "false"
         arguments = execution.serve(
             "--no-config",
             "-c",
@@ -256,6 +258,9 @@ def test_r_startup_preserves_captured_python_selection(
         ) as client:
             client.initialize_and_list_tools()
             client.expect(
+                r='reticulate::use_python(Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"), required = TRUE)'
+            )
+            client.expect(
                 "captured Python selection\n",
                 # fmt: python
                 python=code("""
@@ -263,9 +268,11 @@ def test_r_startup_preserves_captured_python_selection(
                     import sys
 
                     assert os.path.samefile(sys.prefix, os.environ["MCP_CONSOLE_TEST_EXPECTED_PREFIX"])
+                    answer = 42
                     print("captured Python selection")
                     """),
             )
+            client.expect("[1] 42\n", r="reticulate::py$answer")
             return client.finish()
 
 

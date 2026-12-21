@@ -2,15 +2,35 @@
 !same-as python-only MCP initialization for this execution mode
 ---
 send:
+  r: >-
+    reticulate::use_python(Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"),
+    required = TRUE)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
   python: |
     import os
     import sys
 
     assert os.path.samefile(sys.prefix, os.environ["MCP_CONSOLE_TEST_EXPECTED_PREFIX"])
+    answer = 42
     print("captured Python selection")
 result:
   content:
     - type: text
       text: |
         captured Python selection
+  isError: false
+---
+send:
+  r: reticulate::py$answer
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
   isError: false
