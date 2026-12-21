@@ -1,0 +1,51 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: |
+    import duckdb
+    import sqlite3
+
+    selected = sqlite3.connect(":memory:")
+    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
+    connect = duckdb.connect
+
+
+    def select_during_connect(*args, **kwargs):
+        global managed
+        duckdb.connect = connect
+        managed = _console.sql_connection()
+        _console.sql_connection(selected)
+        return connect(*args, **kwargs)
+
+
+    duckdb.connect = select_during_connect
+    assert _console.sql_connection() is selected
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT answer FROM chosen
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  python: |
+    assert _console.sql_connection() is selected
+    assert _console.sql_last_result()["rows"] == [(42,)]
+    _console.sql_connection(None)
+    assert _console.sql_connection() is managed
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

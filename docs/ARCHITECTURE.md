@@ -121,6 +121,8 @@ Late R initialization can mutate the process environment while native threads ex
 
 SQL connections and retained results stay in their owning runtime.
 The first consumer of the managed connection opens it.
+If a hook calls the getter during setup, the first completed catalog remains the managed one.
+Both providers invalidate the current result on selection or reset, so a change during setup can send the first query back to the router before any driver sees it.
 Selecting a user connection does not require opening the managed one.
 Actual R capability selects the default managed provider independently of language visibility or initialization order.
 Attaching a runtime must not replace a user-selected connection.

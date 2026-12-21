@@ -77,6 +77,88 @@ def test_prepares_builtin_extensions_without_downloads(
 
 @requires(R, SQL)
 @executions(RUNTIME)
+def test_first_query_uses_connection_selected_while_loading_duckdb(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            requirements={"r": ["RSQLite"]},
+            # fmt: r
+            r=code("""
+                stopifnot(!isNamespaceLoaded("duckdb"))
+                selected <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+                invisible(DBI::dbExecute(
+                  selected,
+                  "CREATE TABLE chosen AS SELECT 42 AS answer"
+                ))
+                setHook(packageEvent("duckdb", "onLoad"), function(...) {
+                  managed <<- .console$sql_connection()
+                  .console$sql_connection(selected)
+                })
+                """),
+        )
+        client.expect(None, sql="SELECT answer FROM chosen")
+        client.expect(
+            "[1] 42\n",
+            # fmt: r
+            r=code("""
+                stopifnot(identical(.console$sql_connection(), selected))
+                result <- .console$sql_last_result()
+                .console$sql_connection(NULL)
+                stopifnot(identical(.console$sql_connection(), managed))
+                result$answer
+                """),
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
+def test_duckdb_load_hook_can_switch_to_python_before_first_use(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        for session in ("query", "getter"):
+            client.expect(
+                session=session,
+                # fmt: python
+                python=code("""
+                    import sqlite3
+
+                    selected = sqlite3.connect(":memory:")
+                    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer").close()
+                    """),
+            )
+            client.expect(
+                session=session,
+                # fmt: r
+                r=code("""
+                    setHook(packageEvent("duckdb", "onLoad"), function(...) {
+                      .console$sql_connection(py$selected)
+                    })
+                    """),
+            )
+            if session == "getter":
+                client.expect(
+                    session=session,
+                    r='stopifnot(inherits(.console$sql_connection(), "sqlite3.Connection"))',
+                )
+            client.expect(None, session=session, sql="SELECT answer FROM chosen")
+            client.expect(
+                session=session,
+                # fmt: python
+                python=code("""
+                    assert _console.sql_connection() is selected
+                    assert _console.sql_last_result()["rows"] == [(42,)]
+                    """),
+            )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
 def test_getters_follow_selection_during_bridge_attachment(
     binary: Path, execution: Execution
 ) -> Transcript:

@@ -36,9 +36,10 @@ impl Backend {
         crate::r_bridge::Bridge::initialize(SQL_BRIDGE_SOURCE, "SQL").map(Self)
     }
 
-    pub(super) fn evaluate(&self, source: &str) -> Result<(), String> {
+    pub(super) fn try_evaluate(&self, source: &str) -> Result<bool, String> {
         match self.0.evaluate_outcome(source)? {
             EvaluationOutcome::Complete => {}
+            EvaluationOutcome::NotHandled => return Ok(false),
             EvaluationOutcome::Error(message) => crate::worker::record_execution_error(
                 crate::worker_protocol::ExecutionError::new("SQLError", message),
             ),
@@ -46,7 +47,7 @@ impl Backend {
                 crate::worker_protocol::ExecutionError::new("KeyboardInterrupt", ""),
             ),
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn close_result(&self) -> Result<(), String> {

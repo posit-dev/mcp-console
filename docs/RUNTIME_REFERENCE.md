@@ -180,6 +180,7 @@ connection <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
 ```
 
 The latest selection controls SQL.
+If a hook selects or resets the connection while DuckDB starts, the first query or getter uses that selection.
 Either helper can retrieve or select a connection from either runtime through reticulate.
 Retrieving it preserves the selection and any unread SQL result.
 The connection keeps its native interface.

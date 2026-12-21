@@ -107,14 +107,20 @@ impl Bridge {
             );
             return Ok(());
         }
-        match py_dbapi::dispatch(source)? {
-            py_dbapi::Provider::Handled => Ok(()),
-            provider @ (py_dbapi::Provider::Managed | py_dbapi::Provider::R) => {
-                let r_dbi = self.r_backend()?;
-                if matches!(provider, py_dbapi::Provider::Managed) {
-                    r_dbi.restore_managed()?;
+        loop {
+            match py_dbapi::dispatch(source)? {
+                py_dbapi::Provider::Handled => return Ok(()),
+                provider @ (py_dbapi::Provider::Managed | py_dbapi::Provider::R) => {
+                    let r_dbi = self.r_backend()?;
+                    if matches!(provider, py_dbapi::Provider::Managed) {
+                        r_dbi.restore_managed()?;
+                    }
+                    // Only opening R's managed connection can change the provider
+                    // here. It happens once, before any driver sees the statement.
+                    if r_dbi.try_evaluate(source)? {
+                        return Ok(());
+                    }
                 }
-                r_dbi.evaluate(source)
             }
         }
     }

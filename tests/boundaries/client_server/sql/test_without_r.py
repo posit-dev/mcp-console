@@ -87,6 +87,52 @@ def managed_environment(root: Path) -> dict[str, str]:
     )
 
 
+@requires(SQL)
+@executions(DIRECT, SANDBOXED)
+def test_getter_keeps_selection_made_during_duckdb_connect(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with sql_client(
+            binary, execution, managed_environment(root), root, arguments=DUCKDB_ONLY
+        ) as client:
+            client.expect(
+                # fmt: python
+                python=code("""
+                    import duckdb
+                    import sqlite3
+
+                    selected = sqlite3.connect(":memory:")
+                    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
+                    connect = duckdb.connect
+
+
+                    def select_during_connect(*args, **kwargs):
+                        global managed
+                        duckdb.connect = connect
+                        managed = _console.sql_connection()
+                        _console.sql_connection(selected)
+                        return connect(*args, **kwargs)
+
+
+                    duckdb.connect = select_during_connect
+                    assert _console.sql_connection() is selected
+                    """),
+            )
+            client.expect(None, sql="SELECT answer FROM chosen")
+            client.expect(
+                # fmt: python
+                python=code("""
+                    assert _console.sql_connection() is selected
+                    assert _console.sql_last_result()["rows"] == [(42,)]
+                    _console.sql_connection(None)
+                    assert _console.sql_connection() is managed
+                    """),
+            )
+            return client.finish()
+
+
 @requires(POSIX, SQL)
 @executions(DIRECT)
 def test_retrieves_native_duckdb_results_without_pandas(

@@ -116,7 +116,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         if _connection is None:
             if not _native_enabled:
                 return _services.r_sql_connection()
-            _connection = _ensure_managed_connection()
+            _ensure_native_connection()
         return _connection
 
     if connection is None:
@@ -397,8 +397,8 @@ def enable_native() -> None:
     _native_enabled = True
 
 
-def _ensure_managed_connection():
-    global _managed_connection
+def _ensure_native_connection():
+    global _connection, _managed_connection
 
     if _managed_connection is None:
         try:
@@ -428,17 +428,20 @@ def _ensure_managed_connection():
             except BaseException:
                 _traceback.print_exc()
             raise
-        _managed_connection = connection
-    return _managed_connection
+        # A hook can obtain the managed catalog or select another connection.
+        if _managed_connection is None:
+            _managed_connection = connection
+        elif connection is not _managed_connection:
+            connection.close()
+    if _connection is None:
+        _connection = _managed_connection
 
 
 def _select_native_connection():
-    global _connection
-
     if not _native_enabled:
         return False
     try:
-        _connection = _ensure_managed_connection()
+        _ensure_native_connection()
     except Exception as error:
         rendered = _traceback.TracebackException.from_exception(error)
         _services.report_execution_error(error, str(rendered))
