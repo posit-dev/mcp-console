@@ -7,6 +7,9 @@ template:
   bootstrap: 5
   bootswatch: cosmo
   light-switch: true
+  includes:
+    in_header: |
+      <script defer src="https://cdn.jsdelivr.net/gh/posit-dev/supported-by-posit@f501539c7f80f71b17659741734cc9cca33c0bf0/js/badge.min.js" data-hide-below="1200"></script>
 
 repo:
   url:
@@ -18,28 +21,32 @@ repo:
 navbar:
   structure:
     left:
-      - console
       - start
-      - documentation
-      - build
-      - console_reference
-    right: [search, github, lightswitch]
+      - articles
+      - reference
+    right: [documentation, search, github, lightswitch]
   components:
-    console:
-      text: MCP Console
-      href: ../index.html
     start:
       text: Get started
-      href: ../getting-started.html
-    documentation:
+      href: articles/autonomous-report.html
+    articles:
       text: Guides
-      href: ../README.html
-    build:
-      text: Build
-      href: ../BUILD.html
-    console_reference:
-      text: Reference
-      href: ../REFERENCE.html
+      menu:
+        - text: Configure a Console session
+          href: articles/configuration.html
+        - text: Give an agent an R session
+          href: articles/autonomous-report.html
+    documentation:
+      text: Console documentation
+      href: https://posit-dev.github.io/mcp-console/
+
+footer:
+  structure:
+    left: [developed_by, support]
+    right: [built_with, agents]
+  components:
+    support: "[Supported by Posit](https://opensource.posit.co/)."
+    agents: "[For agents](https://posit-dev.github.io/mcp-console/llms.txt)"
 
 articles:
   - title: Guides
@@ -50,35 +57,8 @@ articles:
 reference:
   - title: Use Console with ellmer
     contents:
-    - console_tool
-  - title: Configure sessions
+    - console_tools
+  - title: Configure a session
     contents:
-    - config-workflow
     - ConsoleConfig
-    - SessionsConfig
-  - title: Runtime selection and dependency preparation
-    contents:
-    - RConfig
-    - current_r
-    - ExistingPython
-    - ManagedPython
-    - FirstAvailablePython
-    - StartupConfig
-    - ResolverConfig
-  - title: Permissions
-    contents:
-    - SandboxPolicy
-    - InheritCodexSandboxProfile
-    - SandboxFilesystem
-    - SandboxDomains
-    - SandboxProxy
-    - SandboxSockets
-    - SandboxNetwork
-  - title: Tool presentation
-    contents:
-    - ToolConfig
-    - ToolParameterConfig
-  - title: Configuration helpers
-    contents:
-    - resolve_console_config
-    - ConfigDiscovery
+    - load_console_config

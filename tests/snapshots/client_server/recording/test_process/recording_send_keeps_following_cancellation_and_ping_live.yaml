@@ -9,8 +9,6 @@ result:
       text: |
         zod: ready
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: interrupt
@@ -21,10 +19,6 @@ result:
 
         [idle]
   isError: false
----
-input:
-  method: ping
-result: {}
 ---
 send:
   r: echo cancelled cell must not run

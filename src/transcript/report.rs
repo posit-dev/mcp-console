@@ -98,8 +98,6 @@ pub(super) struct Reports {
     order: BTreeSet<(u64, u64, SectionId)>,
     dirty: BTreeSet<(u64, u64, SectionId)>,
     published: Option<(u64, Published)>,
-    current: BTreeMap<String, u64>,
-    workers: BTreeMap<u64, String>,
     call_workers: BTreeMap<u64, u64>,
     pending_notes: BTreeMap<String, BTreeMap<u64, Section>>,
 }
@@ -114,8 +112,6 @@ impl Reports {
             order: BTreeSet::new(),
             dirty: BTreeSet::new(),
             published: None,
-            current: BTreeMap::new(),
-            workers: BTreeMap::new(),
             call_workers: BTreeMap::new(),
             pending_notes: BTreeMap::new(),
         })
@@ -140,7 +136,11 @@ impl Reports {
         self.dirty.insert((session, section.sequence, id));
         Some(section)
     }
-    pub(super) fn observe(&mut self, envelope: &Envelope<'_>) -> Result<Vec<u64>, String> {
+    pub(super) fn observe(
+        &mut self,
+        envelope: &Envelope<'_>,
+        addressed: Option<u64>,
+    ) -> Result<Vec<u64>, String> {
         let sequence = envelope.sequence;
         let mut changed = Vec::new();
         match &envelope.event {
@@ -149,9 +149,9 @@ impl Reports {
                 session_id,
                 ..
             } => {
-                self.current.insert((*session).into(), *session_id);
-                self.workers.insert(*session_id, (*session).into());
-                self.section(*session_id, SectionId::Startup, sequence);
+                // Startup output precedes the first cell even when its source
+                // was submitted before acquisition.
+                self.section(*session_id, SectionId::Startup, 0);
                 if let Some(notes) = self.pending_notes.remove(*session) {
                     for (call_id, section) in notes {
                         self.insert_section(*session_id, SectionId::Note(call_id), section);
@@ -159,13 +159,9 @@ impl Reports {
                     changed.push(*session_id);
                 }
             }
-            Event::WorkerEnded { session_id, .. } => {
-                self.current.retain(|_, current| current != session_id);
-            }
             Event::ToolCall {
                 call_id,
                 session,
-                note_target,
                 request,
                 ..
             } => {
@@ -202,39 +198,17 @@ impl Reports {
                             result: false,
                         },
                     );
-                } else {
-                    if let Some(worker) = self.current.get(*session) {
-                        self.call_workers.insert(*call_id, *worker);
-                    }
+                } else if let Some(worker) = addressed {
+                    self.call_workers.insert(*call_id, worker);
                     if let Some(section) = section {
-                        let worker = match note_target
-                            .as_ref()
-                            .ok_or("standalone report note has no receipt target")?
-                        {
-                            super::NoteTarget::Worker { session_id } => Some(*session_id),
-                            super::NoteTarget::NextWorker {
-                                session,
-                                after_session_id,
-                            } => self
-                                .workers
-                                .range((
-                                    std::ops::Bound::Excluded(*after_session_id),
-                                    std::ops::Bound::Unbounded,
-                                ))
-                                .find_map(|(id, name)| (name == session).then_some(*id)),
-                        };
-                        if let Some(worker) = worker {
-                            self.insert_section(worker, SectionId::Note(*call_id), section);
-                            changed.push(worker);
-                        } else if let Some(super::NoteTarget::NextWorker { session, .. }) =
-                            note_target
-                        {
-                            self.pending_notes
-                                .entry(session.clone())
-                                .or_default()
-                                .insert(*call_id, section);
-                        }
+                        self.insert_section(worker, SectionId::Note(*call_id), section);
+                        changed.push(worker);
                     }
+                } else if let Some(section) = section {
+                    self.pending_notes
+                        .entry((*session).to_owned())
+                        .or_default()
+                        .insert(*call_id, section);
                 }
             }
             Event::SourceAdmitted { call_id } => {
@@ -259,9 +233,10 @@ impl Reports {
                 let key = (owner.session_id, SectionId::owner(*owner));
                 if let Some(pending) = self.pending.get_mut(call_id)
                     && let Some(previous) = pending.target.replace(key)
-                    && let Some(mut section) = self.remove_section(previous.0, previous.1)
+                    && let Some(section) = self.remove_section(previous.0, previous.1)
                 {
-                    section.sequence = sequence;
+                    // Keep the submission position. Later notes can arrive
+                    // while this cell is still waiting for a worker.
                     self.insert_section(key.0, key.1, section);
                 }
                 self.section(key.0, key.1, sequence);
@@ -350,10 +325,20 @@ impl Reports {
                                             .filter(|_| result.is_error == Some(true))
                                             .map(|id| (id, SectionId::Notices(*call_id)))
                                     });
-                                let Some((session, id)) = key else {
+                                let section = if let Some((session, id)) = key {
+                                    changed.push(session);
+                                    self.section(session, id, sequence)
+                                } else if let Some(section) = self
+                                    .pending
+                                    .get_mut(call_id)
+                                    .and_then(|p| p.section.as_mut())
+                                {
+                                    // A running reply can precede worker acquisition.
+                                    // Keep its preview with the still-unbound source.
+                                    section
+                                } else {
                                     continue;
                                 };
-                                let section = self.section(session, id, sequence);
                                 match block {
                                     RecordedContent::Text(text) => section.fence(
                                         "text",
@@ -373,7 +358,7 @@ impl Reports {
                                             section.append(
                                                 format!(
                                                     "![Recorded image](<images/{}>)\n\n",
-                                                    super::bundle_image_name(*id, mime_type)
+                                                    super::bundle::image_name(*id, mime_type)
                                                 )
                                                 .as_bytes(),
                                             )?;
@@ -383,7 +368,6 @@ impl Reports {
                                     }
                                     RecordedContent::Other(_) => {}
                                 }
-                                changed.push(session);
                             }
                         }
                     }
@@ -402,6 +386,7 @@ impl Reports {
             | Event::Protocol { .. }
             | Event::Delivery { .. }
             | Event::WorkerReady { .. }
+            | Event::WorkerEnded { .. }
             | Event::OutputText { .. }
             | Event::ImageOmitted { .. }
             | Event::ImageRetained { .. }
@@ -414,8 +399,6 @@ impl Reports {
             | Event::CellOutput { .. }
             | Event::SessionOutput { .. } => {}
         }
-        changed.sort_unstable();
-        changed.dedup();
         Ok(changed)
     }
     pub(super) fn publish(

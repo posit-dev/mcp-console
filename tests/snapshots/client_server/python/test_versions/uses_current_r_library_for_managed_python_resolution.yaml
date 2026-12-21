@@ -10,8 +10,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   requirements:
@@ -77,5 +75,3 @@ result:
     - type: text
       text: '"<current managed R library>"'
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

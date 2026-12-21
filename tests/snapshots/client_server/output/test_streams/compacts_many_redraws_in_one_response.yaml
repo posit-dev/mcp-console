@@ -10,5 +10,3 @@ result:
         stress final
         useful output
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001

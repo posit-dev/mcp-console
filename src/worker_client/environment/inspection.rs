@@ -2,8 +2,8 @@ use super::super::{Client, RResolver};
 use super::state::{Environment, PythonEnvironment};
 use crate::worker_protocol::PythonRequirementManifest;
 
-/// The declaration is derived from retained resolver results, never a candidate.
-#[derive(Clone, Default, PartialEq, Eq, serde::Serialize)]
+/// Normalized package requirements. Inspection uses the accepted declaration.
+#[derive(Clone, Default, PartialEq, Eq, Hash, serde::Serialize)]
 pub(crate) struct Declaration {
     pub r: Vec<String>,
     pub python: Vec<String>,
@@ -49,14 +49,11 @@ const R_RUNTIME_REQUIREMENTS: &[&str] = &[
 impl Environment {
     pub(super) fn manages_python(&self) -> bool {
         match &self.r_resolver {
-            RResolver::Pending(setup) => {
-                PythonEnvironment::uses_managed(setup.configured_python.as_deref())
-            }
-            _ => self
-                .python
-                .as_ref()
-                .and_then(PythonEnvironment::managed)
-                .is_some(),
+            RResolver::Pending(setup) => setup.python_resolver.is_some(),
+            _ => matches!(
+                self.python,
+                Some(PythonEnvironment::Pending(_) | PythonEnvironment::Managed { .. })
+            ),
         }
     }
 
@@ -98,7 +95,7 @@ impl Environment {
     }
 
     pub(super) fn declaration(&self) -> Declaration {
-        if matches!(self.r_resolver, RResolver::Pending(_)) {
+        if self.pending_packages().is_some() {
             return self.startup_declaration();
         }
         let python = self

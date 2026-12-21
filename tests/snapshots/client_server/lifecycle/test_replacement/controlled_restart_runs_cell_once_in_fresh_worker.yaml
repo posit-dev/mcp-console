@@ -9,8 +9,6 @@ result:
       text: |
         zod controlled state: old
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart
@@ -24,8 +22,6 @@ result:
         zod controlled state: fresh; evaluation=1
         [done]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   session: default

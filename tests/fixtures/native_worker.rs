@@ -237,17 +237,15 @@ fn native_python_activation_preserves_runtime_without_r() {
         python_version: vec![],
         exclude_newer: None,
     };
-    let initial = crate::resolver::resolve_python_manifest_for_host(
+    let initial = crate::resolver::resolve_python_manifest(
         manifest(vec!["duckdb".into()]),
         &resolver,
-        None,
         |_| Ok(()),
     )
     .expect("prepare initial managed Python environment");
-    let candidate = crate::resolver::resolve_python_manifest_for_host(
+    let candidate = crate::resolver::resolve_python_manifest(
         manifest(vec!["duckdb".into(), "py-yaml12".into()]),
         &resolver,
-        None,
         |_| Ok(()),
     )
     .expect("prepare candidate managed Python environment");

@@ -421,13 +421,12 @@ class SocketGateMcpClient(McpClient):
         self.temporary_directory = None
         self.console_home = None
         self.writable_roots = []
+        self._track_recording(environment, current_directory, True)
         self.process = process
         self.stdin = input_stream
         self.stdout = SocketTextReader(output_reader)
         self.stderr = TextReader(process.stderr)
         self.transcript = []
-        self.bundle_notices = []
-        self._announced_bundles = set()
         self._next_request_id = 1
         self._issued_request_ids = set()
         self.input_reader = input_reader

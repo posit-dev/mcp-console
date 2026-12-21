@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: exit unexpectedly
@@ -38,5 +36,3 @@ result:
         [starting new worker]
         zod R requirement: prepared=true
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003

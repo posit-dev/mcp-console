@@ -15,8 +15,6 @@ result:
         motivations             Motivations for cpp11 (source, html)
         internals               cpp11 internals (source, html)
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: vignette("converting", package = "cpp11")

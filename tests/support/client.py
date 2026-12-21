@@ -10,12 +10,26 @@ from queue import SimpleQueue
 from threading import Thread
 from typing import Any, Self, TextIO
 
+from support.bundles import bundle_path, extract_bundle_notices
 from support.records import ToolResult, Transcript, TranscriptEntry
-from support.bundles import split_bundle_notice
 
 SERVER_SHUTDOWN_SECONDS = 11
 SERVER_REAP_SECONDS = 2
 CASE_RESPONSE_RESERVE_SECONDS = SERVER_SHUTDOWN_SECONDS + SERVER_REAP_SECONDS + 1
+
+
+def server_identity(binary: Path) -> dict[str, str]:
+    """The `Implementation` Console reports in handshakes and modern results."""
+    version = subprocess.check_output([binary, "--version"], text=True).strip()
+    return {
+        "name": "mcp-console",
+        "title": "MCP Console",
+        "version": version.removeprefix("mcp-console "),
+        "description": (
+            "An interactive workbench for agents working in R, Python, and SQL."
+        ),
+        "websiteUrl": "https://github.com/posit-dev/mcp-console",
+    }
 
 
 class TextReader:
@@ -139,6 +153,7 @@ class McpClient:
         record_in_project: bool = True,
         use_home_configuration: bool = False,
         use_r_startup_files: bool = False,
+        recording_receipts: bool = True,
     ) -> None:
         self.response_timeout = response_timeout
         self.shutdown_timeout = shutdown_timeout
@@ -200,13 +215,12 @@ class McpClient:
         assert process.stdout is not None
         assert process.stderr is not None
 
+        self._track_recording(environment, current_directory, recording_receipts)
         self.process = process
         self.stdin = process.stdin
         self.stdout = TextReader(process.stdout)
         self.stderr = TextReader(process.stderr)
         self.transcript: Transcript = []
-        self.bundle_notices: list[str] = []
-        self._announced_bundles: set[Path] = set()
         self._next_request_id = 1
         self._issued_request_ids: set[int | str] = set()
         self._last_serialized_message: str | None = None
@@ -263,6 +277,12 @@ class McpClient:
                 entry["id"] = request_id
             params = recorded_message.get("params")
             if (
+                recorded_message.get("method") == "notifications/cancelled"
+                and isinstance(params, dict)
+                and isinstance(target := params.get("requestId"), (int, str))
+            ):
+                self._cancelled_requests.add(target)
+            if (
                 recorded_message.keys() == {"method", "params"}
                 and recorded_message["method"] == "tools/call"
                 and isinstance(params, dict)
@@ -318,7 +338,7 @@ class McpClient:
         for stream in ready:
             stream.fill()
 
-    def receive(self, entry: TranscriptEntry) -> None:
+    def receive(self, entry: TranscriptEntry, *, raw: bool = False) -> None:
         line = self._read_response_line()
         message = json.loads(line)
         assert message.pop("jsonrpc", None) == "2.0", message
@@ -326,7 +346,186 @@ class McpClient:
         assert message.keys() == {"result"} or message.keys() == {"error"}, message
         assert entry.keys().isdisjoint(message), message
         entry.update(message)
-        self._record_bundle_notice(entry)
+        if not raw:
+            self._record_bundle_notices(entry)
+        self._await_recording(entry)
+
+    def _record_bundle_notices(self, entry: TranscriptEntry) -> None:
+        # Discovery comes with a reply, before the writer need have created
+        # anything. Keep the host location separately for file assertions.
+        content = entry.get("result", {}).get("content", [])
+        for notice in extract_bundle_notices(content):
+            assert "send" in entry or entry["input"]["params"]["name"] == "send", entry
+            bundle = bundle_path(notice)
+            assert bundle not in self._announced_bundles, notice
+            # A cancelled reply can still reach stdout after the server
+            # has returned its output and notices for the next request.
+            if entry["id"] not in self._cancelled_requests:
+                self._announced_bundles.add(bundle)
+            self.bundle_notices.append(notice)
+
+    def _track_recording(
+        self,
+        environment: dict[str, str] | None,
+        current_directory: Path,
+        recording_receipts: bool,
+    ) -> None:
+        launch = os.environ if environment is None else environment
+        self._recording_roots = [
+            root / "sessions"
+            for root in (
+                current_directory / ".agents/console",
+                Path(launch["MCP_CONSOLE_HOME"])
+                if "MCP_CONSOLE_HOME" in launch
+                else Path(launch.get("HOME") or Path.home()) / ".agents/console",
+            )
+        ]
+        self.bundle_notices: list[str] = []
+        self._announced_bundles: set[Path] = set()
+        self._cancelled_requests: set[int | str] = set()
+        # A case clears this before it stalls, stops, or hides the recording.
+        # Receipts find the recording by this process's PID, so a case that
+        # starts the server through a launcher also clears it.
+        self.recording_receipts = recording_receipts
+        self._recording_failed = False
+        self._recording_published = False
+        self._journal_offset = 0
+        self._recorded_deliveries: set[int | str] = set()
+        self._recorded_receipts: set[int | str] = set()
+        self._recorded_assemblies: set[int | str] = set()
+
+    def _await_recording(self, entry: TranscriptEntry) -> None:
+        """Wait until the live recording holds this reply's delivery event.
+
+        Replies do not wait for the recording writer. The writer appends a
+        reply's delivery event after everything that reply recorded, so a case
+        can read the live recording once the event is present. The first send
+        publishes the recording; earlier replies have no journal to wait for.
+        A recording that the server reports as disabled receives nothing more.
+        """
+        if not self.recording_receipts:
+            return
+        request = entry.get("input", {})
+        self._recording_published = (
+            self._recording_published
+            or "send" in entry
+            or (
+                request.get("method") == "tools/call"
+                and isinstance(params := request.get("params"), dict)
+                and params.get("name") == "send"
+                and isinstance(params.get("arguments"), dict)
+            )
+        )
+        if not self._recording_published:
+            return
+        self._await_journal(
+            self._recorded_deliveries, entry["id"], "the delivery of request"
+        )
+
+    def await_received(self, entry: TranscriptEntry) -> None:
+        """Wait until the live recording holds the server's receipt of a request.
+
+        The server records the receipt of a message after it has applied every
+        earlier message from the same input. A case that holds a reply's write
+        cannot use a later reply as that proof, so it waits here instead.
+        """
+        assert self._await_journal(
+            self._recorded_receipts, entry["id"], "the receipt of request"
+        ), self._diagnostics()
+
+    def await_assembled(self, entry: TranscriptEntry) -> None:
+        """Wait until the live recording holds the server's assembled reply.
+
+        The server records a reply as assembled when its handler has finished
+        and before the reply's write starts. A case that holds an earlier
+        write waits here to prove that a later handler did not wait for it.
+        """
+        assert self._await_journal(
+            self._recorded_assemblies, entry["id"], "the assembled reply to request"
+        ), self._diagnostics()
+
+    def _await_journal(
+        self, recorded: set[int | str], request_id: int | str, awaited: str
+    ) -> bool:
+        """Wait for a journal event; report whether the recording still runs."""
+        from support.events import Events
+
+        deadline = self.response_deadline()
+        with Events() as events:
+            if events.native:
+                try:
+                    events.watch_process(self.process.pid)
+                except ProcessLookupError:
+                    return False
+            events.watch_readable(self.stderr.fileno())
+            # An exited server has finalized or abandoned its recording.
+            while self.process.poll() is None:
+                # Watch each path before reading it so no append is missed.
+                journal = self._watch_journal(events)
+                if journal is not None:
+                    self._read_journal(journal)
+                if request_id in recorded:
+                    return True
+                if self._recording_disabled():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"recording did not receive {awaited} {request_id!r}; "
+                        "a case that stalls or hides the recording clears "
+                        f"recording_receipts: {self._diagnostics()}"
+                    )
+                events.wait(remaining)
+        return False
+
+    def await_recording_disabled(self) -> None:
+        """Wait for the server to report that its recording stopped."""
+        deadline = self.response_deadline()
+        while not self._recording_disabled():
+            self._wait_for_output(deadline, "the recording to stop")
+
+    def _recording_disabled(self) -> bool:
+        # The server reports this once, after its last write to the recording.
+        while not self.stderr.eof and select.select([self.stderr], [], [], 0)[0]:
+            self.stderr.fill()
+        if b"transcript recording disabled:" in self.stderr.buffer:
+            # A case can opt out of receipts; only this line is the report.
+            self._recording_failed = True
+            self.recording_receipts = False
+        return self._recording_failed
+
+    def _watch_journal(self, events: Any) -> Path | None:
+        for root in self._recording_roots:
+            events.watch_tree(root, recursive=False)
+            for recording in root.glob(f"*-{self.process.pid:010}"):
+                journal = recording / "capture/events.jsonl"
+                events.watch_tree(journal, recursive=False)
+                if journal.exists():
+                    return journal
+        return None
+
+    def _read_journal(self, journal: Path) -> None:
+        try:
+            stream = journal.open("rb")
+        except PermissionError:
+            # Publication copies the journal into place, and a Windows copy
+            # holds its destination exclusively. The next pass reads it.
+            assert os.name == "nt"
+            return
+        with stream:
+            stream.seek(self._journal_offset)
+            appended = stream.read()
+        complete = appended.rfind(b"\n") + 1
+        self._journal_offset += complete
+        for line in appended[:complete].splitlines():
+            event = json.loads(line)
+            if event["event"] == "delivery":
+                self._recorded_deliveries.add(event["request_id"])
+            elif event["event"] == "protocol" and "id" in event["message"]:
+                if event["direction"] == "received":
+                    self._recorded_receipts.add(event["message"]["id"])
+                elif event["direction"] == "assembled":
+                    self._recorded_assemblies.add(event["message"]["id"])
 
     def receive_many(self, entries: list[TranscriptEntry]) -> None:
         pending = {entry["id"]: entry for entry in entries}
@@ -341,39 +540,9 @@ class McpClient:
             assert message.keys() == {"result"} or message.keys() == {"error"}, message
             assert entry.keys().isdisjoint(message), message
             entry.update(message)
-            self._record_bundle_notice(entry)
-
-    def _record_bundle_notice(self, entry: TranscriptEntry) -> None:
-        # Check the public discovery contract, then keep its notice separately
-        # in the transcript so evaluation assertions still compare exact output.
-        content = entry.get("result", {}).get("content", [])
-        prefix = "Session bundle on the Console host: "
-        notices = [
-            block
-            for block in content
-            if block.get("_meta", {}).get("mcp-console/session-bundle") is True
-        ]
-        for block in notices:
-            assert (
-                block.keys() == {"type", "text", "_meta"} and block["type"] == "text"
-            ), block
-            assert block["_meta"] == {"mcp-console/session-bundle": True}, block
-            text = block["text"]
-            notice, remainder = split_bundle_notice(text)
-            assert notice == text and remainder == "", text
-            lines = text.splitlines()
-            assert len(lines) == 4, text
-            bundle = Path(json.loads(lines[0].removeprefix(prefix)))
-            assert bundle.is_absolute() and bundle not in self._announced_bundles, text
-            assert (bundle / "session.qmd").is_file() and (
-                bundle / "session.md"
-            ).is_file(), text
-            self._announced_bundles.add(bundle)
-            self.bundle_notices.append(text)
-            entry.setdefault("session_bundles", []).append(
-                f"<recording>/sessions/{bundle.name}"
-            )
-            content.remove(block)
+            self._record_bundle_notices(entry)
+        for entry in entries:
+            self._await_recording(entry)
 
     def start_request(self, method: str, **params: Any) -> TranscriptEntry:
         message: dict[str, Any] = {
@@ -418,7 +587,7 @@ class McpClient:
     def startup_error(self) -> str:
         """Complete MCP discovery and observe a failed runtime through send."""
         self.initialize_and_list_tools()
-        result = self.send(requirements={"action": "get"})
+        result = self.send(session="default")
         assert result["isError"], result
         assert all(part["type"] == "text" for part in result["content"]), result
         return "".join(part["text"] for part in result["content"])

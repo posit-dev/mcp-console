@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   session: alpha
@@ -22,8 +20,6 @@ result:
       text: |
         41
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   session: alpha
@@ -51,8 +47,6 @@ result:
         [starting new worker]
         42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003
 ---
 send:
   session: alpha
@@ -92,13 +86,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -113,8 +102,6 @@ result:
         [starting new worker]
         43
   isError: false
-session_bundles:
-  - <recording>/sessions/session-004
 ---
 send:
   session: alpha
@@ -147,8 +134,6 @@ result:
         [starting new worker]
         44
   isError: false
-session_bundles:
-  - <recording>/sessions/session-005
 ---
 send:
   session: alpha
@@ -193,8 +178,6 @@ result:
         [starting new worker]
         41
   isError: false
-session_bundles:
-  - <recording>/sessions/session-006
 ---
 send:
   python: retained

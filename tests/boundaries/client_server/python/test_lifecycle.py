@@ -17,7 +17,7 @@ from support.progress import without_elapsed, without_elapsed_result
 from support.assertions import last_result_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient, stop_client
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.native import SHARED_LIBRARY_FLAG
 from support.python import runtime_source_line
@@ -254,7 +254,8 @@ def test_interrupts_raw_python_stdin(binary: Path, execution: Execution) -> Tran
         r = code("""
             raw_event_wait <- function() Sys.sleep(0.001)
             """)
-        client.expect(r=r)
+        client.send(r=r)
+        assert last_result_text(client) == "[done]"
         # fmt: python
         python = code("""
             raw_state = object()
@@ -262,7 +263,8 @@ def test_interrupts_raw_python_stdin(binary: Path, execution: Execution) -> Tran
             # Complete bridge attachment before the blocking-read checkpoint.
             r.raw_event_wait()
             """)
-        client.expect(python=python)
+        client.send(python=python)
+        assert last_result_text(client) == "[done]"
         # fmt: python
         python = code("""
             import os
@@ -588,7 +590,7 @@ def test_retries_python_runtime_initialization_after_interrupt(
                 stop_client(client)
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_dispatches_cells_without_reticulate_evaluation(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -619,9 +621,11 @@ def test_dispatches_cells_without_reticulate_evaluation(
         assert last_result_text(client) == "[done]"
         client.send(python="direct_state.append(42); direct_state")
         assert last_result_text(client) == "[41, 42]\n"
-        client.send(python='input("direct> ")', stdin="still live\n")
-        assert last_result_text(client) == (
-            "[input requested: \"direct> \"]\n'still live'\n"
+        client.expect(
+            "[input requested: \"direct> \"]\n'still live'\n",
+            python='input("direct> ")',
+            stdin="still live\n",
+            timeout_ms=0,
         )
         client.send(python='raise ValueError("direct exception")')
         assert last_result_text(client).endswith("ValueError: direct exception\n")
@@ -630,7 +634,7 @@ def test_dispatches_cells_without_reticulate_evaluation(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_dispatch_does_not_mutate_python_globals(
     binary: Path, execution: Execution
 ) -> Transcript:

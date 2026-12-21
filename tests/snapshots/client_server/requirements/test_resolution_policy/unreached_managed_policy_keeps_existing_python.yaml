@@ -56,8 +56,6 @@ result:
       text: |
         existing Python retained
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart

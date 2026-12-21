@@ -49,7 +49,8 @@ def wait_for_worker_ready(client: McpClient, description: str) -> None:
     deadline = time.monotonic() + client.response_timeout
     poll_start = len(client.transcript)
     result = _send_before(client, deadline, description, session="default")
-    # Phase observation is optional when its owner is busy.
+    # Startup can finish between choosing the reply's terminal state and
+    # reading its phase.
     while tool_text(result) in {
         "[worker starting]",
         "\n[phase: startup]\n[worker starting]",
@@ -303,21 +304,12 @@ def wait_for_evaluation_output(
         if final_progress
         else collected
     )
-    calls = client.transcript[poll_start:]
-    submitted = received if received is not None else calls[0]
-    # Folding polls into one result must retain every validated discovery notice,
-    # regardless of which response first observed the worker's source document.
-    bundles = [
-        bundle
-        for entry in ([received] if received is not None else []) + calls
-        for bundle in entry.get("session_bundles", [])
-    ]
-    if bundles:
-        submitted["session_bundles"] = bundles
     if received is not None:
         received["result"] = result
         del client.transcript[poll_start:]
     else:
+        calls = client.transcript[poll_start:]
+        submitted = calls[0]
         submitted["result"] = calls[-1]["result"]
         client.transcript[poll_start:] = [submitted]
     return collected

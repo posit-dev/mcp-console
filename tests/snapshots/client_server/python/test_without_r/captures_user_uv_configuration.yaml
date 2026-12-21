@@ -15,8 +15,6 @@ result:
       text: |
         user cache selected
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart
@@ -33,5 +31,3 @@ result:
         42
         [done]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

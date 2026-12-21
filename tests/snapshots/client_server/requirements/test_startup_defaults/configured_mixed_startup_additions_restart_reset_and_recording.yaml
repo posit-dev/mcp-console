@@ -15,8 +15,6 @@ result:
       text: |
         configured R available
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: |
@@ -279,8 +277,6 @@ result:
       text: |
         addition retained
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   control: restart
@@ -442,8 +438,6 @@ result:
       text: |
         configured R available
   isError: false
-session_bundles:
-  - <recording>/sessions/session-004
 ---
 send:
   python: |

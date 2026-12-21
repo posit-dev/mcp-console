@@ -8,10 +8,11 @@ send:
       UV_CACHE_DIR = worker_cache,
       UV_DEFAULT_INDEX = "file:///worker-selected-index"
     )
-    reticulate::py_require("py-yaml12")
+    reticulate::py_require("mcp_console_added")
     invisible(reticulate::py_config())
     stopifnot(
-      reticulate::py_module_available("yaml12"),
+      reticulate::py_module_available("mcp_console_initial"),
+      reticulate::py_module_available("mcp_console_added"),
       identical(Sys.getenv("UV_CACHE_DIR"), worker_cache),
       identical(
         Sys.getenv("UV_DEFAULT_INDEX"),
@@ -23,5 +24,3 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001

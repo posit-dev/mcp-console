@@ -115,9 +115,7 @@ def sql_connection(connection: object = _UNSET) -> object:
     if connection is _UNSET:
         if _connection is None:
             if not _native_enabled:
-                raise RuntimeError(
-                    "The active SQL connection belongs to R; use .console$sql_connection() in R"
-                )
+                return _services.r_sql_connection()
             _connection = _ensure_managed_connection()
         return _connection
 
@@ -127,6 +125,11 @@ def sql_connection(connection: object = _UNSET) -> object:
         _r_selected = False
         _connection = None
         _restore_managed = True
+        return None
+
+    if type(connection) is _services.r_capsule_type:
+        # The R helper unwraps the capsule and validates the native connection.
+        _services.r_sql_connection(connection)
         return None
 
     _validate_connection(connection)
@@ -383,20 +386,16 @@ def take_managed_restore_request():
 # their connection setup below the R-present adapter so its traceback lines
 # remain stable in public transcripts.
 import os as _os
-from pathlib import Path as _Path
 
 _native_enabled = False
-_native_storage = None
 _native_extension_directory = None
 _managed_connection = None
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_storage, _native_extension_directory
+    global _native_enabled, _native_extension_directory
 
     _native_enabled = True
-    if _os.environ.get("MCP_CONSOLE_MANAGED_TEMPDIR") == "1":
-        _native_storage = _Path(_os.environ["TMPDIR"]) / "mcp-console-duckdb"
     _native_extension_directory = _os.environ.get(
         "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
     )
@@ -421,9 +420,9 @@ def _ensure_managed_connection():
         }
         # Only the sandbox's managed mode owns DuckDB temporary storage.
         # Other modes retain DuckDB's ordinary storage settings and lifetime.
-        if _native_storage is not None:
-            config["secret_directory"] = str(_native_storage / "stored-secrets")
-            config["temp_directory"] = str(_native_storage / "spill")
+        if (storage := _services.managed_duckdb_directory()) is not None:
+            config["secret_directory"] = _os.path.join(storage, "stored-secrets")
+            config["temp_directory"] = _os.path.join(storage, "spill")
         connection = duckdb.connect(":memory:", config=config)
         try:
             connection.execute("SET enable_progress_bar = false")

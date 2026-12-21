@@ -15,8 +15,6 @@ result:
       text: |
         ready
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 stderr: >
   Warning: refusing relative writable root '.'; use an absolute path to

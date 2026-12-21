@@ -17,5 +17,3 @@ result:
       text: |
         [1] "ready"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001

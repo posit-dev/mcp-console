@@ -1,6 +1,26 @@
 //! One Console process's capture and derived documents. Before send, capture
 //! lives in temporary storage; publication never changes event time or ownership.
-use std::collections::BTreeMap;
+//!
+//! Logical session names, generations, and recording worker IDs are distinct.
+//! Source admission can precede acquisition or finish without execution; only a
+//! worker cell-entry receipt opens its numbered output interval. Delayed source,
+//! note, image, and requirement records retain that original worker association.
+//! A recorded result proves assembly, not local delivery or client observation.
+//!
+//! The queue's drain thread performs recording I/O: journal lines, output-file
+//! appends and closes, images, publication, and projections. Handlers, worker
+//! output, and replies queue operations for it and return. Three waits remain,
+//! each bounded by `queue::WRITER_WAIT`: creating an output file, pacing a
+//! producer of file data, and a reply whose omission marker names retained
+//! files. A filesystem call that does not return therefore stalls recording,
+//! not ordinary use.
+//!
+//! The integrator's `recording` request and finalization write under the same
+//! state lock and wait for it without a bound. Finalization follows producer
+//! retirement and transport settlement: fail-open recording handles reported
+//! errors, not an indefinitely blocked OS write. Projection failure can leave
+//! the journal and raw files usable; failed capture must not gain a completion
+//! event.
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
 #[cfg(unix)]
@@ -15,8 +35,8 @@ use event::{Envelope, Event, Outcome, RecordedContent, RecordedResult};
 use rmcp::{
     ErrorData,
     model::{
-        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, RequestId,
-        RequestMetaObject,
+        CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ImageContent,
+        RequestId, RequestMetaObject,
     },
 };
 use serde::Serialize;
@@ -28,11 +48,12 @@ mod bundle;
 mod event;
 mod files;
 mod queue;
+mod report;
 use files::{CaptureFile, CaptureStorage};
+pub(crate) use queue::{BundleDelivery, WriterState};
 use queue::{ProtocolEvents, QueuedEvent};
 mod markdown;
 mod output;
-mod report;
 pub(crate) use output::{CellOutput, OutputRecord};
 
 /// Retained process diagnostics have no worker interval or raw text file.
@@ -135,21 +156,11 @@ struct TranscriptState {
 struct ActiveTranscript {
     storage: Arc<CaptureStorage>,
     published: bool,
-    directory: PathBuf,
-    public_directory: Arc<Mutex<PathBuf>>,
     writer: BufWriter<File>,
     projections: Option<markdown::Writers>,
     pending_projection_failure: Option<String>,
-    run_id: String,
     sequence: u64,
-    call_sessions: BTreeMap<u64, CallAssociation>,
     finished: bool,
-}
-#[derive(Default)]
-struct CallAssociation {
-    session_id: Option<u64>,
-    source_pending: bool,
-    result_finished: bool,
 }
 // One slot per assembled image; None preserves its position when raw capture
 // did not retain it. No image payload is copied into the journal.
@@ -160,10 +171,7 @@ pub(crate) struct Call {
     id: Option<u64>,
     result_images: Arc<Mutex<Option<ResultImages>>>,
     parts: Arc<Mutex<Vec<ResultPart>>>,
-    /// Actual worker addressed by a call that submitted source.
-    addressed_session: Option<u64>,
     omit_from_projections: bool,
-    source: CallSource,
 }
 
 /// Request identity and note ownership observed before any journal I/O.
@@ -173,7 +181,7 @@ pub(crate) struct CallReceipt {
     note_target: Option<NoteTarget>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum NoteTarget {
     Worker {
@@ -185,7 +193,6 @@ pub(super) enum NoteTarget {
     },
 }
 
-#[derive(Clone, Copy)]
 enum CallSource {
     Mcp,
     #[cfg(unix)]
@@ -203,17 +210,27 @@ pub(crate) struct Artifact {
 }
 impl Transcript {
     #[cfg(unix)]
+    /// Describe the projections after writing every queued operation, so the
+    /// reply covers the request that asked for it.
     pub(crate) fn integrator_recording(&self) -> Result<serde_json::Value, String> {
-        let state = self.0.lock().map_err(|_| "transcript lock poisoned")?;
-        if let Some(error) = &state.failure {
-            return Err(format!("recording is unavailable: {error}"));
-        }
-        let active = state.active.as_ref().ok_or("recording has not started")?;
-        let projections = active
-            .projections
-            .as_ref()
-            .ok_or("recording projections are unavailable")?;
-        Ok(projections.integrator_recording(&self.4))
+        self.update(|state| {
+            let Some(active) = &state.active else {
+                return Ok(Err("recording has not started".to_string()));
+            };
+            Ok(active
+                .projections
+                .as_ref()
+                .map(|projections| projections.integrator_recording(&self.4))
+                .ok_or_else(|| "recording projections are unavailable".to_string()))
+        })
+        .unwrap_or_else(|| {
+            let (state, _) = self.lock();
+            let error = state
+                .failure
+                .as_deref()
+                .unwrap_or("transcript lock poisoned");
+            Err(format!("recording is unavailable: {error}"))
+        })
     }
 
     pub(crate) fn call_images(&self, call: &Call) -> Option<CallImages> {
@@ -240,19 +257,21 @@ impl Transcript {
             crate::worker_client::Declaration::default(),
         )
     }
-    pub(crate) fn configured(
+    fn configured(
         working_directory: std::io::Result<PathBuf>,
         dynamic_resolution: bool,
         python_preparation: bool,
         r_available: bool,
         startup_requirements: crate::worker_client::Declaration,
     ) -> Self {
-        let storage = Arc::new(CaptureStorage::default());
+        let started_at = Utc::now();
+        let working_directory = working_directory
+            .map_err(|e| format!("failed to find the current working directory: {e}"));
+        let storage = Arc::new(CaptureStorage::plan(&working_directory, started_at));
         Self(
             Arc::new(Mutex::new(TranscriptState {
-                started_at: Utc::now(),
-                working_directory: working_directory
-                    .map_err(|e| format!("failed to find the current working directory: {e}")),
+                started_at,
+                working_directory,
                 dynamic_resolution,
                 python_preparation,
                 r_available,
@@ -283,32 +302,18 @@ impl Transcript {
         value.0.lock().expect("transcript lock").metadata_known = false;
         value
     }
-    pub(crate) fn configure(&self, configured: Self) {
-        let (configuration, _) = configured.lock();
-        self.update(|state| {
-            state.capture()?;
-            state.dynamic_resolution = configuration.dynamic_resolution;
-            state.python_preparation = configuration.python_preparation;
-            state.r_available = configuration.r_available;
-            state.startup_requirements = configuration.startup_requirements.clone();
-            state.metadata_known = true;
-            state.capture()?.append(
-                Event::EnvironmentDiscovered {
-                    session: &self.4,
-                    dynamic_resolution: configuration.dynamic_resolution,
-                    python_preparation: configuration.python_preparation,
-                    r_available: configuration.r_available,
-                    startup_requirements: &configuration.startup_requirements,
-                },
-                Utc::now(),
-            )
+    pub(crate) fn configure(&self, configuration: &crate::worker_client::ClientConfiguration) {
+        self.queue_event(QueuedEvent::Configure {
+            session: self.4.to_string(),
+            dynamic_resolution: configuration.dynamic_resolution(),
+            python_preparation: configuration.python_preparation(),
+            r_available: !configuration.python_only(),
+            startup_requirements: configuration.startup_declaration(),
         });
     }
+    #[cfg(unix)]
     pub(crate) fn activate(&self) {
-        self.update(|state| {
-            let working_directory = state.working_directory.clone()?;
-            state.capture()?.publish(&working_directory)
-        });
+        self.queue_event(QueuedEvent::Activate);
     }
     pub(crate) fn protocol(&self, direction: &'static str, message: Value) {
         self.queue_event(QueuedEvent::Event(Event::Protocol { direction, message }));
@@ -393,124 +398,129 @@ impl Transcript {
                 include_in_projections,
             } => (Some("integrator"), !include_in_projections),
         };
-        self.activate();
-        self.update(|state| {
-            let active = state.capture()?;
-            let mut request = request.clone();
-            if !request_meta.is_empty() {
-                request.meta = Some(request_meta.clone());
-            }
-            active.append(
-                Event::ToolCall {
-                    call_id,
-                    session: &self.4,
-                    note_target,
-                    request_id,
-                    request: &request,
-                    origin,
-                    omit_from_projections,
-                },
-                at,
-            )?;
-            // Validation can reject a restart-shaped request before retirement.
-            // finish() associates otherwise unclaimed source only if this same
-            // worker still owns output; actual replacement changes that owner.
-            let has_source = request.arguments.as_ref().is_some_and(|arguments| {
-                ["r", "python", "sql"]
-                    .iter()
-                    .any(|language| arguments.get(*language).is_some_and(Value::is_string))
-            });
-            let addressed_session = if has_source {
-                self.owner().map(|o| o.session_id)
-            } else {
-                None
-            };
-            if omit_from_projections {
-                self.1
-                    .lock()
-                    .expect("protocol capture lock")
-                    .omitted_calls
-                    .insert(call_id);
-            }
-            Ok(Call {
+        let mut request = request.clone();
+        if !request_meta.is_empty() {
+            request.meta = Some(request_meta.clone());
+        }
+        // Validation can reject a restart-shaped request before retirement.
+        // finish() associates otherwise unclaimed source only if the worker
+        // addressed here still owns output; actual replacement changes that owner.
+        let has_source = request.arguments.as_ref().is_some_and(|arguments| {
+            ["r", "python", "sql"]
+                .iter()
+                .any(|language| arguments.get(*language).is_some_and(Value::is_string))
+        });
+        let event = QueuedEvent::ToolCall {
+            call_id,
+            session: self.4.to_string(),
+            note_target,
+            request_id: request_id.clone(),
+            request,
+            origin,
+            omit_from_projections,
+        };
+        match self.tool_call(event, call_id, at, has_source, omit_from_projections) {
+            Some(()) => Call {
                 id: Some(call_id),
                 result_images: Arc::new(Mutex::new(None)),
                 parts: Arc::new(Mutex::new(Vec::new())),
-                addressed_session,
                 omit_from_projections,
-                source,
-            })
-        })
-        .unwrap_or_else(Call::unrecorded)
+            },
+            None => Call::unrecorded(),
+        }
     }
-    pub(crate) fn finish(
+    /// Claim notices before copying the response into the journal. Output
+    /// parts still refer to the original blocks, before the notice prefix.
+    pub(crate) fn finish_send(
         &self,
         call: Call,
-        response: &Result<CallToolResponse, ErrorData>,
-    ) -> Vec<rmcp::model::TextContent> {
-        let Some(call_id) = call.id else {
-            return Vec::new();
+        response: &mut Result<CallToolResponse, ErrorData>,
+        poll_all: bool,
+    ) -> Option<BundleDelivery> {
+        let id = call.id?;
+        self.finish_source(id);
+        let notices = match response {
+            Ok(CallToolResponse::Complete(result)) => self.claim_bundles(result, poll_all),
+            _ => None,
         };
-        self.update(|state| {
+        self.record_result(
+            call,
+            id,
+            response,
+            notices.as_ref().map_or(0, BundleDelivery::len),
+        );
+        notices
+    }
+
+    /// Integrator results and failed admission cannot consume MCP discovery.
+    pub(crate) fn finish(&self, call: Call, response: &Result<CallToolResponse, ErrorData>) {
+        if let Some(id) = call.id {
+            self.finish_source(id);
+            self.record_result(call, id, response, 0);
+        }
+    }
+
+    /// The journal names retained image files, so the queued copy carries no image payload.
+    fn record_result(
+        &self,
+        call: Call,
+        call_id: u64,
+        response: &Result<CallToolResponse, ErrorData>,
+        prefix: usize,
+    ) {
+        let event = (|| {
             let images = call.take_result_images()?;
-            let parts = call
-                .parts
-                .lock()
-                .map_err(|_| "tool result association lock poisoned")?;
-            let active = state.capture()?;
-            if active
-                .call_sessions
-                .get(&call_id)
-                .and_then(|call| call.session_id)
-                .is_none()
-                && let Some(session_id) = call.addressed_session
-                && self.owner().is_some_and(|o| o.session_id == session_id)
-            {
-                active.append(
-                    Event::SourceAssociated {
-                        call_id,
-                        session_id,
-                    },
-                    Utc::now(),
-                )?;
-            }
-            let notices =
-                if active.published && response.is_ok() && matches!(call.source, CallSource::Mcp) {
-                    active
-                        .projections
-                        .as_mut()
-                        .map(|p| p.take_notices())
-                        .unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
-            let recorded_notices: Vec<_> = notices
-                .into_iter()
-                .map(|text| {
-                    rmcp::model::TextContent::new(text).with_meta(
-                        serde_json::Map::from_iter([(BUNDLE_META.into(), Value::Bool(true))])
-                            .into(),
-                    )
-                })
-                .collect();
-            active.finish(
-                &call,
-                images,
-                &parts,
-                response,
-                &recorded_notices,
-                Utc::now(),
-            )?;
-            if !active.call_sessions.contains_key(&call_id) {
-                self.1
+            let mut parts = std::mem::take(
+                &mut *call
+                    .parts
                     .lock()
-                    .expect("protocol capture lock")
-                    .omitted_calls
-                    .remove(&call_id);
+                    .map_err(|_| "tool result association lock poisoned")?,
+            );
+            for part in &mut parts {
+                part.block += prefix;
             }
-            Ok(recorded_notices)
-        })
-        .unwrap_or_default()
+            let response = match response {
+                Ok(CallToolResponse::Complete(result)) => {
+                    let mut recorded = CallToolResult::default();
+                    recorded.result_type = result.result_type.clone();
+                    recorded.content = result
+                        .content
+                        .iter()
+                        .map(|block| match block {
+                            ContentBlock::Image(image) => {
+                                let mut recorded =
+                                    ImageContent::new(String::new(), image.mime_type.clone());
+                                recorded.meta = image.meta.clone();
+                                recorded.annotations = image.annotations.clone();
+                                ContentBlock::Image(recorded)
+                            }
+                            other => other.clone(),
+                        })
+                        .collect();
+                    recorded.structured_content = result.structured_content.clone();
+                    recorded.is_error = result.is_error;
+                    recorded.meta = result.meta.clone();
+                    Ok(recorded)
+                }
+                Ok(_) => {
+                    return Err(
+                        "console tool unexpectedly returned a non-final MCP response".to_string(),
+                    );
+                }
+                Err(error) => Err(error.clone()),
+            };
+            Ok(QueuedEvent::ToolResult {
+                call_id,
+                images,
+                parts,
+                response,
+                omit_from_projections: call.omit_from_projections,
+            })
+        })();
+        match event {
+            Ok(event) => self.queue_event(event),
+            Err(error) => self.disable(error),
+        }
     }
     pub(crate) fn finalize(&self) {
         self.update(|state| {
@@ -547,20 +557,14 @@ impl Transcript {
     ) -> Option<T> {
         let (mut state, poisoned) = self.lock();
         if let Some(error) = &state.failure {
-            self.1
-                .lock()
-                .expect("protocol capture lock")
-                .stop(error.clone());
+            self.stop(error.clone());
             return None;
         }
         if poisoned {
             let error = "transcript lock poisoned".to_string();
             state.disable(error.clone());
             drop(state);
-            self.1
-                .lock()
-                .expect("protocol capture lock")
-                .stop(error.clone());
+            self.stop(error.clone());
             report_failure(&error);
             return None;
         }
@@ -579,6 +583,10 @@ impl Transcript {
                     .and_then(|a| a.pending_projection_failure.take());
                 drop(state);
                 if let Some(error) = projection_failure {
+                    self.1
+                        .lock()
+                        .expect("protocol capture lock")
+                        .stop_projections();
                     report_projection_failure(&error);
                 }
                 Some(value)
@@ -586,10 +594,7 @@ impl Transcript {
             Err(error) => {
                 state.disable(error.clone());
                 drop(state);
-                self.1
-                    .lock()
-                    .expect("protocol capture lock")
-                    .stop(error.clone());
+                self.stop(error.clone());
                 report_failure(&error);
                 None
             }
@@ -637,12 +642,6 @@ impl ActiveTranscript {
         let started_at = configuration.started_at;
         let storage = configuration.storage.clone();
         let working_directory_text = working_directory.to_string_lossy();
-        // Keep incidental process-ID widths from shifting bounded output previews.
-        let run_id = format!(
-            "{}-{:010}",
-            started_at.format("%Y%m%dT%H%M%S%.9fZ"),
-            std::process::id()
-        );
         let directory = storage.directory()?;
         let journal = directory.join("capture/events.jsonl");
         let writer = create_private_file(&journal)
@@ -666,16 +665,12 @@ impl ActiveTranscript {
         };
 
         let mut transcript = Self {
-            public_directory: storage.public_directory.clone(),
             storage,
             published: false,
-            directory,
             writer,
             projections,
             pending_projection_failure,
-            run_id,
             sequence: 0,
-            call_sessions: BTreeMap::new(),
             finished: false,
         };
         transcript.append(
@@ -699,44 +694,19 @@ impl ActiveTranscript {
 }
 
 impl ActiveTranscript {
-    fn publish(&mut self, working_directory: &Path) -> Result<(), String> {
+    fn publish(&mut self) -> Result<(), String> {
         if self.published {
             return Ok(());
         }
-        let project_console = working_directory.join(".agents/console");
-        let in_project = match std::fs::metadata(&project_console) {
-            Ok(metadata) => metadata.is_dir(),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                false
-            }
-            Err(e) => return Err(format!("cannot inspect {}: {e}", project_console.display())),
-        };
-        let console = if in_project {
-            project_console
-        } else {
-            crate::console_paths::home_console_directory()?.ok_or("HOME is not set")?
-        };
-        let sessions = console.join("sessions");
-        let directory = sessions.join(&self.run_id);
-        let public = if in_project {
-            PathBuf::from(".agents/console/sessions").join(&self.run_id)
-        } else {
-            directory.clone()
-        };
-        if public.to_str().is_none() {
-            return Err("recording path must be UTF-8".into());
-        }
-        create_private_directory(&sessions, true)
+        let destination = self.storage.destination.as_ref().map_err(Clone::clone)?;
+        let directory = &destination.directory;
+        let sessions = directory.parent().expect("recording parent");
+        create_private_directory(sessions, true)
             .map_err(|e| format!("failed to create {}: {e}", sessions.display()))?;
-        create_private_directory(&directory, false)
+        create_private_directory(directory, false)
             .map_err(|e| format!("failed to create {}: {e}", directory.display()))?;
         self.writer.flush().map_err(|e| e.to_string())?;
-        self.storage.relocate(&directory)?;
+        self.storage.relocate(directory)?;
         self.writer = BufWriter::new(
             OpenOptions::new()
                 .append(true)
@@ -749,11 +719,11 @@ impl ActiveTranscript {
             self.projections = None;
             self.pending_projection_failure = Some(error);
         }
-        self.directory = directory;
         *self
+            .storage
             .public_directory
             .lock()
-            .map_err(|_| "recording path lock poisoned")? = public;
+            .map_err(|_| "recording path lock poisoned")? = destination.public.clone();
         self.published = true;
         self.storage.finish_publication()?;
         self.append(Event::RecordingActivated, Utc::now())
@@ -762,76 +732,10 @@ impl ActiveTranscript {
         if self.finished {
             return Ok(());
         }
-        match &event {
-            Event::ToolCall { call_id, .. } => {
-                self.call_sessions
-                    .insert(*call_id, CallAssociation::default());
-            }
-            Event::SourceAdmitted { call_id } => {
-                self.call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source admission has no recorded call")?
-                    .source_pending = true;
-            }
-            Event::SourceFinished { call_id } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source settlement has no recorded call")?;
-                call.source_pending = false;
-                if call.result_finished {
-                    self.call_sessions.remove(call_id);
-                }
-            }
-            Event::ToolResult { call_id, .. } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("result settlement has no recorded call")?;
-                call.result_finished = true;
-                if !call.source_pending {
-                    self.call_sessions.remove(call_id);
-                }
-            }
-            Event::SourceAssociated {
-                call_id,
-                session_id,
-            } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source association has no recorded call")?;
-                if call.session_id == Some(*session_id) {
-                    return Ok(());
-                }
-                call.session_id = Some(*session_id);
-            }
-            Event::RecordingStarted { .. }
-            | Event::RecordingActivated
-            | Event::RecordingEnded
-            | Event::Protocol { .. }
-            | Event::Delivery { .. }
-            | Event::WorkerStarted { .. }
-            | Event::WorkerEnded { .. }
-            | Event::CellStarted { .. }
-            | Event::CellEnded { .. }
-            | Event::WorkerReady { .. }
-            | Event::OutputText { .. }
-            | Event::ImageOmitted { .. }
-            | Event::ProcessOutput { .. }
-            | Event::EnvironmentDiscovered { .. }
-            | Event::StartupFailed { .. }
-            | Event::PythonEnvironmentAccepted { .. }
-            | Event::RequirementsAccepted { .. }
-            | Event::RequirementsSelected { .. }
-            | Event::ImageRetained { .. }
-            | Event::CellOutput { .. }
-            | Event::SessionOutput { .. } => {}
-        }
         self.sequence += 1;
         let envelope = Envelope {
             event,
-            run_id: &self.run_id,
+            run_id: &self.storage.run_id,
             sequence: self.sequence,
             at: timestamp(at),
         };
@@ -852,43 +756,25 @@ impl ActiveTranscript {
     }
     fn finish(
         &mut self,
-        call: &Call,
+        call_id: u64,
         result_images: ResultImages,
         parts: &[ResultPart],
-        response: &Result<CallToolResponse, ErrorData>,
-        notices: &[rmcp::model::TextContent],
+        response: &Result<CallToolResult, ErrorData>,
+        omit_from_projections: bool,
         at: DateTime<Utc>,
     ) -> Result<(), String> {
-        let call_id = call.id.expect("recorded call");
         let outcome = match response {
-            Ok(CallToolResponse::Complete(result)) => {
-                let mut result = Self::project_result(call_id, result_images, result)?;
-                result
-                    .content
-                    .splice(0..0, notices.iter().map(RecordedContent::Text));
-                Outcome::Result { result }
-            }
-            Ok(_) => {
-                return Err("console tool unexpectedly returned a non-final MCP response".into());
-            }
+            Ok(result) => Outcome::Result {
+                result: Self::project_result(call_id, result_images, result)?,
+            },
             Err(error) => Outcome::Error { error },
         };
-        // Notices precede output so the terminal status remains the response
-        // suffix for clients polling by that documented marker.
-        let parts: Vec<_> = parts
-            .iter()
-            .cloned()
-            .map(|mut part| {
-                part.block += notices.len();
-                part
-            })
-            .collect();
         self.append(
             Event::ToolResult {
                 call_id,
-                parts: &parts,
+                parts,
                 outcome,
-                omit_from_projections: call.omit_from_projections,
+                omit_from_projections,
             },
             at,
         )
@@ -965,9 +851,7 @@ impl Call {
             id: None,
             result_images: Arc::new(Mutex::new(None)),
             parts: Arc::new(Mutex::new(Vec::new())),
-            addressed_session: None,
             omit_from_projections: false,
-            source: CallSource::Mcp,
         }
     }
 
@@ -1037,13 +921,4 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     options.mode(0o600);
     options.open(path)
-}
-
-fn bundle_image_name(id: u64, mime_type: &str) -> String {
-    let extension = match mime_type {
-        "image/png" => "png",
-        "image/jpeg" => "jpg",
-        _ => "bin",
-    };
-    format!("image-{id:06}.{extension}")
 }

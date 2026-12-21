@@ -289,8 +289,6 @@ result:
         -------
         [0 rows]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   control: restart
@@ -356,8 +354,6 @@ result:
         -------
         [0 rows]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003
 ---
 send:
   control: restart

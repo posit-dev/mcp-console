@@ -227,6 +227,8 @@ def test_missing_metadata_silently_uses_default_read_only(
                 "-c",
                 "sandbox.profile={inherit_codex: {}}",
                 "-c",
+                "sandbox.filesystem.deny_if_exists=[report]",
+                "-c",
                 "cache=host",
                 "-c",
                 f"python.existing={python}",
@@ -254,6 +256,13 @@ def test_missing_metadata_silently_uses_default_read_only(
                     """),
             )
             assert not (root / "created").exists()
+            # The fallback selected its exclusions before this file existed.
+            (root / "report").write_text("created later")
+            client.expect(
+                "created later\n",
+                session="second",
+                python="from pathlib import Path; print(Path('report').read_text())",
+            )
             return finish(client, root)
 
 

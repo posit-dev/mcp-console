@@ -1,6 +1,9 @@
 base::local({
-  reticulate_path <- base::find.package("reticulate", quiet = TRUE)
-  if (!base::length(reticulate_path)) {
+  probe <- base::identical(base::commandArgs(trailingOnly = TRUE), "--probe")
+  if (
+    !base::length(base::find.package("reticulate", quiet = TRUE)) ||
+      (probe && !base::requireNamespace("reticulate", quietly = TRUE))
+  ) {
     base::quit(save = "no", status = 42L, runLast = FALSE)
   }
 
@@ -9,7 +12,7 @@ base::local({
     base::quit(save = "no", status = 43L, runLast = FALSE)
   }
 
-  if (base::identical(base::commandArgs(trailingOnly = TRUE), "--probe")) {
+  if (probe) {
     base::quit(save = "no", status = 0L, runLast = FALSE)
   }
 

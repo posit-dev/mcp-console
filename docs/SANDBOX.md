@@ -1,4 +1,4 @@
-# Sandbox and trust
+# Sandbox and capabilities
 
 Console runs your agent's code in an operating-system sandbox.
 The sandbox controls which files that code can read or change and which network connections it can make.
@@ -9,7 +9,7 @@ The sandbox limits access; it does not establish that a project, dependency, or 
 Console reports sandbox setup failures without automatically retrying with weaker permissions.
 
 For standalone programs, see [Run commands in a sandbox](SANDBOX_COMMAND.md).
-For exact settings and platform limits, see [Sandbox permissions](SANDBOX_CONFIGURATION.md).
+For exact settings and platform limits, see [Sandbox configuration](SANDBOX_CONFIGURATION.md).
 
 ## What code can do by default {#default-permissions}
 
@@ -42,7 +42,7 @@ Network access is a separate choice.
 You can keep networking restricted, allow selected destinations through Console's proxy, or permit host networking.
 Allowing an API through the proxy does not automatically grant every other kind of network connection.
 
-See [Sandbox permissions](SANDBOX_CONFIGURATION.md) for profiles, file access, networking, and their platform limits.
+See [Sandbox configuration](SANDBOX_CONFIGURATION.md) for profiles, file access, networking, and their platform limits.
 
 ## Why packages have separate permissions
 
@@ -55,7 +55,9 @@ The installation check, `warmup`, can also prepare dependencies ahead of a sessi
 
 Reference: [Package-preparation permissions](PACKAGE_CONFIGURATION.md) and [installation checks](CLI.md#check-your-installation).
 
-## Configuration is part of the trust decision
+## Project settings can widen permissions
+
+<span id="configuration-is-part-of-the-trust-decision"></span>
 
 Console loads global and project configuration when it starts.
 A project configuration can select executables, supply credentials, and widen permissions; global settings are not an upper limit.

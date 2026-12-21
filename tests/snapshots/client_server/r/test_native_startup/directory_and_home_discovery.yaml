@@ -9,8 +9,6 @@ result:
       text: |
         [1] "directory"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart
@@ -31,5 +29,3 @@ result:
       text: |
         [1] "home"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

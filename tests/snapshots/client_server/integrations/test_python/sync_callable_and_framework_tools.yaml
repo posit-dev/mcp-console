@@ -1,9 +1,9 @@
 ---
 callable: |
-  Session bundle on the Console host: "<recording>/sessions/session-001"
+  Planned session bundle on the Console host: "<recording>/sessions/session-001"
   Source: "<recording>/sessions/session-001/session.qmd"
   Report: "<recording>/sessions/session-001/session.md"
-  This live bundle updates as results are assembled; the path grants no filesystem access.
+  Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
   zod: sync
 ---
 error: only one of `r`, `python`, or `sql` may be supplied
@@ -22,8 +22,8 @@ closed: >-
   `console.connect()` first
 ---
 reconnected: |
-  Session bundle on the Console host: "<recording>/sessions/session-001"
+  Planned session bundle on the Console host: "<recording>/sessions/session-001"
   Source: "<recording>/sessions/session-001/session.qmd"
   Report: "<recording>/sessions/session-001/session.md"
-  This live bundle updates as results are assembled; the path grants no filesystem access.
+  Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
   zod: reconnected

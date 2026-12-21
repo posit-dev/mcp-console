@@ -18,8 +18,10 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
+---
+input:
+  method: ping
+result: {}
 ---
 send:
   session: default

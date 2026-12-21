@@ -10,8 +10,6 @@ result:
     - type: text
       text: <plot checkpoint directory>
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: |
@@ -50,8 +48,7 @@ result:
         [running; poll with an empty send]
   isError: false
 ---
-send:
-  session: default
+send: {}
 result:
   content:
     - type: image
@@ -70,8 +67,6 @@ result:
     - type: text
       text: <plot checkpoint directory>
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: |
@@ -110,8 +105,7 @@ result:
         [running; poll with an empty send]
   isError: false
 ---
-send:
-  session: default
+send: {}
 result:
   content:
     - type: image

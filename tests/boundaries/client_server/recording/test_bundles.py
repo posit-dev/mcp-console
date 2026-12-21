@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from support.bundles import bundle_path
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import normalize_recording
@@ -44,26 +45,24 @@ def test_bundle_symlink_cannot_redirect_host_writes(
             current_directory=workspace,
         ) as client:
             client.initialize_and_list_tools()
+            # Delivery of the prompt checkpoints the writer after it has
+            # projected this cell. No submission races the directory swap.
             client.expect(
-                "ready\n",
+                '[input requested: "replace bundle> "]\n[waiting for stdin]',
                 # fmt: python
                 python=code("""
+                    import errno
+                    import sys
                     from pathlib import Path
 
                     target = Path.cwd().parent / "denied"
                     try:
                         (target / "worker-write").write_text("forbidden")
-                    except PermissionError:
-                        pass
+                    except OSError as error:
+                        assert error.errno == (errno.EROFS if sys.platform == "linux" else errno.EPERM)
                     else:
                         raise AssertionError("target must be outside the worker write policy")
-                    print("ready")
-                    """),
-            )
-            client.expect(
-                "swapped\n",
-                # fmt: python
-                python=code("""
+                    assert input("replace bundle> ") == "yes"
                     (recording,) = Path(".agents/console/sessions").iterdir()
                     bundle = recording / "sessions/session-001"
                     bundle.rename(recording / "saved-session")
@@ -71,6 +70,7 @@ def test_bundle_symlink_cannot_redirect_host_writes(
                     print("swapped")
                     """),
             )
+            client.expect("swapped\n", stdin="yes\n")
             assert not list(target.iterdir()), list(target.iterdir())
             client.expect("still running\n", python="print('still running')")
             transcript, diagnostics = client.finish_with_standard_error()
@@ -203,7 +203,10 @@ def test_report_publication_writes_only_changed_content(
             )
             assert "Unexecuted submission" not in report, report
             written = struct.unpack_from("=Q", counts)[0]
-            assert written < len(report.encode()) * 4, (written, len(report.encode()))
+            assert 0 < written < len(report.encode()) * 4, (
+                written,
+                len(report.encode()),
+            )
             return [
                 *transcript[:3],
                 {"report publication": "bounded writes across cells and polls"},
@@ -234,9 +237,7 @@ def test_materializes_portable_bundle(binary: Path, execution: Execution) -> Tra
             assert (bundle / "session.qmd").is_file()
             assert (bundle / "session.md").is_file()
             notice = client.bundle_notices[-1]
-            assert Path(json.loads(notice.splitlines()[0].split(": ", 1)[1])).samefile(
-                bundle
-            ), response
+            assert bundle_path(notice).samefile(bundle), response
             assert "Console host" in notice, notice
             assert "observed value" in (bundle / "session.md").read_text()
             qmd = (bundle / "session.qmd").read_text()
@@ -250,7 +251,7 @@ def test_materializes_portable_bundle(binary: Path, execution: Execution) -> Tra
             )
             report = (bundle / "session.md").read_text()
             assert "ValueError: kept error" in report, report
-            assert "Session bundle" not in report, report
+            assert notice not in report, report
             client.send(python="assert not hasattr(_console, 'export_session')")
             transcript = client.finish()
             copied = workspace / "copied"
@@ -291,6 +292,7 @@ def test_python_bundle_without_r_and_replacement(
             (recording,) = (root / ".agents/console/sessions").iterdir()
             for id, label in ((1, "original"), (2, "replacement")):
                 bundle = recording / f"sessions/session-{id:03}"
+                assert bundle_path(client.bundle_notices[id - 1]) == bundle.resolve()
                 qmd = (bundle / "session.qmd").read_text()
                 report = (bundle / "session.md").read_text()
                 assert f"print('{label}')" in qmd and f"print('{label}')" in report
@@ -437,15 +439,26 @@ def test_bundle_image_failure_preserves_capture(
             bundle = recording / "sessions/session-001"
             (bundle / "images/image-000001.png").mkdir(parents=True)
             result = client.send(r="emit image")
-            assert any(block["type"] == "image" for block in result["content"]), result
+            (image,) = (
+                block for block in result["content"] if block["type"] == "image"
+            )
             client.expect("zod: still running\n", r="echo still running")
+            client.expect("zod: next worker\n", r="echo next worker", session="after")
+            assert len(client.bundle_notices) == 1, client.bundle_notices
             transcript, stderr = client.finish_with_standard_error()
         capture = [
             json.loads(line)
             for line in (recording / "capture/events.jsonl").read_text().splitlines()
         ]
         assert capture[-1]["event"] == "recording_ended", capture[-1]
-        assert any(event["event"] == "image_retained" for event in capture), capture
+        (retained,) = (event for event in capture if event["event"] == "image_retained")
+        assert (recording / retained["path"]).read_bytes() == base64.b64decode(
+            image["data"]
+        )
+        assert not (recording / "sessions/session-002").exists()
+        assert (
+            recording / "capture/sessions/002/cell-001.txt"
+        ).read_text() == "zod: next worker\n"
         assert "recording disabled" not in stderr, stderr
         assert "projections disabled" in stderr, stderr
         transcript.append(

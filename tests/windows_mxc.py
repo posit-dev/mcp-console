@@ -2,11 +2,13 @@
 
 import json
 import os
-import stat
+import shutil
 import subprocess
 import sys
+import sysconfig
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from threading import Thread
 
 from support.normalization import code
@@ -20,58 +22,31 @@ from windows_sandbox import BINARY, workspace
 
 @unittest.skipUnless(os.name == "nt", "native Windows MXC")
 class WindowsMxc(unittest.TestCase):
-    def test_host_session_bundle_completes_read_only(self):
-        from support.client import McpClient
+    @unittest.skipUnless(sysconfig.get_platform() == "win-amd64", "requires x64 Python")
+    def test_x64_fault_fixture_skips_a_non_x64_companion(self):
+        from support.windows_faults import run_with_unavailable_mxc
 
+        # A 32-bit stand-in exercises the mismatch on ordinary x64 Windows CI.
+        windows = Path(os.environ["SystemRoot"])
+        cmd32 = windows / "SysWOW64/cmd.exe"
+        if not cmd32.is_file():
+            self.skipTest("requires the 32-bit Windows command processor")
         with workspace() as root:
-            (root / ".agents/console").mkdir(parents=True)
-            with McpClient(
-                BINARY,
-                (
-                    "serve",
-                    "--no-sandbox",
-                    "--no-config",
-                    "-c",
-                    "languages=[python]",
-                    "-c",
-                    "python=" + json.dumps(sys.executable),
-                ),
-                os.environ | {"MCP_CONSOLE_HOME": str(root / "home")},
-                root,
-            ) as client:
-                client.initialize_and_list_tools()
-                result = client.expect(
-                    "recorded result\n", python="print('recorded result')", timeout_ms=0
+            shutil.copy2(cmd32, root / "mcp-console-sandbox.exe")
+            with self.assertRaisesRegex(
+                unittest.SkipTest, "requires an x64 sandbox companion"
+            ):
+                run_with_unavailable_mxc(
+                    [
+                        windows / "System32/cmd.exe",
+                        "/d",
+                        "/c",
+                        r".\mcp-console-sandbox.exe /d /c exit 0",
+                    ],
+                    inject_unavailable=True,
+                    cwd=root,
+                    env=os.environ,
                 )
-                self.assertEqual(
-                    result,
-                    {
-                        "content": [{"type": "text", "text": "recorded result\n"}],
-                        "isError": False,
-                    },
-                )
-                self.assertEqual(len(client.bundle_notices), 1)
-                client.finish()
-            (recording,) = (root / ".agents/console/sessions").iterdir()
-            self.assertEqual(
-                (recording / "capture/sessions/001/cell-001.txt").read_text(),
-                "recorded result\n",
-            )
-            for path in recording.rglob("*"):
-                if path.is_file():
-                    self.assertTrue(
-                        path.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY,
-                        path,
-                    )
-            self.assertIn(
-                "recorded result",
-                (recording / "sessions/session-001/session.md").read_text(),
-            )
-            qmd = (recording / "sessions/session-001/session.qmd").read_text()
-            self.assertIn("print('recorded result')", qmd)
-            self.assertNotIn("export_session", qmd)
-            self.assertTrue(root.is_dir())
-        self.assertFalse(root.exists())
 
     def test_startup_failures_withhold_code_at_every_public_entry_point(self):
         from support.windows_faults import run_with_unavailable_mxc

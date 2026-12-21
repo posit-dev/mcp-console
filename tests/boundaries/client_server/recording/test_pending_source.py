@@ -8,12 +8,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.recording.test_boundaries import await_event
+from boundaries.client_server.requirements.test_resolution_policy import (
+    configured_python_environment,
+    gate_startup_return,
+)
+from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
+from support.bundles import bundle_path
 from support.client import McpClient
-from support.previews import live_recording_events
 from support.execution import DIRECT, Execution, executions
+from support.normalization import code
+from support.previews import live_recording_events, recording_events
+from support.progress import without_elapsed
 from support.records import Transcript
-from support.requirements import POSIX, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, command, requires
+from support.resolvers import checkpoint_uv_environment
 from support.suites import run_this_suite
 
 
@@ -54,6 +64,9 @@ def test_retains_source_after_an_early_response(
                 result = client.send(r="echo delayed source", timeout_ms=0)
                 reached.wait("evaluation admitted before relay and worker launch")
                 assert not result.get("isError"), result
+                assert not client.bundle_notices
+                preview = last_result_text(client)
+                assert preview.endswith("[running; poll with an empty send]"), preview
                 (recording,) = (workspace / ".agents/console/sessions").iterdir()
                 events = live_recording_events(recording)
                 assert not any(
@@ -65,7 +78,118 @@ def test_retains_source_after_an_early_response(
             source = recording / "sessions/session-001/session.qmd"
             assert source.is_file(), "accepted source was lost after its early response"
             assert "echo delayed source" in source.read_text()
+            (notice,) = client.bundle_notices
+            assert bundle_path(notice) == source.resolve().parent
+            report = source.with_suffix(".md").read_text()
+            assert report.count(preview) == 1, report
+            assert (
+                report.index("echo delayed source")
+                < report.index(preview)
+                < report.index("zod: delayed source")
+            ), report
             return client.finish()
+
+
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_early_requirements_record_source_only_on_the_executing_worker(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        fixture, started, release = checkpoint_uv_environment(root, "packaging")
+        env = configured_python_environment(root, fixture, resolution="explicit")
+        with (
+            closing(started),
+            closing(release),
+            McpClient(binary, execution.serve(), env, root) as client,
+        ):
+            client.initialize_and_list_tools()
+            # fmt: python
+            source = code("""
+                import six
+
+                print(six.__name__)
+                """)
+            try:
+                # The default worker is already preparing its own packages
+                # when the first cell asks for a different environment.
+                started.wait("preparing the default worker", client=client)
+                client.send(
+                    python=source, requirements={"python": ["six"]}, timeout_ms=0
+                )
+                assert without_elapsed(last_result_text(client)) == (
+                    "\n[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            assert not client.bundle_notices
+            client.expect("six\n", session="default")
+            (notice,) = client.bundle_notices
+            assert bundle_path(notice).name == "session-002"
+            transcript = client.finish()
+        (recording,) = (root / ".agents/console/sessions").iterdir()
+        capture = recording_events(recording)
+        associations = [
+            event["session_id"]
+            for event in capture
+            if event["event"] == "source_associated"
+        ]
+        assert associations == [2], associations
+        (cell,) = [event for event in capture if event["event"] == "cell_started"]
+        assert cell["owner"]["session_id"] == 2, cell
+        (document,) = (recording / "sessions").glob("session-*/session.qmd")
+        assert document.parent.name == "session-002"
+        assert document.read_text().count(source) == 1
+        return transcript
+
+
+@requires(NATIVE_FIXTURES, command("uv"))
+@executions(DIRECT)
+def test_restart_retires_pending_source(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory, ExitStack() as resources:
+        root = Path(directory)
+        fixture, resolving, unblock = checkpoint_uv_environment(root, "six")
+        resources.callback(resolving.close)
+        resources.callback(unblock.close)
+        env = configured_python_environment(root, fixture, resolution="explicit")
+        ready, release = gate_startup_return(root, resources, env)
+        with McpClient(binary, execution.serve(), env, root) as client:
+            client.transcript.append(
+                {
+                    "scenario": "Restart cancels the first cell before preparation selects its worker.",
+                    "fixture": "Hold startup until the cell is admitted, then block uv while it prepares six.",
+                }
+            )
+            client.initialize_and_list_tools()
+            try:
+                ready.wait("prewarmed worker before startup returns", client=client)
+                client.send(
+                    python="import six",
+                    note="An abandoned import.",
+                    requirements={"python": ["six"]},
+                    timeout_ms=0,
+                )
+                assert without_elapsed(last_result_text(client)) == (
+                    "\n[running; poll with an empty send]"
+                )
+            finally:
+                release.release()
+            try:
+                resolving.wait("preparing the early cell", client=client)
+                client.send(control="restart")
+            finally:
+                unblock.release()
+            await_event(client, root, "source_finished")
+            transcript = client.finish()
+        (recording,) = (root / ".agents/console/sessions").iterdir()
+        events = recording_events(recording)
+        assert not [event for event in events if event["event"] == "source_associated"]
+        assert not client.bundle_notices
+        assert not list((recording / "sessions").glob("session-*/session.*"))
+        return transcript
 
 
 if __name__ == "__main__":

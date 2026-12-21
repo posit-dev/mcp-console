@@ -21,5 +21,13 @@ result:
       text: |
         read_only fallback
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
+---
+send:
+  session: second
+  python: from pathlib import Path; print(Path('report').read_text())
+result:
+  content:
+    - type: text
+      text: |
+        created later
+  isError: false

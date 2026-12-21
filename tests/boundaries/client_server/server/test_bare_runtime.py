@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -11,10 +12,9 @@ from support.assertions import last_result_text
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code
-from support.r import r_test_environment
 from support.records import TranscriptWithCompanions
 from support.requirements import SQL
-from support.resolvers import bare_runtime_environment
+from support.resolvers import environment_without_r_preparation
 from support.suites import run_this_suite
 
 
@@ -22,13 +22,16 @@ from support.suites import run_this_suite
 def test_runs_without_a_resolver_bootstrap(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
-    environment, _ = r_test_environment()
-
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
-        library = workspace / "library"
-        library.mkdir()
-        environment = bare_runtime_environment(environment, library)
+        environment = environment_without_r_preparation(workspace)
+        if os.name == "nt":
+            # Bare R can otherwise select a Python executable on PATH on Windows.
+            environment["PATH"] = os.pathsep.join(
+                entry
+                for entry in environment["PATH"].split(os.pathsep)
+                if not (Path(entry) / "python.exe").exists()
+            )
 
         client = McpClient(
             binary,
@@ -50,8 +53,13 @@ def test_runs_without_a_resolver_bootstrap(
             "reset",
         ], properties
 
-        client.send(r="1 + 1")
-        assert last_result_text(client) == "[1] 2\n"
+        client.expect("[done]", r="retained <- 2L")
+        client.expect(
+            "Error: No Python interpreter was selected and reticulate is unavailable.\n",
+            python='open("python-ran", "w").close()',
+        )
+        assert not (workspace / "python-ran").exists()
+        client.expect("[1] 2\n", r="retained")
 
         # fmt: r
         r = code(r"""

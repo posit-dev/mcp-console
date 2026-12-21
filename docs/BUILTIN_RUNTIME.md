@@ -25,10 +25,10 @@ The agent can supply another `session` name with code to start an independent se
 Each session runs one code cell at a time and keeps its own objects, database state, input, and package requirements.
 An empty call collects output from all active sessions and lists their statuses; supplying a name polls only that session.
 
-Restarting clears the selected session's live objects and in-memory database state.
-A named session restarted without code or nonempty input stays stopped until a later code or nonempty-input call; the default session restarts immediately.
+Restarting clears the selected session's live objects and in-memory database state while retaining its accepted package requirements.
 Closing the connection stops all its sessions.
 Recordings preserve a record of the work, not a saved session that can be resumed.
+For client-side controls, see [Drive send directly](SEND_OPERATIONS.md).
 
 ## Combine languages in one session {#r-and-python-interoperability}
 
@@ -131,10 +131,8 @@ Reference: [Retrieve the last SQL result](RUNTIME_REFERENCE.md#retrieve-the-last
 ## Review and reuse the work
 
 [Recordings](RECORDING.md) retain the code, output, and plots so you can see what the agent did and inspect its results.
-Ask the agent for the recording's location.
-Console announces a portable session bundle when its documents first become available.
-Open its `session.md` or copy the bundle with your client's file tools; included images use relative links.
-Paths refer to the Console host and do not grant sandbox access.
-Review the source, inputs, and package requirements before executing the QMD.
+Ask the agent for the session paths on the Console host.
+Open `session.md` for recorded previews or copy the session directory with its images.
+The recorded Quarto document provides a starting point for a report; review its code, inputs, and package requirements before rendering it.
 
 Continue with [Packages and environments](REQUIREMENTS.md) to learn how the agent gets the libraries it uses.

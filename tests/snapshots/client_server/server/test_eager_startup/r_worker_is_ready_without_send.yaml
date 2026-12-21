@@ -13,7 +13,11 @@ result:
     tools: {}
   serverInfo:
     name: mcp-console
+    title: MCP Console
     version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
   instructions: >-
     Persistent R REPL for calculations, data exploration and analysis,
     database queries, debugging, simulations, and plots. Reuse objects
@@ -125,8 +129,6 @@ result:
       text: |
         <prewarmed worker pid>
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: Sys.getpid()

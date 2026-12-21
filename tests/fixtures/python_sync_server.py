@@ -1,4 +1,4 @@
-"""A stdio peer for public client lifecycle, framing, and warmup tests."""
+"""A stdio peer for public Python client lifecycle and framing tests."""
 
 import json
 import os
@@ -33,7 +33,6 @@ def main() -> None:
     mode = sys.argv[1]
     abandoned = None
     tail = ""
-    pending_language = None
     for line in sys.stdin:
         request = json.loads(line)
         with Path("requests.jsonl").open("a", encoding="utf-8") as record:
@@ -52,28 +51,64 @@ def main() -> None:
             )
         elif method == "notifications/initialized":
             continue
-        elif method == "tools/list":
-            tools = (
-                []
-                if mode == "empty-tools"
-                else [
+        elif method == "server/discover":
+            print(
+                json.dumps(
                     {
-                        "name": "send",
-                        "description": "Fixture send",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                field: {"type": "string"}
-                                for field in (
-                                    ("r", "python", "sql")
-                                    if mode == "warmup-progress"
-                                    else ("python",)
-                                )
-                            },
-                        },
+                        "jsonrpc": "2.0",
+                        "id": request["id"],
+                        "error": {"code": -32601, "message": "Method not found"},
                     }
-                ]
+                ),
+                flush=True,
             )
+        elif method == "tools/list":
+            if mode == "failed-tools":
+                print(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "error": {
+                                "code": -32603,
+                                "message": "fixture discovery failed",
+                            },
+                        }
+                    ),
+                    flush=True,
+                )
+                continue
+            if mode == "multiple-tools":
+                cursor = request.get("params", {}).get("cursor")
+                assert cursor in (None, "second")
+                name = "evaluate" if cursor is None else "inspect"
+                result = {
+                    "tools": [
+                        {
+                            "name": name,
+                            "description": f"Fixture {name}",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {"value": {"type": ["string", "null"]}},
+                                "required": ["value"],
+                            },
+                        }
+                    ],
+                }
+                if cursor is None:
+                    result["nextCursor"] = "second"
+                reply(request, result)
+                continue
+            tools = [
+                {
+                    "name": "send",
+                    "description": "Fixture send",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": {"python": {"type": "string"}},
+                    },
+                }
+            ]
             reply(request, {"tools": tools})
         elif method == "notifications/cancelled":
             assert request["params"]["requestId"] == abandoned
@@ -81,45 +116,18 @@ def main() -> None:
             sys.stdout.flush()
             abandoned = None
         elif method == "tools/call":
+            if mode == "multiple-tools":
+                params = request["params"]
+                assert params["name"] in ("evaluate", "inspect")
+                assert params["arguments"] == {"value": None}
+                reply(request, output(params["name"]))
+                continue
             if abandoned is not None:
                 sys.stdout.write(tail)
                 sys.stdout.flush()
                 reply(request, output("missing request cancellation"))
                 continue
             arguments = request["params"]["arguments"]
-            if mode == "warmup-progress":
-                fields = [
-                    field for field in ("r", "python", "sql") if field in arguments
-                ]
-                if fields:
-                    assert len(fields) == 1 and pending_language is None, arguments
-                    pending_language = fields[0]
-                    text = (
-                        "\n[phase: startup]\n[worker starting]"
-                        if pending_language == "python"
-                        else "\n[elapsed: 60.0s since admission; no new output; "
-                        "phase: dependency preparation]\n[running; poll with an empty send]"
-                    )
-                elif pending_language is not None:
-                    label = {"r": "R", "python": "Python", "sql": "SQL"}[
-                        pending_language
-                    ]
-                    text = f"mcp-console warmup: {label} OK\n"
-                    pending_language = None
-                else:
-                    text = "\n[idle]"
-                reply(
-                    request,
-                    output(text)
-                    | {
-                        "_meta": {
-                            "io.github.t-kalinowski.mcp-console/warmup-runtime": {
-                                "r": True
-                            }
-                        }
-                    },
-                )
-                continue
             source = arguments.get("python", "")
             if source == "cancel wait":
                 abandoned = request["id"]

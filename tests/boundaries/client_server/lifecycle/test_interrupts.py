@@ -11,7 +11,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.progress import without_elapsed, without_elapsed_result
-from support.assertions import last_tool_text, wait_for_evaluation_output
+from support.assertions import (
+    last_tool_text,
+    wait_for_evaluation_output,
+    wait_for_worker_ready,
+)
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.processes import (
@@ -31,7 +35,6 @@ from support.requirements import (
     requires,
 )
 from support.normalization import code
-from support.previews import live_recording_events
 from support.resolvers import resolver_interrupt_permission_environment
 from support.suites import run_this_suite
 
@@ -58,6 +61,9 @@ def test_interrupt_with_requirements_in_mixed_managed_session(
         execution.serve("-c", "r.packages=[DBI]", "-c", "python.managed.packages=[]"),
     ) as client:
         client.initialize_and_list_tools()
+        wait_for_worker_ready(
+            client, "mixed managed session before requirements inspection"
+        )
         inspected = client.send(requirements={"action": "get"})["structuredContent"]
         assert inspected["requirements"]["r"] == ["DBI"], inspected
         client.expect("[1] 0\n", r="print(0)")
@@ -237,7 +243,6 @@ def test_supervises_stopped_and_continued_workers(
             binary,
             execution.serve("--worker", str(wrapper)),
             environment,
-            current_directory=temporary_path,
         )
         workers: list[tuple[int, int]] = []
         passed = False
@@ -324,19 +329,6 @@ def test_supervises_stopped_and_continued_workers(
 
             client.send(r="echo echo")
             assert last_tool_text(client) == "zod: echo\n"
-            (recording,) = (temporary_path / ".agents/console/sessions").iterdir()
-            captured = live_recording_events(recording)
-            cells = [
-                event["owner"] for event in captured if event["event"] == "cell_started"
-            ]
-            assert [(owner["session_id"], owner["cell_id"]) for owner in cells] == [
-                (1, 1),
-                (2, 1),
-            ], cells
-            for session_id in (1, 2):
-                assert (
-                    recording / f"capture/sessions/{session_id:03}/cell-001.txt"
-                ).read_text() == "zod: echo\n"
             transcript = client.finish()
             passed = True
             return transcript

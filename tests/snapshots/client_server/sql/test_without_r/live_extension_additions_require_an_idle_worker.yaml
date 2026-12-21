@@ -20,8 +20,6 @@ result:
         [input requested: "answer> "]
         [waiting for stdin]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   requirements:
@@ -133,10 +131,6 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
               "duckdb"
             ],
             "duckdb": [
@@ -157,10 +151,6 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
       duckdb:
         - icu

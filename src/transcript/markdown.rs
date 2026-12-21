@@ -24,7 +24,6 @@ pub(super) struct Writers {
     bundles: std::sync::Arc<super::bundle::Root>,
     documents: Documents,
     reports: super::report::Reports,
-    announced: std::collections::BTreeSet<u64>,
 }
 struct ProjectionWriter {
     writer: BufWriter<File>,
@@ -56,6 +55,7 @@ struct Metadata {
     metadata_known: bool,
 }
 struct QuartoWriter {
+    published: bool,
     session: String,
     metadata: Metadata,
     // Source association can arrive after later notes. Call IDs preserve the
@@ -78,7 +78,8 @@ impl Writers {
             .filter(|id| self.documents.sessions[id].has_contents())
             .map(|id| {
                 self.directory
-                    .join(format!("sessions/session-{id:03}/session.qmd"))
+                    .join(super::bundle::session_path(id))
+                    .join("session.qmd")
             });
         json!({
             "directory": self.directory,
@@ -104,7 +105,6 @@ impl Writers {
             directory: directory.to_owned(),
             bundles: storage.bundles()?,
             reports: super::report::Reports::new()?,
-            announced: Default::default(),
             documents: Documents {
                 metadata: Metadata {
                     working_directory: working_directory
@@ -146,8 +146,22 @@ impl Writers {
                 omit_from_projections: true,
                 ..
             } => return Ok(()),
-            Event::ImageRetained { owner, .. } if owner.omit_from_projections() => {
-                return Ok(());
+            Event::ImageRetained {
+                owner,
+                artifact_id,
+                mime_type,
+                data,
+                ..
+            } => {
+                if owner.omit_from_projections() {
+                    return Ok(());
+                }
+                let session = match owner {
+                    super::ImageOwner::Interval(o) => o.session_id,
+                    super::ImageOwner::Call(o) => o.session_id,
+                };
+                let name = super::bundle::image_name(*artifact_id, mime_type);
+                self.bundles.write_image(session, &name, data)?;
             }
             Event::CellOutput { owner, .. }
             | Event::SessionOutput { owner, .. }
@@ -161,22 +175,30 @@ impl Writers {
         }
         let mut fragment = String::new();
         render_event(&mut fragment, event)?;
-        let mut changed = self.reports.observe(event)?;
         let source_changed = self.documents.observe(&event.event)?;
+        // Standalone notes use the same receipt target in both documents.
+        // Other non-source calls can report an error for the current worker.
+        let addressed = match &event.event {
+            Event::ToolCall {
+                note_target: Some(_),
+                ..
+            } => source_changed,
+            Event::ToolCall { session, .. } => self.documents.current.get(*session).copied(),
+            _ => None,
+        };
+        let mut changed = self.reports.observe(event, addressed)?;
         if let Some(id) = source_changed {
             changed.push(id);
         }
         changed.sort_unstable();
         changed.dedup();
         for id in changed {
-            let Some(document) = self.documents.sessions.get(&id) else {
+            let Some(document) = self.documents.sessions.get_mut(&id) else {
                 continue;
             };
             if document.has_contents() {
-                let bundle = self.directory.join(format!("sessions/session-{id:03}"));
                 let bundle_directory = self.bundles.session(id).map_err(|e| e.to_string())?;
-                let path = bundle.join("session.qmd");
-                let first = !path.exists();
+                let first = !document.published;
                 if first || source_changed == Some(id) {
                     super::bundle::replace_source(
                         &bundle_directory,
@@ -185,28 +207,13 @@ impl Writers {
                 }
                 self.reports.publish(&bundle_directory, id)?;
                 if first {
+                    document.published = true;
                     writeln!(fragment, "[Session {id:03} source (QMD)](<sessions/session-{id:03}/session.qmd>) · [Report (Markdown)](<sessions/session-{id:03}/session.md>)\n").unwrap();
                 }
             }
         }
         self.markdown.append(MARKDOWN_HEADER, &fragment)?;
         Ok(())
-    }
-    pub(super) fn take_notices(&mut self) -> Vec<String> {
-        self.documents.sessions.iter().filter_map(|(id, document)| {
-            if self.announced.contains(id) { return None; }
-            // Components use native separators even when storage was selected
-            // with mixed separators, so all three advertised paths agree.
-            let bundle = self.directory.join(format!("sessions/session-{id:03}")).components().collect::<PathBuf>();
-            if document.has_contents() && bundle.join("session.qmd").is_file()
-                && bundle.join("session.md").is_file() && self.announced.insert(*id) {
-                // JSON strings round-trip separators, quotes, and control
-                // characters while keeping each advertised path on one line.
-                let path = |path: &Path| serde_json::to_string(&path.to_string_lossy()).unwrap()
-                    .replace('\u{85}', "\\u0085").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
-                Some(format!("Session bundle on the Console host: {}\nSource: {}\nReport: {}\nThis live bundle updates as results are assembled; the path grants no filesystem access.\n", path(&bundle), path(&bundle.join("session.qmd")), path(&bundle.join("session.md"))))
-            } else { None }
-        }).collect()
     }
 }
 impl Documents {
@@ -241,6 +248,7 @@ impl Documents {
                 self.sessions.insert(
                     *session_id,
                     QuartoWriter {
+                        published: false,
                         session: (*session).to_owned(),
                         metadata,
                         entries: self.pending_notes.remove(*session).unwrap_or_default(),

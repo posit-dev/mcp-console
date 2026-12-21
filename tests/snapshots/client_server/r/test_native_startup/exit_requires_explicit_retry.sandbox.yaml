@@ -13,19 +13,14 @@ result:
         [worker stopped: in-memory state lost]
         [startup may have executed; explicit restart required]
   isError: true
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send: {}
 result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: stopped]
 
         [idle]
-  structuredContent:
-    sessions: []
   isError: false
 ---
 send:
@@ -100,5 +95,3 @@ result:
       text: |
         [1] TRUE
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

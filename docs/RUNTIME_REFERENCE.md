@@ -4,21 +4,13 @@ This page documents how R, Python, and SQL code behaves inside Console, includin
 The behavior applies whether you connect through an MCP client, R, or Python.
 Start with [Sessions and languages](BUILTIN_RUNTIME.md) for a guided introduction.
 
-One connection owns a default session and any additional [named sessions](API.md#named-sessions).
-Globals, imports, options, database state, and unread input survive between cells.
-Each session keeps its own state; different sessions can execute concurrently.
-Cells are not transactions: an error can leave earlier changes in place.
-Restart or worker loss discards all live language state.
+Each [session](API.md#named-sessions) retains its globals, imports, options, database state, and unread input between cells.
+Errors can leave earlier changes in place; restart or worker loss discards live language state.
+Submit one complete cell at a time and collect its result before submitting the next.
+The [`send` reference](API.md) owns polling, input, controls, and session lifetime.
 
-Within each session, submit one complete R, Python, or SQL cell, inspect its result, and then submit the next.
-[Drive send directly](SEND_OPERATIONS.md) covers polling, interactive input, interruption, and restart; [`send` API](API.md) lists the arguments.
-
-## Runtime selection
-
-[Languages and startup](RUNTIME_CONFIGURATION.md#python-environment-selection) owns interpreter requirements and selection.
-[Package settings](PACKAGE_CONFIGURATION.md) owns package defaults and preparation policies.
+[Languages and startup](RUNTIME_CONFIGURATION.md) covers interpreter selection, and [Package settings](PACKAGE_CONFIGURATION.md) covers preparation.
 Language visibility changes tool fields, not the availability of a SQL provider.
-Tool discovery is independent of [server readiness](API.md#server-readiness).
 
 ## R
 
@@ -50,13 +42,10 @@ writeLines(text[80:120])
 
 `vignette()` prints readable text from an installed HTML vignette, including its evaluated results.
 The vignette object's rendered-artifact metadata selects the file; Console does not execute its source or render it again.
-Headings, paragraphs, lists, code indentation, simple tables, link destinations, captions, and available image alt text appear as text.
-Scripts, styles, and embedded image payloads are omitted; linked assets are not fetched.
-Figures appear only through their captions and alt text, and JavaScript-dependent content is unavailable.
-The text does not expose image paths or a request mechanism for figure pixels.
+The text preserves document structure, code, simple tables, links, captions, and image alt text.
+It omits scripts, styles, image pixels, and JavaScript-dependent content; linked assets are not fetched.
 To inspect an original figure, locate the installed HTML with `file.path(x$Dir, "doc", x$PDF)` from the retained vignette object and inspect its image references.
-Images may be separate local files, embedded data, or remote URLs.
-A client can use its own image tools or display a locally decoded figure through [ordinary plot capture](#plots-and-images).
+Use client image tools or [ordinary plot capture](#plots-and-images) to inspect those figures.
 Assignment stays quiet, so you can retain the ordinary vignette object and print it later.
 Use `capture.output(print(vignette("topic", package = "pkg")))` to capture its text and print selected line ranges with `writeLines()`.
 
@@ -77,10 +66,8 @@ Ordinary exceptions print a traceback and leave the worker usable.
 An uncaught main-thread `SystemExit` terminates the worker.
 
 Console supplies `r` and `_console.sql_connection()` through Python's builtins; attaching reticulate may also bind `r` in `__main__`.
-Alongside Python's standard workspace metadata and builtins, these are the intentional conveniences available without imports.
-Console's internal imports, setup state, and exception helpers remain private.
-Modules such as `os`, `sys`, and `tempfile` enter the workspace only when user code or startup hooks bind them.
-Later setup and interrupt recovery preserve those user bindings; restart creates a fresh workspace.
+Other modules, such as `os`, `sys`, and `tempfile`, require imports.
+Later setup and interrupt recovery preserve user bindings; restart creates a fresh workspace.
 
 Startup hooks run before cells, and attaching reticulate later preserves the running interpreter and its objects.
 The working-directory import entry follows `os.chdir()`.
@@ -116,13 +103,25 @@ Installing or inspecting the helpers does not initialize Python, and ordinary R 
 For help, use `help("import", package = "reticulate")` for `py_import()`.
 The other helpers use their matching reticulate help topics, for example `help("py_run_string", package = "reticulate")`.
 
-`py_require()` without arguments returns the current R-side Python declarations.
-Under managed Python's `explicit` and `implicit` policies, evaluated declarations authorize [preparation](API.md#python-declarations-from-r), including calls from R package `.onLoad()` hooks.
-Pre-initialization declarations are accepted when Python is prepared; MCP requirements inspection returns the last committed declaration.
-Before Python initializes, `action = "set"` can replace requirements; after initialization, compatible additions preserve live objects.
-Use [restart](API.md#restarting-with-requirements) for changes that require a fresh environment.
+When reticulate provides `py_require()`, calling it without arguments returns the current R-side Python declarations.
+Evaluated declarations can authorize preparation under managed Python's `explicit` and `implicit` policies.
+The [`send` reference](API.md#python-declarations-from-r) owns acceptance, live changes, and restart requirements.
 
 Ordinary Python does not need to attach reticulate, and R can run without Python.
+Console can start the selected Python interpreter even when R cannot load reticulate or the installed version lacks the hooks Console uses for interoperability.
+If [native R startup](RUNTIME_CONFIGURATION.md#native-r-startup) initializes Python first through an incompatible version of reticulate, Console cannot verify the running interpreter.
+R remains usable.
+To run Python cells, remove the call that initializes Python from R startup and restart the session.
+
+With an incompatible version, calls to `py_import()`, `py_eval()`, and `py_run_string()` report a bridge error.
+Accessing attributes or items through `r`, Console's `py` proxy, or `reticulate::py` reports the same error.
+
+Console installs these checks after native R startup, so they also apply to later imports of `py`.
+If R attaches reticulate or a package imports `py` during startup, those earlier bindings can retain reticulate's original behavior.
+For example, with reticulate 1.46 and managed Python, reading `py$answer` through an earlier binding can return `NULL` even when `answer` exists in Python.
+
+For managed Python, `py_require()`, when available, shows the requirements Console accepted but cannot change them.
+If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting-and-replacing-requirements) by sending `{"requirements":{"action":"get"}}`.
 
 ## SQL and DuckDB
 
@@ -139,6 +138,9 @@ With R-owned DuckDB, unqualified names can refer to R global data frames; a tabl
 Views can observe later rebinding of an R name.
 To query a Python frame through this provider, first assign it to an R global.
 
+In R DuckDB 2.0.1, querying a view over an R data frame fails with a missing-table error.
+Use R DuckDB 2.0.0 for that workflow until a release fixes the [driver regression](https://github.com/duckdb/duckdb-r/issues/3089).
+
 With Python-owned DuckDB, register frames explicitly:
 
 ```python
@@ -154,11 +156,11 @@ Use read-only attachment for databases outside writable sandbox paths.
 
 R exposes `.console$sql_connection()` and Python exposes `_console.sql_connection()`:
 
-| Argument                | Result                                     |
-| ----------------------- | ------------------------------------------ |
-| Omitted                 | Return the exact active native connection. |
-| DBI / DB-API connection | Select it for later SQL cells.             |
-| `NULL` / `None`         | Restore the session's managed default.     |
+| Argument                | Result                                                         |
+| ----------------------- | -------------------------------------------------------------- |
+| Omitted                 | Return the active connection, bridged when needed.             |
+| DBI / DB-API connection | Select it for later SQL cells, including a bridged connection. |
+| `NULL` / `None`         | Restore the session's managed default.                         |
 
 Select SQLite from Python:
 
@@ -177,8 +179,35 @@ connection <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
 ```
 
 The latest selection controls SQL.
-The getter only returns a connection owned by its own runtime; it reports the other runtime's helper when necessary.
-Console does not provide interchangeable wrappers.
+Either helper can retrieve or select a connection from either runtime through reticulate.
+Retrieving it preserves the selection and any unread SQL result.
+The connection keeps its native interface.
+
+For a Python connection, R returns a reticulate proxy.
+Select the Python `connection` above from R, call its methods, and convert the returned rows explicitly:
+
+```r
+.console$sql_connection(py$connection)
+connection_proxy <- .console$sql_connection()
+rows <- connection_proxy$execute("SELECT 42 AS answer")$fetchall()
+reticulate::py_to_r(rows)
+```
+
+For an R DBI connection, Python returns an opaque handle (`PyCapsule`).
+Pass it to R functions through `r`:
+
+```python
+_console.sql_connection(r.connection)
+connection_handle = _console.sql_connection()
+r["DBI::dbGetQuery"](connection_handle, "SELECT 42 AS answer")
+```
+
+The R function operates on the original DBI connection.
+The handle has no DB-API methods.
+
+For some drivers, reticulate converts `r.connection` to a Python value such as a list.
+In that case, select the connection in R with `.console$sql_connection(connection)` first.
+In Python, save `connection_handle = _console.sql_connection()` and use that handle for R calls or to select the connection again.
 
 User connections remain user-owned.
 Reset does not close them, commit their transactions, or discard the managed catalog.
@@ -198,6 +227,10 @@ SQL previews show at most 20 rows and 12 columns, with long values shortened.
 They do not count the complete result.
 The whole-response text budget can shorten them further.
 A preview is not a data export: fetch and save results explicitly when you need the complete dataset.
+
+On a selected R DBI connection, list previews reflect the R values returned by the driver.
+At each level, non-`NULL` elements must share an R type.
+For lists with mixed types, such as DuckDB `[1::VARIANT, FALSE::VARIANT]`, use `DBI::dbGetQuery()` directly in R.
 
 ### Retrieve the last SQL result
 
@@ -261,14 +294,6 @@ Before using the connection directly from R or Python, finish retrieval or selec
 For queries submitted directly through Python DuckDB 2.x, fetch until no rows remain (or use `fetchall()`) before other operations such as registering a frame on that connection.
 Direct connection use while a result is pending is unsupported: it can invalidate the result without Console detecting the change.
 
-## Locate the session report
-
-Console announces the current session bundle when its source and report first become available.
-Open `session.md` for recorded previews and images or copy the entire bundle with your client's file tools.
-`session.qmd` contains notes, source, and dependency metadata for review and later execution.
-Paths refer to the Console host and do not grant filesystem access.
-See [Session bundles](RECORDING_REFERENCE.md#session-bundles) for updates, portability, and completion.
-
 ## Plots and images
 
 R's managed device returns PNG pages and finalizes open pages at cell end, including after language errors.
@@ -285,10 +310,25 @@ options(
 ```
 
 Explicit user devices are neither closed nor captured.
-This includes devices that reuse a closed managed device's number and filename template.
 Native R startup happens before the managed device attaches, so its plots use R's native device.
 
-Python captures open pyplot figures at cell end, including after an exception, and then closes them.
+Python displays a final-expression object as a PNG when its `_repr_png_()` method returns PNG bytes.
+For example, a Pillow image can be the last expression in a cell.
+
+```python
+from PIL import Image
+
+Image.open("table.png")
+```
+
+No matplotlib figure is needed for this display.
+Assignment stays quiet, and successful image display updates `builtins._` to the displayed object.
+If `_repr_png_()` returns `None`, the object uses ordinary text display.
+Classes and objects that supply the method only through `__getattr__` keep their ordinary text display.
+Other return types and errors raised by the method produce a normal cell traceback.
+A custom `sys.displayhook` takes precedence over PNG display.
+
+Python also captures open pyplot figures at cell end, including after an exception, and then closes them.
 `plt.show()` captures immediately and closes figures; calling it is optional.
 `plt.pause()` captures frames while keeping figures open.
 `savefig()` does not suppress capture, but closing an unshown figure does.
@@ -309,8 +349,8 @@ Preparation, transport, and protocol failures are MCP tool errors.
 ## Current limitations
 
 Parallel cells require separate sessions.
-Recordings are not checkpoints and Console provides no file-read/search tool.
-No aggregate retention quota or automatic cleanup is implemented.
+Console provides no file-read/search tool.
+[Recordings](RECORDING_REFERENCE.md) retain activity and output, but cannot restore live state.
 
 Initialize R before starting background threads that access the native process environment; concurrent native environment access during R startup is unsupported.
 Partial runtime initialization can require restart.

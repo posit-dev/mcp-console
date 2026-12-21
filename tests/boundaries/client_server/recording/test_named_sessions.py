@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_intervals import events
+from support.bundles import bundle_path
 from support.client import McpClient
 from support.execution import RUNTIME, Execution, executions
 from support.normalization import code, normalize_recording
@@ -60,7 +61,9 @@ def test_concurrent_sessions_keep_source_and_output_owners(
         }
         owners = {}
         markdown = (recording / "transcript.md").read_text()
-        for session, source in sources.items():
+        for (session, source), notice in zip(
+            sources.items(), client.bundle_notices, strict=True
+        ):
             assert markdown.count(f"## Call {calls[source]}: Python\n") == 1, markdown
             assert f'"session": "{session}"' in markdown, markdown
             (cell,) = [
@@ -86,13 +89,16 @@ def test_concurrent_sessions_keep_source_and_output_owners(
             assert (recording / output["path"]).read_text() == (
                 f"{session} output: {session} answer\n"
             )
-            document = (
-                recording
-                / f"sessions/session-{cell['owner']['session_id']:03}/session.qmd"
-            ).read_text()
+            bundle = recording / f"sessions/session-{cell['owner']['session_id']:03}"
+            assert bundle_path(notice) == bundle.resolve()
+            document = (bundle / "session.qmd").read_text()
             assert source in document, document
             other = "beta" if session == "alpha" else "alpha"
             assert sources[other] not in document, document
+            report = (bundle / "session.md").read_text()
+            assert (
+                f"{session} output: {session} answer" in report and other not in report
+            ), report
         assert owners["alpha"]["session_id"] != owners["beta"]["session_id"]
         assert len(list((recording / "sessions").glob("session-*/session.qmd"))) == 2
         return normalize_recording(transcript, root)

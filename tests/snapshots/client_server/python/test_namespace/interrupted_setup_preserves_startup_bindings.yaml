@@ -10,8 +10,6 @@ result:
         [input requested: "namespace setup> "]
         [waiting for stdin]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: interrupt

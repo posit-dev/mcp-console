@@ -1,16 +1,63 @@
-//! Raw capture handles remain independent of the journal writer and its mutex.
+//! Capture files are created here and written only by the recording writer.
+//! A producer creates its output file through a bounded helper, so a storage
+//! call that does not return costs it one wait, not its thread.
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use super::queue::WRITER_WAIT;
 use super::{create_private_directory, create_private_file};
 
-#[derive(Default)]
+pub(super) struct Destination {
+    pub(super) directory: PathBuf,
+    pub(super) public: PathBuf,
+}
+
+impl Destination {
+    /// Freeze the project/home selection once, before serving requests.
+    /// The writer alone creates the recording, on activation.
+    fn plan(working: &Path, run_id: &str) -> Result<Self, String> {
+        let project = working.join(".agents").join("console");
+        let in_project = match std::fs::metadata(&project) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                false
+            }
+            Err(e) => return Err(format!("cannot inspect {}: {e}", project.display())),
+        };
+        let console = if in_project {
+            project
+        } else {
+            crate::console_paths::home_console_directory()?.ok_or("HOME is not set")?
+        };
+        let directory = console.join("sessions").join(run_id);
+        let public = if in_project {
+            PathBuf::from(".agents/console/sessions").join(run_id)
+        } else {
+            directory.clone()
+        };
+        if public.to_str().is_none() {
+            return Err("recording path must be UTF-8".into());
+        }
+        Ok(Self { directory, public })
+    }
+}
+
 pub(super) struct CaptureStorage {
+    pub(super) run_id: String,
+    pub(super) destination: Result<Destination, String>,
     files: Mutex<Option<CaptureFiles>>,
     pub(super) public_directory: Arc<Mutex<PathBuf>>,
+    /// Creations whose producer stopped waiting and which have not returned.
+    abandoned_creates: AtomicUsize,
 }
 
 struct CaptureFiles {
@@ -28,6 +75,29 @@ pub(super) struct CaptureFile {
 }
 
 impl CaptureStorage {
+    pub(super) fn plan(
+        working: &Result<PathBuf, String>,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        // Fixed process-ID width keeps bounded output previews stable.
+        let run_id = format!(
+            "{}-{:010}",
+            started_at.format("%Y%m%dT%H%M%S%.9fZ"),
+            std::process::id()
+        );
+        let destination = working
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|path| Destination::plan(path, &run_id));
+        Self {
+            run_id,
+            destination,
+            files: Mutex::new(None),
+            public_directory: Arc::default(),
+            abandoned_creates: AtomicUsize::new(0),
+        }
+    }
+
     fn with_files<T>(
         &self,
         operation: impl FnOnce(&mut CaptureFiles) -> Result<T, String>,
@@ -70,17 +140,10 @@ impl CaptureStorage {
                 .lock()
                 .map_err(|_| "recording path lock poisoned")?
                 .join(relative);
-            let writer = if relative.starts_with("sessions/") {
-                files
-                    .bundles
-                    .as_ref()
-                    .expect("bundle root")
-                    .image(Path::new(relative))
-            } else {
-                create_private_directory(path.parent().expect("capture parent"), true)
-                    .and_then(|()| create_private_file(&path))
-            }
-            .map_err(|e| format!("failed to create {}: {e}", public_path.display()))?;
+            create_private_directory(path.parent().expect("capture parent"), true)
+                .map_err(|e| e.to_string())?;
+            let writer = create_private_file(&path)
+                .map_err(|e| format!("failed to create {}: {e}", public_path.display()))?;
             let file = Arc::new(Mutex::new(CaptureFile {
                 writer: Some(writer),
                 path,
@@ -92,6 +155,59 @@ impl CaptureStorage {
                 .insert(relative.to_owned(), Arc::downgrade(&file));
             Ok(file)
         })
+    }
+
+    /// Create a producer's output file, waiting at most `WRITER_WAIT`.
+    ///
+    /// The creation runs on a helper thread. A helper that outlives the wait
+    /// is abandoned: it may still leave an empty file, and later creations
+    /// fail at once until it returns, so a stalled filesystem holds one thread.
+    pub(super) fn create_output_file(
+        self: &Arc<Self>,
+        relative: &str,
+    ) -> Result<Arc<Mutex<CaptureFile>>, String> {
+        if self.abandoned_creates.load(Ordering::Acquire) != 0 {
+            return Err("recording storage is not responding".to_string());
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        // Decides, under one lock, whether the helper delivers or is abandoned.
+        let abandoned = Arc::new(Mutex::new(false));
+        let helper = (self.clone(), relative.to_owned(), abandoned.clone());
+        std::thread::spawn(move || {
+            let (storage, relative, abandoned) = helper;
+            let result = storage.create_file(&relative);
+            let abandoned = abandoned.lock().expect("output creation lock");
+            if *abandoned {
+                storage.abandoned_creates.fetch_sub(1, Ordering::Release);
+            } else {
+                let _ = sender.send(result);
+            }
+        });
+        if let Ok(result) = receiver.recv_timeout(WRITER_WAIT) {
+            return result;
+        }
+        let mut abandoned = abandoned.lock().expect("output creation lock");
+        if let Ok(result) = receiver.try_recv() {
+            return result;
+        }
+        *abandoned = true;
+        self.abandoned_creates.fetch_add(1, Ordering::Release);
+        Err(format!(
+            "recording storage did not respond within {} seconds",
+            WRITER_WAIT.as_secs()
+        ))
+    }
+
+    /// Writer only.
+    pub(super) fn write_image(&self, relative: &str, bytes: &[u8]) -> Result<(), String> {
+        let file = self.create_file(relative)?;
+        let mut file = file.lock().map_err(|_| "image lock poisoned")?;
+        file.writer
+            .as_mut()
+            .expect("image writer")
+            .write_all(bytes)
+            .map_err(|e| e.to_string())?;
+        file.finish()
     }
 
     pub(super) fn relocate(&self, destination: &Path) -> Result<(), String> {
@@ -284,7 +400,7 @@ fn finalize_files(directory: &cap_std::fs::Dir) -> Result<(), String> {
         Err(errors.join("; "))
     }
 }
-fn make_read_only(file: &File) -> Result<(), String> {
+pub(super) fn make_read_only(file: &File) -> Result<(), String> {
     let mut permissions = file.metadata().map_err(|e| e.to_string())?.permissions();
     #[cfg(unix)]
     {
@@ -331,55 +447,16 @@ impl super::Transcript {
             "bin"
         };
         let path = format!("{stem}.{extension}");
-        let retained = (|| {
-            let file = self.3.create_file(&path)?;
-            let mut file = file.lock().map_err(|_| "image lock poisoned")?;
-            file.writer
-                .as_mut()
-                .expect("image writer")
-                .write_all(bytes)
-                .map_err(|e| e.to_string())?;
-            file.finish()
-        })();
-        if let Err(error) = retained {
-            self.disable(error);
-            return None;
-        }
-        // Copy emitted bytes before publishing links. A projection failure must
-        // not discard an otherwise usable raw capture or reopen capture paths.
-        let portable = (|| {
-            if owner.omit_from_projections() {
-                return Ok(());
-            }
-            let session_id = match owner {
-                super::ImageOwner::Interval(owner) => owner.session_id,
-                super::ImageOwner::Call(owner) => owner.session_id,
-            };
-            let relative = format!(
-                "sessions/session-{:03}/images/{}",
-                session_id,
-                super::bundle_image_name(id, mime_type)
-            );
-            let portable = self.3.create_file(&relative)?;
-            let mut portable = portable.lock().map_err(|_| "bundle image lock poisoned")?;
-            portable
-                .writer
-                .as_mut()
-                .expect("bundle image writer")
-                .write_all(bytes)
-                .map_err(|e| e.to_string())?;
-            portable.finish()
-        })();
-        if let Err(message) = portable {
-            self.queue_event(super::queue::QueuedEvent::ProjectionFailed { message });
-        }
-        self.queue_event(super::queue::QueuedEvent::ImageRetained {
+        // The writer creates and writes the file before journaling it. A
+        // failure there disables recording; this receipt is already issued.
+        self.queue_data(super::queue::QueuedEvent::ImageRetained {
             owner,
             artifact_id: id,
             call_id,
             path: path.clone(),
             mime_type: mime_type.to_owned(),
             bytes: bytes.len(),
+            data: bytes.to_vec(),
         });
         Some(super::Artifact {
             id,

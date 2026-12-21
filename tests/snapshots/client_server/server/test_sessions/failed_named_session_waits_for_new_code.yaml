@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: value = 'old state'
@@ -19,8 +17,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   python: import os; os._exit(86)
@@ -40,13 +36,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -68,5 +59,3 @@ result:
         [starting new worker]
         False
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003

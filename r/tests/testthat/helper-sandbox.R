@@ -15,18 +15,32 @@ sandbox_test_r <- function() {
   file.path(R.home("bin"), if (.Platform$OS.type == "windows") "R.exe" else "R")
 }
 
+# Successful tool results are ContentToolResult wrappers; requirements
+# responses stay plain ContentText. Extract the text of either.
+result_text <- function(result) {
+  if (S7::S7_inherits(result, ellmer::ContentToolResult)) {
+    result <- result@value
+  }
+  if (is.list(result)) {
+    expect_length(result, 2L)
+    expect_bundle_notice(result[[1L]])
+    result <- result[[2L]]
+  }
+  result@text
+}
+
 inspect_requirements <- function(send) {
   deadline <- Sys.time() + 600
-  text <- send(requirements = list(action = "get"), timeout_ms = 0)@text
+  text <- result_text(send(requirements = list(action = "get"), timeout_ms = 0))
   while (endsWith(text, "[worker starting]")) {
     remaining <- as.numeric(difftime(deadline, Sys.time(), units = "secs"))
     stopifnot(remaining > 0)
     # This is the public readiness poll. Each call waits for startup rather
     # than parsing a pending notice as a JSON requirements declaration.
-    text <- send(
+    text <- result_text(send(
       requirements = list(action = "get"),
       timeout_ms = as.integer(1000 * min(60, remaining))
-    )@text
+    ))
   }
   jsonlite::fromJSON(text)
 }
@@ -98,23 +112,13 @@ with_sandbox_directory <- function(code) {
   stopifnot(dir.create(directory))
   old <- setwd(directory)
   old_home <- Sys.getenv("MCP_CONSOLE_HOME", unset = NA_character_)
-  old_cache <- Sys.getenv("MCP_CONSOLE_CACHE_DIR", unset = NA_character_)
-  # Share only this R test session's cache, never the caller's prepared state.
-  Sys.setenv(
-    MCP_CONSOLE_HOME = file.path(directory, "console"),
-    MCP_CONSOLE_CACHE_DIR = file.path(tempdir(), "mcp-console-test-cache")
-  )
+  Sys.setenv(MCP_CONSOLE_HOME = file.path(directory, "console"))
   on.exit(
     {
       if (is.na(old_home)) {
         Sys.unsetenv("MCP_CONSOLE_HOME")
       } else {
         Sys.setenv(MCP_CONSOLE_HOME = old_home)
-      }
-      if (is.na(old_cache)) {
-        Sys.unsetenv("MCP_CONSOLE_CACHE_DIR")
-      } else {
-        Sys.setenv(MCP_CONSOLE_CACHE_DIR = old_cache)
       }
       setwd(old)
       unlink(directory, recursive = TRUE)
@@ -124,14 +128,17 @@ with_sandbox_directory <- function(code) {
   force(code)
 }
 
-with_console_config_probe <- function(code) {
+with_console_config_probe <- function(
+  code,
+  fixture = "console-config-probe.R"
+) {
   skip_on_os("windows")
   directory <- tempfile("mcp-console-mcp-probe-")
   stopifnot(dir.create(directory))
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
   path <- file.path(directory, "console probe")
   record <- file.path(directory, "argv")
-  fixture <- normalizePath(test_path("fixtures", "console-config-probe.R"))
+  fixture <- normalizePath(test_path("fixtures", fixture))
   writeLines(
     c(
       "#!/bin/sh",

@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: |
@@ -80,5 +78,3 @@ result:
       text: |
         [1] 42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

@@ -69,8 +69,6 @@ result:
         <SQL interrupt started>
         <SQL interrupt release>
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   sql: WAIT
@@ -103,7 +101,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 318, in _evaluate
+          File "<string>", line 321, in _evaluate
           File "<mcp-console:python:e1>", line 38, in execute
         KeyboardInterrupt
   isError: false

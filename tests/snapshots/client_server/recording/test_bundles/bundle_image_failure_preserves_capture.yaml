@@ -9,8 +9,6 @@ result:
       text: |
         zod: ready
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: emit image
@@ -34,6 +32,16 @@ result:
     - type: text
       text: |
         zod: still running
+  isError: false
+---
+send:
+  r: echo next worker
+  session: after
+result:
+  content:
+    - type: text
+      text: |
+        zod: next worker
   isError: false
 ---
 bundle image failure: projection disabled; capture and computation completed

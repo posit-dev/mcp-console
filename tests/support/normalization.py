@@ -2,9 +2,7 @@ import json
 import re
 from pathlib import Path
 from textwrap import dedent
-from typing import Any
 
-from support.bundles import evaluation_output as evaluation_output
 from support.assertions import last_tool_text
 from support.client import McpClient
 from support.progress import normalize_elapsed
@@ -73,9 +71,11 @@ def normalize_python_resolution_error(
 
 def normalize_python_traceback_paths(error: str) -> str:
     replacements = (
+        # reticulate releases move the import hooks without changing their source.
         (
-            r'(?m)^(\s+File ")[^"\n]*/reticulate/python/(rpytools/(?:loader|call)\.py")',
-            r"\1<reticulate>/python/\2",
+            r'(?m)^(\s+File ")[^"\n]*/reticulate/python/(rpytools/(?:loader|call)\.py")'
+            r", line \d+",
+            r"\1<reticulate>/python/\2, line <line>",
         ),
         (
             r'(?m)^(\s+File ")[^"\n]*/lib/python\d+\.\d+/(importlib/__init__\.py")',

@@ -11,8 +11,6 @@ result:
         ------
         42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart
@@ -38,8 +36,6 @@ result:
         selected Python environment, or select a DB-API connection with
         _console.sql_connection(connection)
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   control: restart
@@ -65,5 +61,3 @@ result:
         ---------
         42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003

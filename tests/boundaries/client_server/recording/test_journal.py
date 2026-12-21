@@ -30,6 +30,7 @@ from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
+from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.r import r_test_environment, reference_plots, startup_r_package
@@ -207,9 +208,19 @@ def test_selects_existing_project_or_home_recording_directory(
             ) as client:
                 client.initialize_and_list_tools()
                 assert not (home / ".agents").exists()
+                if case == "console home":
+                    # A new project directory cannot divert a planned recording.
+                    project_console.mkdir(parents=True)
                 client.send(r="preview huge line")
                 recording_root = project_console if in_project else console_home
                 (session,) = (recording_root / "sessions").iterdir()
+                (notice,) = client.bundle_notices
+                planned = bundle_path(notice)
+                assert (
+                    planned
+                    == (session.resolve() if in_project else session)
+                    / "sessions/session-001"
+                ), (case, planned, session)
                 log = session / "capture/sessions/001/cell-001.txt"
                 assert log.is_file(), log
                 public_path = (
@@ -249,24 +260,19 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         home = Path(os.fsdecode(os.fsencode(temporary) + b"/home-\xff"))
         workspace = root / "workspace"
         workspace.mkdir()
-        project_console = workspace / ".agents/console"
-        project_console.mkdir(parents=True)
-        (project_console / "config.yaml").write_text("{}\n", encoding="utf-8")
         environment = os.environ | {"HOME": str(home)}
         environment.pop("MCP_CONSOLE_HOME", None)
         with McpClient(
             binary,
-            ("serve", "--no-sandbox", "--worker", str(zod)),
+            ("serve", "--no-config", "--no-sandbox", "--worker", str(zod)),
             environment=environment,
             current_directory=workspace,
             record_in_project=False,
             use_home_configuration=True,
         ) as client:
             client.initialize_and_list_tools()
-            # Configuration was captured at launch; recording is selected on send.
-            (project_console / "config.yaml").unlink()
-            project_console.rmdir()
             client.send(r="echo echo")
+            assert not client.bundle_notices
             assert client.transcript[-1]["result"] == {
                 "content": [{"type": "text", "text": "zod: echo\n"}],
                 "isError": False,
@@ -352,11 +358,24 @@ def test_updates_quarto_without_rereading_journal(
             journal = session / "capture" / "events.jsonl"
             journal.chmod(0o200)
             journal_read_disabled = True
+            # The harness cannot read this journal for a delivery receipt, so
+            # wait for the projection itself.
+            client.recording_receipts = False
 
             client.send(python="echo second")
-            quarto = (session / "sessions/session-001/session.qmd").read_text(
-                encoding="utf-8"
+            projection = session / "sessions/session-001/session.qmd"
+            wait_for_checkpoint(
+                lambda: (
+                    projection
+                    if "echo second" in projection.read_text(encoding="utf-8")
+                    else None
+                ),
+                "second cell projected",
+                root=projection.parent,
+                client=client,
+                timeout=client.response_timeout,
             )
+            quarto = projection.read_text(encoding="utf-8")
 
             journal.chmod(0o600)
             journal_read_disabled = False
@@ -528,7 +547,6 @@ def test_records_tool_calls_and_images(
             "discarded_bytes": 0,
             "retention_limit_bytes": CELL_OUTPUT_RETENTION_LIMIT,
         }, events[3]
-        # Discovery is part of the canonical response, separate from cell output.
         notice = events[4]["result"]["content"][0]
         assert notice == {
             "type": "text",
@@ -607,6 +625,8 @@ def test_records_tool_calls_and_images(
                 session / "capture/sessions",
                 session / "capture/sessions/001",
                 session / "sessions",
+                quarto_path.parent,
+                quarto_path.parent / "images",
             )
         }
         assert set(directory_modes.values()) == {0o700}, directory_modes
@@ -616,6 +636,8 @@ def test_records_tool_calls_and_images(
                 session / "capture" / "events.jsonl",
                 markdown_path,
                 quarto_path,
+                quarto_path.with_suffix(".md"),
+                quarto_path.parent / "images/image-000001.png",
                 image_path,
                 output_path,
             )
@@ -624,11 +646,7 @@ def test_records_tool_calls_and_images(
         assert output_path.stat().st_mode & 0o777 == 0o400
         assert set(file_modes.values()) == {0o400}, file_modes
 
-        notice["text"] = (
-            notice["text"]
-            .replace(str(session.resolve()), "<recording>")
-            .replace(str(session), "<recording>")
-        )
+        notice["text"] = normalize_bundle_locations(notice["text"])
         for event in events:
             assert event["at"].endswith("Z"), event
             datetime.fromisoformat(event["at"])
@@ -850,17 +868,30 @@ def test_flushes_calls_and_keeps_unpolled_images(
             "zod-evaluation-started",
             client,
         )
+        client.await_received(waiting)
         session = next((workspace / ".agents/console" / "sessions").iterdir())
         journal = session / "capture" / "events.jsonl"
-
-        def live_events() -> list[dict]:
-            # Protocol capture can append after a response arrives. Decode only
-            # newline-terminated records, including when the tail splits UTF-8.
-            return [json.loads(line) for line in journal.read_bytes().split(b"\n")[:-1]]
-
         markdown = session / "transcript.md"
-        quarto = session / "sessions/session-001/session.qmd"
-        before_release = live_events()
+
+        def wait_for_link(target: str) -> None:
+            # The worker can run ahead of the recording writer. Each link
+            # follows both the file it names and the corresponding journal entry.
+            link = f"](<{target}>)".encode()
+            wait_for_checkpoint(
+                lambda: (
+                    markdown
+                    if markdown.exists() and link in markdown.read_bytes()
+                    else None
+                ),
+                f"{target} linked in the live transcript",
+                root=markdown,
+                client=client,
+            )
+
+        source = "sessions/session-001/session.qmd"
+        wait_for_link(source)
+        quarto = session / source
+        before_release = live_recording_events(session)
         assert [event["event"] for event in call_events(before_release)] == [
             "recording_started",
             "tool_call",
@@ -879,7 +910,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
 
         (started.parent / "zod-release-evaluation").touch()
         client.receive(waiting)
-        after_release = live_events()
+        after_release = live_recording_events(session)
         assert [event["event"] for event in call_events(after_release)] == [
             "recording_started",
             "tool_call",
@@ -915,9 +946,10 @@ def test_flushes_calls_and_keeps_unpolled_images(
             client,
         )
         (image_started.parent / "zod-release-image").touch()
-        wait_for_marker(temporary, "zod-image-processed", client)
+        image = "capture/sessions/001/cell-002-001.png"
+        wait_for_link(image)
 
-        final_events = live_events()
+        final_events = live_recording_events(session)
         assert [event["event"] for event in call_events(final_events)] == [
             "recording_started",
             "tool_call",
@@ -936,7 +968,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
         } == {
             "artifact_id": 1,
             "call_id": 2,
-            "path": "capture/sessions/001/cell-002-001.png",
+            "path": image,
             "mime_type": "image/png",
             "bytes": len(base64.b64decode(PNG_1X1)),
         }, artifact
@@ -962,7 +994,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
             # Completion belongs to call 2 even when it precedes the next poll.
             if any(
                 event.get("event") == "cell_output" and event.get("call_id") == 2
-                for event in live_events()
+                for event in live_recording_events(session)
             ):
                 return journal
             return None
@@ -970,10 +1002,10 @@ def test_flushes_calls_and_keeps_unpolled_images(
         wait_for_checkpoint(
             completed_image_output,
             "unpolled cell completion recorded",
-            root=journal.parent,
+            root=journal,
             client=client,
         )
-        completed_events = live_events()
+        completed_events = live_recording_events(session)
         completed_semantic = call_events(completed_events)
         assert [event["event"] for event in completed_semantic] == [
             *[event["event"] for event in call_events(final_events)],
@@ -986,7 +1018,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
             "content": [{"type": "image", "data": PNG_1X1, "mimeType": "image/png"}],
             "isError": False,
         }, poll_result
-        polled_events = live_events()
+        polled_events = live_recording_events(session)
         polled_semantic = call_events(polled_events)
         assert [event["event"] for event in polled_semantic] == [
             *[event["event"] for event in completed_semantic],
@@ -1308,7 +1340,8 @@ def test_records_early_calls_when_discovery_fails(binary: Path) -> Transcript:
                 if event["event"] == "process_output"
             )
             assert not any(event["event"] == "worker_started" for event in events)
-            assert not list((session / "sessions").glob("session-*/session.qmd"))
+            assert not client.bundle_notices
+            assert not list((session / "sessions").glob("session-*/session.*"))
             assert (
                 "stop('failed discovery ran the cell')"
                 in (session / "transcript.md").read_text()

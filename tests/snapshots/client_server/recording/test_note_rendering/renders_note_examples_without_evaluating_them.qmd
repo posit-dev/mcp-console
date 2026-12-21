@@ -7,11 +7,7 @@ engine: knitr
 ir:
   isolated: true
   packages: []
-  python-packages:
-    - numpy
-    - pandas
-    - matplotlib
-    - plotnine
+  python-packages: []
 mcp-console:
   original-working-directory: <workspace>
   r-available: true

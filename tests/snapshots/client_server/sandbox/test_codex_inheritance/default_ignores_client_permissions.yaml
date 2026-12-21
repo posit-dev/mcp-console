@@ -41,5 +41,3 @@ result:
       text: |
         local sandbox unchanged
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001

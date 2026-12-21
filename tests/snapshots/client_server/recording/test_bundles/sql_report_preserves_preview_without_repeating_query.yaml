@@ -14,8 +14,6 @@ result:
           <int64>
         1       1
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   sql: SELECT currval('execution_count') AS still_one

@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   timeout_ms: 0
@@ -17,13 +15,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -41,13 +34,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -66,13 +54,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -92,13 +75,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -117,13 +95,8 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:
@@ -143,8 +116,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   python: retained
@@ -168,10 +139,4 @@ result:
         [session: "default"; status: idle]
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: ""
-        status: idle
-      - session: default
-        status: idle
   isError: false

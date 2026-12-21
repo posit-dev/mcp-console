@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   sql: CREATE TABLE owner_state AS SELECT 42 AS answer
@@ -63,6 +61,7 @@ send:
       - py-yaml12
   stdin: |
     queued input
+  timeout_ms: 0
   python: |
     import yaml12
 

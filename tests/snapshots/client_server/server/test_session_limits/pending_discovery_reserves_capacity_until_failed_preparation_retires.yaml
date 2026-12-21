@@ -2,14 +2,14 @@
 !same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
 ---
 send:
-  python: retained = 40
+  session: default
 result:
   content:
     - type: text
-      text: "[done]"
-  isError: false
-session_bundles:
-  - <recording>/sessions/session-001
+      text: >-
+        worker R home discovery failed with exit status: 17: fixture R discovery
+        failed
+  isError: true
 ---
 send:
   session: alpha
@@ -76,16 +76,9 @@ result:
 
         [elapsed: <elapsed>s since admission; no new output; phase: startup]
         [running; poll with an empty send]
-        [session: "default"; status: idle]
-
-        [idle]
-  structuredContent:
-    sessions:
-      - session: alpha
-        status: starting
-      - session: default
-        status: idle
-  isError: false
+        [session: "default"; status: stopped]
+        worker R home discovery failed with exit status: 17: fixture R discovery failed
+  isError: true
 ---
 send:
   session: alpha
@@ -99,6 +92,17 @@ result:
   isError: true
 ---
 send:
+  control: restart
+  python: retained = 40
+result:
+  content:
+    - type: text
+      text: |-
+        [runtime discovery retried]
+        [done]
+  isError: false
+---
+send:
   session: beta
   python: print(42)
 result:
@@ -107,8 +111,6 @@ result:
       text: |
         42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   session: alpha
@@ -141,8 +143,6 @@ result:
       text: |
         False
   isError: false
-session_bundles:
-  - <recording>/sessions/session-003
 ---
 send:
   python: print(retained)

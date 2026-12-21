@@ -1,0 +1,19 @@
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.yaml
+---
+send:
+  r: |
+    parent <- basename(dirname(dirname(Sys.getenv("TMPDIR"))))
+    stopifnot(
+      identical(Sys.getlocale("LC_CTYPE"), "ja_JP.eucJP"),
+      any(as.integer(charToRaw(parent)) > 127L),
+      identical(tail(charToRaw(parent), 3L), charToRaw("[1]")),
+      identical(dirname(.libPaths()[[1L]]), tempdir())
+    )
+    40L + 2L
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

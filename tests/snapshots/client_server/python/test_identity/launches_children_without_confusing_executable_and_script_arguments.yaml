@@ -62,8 +62,6 @@ result:
         Python interpreter and children retain executable, arguments, and
         environment
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: |
@@ -146,8 +144,6 @@ result:
         Python interpreter and children retain executable, arguments, and
         environment
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: invisible(reticulate::py_config())
@@ -182,8 +178,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: |

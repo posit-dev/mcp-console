@@ -1,7 +1,10 @@
 """Portable reports preserve journal notes and logical session ownership."""
 
+import json
+import os
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -10,12 +13,72 @@ from boundaries.client_server.integrations.test_control import ControlClient
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_intervals import events
 from support.assertions import wait_for_worker_ready
+from support.checkpoints import FifoCheckpoint
+from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient
 from support.execution import DIRECT, RUNTIME, Execution, executions
+from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import normalize_recording
 from support.records import Transcript
-from support.requirements import POSIX, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, requires
 from support.suites import run_this_suite
+
+
+@requires(NATIVE_FIXTURES, POSIX)
+def test_note_announces_planned_bundle_while_writer_is_blocked(
+    binary: Path,
+) -> Transcript:
+    note = "Compare sales by region."
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with (
+            closing(FifoCheckpoint.create(root / "observed")) as observed,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+            McpClient(
+                binary,
+                DIRECT.serve(
+                    "--no-config",
+                    "-c",
+                    "languages=[python]",
+                    "-c",
+                    "python=" + json.dumps(sys.executable),
+                ),
+                os.environ
+                | {
+                    LOADER_VARIABLE: str(
+                        build_interposer(root, "recording_observation")
+                    ),
+                    "MCP_CONSOLE_TEST_OBSERVED_TEXT": note,
+                    "MCP_CONSOLE_TEST_JOURNAL_OBSERVED": str(observed.path),
+                    "MCP_CONSOLE_TEST_JOURNAL_RELEASE": str(release.path),
+                },
+                root,
+            ) as client,
+        ):
+            client.initialize_and_list_tools()
+            wait_for_worker_ready(client, "worker ready before the first note")
+            assert not client.bundle_notices
+            client.recording_receipts = False
+            call = client.start_send(note=note)
+            try:
+                observed.wait(
+                    "journal holds the first note before projection", client=client
+                )
+                client.receive(call, raw=True)
+                (recording,) = (root / ".agents/console/sessions").iterdir()
+                bundle = recording.resolve() / "sessions/session-001"
+                assert not bundle.exists()
+                notice, done = call["result"]["content"]
+                assert done == {"type": "text", "text": "[done]"}
+                assert notice["_meta"] == {"mcp-console/session-bundle": True}
+                assert bundle_path(notice["text"]) == bundle
+                notice["text"] = normalize_bundle_locations(notice["text"])
+            finally:
+                release.release()
+            transcript = client.finish()
+        for filename in ("session.qmd", "session.md"):
+            assert (bundle / filename).read_text().count(note) == 1
+        return normalize_recording(transcript, root)
 
 
 @executions(RUNTIME)
@@ -74,6 +137,7 @@ def test_named_bundles_keep_pending_notes_and_rejected_results(
             client.initialize_and_list_tools()
             wait_for_worker_ready(client, "default worker ready before named workers")
             client.expect(note="Beta's question before acquisition.", session="beta")
+            assert not client.bundle_notices
             for session in ("alpha", "beta"):
                 client.expect(
                     f"{session}\n", python=f"print('{session}')", session=session
@@ -84,13 +148,19 @@ def test_named_bundles_keep_pending_notes_and_rejected_results(
             transcript = client.finish()
 
         (recording,) = (root / ".agents/console/sessions").iterdir()
-        workers = {
-            event.get("session", "default"): event["session_id"]
-            for event in events(recording)
-            if event["event"] == "worker_started"
-        }
-        for session in ("alpha", "beta"):
-            bundle = recording / f"sessions/session-{workers[session]:03}"
+        workers = [
+            event for event in events(recording) if event["event"] == "worker_started"
+        ]
+        assert [worker.get("session", "default") for worker in workers] == [
+            "default",
+            "alpha",
+            "beta",
+        ], workers
+        assert not (recording / "sessions/session-001").exists()
+        for worker, notice in zip(workers[1:], client.bundle_notices, strict=True):
+            session = worker["session"]
+            bundle = recording / f"sessions/session-{worker['session_id']:03}"
+            assert bundle_path(notice) == bundle.resolve()
             report = (bundle / "session.md").read_text()
             assert (error in report) is (session == "alpha"), report
             for filename in ("session.qmd", "session.md"):
@@ -134,7 +204,7 @@ def test_control_created_bundle_is_announced_to_mcp(
                 assert client.bundle_notices == []
             client.expect("after control\n", python="print('after control')")
             assert len(client.bundle_notices) == 1, client.bundle_notices
-            assert str(bundle) in client.bundle_notices[0], client.bundle_notices
+            assert bundle_path(client.bundle_notices[0]) == bundle
             return normalize_recording(client.finish(), root)
 
 
@@ -153,7 +223,6 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
             root,
         ) as client:
             client.initialize_and_list_tools()
-            client.expect("visible\n", python="print('visible')")
             with ControlClient(endpoint) as control:
                 hidden = control.request(
                     op="evaluate",
@@ -164,6 +233,11 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
                     wait_ms=30000,
                 )
                 assert hidden["result"]["execution_error"] is None, hidden
+                assert control.request(op="recording")["result"]["qmd"] is None
+                client.send(session="default")
+                assert not client.bundle_notices
+                client.expect("visible\n", python="print('visible')")
+                assert len(client.bundle_notices) == 1
                 projection = control.request(op="recording")["result"]
                 bundle = Path(projection["qmd"]).parent
                 assert bundle.name == "session-001", projection
@@ -172,7 +246,7 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
                     assert "print('visible')" in document, document
                     assert "hidden measurement" not in document, document
                 report = (bundle / "session.md").read_text()
-                assert "## Cell 002" not in report, report
+                assert "## Cell 001" not in report and "## Cell 002" in report, report
             return normalize_recording(client.finish(), root)
 
 

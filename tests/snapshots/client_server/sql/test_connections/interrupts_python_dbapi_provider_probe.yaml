@@ -13,8 +13,6 @@ result:
         <probe started>
         <probe release>
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: |
@@ -117,7 +115,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 366, in dispatch
+          File "<string>", line 369, in dispatch
           File "<mcp-console:python:e1>", line 45, in pause_provider_probe
         KeyboardInterrupt
   isError: false

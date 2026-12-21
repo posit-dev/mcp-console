@@ -24,15 +24,12 @@ result:
       data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
       mimeType: image/png
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send: {}
 result:
   content:
     - type: text
       text: |
-        [session: "default"; status: idle]
         between cells
     - type: image
       data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
@@ -41,10 +38,6 @@ result:
       text: |-
 
         [idle]
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: false
 ---
 send:

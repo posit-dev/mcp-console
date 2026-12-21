@@ -1,8 +1,6 @@
 //! Priority results have their own bounded tape and connection identity. They
 //! never reserve, drain, or acknowledge an ordinary MCP evaluation.
 
-use std::sync::atomic::Ordering;
-
 use super::integrator::IntegratorError;
 use super::lifecycle::LifecycleState;
 use super::{Client, OutputTape, Response};
@@ -70,9 +68,9 @@ impl Client {
             // Ordinary cells take precedence once admitted. Do not let another
             // immediate R request overtake a cell awaiting worker entry.
             // Retain publication through enqueue to serialize that decision.
-            let active = self.evaluation()?;
+            let active = self.operation()?;
             if matches!(execution, PriorityExecution::RReentrant)
-                && let Some(active) = active.as_ref()
+                && let Some(active) = active.cell()
                 && match active.language {
                     Language::R => !active.evaluation.has_entered_cell()?,
                     Language::Python | Language::Sql => true,
@@ -94,7 +92,7 @@ impl Client {
                     lifecycle.ensure_generation(&lifecycle.generation)?;
                 }
             }
-            if lifecycle.worker_bootstrapping()? || self.0.startup_failed.load(Ordering::Acquire) {
+            if lifecycle.worker_bootstrapping()? || active.startup_failed() {
                 return Err(IntegratorError::Busy);
             }
             let connection = lifecycle.worker_connection().ok_or_else(|| {

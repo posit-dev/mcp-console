@@ -15,8 +15,6 @@ result:
       text: |
         True
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   r: |
@@ -170,8 +168,6 @@ result:
       text: |
         (False, 'yaml12')
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002
 ---
 send:
   requirements:

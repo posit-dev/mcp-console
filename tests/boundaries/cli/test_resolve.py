@@ -19,6 +19,7 @@ from support.client import TextReader
 from support.events import Events
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
+from support.python import python_script_header
 from support.processes import (
     ProcessIdentity,
     capture_process_identity,
@@ -43,7 +44,7 @@ def test_rejects_invalid_preparation_frames(binary: Path) -> Transcript:
             (
                 "versioned_open",
                 '{"Open":{"mode":"PythonOnly","version":1}}\n',
-                "invalid resolver JSON: unknown field `version`, expected `mode` or `installation` at line 1 column 38",
+                "invalid resolver JSON: unknown field `version`, expected one of `mode`, `installation`, `capture` at line 1 column 38",
             ),
             (
                 "malformed_json",
@@ -252,7 +253,7 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
         uv.chmod(0o755)
         rscript = r_home / "bin/Rscript"
         rscript.write_text(
-            f"#!{sys.executable}\n"
+            python_script_header()
             # fmt: python
             + code("""
                 import os
@@ -309,12 +310,10 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             assert receive() == "Hello"
             discovery = receive()["Completed"]
             assert discovery["confirmed"] and "Ok" in discovery["result"], discovery
-            send({"Run": {"id": 1, "operation": "Bootstrap"}})
-            assert receive()["Completed"]["result"] == {"Ok": None}
             send(
                 {
                     "Run": {
-                        "id": 2,
+                        "id": 1,
                         "operation": {
                             "PythonVersion": {
                                 "constraints": [],
@@ -332,11 +331,11 @@ def test_later_stage_failure_does_not_inherit_earlier_control(
             identities.append(
                 capture_process_identity(int((root / "stage-pid").read_text()))
             )
-            send({"Control": {"id": 2, "control": "Interrupted"}})
-            assert receive() == {"Controlled": {"id": 2, "result": {"Ok": True}}}
+            send({"Control": {"id": 1, "control": "Interrupted"}})
+            assert receive() == {"Controlled": {"id": 1, "result": {"Ok": True}}}
             completed = receive()["Completed"]
             assert completed == {
-                "id": 2,
+                "id": 1,
                 "result": {
                     "Err": "managed Python version resolution failed with exit status: 23: independent inventory failure"
                 },
@@ -388,7 +387,7 @@ def observe_resolver(binary: Path, *, fail: bool) -> Transcript:
             for name in ("entered", "release", "killed")
         }
         uv = root / "uv"
-        uv.write_text(f"#!{sys.executable}\nimport signal\nsignal.pause()\n")
+        uv.write_text(python_script_header() + "import signal\nsignal.pause()\n")
         uv.chmod(0o755)
         environment = {
             **os.environ,

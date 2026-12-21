@@ -40,8 +40,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   sql: ANSWER
@@ -50,7 +48,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 366, in dispatch
+          File "<string>", line 369, in dispatch
           File "<mcp-console:python:e1>", line 26, in exit_sql_dispatch
         SystemExit: selected SQL dispatch exit
   isError: false

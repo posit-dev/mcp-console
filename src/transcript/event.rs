@@ -136,6 +136,10 @@ pub(super) enum Event<'a> {
         path: &'a str,
         mime_type: &'a str,
         bytes: usize,
+        // Borrow the queued bytes for projection only. The journal names
+        // the raw artifact and never stores the payload.
+        #[serde(skip)]
+        data: &'a [u8],
     },
     CellOutput {
         owner: super::Owner,

@@ -115,14 +115,14 @@ def test_records_real_mixed_language_session(
             check=True,
         )
         release = workspace / "preparation-release"
-        started = workspace / "preparation-started"
+        resolved = workspace / "preparation-resolved"
         environment.update(
             {
                 "PATH": os.pathsep.join((str(commands), environment["PATH"])),
                 "UV_TOOL_DIR": str(workspace),
                 "MCP_CONSOLE_TEST_REAL_IR": real_ir,
                 "MCP_CONSOLE_TEST_IR_CLAIM": str(workspace / "preparation-claimed"),
-                "MCP_CONSOLE_TEST_IR_STARTED": str(started),
+                "MCP_CONSOLE_TEST_IR_RESOLVED": str(resolved),
                 "MCP_CONSOLE_TEST_IR_RELEASE": str(release),
             }
         )
@@ -136,12 +136,12 @@ def test_records_real_mixed_language_session(
         )
         resources.callback(release.touch)
         client.initialize_and_list_tools()
-        # Runtime discovery precedes initial package preparation. Hold that
-        # preparation until the first response is received, fixing both discovery
-        # and worker-launch ordering without assuming startup speed.
+        # Finish the real R package work before starting the timed requests.
+        # Holding the resolver's exit keeps the worker in preparation until
+        # the recording has captured both requests, even with a warm cache.
         wait_for_path(
-            started,
-            "initial worker preparation started",
+            resolved,
+            "initial R package resolution finished",
             client=client,
             timeout=client.response_timeout,
         )
@@ -164,8 +164,7 @@ def test_records_real_mixed_language_session(
         wait_for_checkpoint(
             readiness_call_recorded,
             "readiness request captured before worker launch",
-            root=recording,
-            recursive=True,
+            root=recording / "capture/events.jsonl",
             client=client,
         )
         release.touch()
@@ -256,6 +255,11 @@ def test_records_real_mixed_language_session(
         assert (session / f"sessions/session-{session_id:03}/session.qmd").read_text(
             encoding="utf-8"
         ) == quarto
+        bundle = session / f"sessions/session-{session_id:03}"
+        report = (bundle / "session.md").read_text(encoding="utf-8")
+        assert sql_output in report, report
+        assert (bundle / "images/image-000001.png").read_bytes() == expected_plot[0]
+        assert "![Recorded image](<images/image-000001.png>)" in report
         completed_events = [
             json.loads(line)
             for line in (session / "capture/events.jsonl").read_text().splitlines()
@@ -322,7 +326,11 @@ def test_records_real_mixed_language_session(
             transcript=transcript,
             # These are literal recorder outputs. YAML scalars keep embedded
             # formatters from rewriting code fences in the expected documents.
-            companions={"documents.yaml": [{"md": markdown, "qmd": quarto}]},
+            companions={
+                "documents.yaml": [
+                    {"md": markdown, "qmd": quarto, "session.md": report}
+                ]
+            },
         )
 
 
@@ -455,6 +463,7 @@ echo SELECT 42
                 "generated documents": {
                     "transcript.md": "Yamark formatted",
                     "sessions/session-001/session.qmd": "Yamark formatted",
+                    "sessions/session-001/session.md": "Yamark formatted",
                 }
             }
         )

@@ -38,8 +38,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   sql: EXIT
@@ -48,7 +46,7 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 318, in _evaluate
+          File "<string>", line 321, in _evaluate
           File "<mcp-console:python:e1>", line 9, in execute
         SystemExit: selected DB-API failure
         Traceback (most recent call last):

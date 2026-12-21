@@ -8,8 +8,6 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: import sys; print(sys.executable)
@@ -42,7 +40,6 @@ result:
   content:
     - type: text
       text: |-
-        [session: "default"; status: idle]
         uncollected MCP output
         managed Python resolution failed:
         resolver input:
@@ -58,10 +55,6 @@ result:
         }
         uv output:
         synthetic uv failure
-  structuredContent:
-    sessions:
-      - session: default
-        status: idle
   isError: true
 ---
 send:

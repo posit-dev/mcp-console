@@ -111,6 +111,7 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                 markdown = (recording / "transcript.md").read_text()
                 (qmd,) = (recording / "sessions").glob("session-*/session.qmd")
                 source_document = qmd.read_text()
+                report = qmd.with_suffix(".md").read_text()
                 assert "Image not retained" not in markdown, markdown
                 for call, artifact, image, record in zip(
                     calls, artifacts, images, (True, False)
@@ -125,6 +126,10 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                     assert artifact["owner"] == expected_owner, artifact
                     assert (recording / artifact["path"]).read_bytes() == image
                     assert (artifact["path"] in markdown) is record, markdown
+                    link = f"images/image-{artifact['artifact_id']:06}.png"
+                    assert (link in report) is record
+                    assert (qmd.parent / link).is_file() is record
+                    assert (call["request"]["arguments"]["python"] in report) is record
                     assert (
                         call["request"]["arguments"]["python"] in source_document
                     ) is record

@@ -3,6 +3,7 @@
 
 from html.parser import HTMLParser
 import ast
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ from urllib.request import urlopen
 from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
-from websockets.sync.client import connect
+from playwright.async_api import async_playwright
 from yaml12 import read_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,8 +85,10 @@ class WebsiteTests(unittest.TestCase):
         shutil.copytree(
             ROOT / "docs",
             docs,
-            ignore=shutil.ignore_patterns(
-                ".quarto", "_site", "reference", "objects.json", "index.md", "llms*.txt"
+            ignore=lambda directory, _: (
+                {"reference", "objects.json", "index.md", "llms.txt", "llms-full.txt"}
+                if Path(directory) == ROOT / "docs/python"
+                else {".quarto", "_site"}
             ),
         )
         shutil.copytree(
@@ -94,18 +97,34 @@ class WebsiteTests(unittest.TestCase):
             ignore=shutil.ignore_patterns("docs", "*.Rcheck", "*.tar.gz"),
         )
         shutil.copytree(ROOT / "python", docs.parent / "python")
+        with (docs / "python/index.qmd").open("a") as index:
+            index.write(
+                "\nInline example: `inline_tools[name](reference.md)`.\n\n"
+                "```python\nfenced_tools[name](reference.qmd)\n```\n"
+            )
         for suite in ("test_help", "test_config_init"):
             relative = Path("tests/snapshots/cli/interface") / suite
             shutil.copytree(ROOT / relative, docs.parent / relative)
         for name in ("pyproject.toml", "great-docs.yml", "LICENSE"):
             shutil.copy2(ROOT / name, docs.parent / name)
-        for directory in (docs, docs / "benchmarks"):
+        # Exercise nested source links without keeping a published evidence page
+        # solely as a rendering fixture.
+        nested = docs / "nested-links"
+        nested.mkdir()
+        configuration = docs / "_quarto.yml"
+        configuration.write_text(
+            configuration.read_text().replace(
+                "    - python/index.qmd\n",
+                "    - nested-links/*.md\n    - python/index.qmd\n",
+            )
+        )
+        for directory in (docs, nested):
             prefix = "" if directory == docs else "../"
             r_readme = prefix + "../r/README.md"
             (directory / "package-links.md").write_text(
                 "# Package links\n\n"
                 "[R reference](https://posit-dev.github.io/mcp-console/"
-                "r/reference/console_tool.html?view=full#arguments)\n\n"
+                "r/reference/console_tools.html?view=full#arguments)\n\n"
                 "[Python reference](https://posit-dev.github.io/mcp-console/"
                 "python/reference/MCPConsole.html?view=full#"
                 "mcp_console.MCPConsole.send)\n\n"
@@ -192,10 +211,7 @@ class WebsiteTests(unittest.TestCase):
     def test_guides_have_titles_navigation_and_search(self) -> None:
         search = json.loads((self.site / "search.json").read_text())
         indexed = {urlsplit(entry["href"]).path for entry in search}
-        sources = [
-            *(ROOT / "docs").glob("*.md"),
-            *(ROOT / "docs/benchmarks").glob("*.md"),
-        ]
+        sources = (ROOT / "docs").glob("*.md")
         for source in sources:
             route = source.relative_to(ROOT / "docs").with_suffix("").as_posix().lower()
             if route in ("r", "python"):
@@ -219,11 +235,68 @@ class WebsiteTests(unittest.TestCase):
             self.assertIn((self.site / name).resolve(), self.pages)
         self.assertFalse((self.site / "templates").exists())
 
+    def test_footers_link_to_posit_and_the_agent_index(self) -> None:
+        for name in (
+            "index.html",
+            "getting-started/index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                path = self.site / name
+                page = BeautifulSoup(path.read_text(), "html.parser")
+                links = {
+                    a.get_text(" ", strip=True): a["href"]
+                    for a in page.select("footer a[href]")
+                }
+                self.assertEqual(
+                    links["Supported by Posit"], "https://opensource.posit.co/"
+                )
+                self.assertEqual(
+                    linked_file(path, links["For agents"]), self.site / "llms.txt"
+                )
+
+    def test_navbar_links_to_repository(self) -> None:
+        repo = "https://github.com/posit-dev/mcp-console"
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                navbar = soup.select_one("nav.navbar")
+                self.assertIn(
+                    repo, [a["href"].rstrip("/") for a in navbar.select("a[href]")]
+                )
+
+    def test_agent_index_links_to_guides_and_package_indexes(self) -> None:
+        index = self.site / "llms.txt"
+        self.assertTrue(index.is_file(), "missing site-wide llms.txt")
+        text = index.read_text()
+        links = re.findall(r"\[[^\]]+\]\(([^)]+)\)", text)
+        base = read_yaml(ROOT / "docs/_quarto.yml")["website"]["site-url"]
+        for path in ("readme/", "python/llms.txt", "r/llms.txt"):
+            self.assertIn(base + path, links)
+        self.assert_published_links(links)
+        self.assertIn("docs/README.md", text)
+
+    def test_site_includes_posit_support_badge(self) -> None:
+        for name in (
+            "index.html",
+            "python/reference/mcpconsole/index.html",
+            "r/reference/console_tools/index.html",
+        ):
+            with self.subTest(page=name):
+                soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
+                badges = soup.select('script[src*="/posit-dev/supported-by-posit"]')
+                self.assertEqual(len(badges), 1)
+
     def test_guides_detect_system_color_scheme(self) -> None:
         for name in (
             "index.html",
             "cli-help/index.html",
-            "benchmarks/transcript-concurrency/index.html",
+            "nested-links/package-links/index.html",
         ):
             with self.subTest(page=name):
                 soup = BeautifulSoup((self.site / name).read_text(), "html.parser")
@@ -235,7 +308,7 @@ class WebsiteTests(unittest.TestCase):
     def test_r_reference_offers_automatic_color_scheme(self) -> None:
         for name in (
             "r/index.html",
-            "r/reference/console_tool/index.html",
+            "r/reference/console_tools/index.html",
             "r/articles/autonomous-report/index.html",
         ):
             with self.subTest(page=name):
@@ -249,17 +322,21 @@ class WebsiteTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(soup.select_one('[data-bs-theme-value="auto"]'))
 
-    def test_r_reference_aliases_use_local_directory_urls(self) -> None:
-        for alias, target in (
-            ("sandboxsockets", "sandboxpolicy"),
-            ("existingpython", "pythonconfig"),
-        ):
-            with self.subTest(alias=alias):
-                page = self.site / f"r/reference/{alias}/index.html"
-                soup = BeautifulSoup(page.read_text(), "html.parser")
-                redirect = soup.find("meta", attrs={"http-equiv": "refresh"})
-                self.assertEqual(redirect["content"], f"0;URL=../{target}/")
-                self.assertTrue(linked_file(page, f"../{target}/").is_file())
+    def test_r_reference_has_three_public_entry_points(self) -> None:
+        reference = self.site / "r/reference"
+        self.assertEqual(
+            {path.parent.name for path in reference.glob("*/index.html")},
+            {"consoleconfig", "load_console_config", "console_tools"},
+        )
+        page = reference / "index.html"
+        soup = BeautifulSoup(page.read_text(), "html.parser")
+        destinations = {
+            linked_file(page, link["href"])
+            for link in soup.select("main a[href]")
+            if not urlsplit(link["href"]).scheme
+        }
+        for name in ("consoleconfig", "load_console_config", "console_tools"):
+            self.assertIn(reference / name / "index.html", destinations)
 
     def test_r_report_vignette_is_discoverable(self) -> None:
         article = self.site / "r/articles/autonomous-report/index.html"
@@ -347,7 +424,6 @@ class WebsiteTests(unittest.TestCase):
             "clients/index.html",
             "build_from_source/index.html",
             "linux_compatibility/index.html",
-            "windows/index.html",
             "builtin_runtime/index.html",
             "requirements/index.html",
             "sandbox/index.html",
@@ -380,7 +456,7 @@ class WebsiteTests(unittest.TestCase):
                         section.select_one(".sidebar-item-text").get_text(strip=True)
                         for section in sections
                     ],
-                    ["Learn Console", "Set up", "Other tasks"],
+                    ["Learn Console", "Set up"],
                 )
                 learning = sections[0]
                 self.assertEqual(
@@ -388,7 +464,11 @@ class WebsiteTests(unittest.TestCase):
                         linked_file(self.site / name, link["href"])
                         for link in sections[1].select("a[href]")
                     ],
-                    [self.site / "clients/index.html"],
+                    [
+                        self.site / "clients/index.html",
+                        self.site / "build_from_source/index.html",
+                        self.site / "linux_compatibility/index.html",
+                    ],
                 )
                 heading = learning.select_one(".sidebar-item-text")
                 self.assertEqual(heading.get_text(strip=True), "Learn Console")
@@ -416,15 +496,21 @@ class WebsiteTests(unittest.TestCase):
                     if link.get_text(strip=True)
                 ]
                 self.assertEqual(
-                    labels, ["Get started", "Guides", "Build", "Reference"]
+                    labels,
+                    [
+                        "Get started",
+                        "Guides",
+                        "Build",
+                        "Reference",
+                    ],
                 )
 
     def test_build_has_its_own_navigation_and_links_to_reference(self) -> None:
         navigation = []
         for route in (
             "build",
-            "build_on_console",
             "r-guide",
+            "shiny",
             "python-guide",
             "send_operations",
         ):
@@ -440,8 +526,8 @@ class WebsiteTests(unittest.TestCase):
                 self.assertEqual(links, navigation[0])
                 for target in (
                     "build",
-                    "build_on_console",
                     "r-guide",
+                    "shiny",
                     "python-guide",
                     "send_operations",
                     "tool_configuration",
@@ -452,6 +538,7 @@ class WebsiteTests(unittest.TestCase):
                     self.assertIn(f"{target}/index.html", links)
                 self.assertNotIn("getting-started/index.html", links)
                 self.assertNotIn("requirements/index.html", links)
+                self.assertNotIn("integrator_control/index.html", links)
 
         home = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
         self.assertEqual(
@@ -499,7 +586,6 @@ class WebsiteTests(unittest.TestCase):
             ("builtin_runtime", "Guides", "true"),
             ("clients", "Guides", "true"),
             ("build", "Build", "page"),
-            ("build_on_console", "Build", "true"),
             ("r-guide", "Build", "true"),
             ("python-guide", "Build", "true"),
             ("send_operations", "Build", "true"),
@@ -562,7 +648,7 @@ class WebsiteTests(unittest.TestCase):
                 for target in (
                     "getting-started",
                     "installation",
-                    "build_on_console",
+                    "build",
                     "sandbox_command",
                 ):
                     self.assertNotIn(f"{target}/index.html", links)
@@ -572,6 +658,11 @@ class WebsiteTests(unittest.TestCase):
             (
                 "architecture/index.html",
                 "windows_development/index.html",
+                "requirements/index.html",
+            ),
+            (
+                "integrator_control/index.html",
+                "architecture/index.html",
                 "requirements/index.html",
             ),
         )
@@ -638,7 +729,7 @@ class WebsiteTests(unittest.TestCase):
             "requirements/index.html",
             "sandbox/index.html",
             "builtin_runtime/index.html",
-            "build_on_console/index.html",
+            "build/index.html#build-a-data-assistant",
             "send_operations/index.html",
             "recording/index.html",
         ):
@@ -656,13 +747,13 @@ class WebsiteTests(unittest.TestCase):
                     "requirements",
                     "sandbox",
                     "recording",
-                    "build_on_console",
+                    "build",
                     "send_operations",
                     "sandbox_command",
                 },
             )
 
-    def test_reference_indexes_settings_by_their_owning_page(self) -> None:
+    def test_reference_indexes_one_configuration_field_reference(self) -> None:
         path = self.site / "reference/index.html"
         reference = BeautifulSoup(path.read_text(), "html.parser")
         settings = {}
@@ -673,25 +764,20 @@ class WebsiteTests(unittest.TestCase):
             self.assertIsNotNone(target)
             for name in names:
                 settings[name.get_text()] = linked_file(path, target["href"])
-        for key, owner in {
-            "r.packages": "package_configuration",
-            "python.packages": "package_configuration",
-            "r.resolution": "package_configuration",
-            "python.resolution": "package_configuration",
-            "resolver": "package_configuration",
-            "cache": "package_configuration",
-            "python": "runtime_configuration",
-            "startup": "runtime_configuration",
-            "sandbox.profile": "sandbox_configuration",
-            "languages": "tool_configuration",
-        }.items():
+        for key in settings:
             with self.subTest(setting=key):
-                self.assertEqual(settings.get(key), self.site / owner / "index.html")
+                self.assertEqual(settings[key], self.site / "configuration/index.html")
 
         configuration = BeautifulSoup(
             (self.site / "configuration/index.html").read_text(), "html.parser"
         )
-        self.assertIsNone(configuration.select_one("section#settings-by-task"))
+        fields = {
+            field.get_text()
+            for field in configuration.select(
+                "#top-level-settings table tbody td:first-child code"
+            )
+        }
+        self.assertLessEqual(set(settings), fields)
         packages = self.pages[self.site / "package_configuration/index.html"]
         self.assertLessEqual(
             {
@@ -708,6 +794,9 @@ class WebsiteTests(unittest.TestCase):
 
     def test_home_title_has_one_introduction_and_description_metadata(self) -> None:
         soup = BeautifulSoup((self.site / "index.html").read_text(), "html.parser")
+        self.assertIsNone(
+            soup.select_one("details:has(summary:-soup-contains('Project'))")
+        )
         title = soup.select_one("#title-block-header")
         self.assertIsNotNone(title.select_one(".subtitle"))
         self.assertIsNone(title.select_one(".description"))
@@ -801,8 +890,8 @@ class WebsiteTests(unittest.TestCase):
             routes = (
                 "/readme/",
                 "/builtin_runtime/",
-                "/python/reference/openai.responses_tool/",
-                "/r/reference/console_tool/",
+                "/python/reference/openai.responses_tools/",
+                "/r/reference/console_tools/",
             )
             # Start from a completed render, as when switching from render-site
             # to preview-site. Preview must retain the outputs Quarto tracks.
@@ -851,8 +940,10 @@ class WebsiteTests(unittest.TestCase):
                         return line
 
             try:
-                ready = wait_for("Browse at ")
-                address = urlsplit(ready.split("Browse at ", 1)[1].strip())
+                # Quarto prints Browse at before starting its HTTP server.
+                # Deno reports Listening on only after binding the socket.
+                ready = wait_for("Listening on ")
+                address = urlsplit(ready.split("Listening on ", 1)[1].strip())
                 self.assertIsNotNone(address.port, ready)
                 base = f"http://127.0.0.1:{address.port}"
                 for route in routes:
@@ -871,25 +962,7 @@ class WebsiteTests(unittest.TestCase):
                             self.assertIn("QuartoPreview", response.read().decode())
 
                 source = workspace / "docs/BUILTIN_RUNTIME.md"
-                marker = "Preview updates this guide without restarting the server."
-                with connect(
-                    base.replace("http:", "ws:") + "/builtin_runtime/",
-                    proxy=None,
-                    open_timeout=15,
-                ) as client:
-                    source.write_text(source.read_text() + f"\n{marker}\n")
-                    deadline = time.monotonic() + 180
-                    while True:
-                        message = client.recv(
-                            timeout=max(0, deadline - time.monotonic())
-                        )
-                        if message.startswith("reload"):
-                            self.assertEqual(message, "reload")
-                            break
-                with urlopen(base + "/builtin_runtime/", timeout=15) as response:
-                    html = response.read().decode()
-                self.assertIn(marker, html)
-                self.assertIn("quarto-preview.js", html)
+                asyncio.run(self.assert_preview_reload(base, source))
                 self.assertIsNone(process.poll(), "".join(log))
             finally:
                 if process.poll() is None:
@@ -922,6 +995,78 @@ class WebsiteTests(unittest.TestCase):
                     (site / route.lstrip("/") / "index.html").read_text(),
                 )
 
+    async def assert_preview_reload(self, base: str, source: Path) -> None:
+        url = base + "/builtin_runtime/"
+        marker = "Preview updates this guide without restarting the server."
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome")
+            page = await browser.new_page()
+            # The remote badge script can delay DOMContentLoaded.
+            await page.route(
+                "https://cdn.jsdelivr.net/**/badge.min.js", lambda route: route.abort()
+            )
+
+            # Playwright reports a socket when its request starts. Wait for
+            # Chrome to confirm the guide's upgrade, then follow that socket.
+            network = await page.context.new_cdp_session(page)
+            await network.send("Network.enable")
+            events: asyncio.Queue[dict] = asyncio.Queue()
+            for event in (
+                "Network.webSocketCreated",
+                "Network.webSocketHandshakeResponseReceived",
+                "Network.webSocketFrameReceived",
+                "Network.webSocketFrameError",
+                "Network.webSocketClosed",
+            ):
+                network.on(event, events.put_nowait)
+
+            async def receive(socket_id: str) -> dict:
+                while True:
+                    event = await events.get()
+                    if event["requestId"] != socket_id:
+                        continue
+                    if "response" not in event:
+                        self.fail(event.get("errorMessage", "Preview socket closed"))
+                    return event["response"]
+
+            # Let the guide finish its startup check before editing. Otherwise
+            # that check can reload the tab before Quarto sends its event.
+            async with (
+                asyncio.timeout(15),
+                page.expect_response(
+                    lambda response: (
+                        response.url == url
+                        and response.request.resource_type == "fetch"
+                    )
+                ) as initial,
+            ):
+                await page.goto(url, wait_until="domcontentloaded")
+                self.assertEqual(page.url, url)
+                endpoint = url.replace("http:", "ws:")
+                while True:
+                    socket = await events.get()
+                    if "url" in socket and socket["url"].partition("?")[0] == endpoint:
+                        socket_id = socket["requestId"]
+                        break
+                upgrade = await receive(socket_id)
+                self.assertEqual(upgrade["status"], 101)
+                revision = await initial.value
+                self.assertEqual(revision.status, 200)
+                self.assertNotIn(marker, await revision.text())
+
+            source.write_text(source.read_text() + f"\n{marker}\n")
+            async with asyncio.timeout(180):
+                while True:
+                    frame = await receive(socket_id)
+                    message = frame["payloadData"]
+                    if message.startswith("reload"):
+                        self.assertEqual(message, "reload")
+                        break
+            await page.get_by_text(marker, exact=True).wait_for(timeout=15_000)
+            self.assertEqual(page.url, url)
+            self.assertIn("quarto-preview.js", await page.content())
+            await browser.close()
+
     def test_get_started_has_connection_navigation(self) -> None:
         soup = BeautifulSoup(
             (self.site / "getting-started/index.html").read_text(), "html.parser"
@@ -929,7 +1074,7 @@ class WebsiteTests(unittest.TestCase):
         navbar = soup.select_one(".navbar")
         sidebar = soup.find(id="quarto-sidebar")
         for element, included, excluded in (
-            (navbar, "getting-started/index.html", "windows/index.html"),
+            (navbar, "getting-started/index.html", "integrator_control/index.html"),
             (sidebar, "clients/index.html", "configuration/index.html"),
         ):
             links = {
@@ -1028,20 +1173,12 @@ class WebsiteTests(unittest.TestCase):
                 "restarting-with-requirements",
                 "custom-workers",
             ),
-            "WINDOWS": (
-                "install-and-run",
-                "native-sandbox",
-                "build-from-source",
-                "lifecycle-and-platform-differences",
-                "validation",
-                "testing-parity-and-remaining-gaps",
-                "troubleshooting",
-            ),
             "SANDBOX": (
                 "application-policy-and-launch",
                 "policy-extensions-and-compatibility",
+                "configuration-is-part-of-the-trust-decision",
             ),
-            "LINUX_COMPATIBILITY": ("reproducing-the-comparisons",),
+            "LINUX_COMPATIBILITY": ("validation",),
             "SEND_OPERATIONS": ("python-client-cancellation",),
             "API": (
                 "server-readiness",
@@ -1176,11 +1313,8 @@ class WebsiteTests(unittest.TestCase):
 
     def test_r_package_subsite(self) -> None:
         home = (self.site / "r/index.html").resolve()
-        reference = (self.site / "r/reference/console_tool/index.html").resolve()
         self.assertIn(home, self.pages, "pkgdown home page is missing")
-        self.assertIn(reference, self.pages, "console_tool reference is missing")
         self.assertIn("mcp.console", self.pages[home].title)
-        self.assertIn("console_tool", self.pages[reference].title)
         sitemap = ElementTree.parse(self.site / "r/sitemap.xml")
         urls = {
             element.text
@@ -1188,11 +1322,14 @@ class WebsiteTests(unittest.TestCase):
                 ".//{http://www.sitemaps.org/schemas/sitemap/0.9}loc"
             )
         }
+        search = json.loads((self.site / "r/search.json").read_text())
+        reference = (self.site / "r/reference/console_tools/index.html").resolve()
+        self.assertIn(reference, self.pages, "console_tools reference is missing")
+        self.assertIn("console_tools", self.pages[reference].title)
         reference_url = (
-            "https://posit-dev.github.io/mcp-console/r/reference/console_tool/"
+            "https://posit-dev.github.io/mcp-console/r/reference/console_tools/"
         )
         self.assertIn(reference_url, urls)
-        search = json.loads((self.site / "r/search.json").read_text())
         self.assertIn(reference_url, {entry["path"] for entry in search})
         self.assertIn("arguments", self.pages[reference].ids)
         navbar = BeautifulSoup(reference.read_text(), "html.parser").select_one(
@@ -1200,15 +1337,54 @@ class WebsiteTests(unittest.TestCase):
         )
         self.assertEqual(
             [
-                link.get_text(strip=True)
+                link.get_text(" ", strip=True)
                 for link in navbar.select(".nav-link")
                 if link.get_text(strip=True)
             ],
-            ["MCP Console", "Get started", "Guides", "Build", "Reference"],
+            [
+                "Get started",
+                "Guides",
+                "Reference",
+                "Console documentation",
+            ],
         )
-        self.assertIn("../../../", self.pages[reference].links)
-        for target in ("getting-started/", "readme/", "build/", "reference/"):
-            self.assertIn(f"../../../{target}", self.pages[reference].links)
+        for name in (
+            "r/index.html",
+            "r/reference/index.html",
+            "r/reference/consoleconfig/index.html",
+            "r/reference/console_tools/index.html",
+            "r/articles/configuration/index.html",
+        ):
+            page = self.site / name
+            navbar = BeautifulSoup(page.read_text(), "html.parser").select_one(
+                ".navbar"
+            )
+            for link in navbar.select("a[href]"):
+                if link.get_text(strip=True) == "Console documentation":
+                    self.assertEqual(
+                        link["href"], "https://posit-dev.github.io/mcp-console/"
+                    )
+                elif link.get("aria-label") == "GitHub":
+                    self.assertEqual(
+                        link["href"], "https://github.com/posit-dev/mcp-console/"
+                    )
+                else:
+                    self.assertFalse(urlsplit(link["href"]).scheme)
+                    self.assertTrue(
+                        linked_file(page, link["href"]).is_relative_to(self.site / "r")
+                    )
+        constructor = self.site / "r/reference/consoleconfig/index.html"
+        soup = BeautifulSoup(constructor.read_text(), "html.parser")
+        heading = soup.select_one("#see-also")
+        self.assertIsNotNone(heading)
+        see_also = heading.find_parent("div", class_="section")
+        self.assertIn(
+            reference,
+            {
+                linked_file(constructor, link["href"])
+                for link in see_also.select("a[href]")
+            },
+        )
         self.assertIn(
             "https://github.com/posit-dev/mcp-console/blob/main/r/R/console-tool.R",
             self.pages[reference].links,
@@ -1217,7 +1393,7 @@ class WebsiteTests(unittest.TestCase):
             "reference/index.html",
             "r-guide/index.html",
             "package-links/index.html",
-            "benchmarks/package-links/index.html",
+            "nested-links/package-links/index.html",
         ):
             with self.subTest(page=name):
                 page = self.site / name
@@ -1269,19 +1445,50 @@ class WebsiteTests(unittest.TestCase):
         for name in ("llms.txt", "llms-full.txt"):
             with self.subTest(download=name):
                 text = (self.site / "python" / name).read_text()
-                links = [
-                    urljoin(base + "python/" + name, link)
-                    for link in re.findall(r"(?<=\]\()([^)\s]+)(?=\))", text)
-                ]
+                parsed = subprocess.run(
+                    [
+                        "quarto",
+                        "pandoc",
+                        "--from=markdown",
+                        "--to=html",
+                        "--syntax-highlighting=none",
+                    ],
+                    input=text,
+                    encoding="utf-8",
+                    capture_output=True,
+                    check=True,
+                )
+                document = BeautifulSoup(parsed.stdout, "html.parser")
+                anchors = {node["id"] for node in document.select("[id]")}
+                links = []
+                for link in document.select("a[href]"):
+                    destination = link["href"]
+                    if destination.startswith("#"):
+                        # Download-local anchors belong to this Markdown document,
+                        # not the separately rendered website page inventory.
+                        self.assertIn(unquote(destination[1:]), anchors)
+                    else:
+                        links.append(urljoin(base + "python/" + name, destination))
                 self.assertTrue(links)
                 self.assert_published_links(links)
                 if name == "llms-full.txt":
                     for target in (
-                        "python/reference/chatlas.tool/",
+                        "python/reference/chatlas.tools/",
                         "python/reference/asyncmcpconsole/#send",
                         "api/#requirements",
                     ):
                         self.assertIn(base + target, links)
+
+    def test_python_downloads_preserve_code(self) -> None:
+        for name in ("index.md", "llms-full.txt"):
+            with self.subTest(download=name):
+                text = (self.site / "python" / name).read_text()
+                self.assertIn("`inline_tools[name](reference.md)`", text)
+                self.assertIn("```python\nfenced_tools[name](reference.qmd)\n```", text)
+        for name in ("reference/openai.responses_tools.md", "llms-full.txt"):
+            with self.subTest(download=name):
+                text = (self.site / "python" / name).read_text()
+                self.assertIn("by_name[call.name](call)", text)
 
     def test_python_package_reference(self) -> None:
         home = (self.site / "python/index.html").resolve()
@@ -1291,15 +1498,17 @@ class WebsiteTests(unittest.TestCase):
         for name in (
             "MCPConsole",
             "AsyncMCPConsole",
+            "ConsoleResult",
+            "ConsoleError",
             "Requirements",
-            "chatlas.tool",
+            "chatlas.tools",
             "chatlas.register",
-            "openai.responses_tool",
+            "openai.responses_tools",
             "openai.ResponsesTool",
             "openai.AsyncResponsesTool",
-            "openai.agents_tool",
+            "openai.agents_tools",
             "openai.agents_server",
-            "anthropic.tool",
+            "anthropic.callable_tools",
             "anthropic.tools",
             "codex.server",
         ):
@@ -1373,6 +1582,16 @@ class WebsiteTests(unittest.TestCase):
                 }
                 self.assertIn(target, destinations)
 
+    def test_python_result_uses_sdk_constructor(self) -> None:
+        path = self.site / "python/reference/consoleresult/index.html"
+        page = BeautifulSoup(path.read_text(), "html.parser")
+        signatures = [
+            signature.get_text("", strip=True)
+            for signature in page.select(".doc-signature code")
+        ]
+        self.assertNotIn("ConsoleResult()", signatures)
+        self.assertIn("ConsoleResult(content=[])", page.select_one("main").get_text())
+
     def test_python_reference_uses_main_website(self) -> None:
         guide = BeautifulSoup(
             (self.site / "python-guide/index.html").read_text(), "html.parser"
@@ -1381,6 +1600,7 @@ class WebsiteTests(unittest.TestCase):
             "python/index.html",
             "python/reference/index.html",
             "python/reference/mcpconsole/index.html",
+            "python/reference/openai.responses_tools/index.html",
             "python/reference/openai.asyncresponsestool/index.html",
         ):
             with self.subTest(page=name):
@@ -1410,24 +1630,27 @@ class WebsiteTests(unittest.TestCase):
             "python/reference/mcpconsole/",
             {urlsplit(entry["href"]).path for entry in search},
         )
-        self.assertTrue(
-            any(
-                "send_tool" in entry["text"]
-                and urlsplit(entry["href"]).path == "python/reference/mcpconsole/"
-                for entry in search
-            ),
-            "The shared search must include inline method documentation",
-        )
+        for method in ("get_tool", "call_tool"):
+            with self.subTest(method=method):
+                self.assertTrue(
+                    any(
+                        method in entry["text"]
+                        and urlsplit(entry["href"]).path
+                        == "python/reference/mcpconsole/"
+                        for entry in search
+                    ),
+                    "The shared search must include inline method documentation",
+                )
 
     def test_python_integrations_are_grouped_by_package(self) -> None:
         groups = {
             "openai — Responses API": {
-                "openai.responses_tool",
+                "openai.responses_tools",
                 "openai.ResponsesTool",
                 "openai.AsyncResponsesTool",
             },
             "openai-agents — Agents SDK": {
-                "openai.agents_tool",
+                "openai.agents_tools",
                 "openai.agents_server",
             },
             "openai-codex — Codex SDK": {"codex.server"},
@@ -1483,8 +1706,10 @@ class WebsiteTests(unittest.TestCase):
                 for method in (
                     "connect",
                     "close",
+                    "tools",
+                    "get_tool",
+                    "call_tool",
                     "send",
-                    "send_tool",
                     *context_methods,
                 ):
                     self.assertIn(f"mcp_console.{name}.{method}", page.ids)
@@ -1502,12 +1727,12 @@ class WebsiteTests(unittest.TestCase):
     def test_package_links_are_relative_at_each_depth(self) -> None:
         for name, prefix in (
             ("package-links/index.html", "../"),
-            ("benchmarks/package-links/index.html", "../../"),
+            ("nested-links/package-links/index.html", "../../"),
         ):
             with self.subTest(page=name):
                 page = self.pages[self.site / name]
                 for target in (
-                    "r/reference/console_tool/?view=full#arguments",
+                    "r/reference/console_tools/?view=full#arguments",
                     "python/reference/mcpconsole/?view=full#"
                     "mcp_console.MCPConsole.send",
                     "r/",
@@ -1518,7 +1743,7 @@ class WebsiteTests(unittest.TestCase):
     def test_repository_links_are_classified_at_each_depth(self) -> None:
         for name, prefix in (
             ("package-links/index.html", "../"),
-            ("benchmarks/package-links/index.html", "../../"),
+            ("nested-links/package-links/index.html", "../../"),
         ):
             with self.subTest(page=name):
                 page = self.pages[self.site / name]
@@ -1537,14 +1762,14 @@ class WebsiteTests(unittest.TestCase):
 
     def test_python_adapters_show_complete_examples(self) -> None:
         for name, factory in (
-            ("chatlas.tool", "chatlas.tool"),
+            ("chatlas.tools", "chatlas.tools"),
             ("chatlas.register", "chatlas.register"),
-            ("openai.responses_tool", "openai.responses_tool"),
-            ("openai.ResponsesTool", "openai.responses_tool"),
-            ("openai.AsyncResponsesTool", "openai.responses_tool"),
-            ("openai.agents_tool", "openai.agents_tool"),
+            ("openai.responses_tools", "openai.responses_tools"),
+            ("openai.ResponsesTool", "openai.responses_tools"),
+            ("openai.AsyncResponsesTool", "openai.responses_tools"),
+            ("openai.agents_tools", "openai.agents_tools"),
             ("openai.agents_server", "openai.agents_server"),
-            ("anthropic.tool", "anthropic.tool"),
+            ("anthropic.callable_tools", "anthropic.callable_tools"),
             ("anthropic.tools", "anthropic.tools"),
             ("codex.server", "codex.server"),
         ):

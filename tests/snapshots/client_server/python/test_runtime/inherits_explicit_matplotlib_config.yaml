@@ -43,5 +43,3 @@ result:
       text: |
         (True, 8.25, True)
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001

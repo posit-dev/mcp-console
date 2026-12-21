@@ -1,4 +1,4 @@
-//! Share initial preparation attempts while the MCP connection owns cancellation.
+//! Own one session's startup and retries under connection cancellation.
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 #[cfg(unix)]
@@ -11,11 +11,6 @@ const REGISTRATION_CLOSED: &str = "MCP connection closed during runtime preparat
 
 pub(super) struct Runtime {
     pub worker: crate::worker_client::Client,
-    pub transcript: crate::transcript::Transcript,
-}
-
-pub(super) struct PreparedRuntime {
-    pub configuration: crate::worker_client::ClientConfiguration,
     pub transcript: crate::transcript::Transcript,
 }
 
@@ -32,7 +27,7 @@ pub(super) struct Startup {
 type Initializer = dyn Fn(
         &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
         crate::process_output::Diagnostics,
-    ) -> Result<PreparedRuntime, String>
+    ) -> Result<crate::worker_client::ClientConfiguration, String>
     + Send
     + Sync;
 
@@ -47,8 +42,8 @@ struct Cancellation {
 }
 
 impl Startup {
-    /// Each name owns preparation and execution; only captured launch settings
-    /// and connection closure are shared with the default session.
+    /// Each name owns startup, preparation and execution. The shared initializer
+    /// retains launch settings and the first successful runtime discovery.
     pub fn named(&self, name: &str) -> Result<Self, String> {
         let runtime = Arc::new(Runtime {
             worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
@@ -76,7 +71,7 @@ impl Startup {
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
-        ) -> Result<PreparedRuntime, String>
+        ) -> Result<crate::worker_client::ClientConfiguration, String>
         + Send
         + Sync
         + 'static,
@@ -153,8 +148,8 @@ impl Startup {
                     initialize_worker.clear_resolver_stop_handle(&generation)?;
                     // Early control calls can launch once worker configuration
                     // is published. Record its metadata before that boundary.
-                    task_recording.configure(prepared.transcript);
-                    initialize_worker.configure(prepared.configuration);
+                    task_recording.configure(&prepared);
+                    initialize_worker.configure(prepared);
                     if prelaunch {
                         initialize_worker.prelaunch(&generation);
                     }

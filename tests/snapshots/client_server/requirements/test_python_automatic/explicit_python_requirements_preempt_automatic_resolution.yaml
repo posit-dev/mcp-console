@@ -8,14 +8,13 @@ result:
     - type: text
       text: "[done]"
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: import yaml12; yaml12.__name__
   requirements:
     python:
       - py-yaml12
+  timeout_ms: 0
 result:
   content:
     - type: text

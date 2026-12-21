@@ -15,8 +15,6 @@ result:
       text: |
         ready
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 stderr: >
   Warning: refusing automatic workspace writes to '<home>'; falling back

@@ -5,10 +5,13 @@ For reading a recording, retrieving omitted output, or making a report, see [Rec
 
 ## Storage and retention
 
+Console chooses the recording location at launch.
 If `.agents/console` already exists in the launch directory, recordings use `.agents/console/sessions/<run-id>/`.
 Otherwise they use `~/.agents/console/sessions/<run-id>/`; `MCP_CONSOLE_HOME` replaces that fallback Console directory.
 Console does not create a project `.agents` directory just to select project storage.
 There is no aggregate quota or automatic cleanup, so remove old recordings deliberately.
+
+## Recording activation
 
 The first received MCP `tools/call` targeting `send`, or a request on the optional [integrator control channel](INTEGRATOR_CONTROL.md), activates a recording for the Console process.
 Notes, polls, input, controls, rejected submissions, and requests cancelled before execution all activate recording.
@@ -23,37 +26,48 @@ Named sessions share this recording; each worker lifetime receives its own numbe
 Worker-start events retain the name so concurrent sessions and their replacements can be distinguished.
 Each cell gets a log file when execution starts, even if it produces no text output.
 
-```text
-recording/
-├── capture/
-│   ├── events.jsonl
-│   └── sessions/
-│       ├── 001/
-│       │   ├── startup.txt
-│       │   ├── startup-001.png
-│       │   ├── cell-001.txt
-│       │   ├── cell-001-001.png
-│       │   ├── cell-001-post.txt
-│       │   ├── cell-001-post-001.png
-│       │   └── cell-002.txt
-│       └── 002/
-│           └── startup.txt
-├── sessions/
-│   ├── session-001/
-│   │   ├── session.qmd
-│   │   ├── session.md
-│   │   └── images/
-│   └── session-002/
-│       ├── session.qmd
-│       └── session.md
-└── transcript.md
-```
+| Path within the recording                                                           | Contents                                                                  |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `capture/events.jsonl`                                                              | Protocol, lifecycle, and capture events.                                  |
+| `capture/sessions/NNN/startup.txt`                                                  | Text observed before the first cell.                                      |
+| `capture/sessions/NNN/cell-CCC.txt`                                                 | Text observed while cell `CCC` executes.                                  |
+| `capture/sessions/NNN/cell-CCC-post.txt`                                            | Text observed after cell `CCC` and before the next cell.                  |
+| `capture/sessions/NNN/startup-III.png`, `cell-CCC-III.png`, `cell-CCC-post-III.png` | Numbered images in the corresponding interval; non-PNG images use `.bin`. |
+| `sessions/session-NNN/session.qmd`                                                  | Notes, source, and dependency metadata for worker lifetime `NNN`.         |
+| `sessions/session-NNN/session.md`                                                   | Notes, submitted code, and assembled response previews for that worker.   |
+| `sessions/session-NNN/images/`                                                      | Retained session images for relative links in the report.                 |
+| `transcript.md`                                                                     | Readable calls, results, and links to retained output.                    |
 
-`transcript.md` records calls, notes, source, results, polls, input, controls, and worker session boundaries, with links to source documents and retained output.
+## Readable transcript and session documents
+
+`transcript.md` records calls, notes, source, results, polls, input, controls, and worker session boundaries, with links to session bundles and retained output.
 Notes appear as prose before any source in the same call; the journal retains the original `note` string in that call's arguments.
 Its Console process metadata and the journal's `recording_started` event retain the executable's version, including the Git revision for development builds when available.
 It preserves response previews and omission notices while leaving routine protocol and lifecycle details in the journal.
 Results describe response assembly; local transport delivery is recorded separately in `capture/events.jsonl`.
+
+### Session bundles
+
+A worker's first recorded source or note starts its bundle.
+The first `send` reply for that session once the worker is known includes the planned absolute host paths for the directory, source, and report.
+If a note arrives before acquisition, it waits for the selected session's next worker without starting one.
+An early reply can therefore precede the notice.
+A poll across sessions can carry several notices.
+Console retires each notice after successful local delivery and retries it on a later applicable reply if delivery fails.
+Cancellation can race with bytes already visible to a client.
+
+The notice does not wait for the files to appear or guarantee that writing will succeed.
+The writer updates both documents during the session.
+A reader can see an update in progress, and copying an active directory can capture different stages of the recording.
+The paths grant no permission to read the host filesystem.
+
+`session.md` groups response previews by the worker and interval that produced the output, even when a later poll collected it.
+It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
+A returned image that could not be retained gets a placeholder.
+Console neither runs user code to build the report nor expands the full logs into it.
+The report describes assembled responses.
+A cancelled reply and its retry can both appear.
+See the connection transcript and capture for other sessions, raw logs, and output that was never collected.
 
 Each `sessions/session-NNN/session.qmd` contains notes and source associated with that actual worker lifetime, including failed and rejected source, with error-permitting chunk options.
 Ordinary notes retain their Markdown and HTML.
@@ -61,14 +75,21 @@ A note containing recognized metadata delimiters, executable code syntax, or Qua
 Documents with notes select the Quarto engine from recorded source cells, so examples in notes do not change it: `knitr` for R, `jupyter` for Python or SQL without R, and `markdown` without source.
 This fallback covers common notebook annotations; it does not sanitize arbitrary Markdown or HTML, and Quarto may still preprocess shortcodes or inline syntax inside verbatim examples.
 The journal and Markdown transcript retain the original note text.
+
+### Source association
+
 Source admitted before worker acquisition stays pending until its worker is known, even if an initial response has already returned.
+If the first cell's requirements replace an unused prewarmed worker, only the replacement's QMD contains that cell.
+If an explicit restart cancels the cell before preparation selects a worker, its source and any accompanying note stay in the journal and Markdown transcript only.
 A validation-rejected restart leaves its source with the surviving addressed worker.
 A note submitted with source follows that source's worker association, including across a restart.
 Without source, a note belongs to the selected logical session's worker when the call is received, or waits for that session's next actual worker if none exists.
 Notes can create a bundle for a worker that receives no source.
-QMD entries follow original call order, with each note before any source from the same call, even when source association is delayed.
-A failed acquisition does not create a session; source documents and reports appear only after source or notes are associated.
+Notes and submissions follow original call order in both documents, with each note before any source from the same call, even when source association is delayed.
+A failed acquisition does not create a session, and a session without source or notes has no document paths to announce.
 Source and notes without a worker association remain in the journal and Markdown transcript.
+
+### Requirements and omitted operations
 
 QMD metadata records the owning session's accepted R and Python declarations, Python version and cutoff constraints, and DuckDB extension additions.
 Retained R requirements carry into replacement sessions; rejected additions do not change metadata, and replacement declarations do not rewrite the retiring session's document.
@@ -76,13 +97,13 @@ The original working directory is descriptive metadata rather than an execution 
 QMDs omit results, images, input, polls, and control wrappers.
 Existing recordings are not migrated or rewritten.
 
-An integrator evaluation can set `record: false` to omit its source, result, and associated output from the Markdown and QMD projections.
+An integrator evaluation can set `record: false` to omit its source, result, and associated output from the transcript and session documents, including image links and copies in the bundle.
 Inspection requests on that channel also stay out of those documents.
 Their journal events and raw capture remain retained under the same limits and failure behavior.
 Immediate integrator images use `capture/sessions/NNN/call-CCC-III.png`, where `CCC` is the call ID and `III` is the image number within that request.
 Their image-event owner identifies the session and call, without a cell or interval; each request has its own image retention budget using the limits below.
 
-### Output intervals
+## Output intervals
 
 Each actual worker session numbers executed cells from `001`.
 Notes, polls, input, controls, and rejected source do not create cells.
@@ -109,7 +130,7 @@ Console retains emitted text and images, not arbitrary files written by submitte
 Output observed before worker acquisition or after worker termination is retained in process-output events rather than assigned to a worker session.
 Omission notices for that output reference the capture journal.
 
-### Capture events and completion
+## Capture events and completion
 
 `capture/events.jsonl` records one JSON object per event, including MCP and integrator requests and responses, MCP notifications, canonical calls/results, worker lifetimes, dependency selections, and references to output logs and images.
 MCP protocol events reference the canonical send call/result records instead of duplicating their payloads.
@@ -129,68 +150,50 @@ Interrupting a surviving worker stays in its session.
 The journal can help inspect a recording with scripts or investigate a failed call.
 Its format may change between Console releases.
 
+### File completion
+
 Completed managed files become read-only while retaining their existing privacy permissions.
 Cell logs close at their cell boundary; startup and post-cell logs stay writable until their next boundary.
 Images become read-only after writing.
-The journal, Markdown transcript, and session documents remain writable until worker output, queued capture, source associations, result writers, and transport settlement can no longer update them.
+The journal, Markdown transcript, and both session documents remain writable until worker output, queued capture, source associations, result writers, and transport settlement can no longer update them.
 Directories remain writable while Console needs them.
 These permissions protect against accidental edits; abrupt termination can leave files writable.
 
 Returned paths refer to the Console host.
-Project paths are normally relative to the launch directory; fallback paths are absolute.
+Session bundle notices use absolute paths.
+For retained output, project paths are normally relative to the launch directory and fallback paths are absolute.
 A long-location notice may instead name a path relative to the selected Console directory.
 
-## Session bundles {#session-bundles}
+### Recording failures {#recording-failures}
 
-Each `sessions/session-NNN/` is a portable bundle of notes, source, recorded results, and images for one actual worker lifetime.
-The first send response after a bundle becomes available includes a separate notice with its directory, QMD, and Markdown paths on the Console host.
-Each path is a JSON string on one line; decode its quotes and escapes to recover the filesystem path, including any embedded line breaks.
-Execution previews retain their existing 8 KiB budget; the discovery notice adds location metadata without reducing or expanding the captured output preview.
-Restarts and automatic replacement produce separate bundles and notices when their source documents become available.
-A session with no associated source or notes has no bundle to announce.
-Initialization, discovery, and pings never publish a recording or a bundle.
-
-`session.qmd` contains notes, source, and accepted dependency metadata without captured output.
-Review the code and supply its data, connections, and environment before executing a working copy.
-The original working directory is descriptive metadata, not an execution root imposed on the copy.
-The document includes an `ir render session.qmd` hint; IR rendering requires R, even when the recorded session used only Python.
-Each chunk permits errors so failed submissions can remain without stopping later chunks.
-These options do not assert that a submission succeeded or failed in the recorded session.
-
-`session.md` groups notes, recorded source, and assembled client-facing results into prose, source chunks, output blocks, errors, and images.
-Results collected through later polls stay with their actual cells and observed intervals.
-Cell completion notes come from recorded worker receipts; they do not assert successful evaluation or client receipt.
-Startup and between-cell output remain distinguishable; polling and control request wrappers are omitted.
-Output previews and omission notices are preserved; raw logs are never expanded into results the model was not shown.
-The raw logs mentioned in notices are supplementary and remain in capture.
-Images use portable relative links and preserve their emitted format.
-The images directory can also retain emitted images omitted from a response preview; the report links only displayed results.
-If an inline image was not retained by capture, the report says it is unavailable rather than inventing a file.
-
-Console updates documents from recording events and assembled results, without invoking Quarto, executing source, repeating SQL, or recomputing plots.
-The bundle includes current source, including an executing cell, and only results assembled so far.
-A recorded result proves response assembly; local transport delivery is separate evidence in capture, and neither proves that a model read it.
-
-The QMD is atomically replaced; the report updates in place and can be read partway through an update.
-Images are written before a report links to them.
-A live bundle is a progress view, not an atomic archive snapshot.
-Replacing managed bundle directories with symlinks disables their projection; Console does not write through those links.
-Its documents remain writable until recording finalization, when pending source associations, results, output, and delivery owners have settled.
-Managed images become read-only after writing, and completed documents become read-only while retaining their privacy permissions.
-Abrupt termination can leave files writable or projections incomplete.
-
-Copy a whole bundle with ordinary filesystem tools; no runtime export API or privileged destination write exists.
-Copying needs read access on the Console host and write access at the destination.
-Path discovery grants neither permission.
-The included content and image links do not depend on the recording's original location.
-Copies can preserve read-only permissions; make a working copy writable before editing.
-Existing recordings are not migrated or rewritten.
-
-<span id="recording-failures"></span>
-
-Recording can fail while computation continues.
+Recording can fail or fall behind while computation continues.
 A notice identifies files or artifacts that are unavailable or only partially retained; do not assume all output was saved.
-If a stalled journal writer exhausts the bounded protocol backlog, Console disables recording and reports the failure on stderr while continuing to receive MCP traffic.
+
+A background writer performs all recording I/O, so recording files can trail the replies that describe them.
+Replies do not wait for the writer, except when an omission notice names retained files: the reply waits up to 5 seconds for the writer to reach them.
+If the writer is still behind, the notice gives the same path and adds `recording writer stalled; retained files may be missing or incomplete`.
+If the writer is still behind on the recording's first write, there is no directory yet, so the omission notice gives no log path and adds `recording writer stalled; retained files are not yet published` instead; later notices give the path once the writer resumes.
+The files are completed if the writer resumes.
+While the backlog remains, later replies with such notices carry the same warning without waiting again.
+If recording has stopped, the notice gives the same path and adds `recording stopped; retained files may be missing or incomplete` because output still queued for the writer when it stopped was discarded.
+Integrator previews and preview subscriptions do not wait for the writer.
+Their omission notices include these warnings only if recording has stopped or a backlog that a reply's bounded wait gave up on remains.
+Before the writer publishes the recording, their notices omit the path and say `retained files are not yet published`; a preview subscription sends a new snapshot with the path when the recording is published.
+
+A failed write to an output file is reported by the first reply that waits for the writer and still holds output from that file.
+A reply that shows the file's output in full does not report the failure.
+In both cases, the file's `cell_output` or `session_output` event records the retained and discarded byte counts.
+
+Creating an output file is limited to 5 seconds.
+A creation that takes longer is reported as a file that was not created.
+Until the creation returns, later output files are not created either, and it can leave an empty file behind.
+
+When the backlog exceeds 16 MiB or 512 operations, output text and images wait for the writer, slowing a worker that produces them faster than they can be recorded to the writer's pace.
+Console also waits before reading the next MCP message or integrator request when 64 operations, or 16 MiB of operations, without output text or images are queued, slowing a burst of requests to the writer's pace.
+Queued output text and images do not count toward that bound, so a worker flooding output does not delay the request that interrupts it.
+If the writer completes no operation for 5 seconds while output, images, or the next request wait for it, or if its backlog reaches 1,024 operations or 64 MiB excluding queued output text and images, Console disables recording, reports the failure on stderr, and continues to receive MCP traffic.
+The writer prints the report after its current filesystem call returns.
+Shutdown still waits for the writer without a limit ([RT-6](TODO.md)).
 
 The recording journal and generated file formats are not independently versioned APIs.
 Implementation and failure-handling details belong in [Architecture](ARCHITECTURE.md#output-and-delivery).

@@ -164,6 +164,7 @@ def test_notes_keep_request_order_while_source_waits_for_discovery(
                     "[running; poll with an empty send]"
                 ), pending
                 client.expect(note=after)
+                assert not client.bundle_notices
                 discovery.release()
                 client.expect("[1] 42\n")
                 transcript = client.finish()
@@ -195,4 +196,9 @@ def test_notes_keep_request_order_while_source_waits_for_discovery(
         assert all(quarto.count(part) == 1 for part in parts), quarto
         positions = [quarto.index(part) for part in parts]
         assert positions == sorted(positions), quarto
+        report = (recording / "sessions/session-001/session.md").read_text()
+        fragments = [before, accompanying, "42L", after]
+        assert all(report.count(part) == 1 for part in fragments), report
+        offsets = [report.index(part) for part in fragments]
+        assert offsets == sorted(offsets), report
         return normalize_recording(transcript, workspace)

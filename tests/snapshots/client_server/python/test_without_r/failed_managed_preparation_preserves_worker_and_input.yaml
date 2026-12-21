@@ -12,8 +12,6 @@ result:
       text: |
         42
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   control: restart
@@ -116,6 +114,18 @@ result:
 ---
 send:
   control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
 result:
   content:
     - type: text
@@ -154,6 +164,18 @@ result:
 ---
 send:
   control: interrupt
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
 result:
   content:
     - type: text
@@ -323,5 +345,3 @@ result:
         accepted
         [done]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-002

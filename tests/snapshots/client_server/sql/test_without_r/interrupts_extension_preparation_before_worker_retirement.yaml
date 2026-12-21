@@ -9,8 +9,6 @@ result:
         -----
         1
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   python: >-
@@ -45,10 +43,6 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
               "duckdb"
             ],
             "duckdb": [
@@ -69,10 +63,6 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
       duckdb:
         - icu
@@ -107,10 +97,6 @@ result:
           "requirements": {
             "r": [],
             "python": [
-              "numpy",
-              "pandas",
-              "matplotlib",
-              "plotnine",
               "duckdb"
             ],
             "duckdb": [
@@ -131,10 +117,6 @@ result:
     requirements:
       r: []
       python:
-        - numpy
-        - pandas
-        - matplotlib
-        - plotnine
         - duckdb
       duckdb:
         - icu

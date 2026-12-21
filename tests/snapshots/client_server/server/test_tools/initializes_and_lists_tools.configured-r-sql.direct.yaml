@@ -13,7 +13,11 @@ result:
     tools: {}
   serverInfo:
     name: mcp-console
+    title: MCP Console
     version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
   instructions: >-
     Persistent R and SQL REPL for calculations, data exploration and
     analysis, database queries, debugging, simulations, and plots. Reuse
@@ -28,6 +32,7 @@ input:
 result:
   tools:
     - name: send
+      title: Run code
       description: >-
         Persistent R and SQL REPL for calculations, data exploration and
         analysis, database queries, debugging, simulations, and plots. Reuse
@@ -59,9 +64,9 @@ result:
         `requirements.action="add"`.
 
 
-        Execution previews and their notices have an 8 KiB limit, retaining head
-        and tail; images have separate limits. Separate notices give session
-        bundle paths on the Console host.
+        Execution previews, including status and omission notices, keep the head
+        and tail within 8 KiB. Images have separate limits. A separate notice
+        gives planned session bundle paths on the Console host.
 
 
         Evaluated code runs without a sandbox, with the server's permissions,
@@ -84,8 +89,10 @@ result:
               UTF-8/ASCII source for other formats. Capture long documentation with
               `text <- capture.output(print(?pkg::topic))`, then print line ranges
               with `writeLines()`. `.console$sql_connection()` returns the active
-              native DBI connection for DBI/dplyr, or errors if another runtime owns
-              SQL. Select a user-owned DBI connection for SQL cells with
+              native DBI connection for DBI/dplyr, or a reticulate proxy for another
+              runtime's connection. Call proxy methods with `$` and convert their
+              results with `reticulate::py_to_r()`. Select a user-owned DBI connection
+              or bridged DB-API connection for SQL cells with
               `.console$sql_connection(connection)`; restore managed DuckDB with
               `.console$sql_connection(NULL)`. Never disconnect the managed
               connection; restore it before disconnecting a selection. After R-owned
@@ -144,8 +151,8 @@ result:
               Select a session by name (default: "default"). A new name starts an independent session
               with its first code cell. Each session retains its own variables, database
               state, and requirements; different sessions can execute concurrently. Supply the name
-              again to poll, interrupt, or restart it. An empty call without session polls all active
-              sessions and lists their statuses. Restart without code or nonempty stdin stops a named
+              again to poll, interrupt, or restart it. An empty call without session collects output
+              from all active sessions. Restart without code or nonempty stdin stops a named
               session until its next code or nonempty-input call; the default session restarts immediately.
             type: string
             default: default
@@ -215,8 +222,10 @@ result:
                   whole declaration without defaults; omitted lists/constraints are empty,
                   even with only action supplied. reset restores startup defaults and
                   rejects payload fields. Changed set/reset with a live worker require
-                  control="restart"; unchanged declarations are no-ops. set accepts the
-                  complete accumulated manifest without add's per-list limit.
+                  control="restart". Repeating a prepared declaration is a no-op. An
+                  initial set prepares its entries even when they match startup defaults.
+                  set accepts the complete accumulated manifest without add's per-list
+                  limit.
                 type: string
                 enum:
                   - get

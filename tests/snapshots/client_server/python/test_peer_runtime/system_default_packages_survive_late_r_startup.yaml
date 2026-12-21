@@ -10,71 +10,28 @@ result:
       text: |-
         {
           "requirements": {
-            "r": [
-              "DBI",
-              "dbplyr",
-              "dplyr",
-              "duckdb",
-              "ggplot2",
-              "nanoarrow",
-              "reticulate",
-              "tidyverse",
-              "yyjsonr"
-            ],
+            "r": [],
             "python": [],
-            "duckdb": [
-              "icu",
-              "json",
-              "sqlite"
-            ],
+            "duckdb": [],
             "python_version": [],
             "exclude_newer": null
           },
-          "prepared": true,
+          "prepared": false,
           "runtime_requirements": {
-            "r": [
-              "DBI",
-              "duckdb",
-              "jsonlite",
-              "nanoarrow",
-              "pillar",
-              "reticulate",
-              "tibble",
-              "utf8"
-            ],
+            "r": [],
             "python": []
           }
         }
   structuredContent:
     requirements:
-      r:
-        - DBI
-        - dbplyr
-        - dplyr
-        - duckdb
-        - ggplot2
-        - nanoarrow
-        - reticulate
-        - tidyverse
-        - yyjsonr
+      r: []
       python: []
-      duckdb:
-        - icu
-        - json
-        - sqlite
+      duckdb: []
       python_version: []
       exclude_newer: ~
-    prepared: true
+    prepared: false
     runtime_requirements:
-      r:
-        - DBI
-        - duckdb
-        - jsonlite
-        - nanoarrow
-        - pillar
-        - reticulate
-        - tibble
-        - utf8
+      r: []
       python: []
   isError: false
 ---
@@ -89,8 +46,6 @@ result:
         [elapsed: <elapsed>s since admission; no new output]
         [running; poll with an empty send]
   isError: false
-session_bundles:
-  - <recording>/sessions/session-001
 ---
 send:
   session: default
