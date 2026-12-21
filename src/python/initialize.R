@@ -508,25 +508,27 @@ base::local(
       })
       original_inject_r <- namespace$py_inject_r
       replace_binding("py_inject_r", function() {
-        # Reticulate defines class R(object) in the workspace and skips
-        # injection if hasattr(main, "r"). Hide module __getattr__ too, so
-        # that probe only sees real bindings.
+        # Reticulate creates and deletes class R(object) in __main__. Run
+        # its injector in a private module so tracing and background threads
+        # never see temporary bindings or lose writes to the live workspace.
+        module <- reticulate::import("types", convert = FALSE)$ModuleType(
+          "__main__"
+        )
+        builtins <- reticulate::import_builtins(convert = FALSE)
+        inject <- original_inject_r
+        environment(inject) <- list2env(
+          list(
+            import_main = function(convert) module,
+            py_run_string = function(code) {
+              builtins$exec(code, module$`__dict__`)
+            }
+          ),
+          parent = namespace
+        )
+        inject()
+        state$r_proxy <- module$r
         workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
-        saved <- list()
-        on.exit({
-          for (name in names(saved)) {
-            reticulate::py_set_item(workspace, name, saved[[name]])
-          }
-        })
-        for (name in c("__getattr__", "R", "r", "object")) {
-          value <- reticulate::py_get_item(workspace, name, silent = TRUE)
-          if (!is.null(value)) {
-            saved[[name]] <- value
-            reticulate::py_del_item(workspace, name)
-          }
-        }
-        original_inject_r()
-        state$r_proxy <- reticulate::py_get_item(workspace, "r")
+        builtins$dict$setdefault(workspace, "r", state$r_proxy)
         TRUE
       })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)

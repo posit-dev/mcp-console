@@ -180,12 +180,23 @@ def test_gets_selects_and_resets_the_active_native_connection(
         python = code("""
             import builtins
             import sqlite3
+            import sys
 
             assert "_console" not in globals()
             assert "sql_connection" not in vars(builtins)
             assert "console_sql_connection" not in vars(builtins)
             R = marker = object()
-            borrowed_r = _console.sql_connection()
+
+
+            def observe_binding(frame, event, arg):
+                assert globals().get("R") is marker
+
+
+            sys.settrace(observe_binding)
+            try:
+                borrowed_r = _console.sql_connection()
+            finally:
+                sys.settrace(None)
             assert R is marker
             assert r["function(connection) identical(connection, sqlite)"](borrowed_r)
             assert (
