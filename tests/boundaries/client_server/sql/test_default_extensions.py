@@ -81,6 +81,41 @@ def assert_semantic_defaults(
 
 @requires(SQL, R, command("ir"))
 @executions(DIRECT, SANDBOXED)
+def test_installed_r_keeps_native_extension_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        env, _ = r_test_environment()
+        env["R_LIBS"] = str(installed_r_library(env, "duckdb"))
+        env.pop("MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", None)
+        with McpClient(
+            binary,
+            execution.serve(
+                "--no-config",
+                "-c",
+                "r.resolution=disabled",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+            ),
+            env,
+            Path(directory),
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                '[1] ""\n',
+                # fmt: r
+                r=code("""
+                    DBI::dbGetQuery(
+                      .console$sql_connection(),
+                      "SELECT current_setting('extension_directory') AS path"
+                    )$path
+                    """),
+            )
+            return client.finish()
+
+
+@requires(SQL, R, command("ir"))
+@executions(DIRECT, SANDBOXED)
 def test_installed_r_keeps_relative_host_extension_directory(
     binary: Path, execution: Execution
 ) -> Transcript:

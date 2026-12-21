@@ -327,6 +327,10 @@ impl WorkerRuntime {
         }
         if let Some(directory) = duckdb_extension_directory {
             command.env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY, directory);
+        } else if builtin {
+            // Preinstalled providers use DuckDB's native default. Remove the
+            // sandbox cache assignment even when Python has yet to be inspected.
+            command.env_remove(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY);
         }
         command.env(
             "MCP_CONSOLE_DYNAMIC_ENVIRONMENT_RESOLUTION",
