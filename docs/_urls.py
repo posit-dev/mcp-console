@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Publish lowercase directory URLs without changing documentation sources."""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -130,7 +131,9 @@ for path in pages:
     # live updates. Keep them in preview and attach its reload client to the
     # relocated copies, which the server otherwise treats as static files.
     if preview and source != destination:
-        html += "\n" + preview_client
+        html += "\n" + preview_client.replace(
+            "PAGE_REVISION", sha256(html.encode()).hexdigest()
+        )
     write_changed(site / destination, html)
     if not preview and source != destination:
         path.unlink()
