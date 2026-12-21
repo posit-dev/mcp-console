@@ -1456,6 +1456,44 @@ class WindowsConsole(unittest.TestCase):
             r="stopifnot(py$answer == 42L); cat('round trip complete')",
         )
 
+    def test_incompatible_python_preserves_running_r(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        # This Python can run the inspection, but R cannot load its DLL.
+        subprocess.run(
+            [
+                "uv",
+                "python",
+                "install",
+                "cpython-3.14-windows-x86-none",
+                "--install-dir",
+                directory.name,
+                "--no-bin",
+                "--no-registry",
+            ],
+            check=True,
+        )
+        (python,) = Path(directory.name).glob("cpython-*/python.exe")
+        session = Session(
+            preinstalled_r_environment(),
+            python=python,
+            overrides=["r.resolution=disabled"],
+        )
+        self.addCleanup(session.close)
+        session.initialize()
+        started = session.send(r="retained <- 41L; cat(R.version$arch)")
+        arch = started["content"][0]["text"]
+        result = session.send(python="raise AssertionError('cell should not run')")
+        self.assertEqual(
+            result["content"][0]["text"].replace("\\", "/"),
+            f"Error: Python at '{python.as_posix()}' (win32, 32bit) is incompatible with this build of R ({arch}).\n"
+            'See the Python "Order of Discovery" here: https://rstudio.github.io/reticulate/articles/versions.html#order-of-discovery.\n',
+        )
+        session.expect(
+            "42",
+            r="stopifnot(!reticulate::py_available(initialize = FALSE)); print(retained + 1L)",
+        )
+
     def test_r_initializes_before_python(self):
         session = self.session()
         # fmt: r

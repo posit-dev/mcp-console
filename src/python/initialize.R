@@ -158,27 +158,23 @@ base::local(
         .Call("mcp_console_captured_python"),
         error = inspection_error
       )
-      if (!is.null(captured)) {
-        config <- state$conversion_config(jsonlite::fromJSON(captured))
-        state$check_python_version(config)
-        inspected <<- captured
-        selected <<- config
-        return(config)
+      config <- if (!is.null(captured)) {
+        state$conversion_config(jsonlite::fromJSON(captured))
+      } else {
+        if (!is.null(required_module)) {
+          components <- strsplit(required_module, ".", fixed = TRUE)
+          required_module <- components[[1L]][[1L]]
+        }
+        # Preserve the call name in R's discovery error diagnostics.
+        py_discover_config <- reticulate:::py_discover_config
+        local({
+          previous_options <- options(reticulate.python.initializing = TRUE)
+          on.exit(options(previous_options), add = TRUE)
+          py_discover_config(required_module, use_environment)
+        })
       }
-
-      # Keep reticulate's discovery and its R-side selection hints in one place.
-      if (!is.null(required_module)) {
-        required_module <- strsplit(required_module, ".", fixed = TRUE)[[1L]][[
-          1L
-        ]]
-      }
-      # Preserve the call name in R's discovery error diagnostics.
-      py_discover_config <- reticulate:::py_discover_config
-      config <- local({
-        previous_options <- options(reticulate.python.initializing = TRUE)
-        on.exit(options(previous_options), add = TRUE)
-        py_discover_config(required_module, use_environment)
-      })
+      # A successful inspection in a child does not imply that R can load
+      # its Python library. Reject incompatible selections before attachment.
       python_not_found <- function(message) {
         hint <- paste0(
           'See the Python "Order of Discovery" here: ',
@@ -205,20 +201,22 @@ base::local(
         python_not_found(message)
       }
       state$check_python_version(config)
-      # Discovery retains reticulate's selection precedence and metadata.
-      # Console owns the embedding fields consumed by both native startup
-      # and reticulate's later attachment to that same interpreter.
-      inspected <<- tryCatch(
-        .Call("mcp_console_inspect_python", config$python),
-        error = inspection_error
-      )
-      identity <- jsonlite::fromJSON(inspected)
-      embedding <- identity$embedding
-      config$platform <- identity$platform
-      config$python <- embedding$python
-      config$executable <- embedding$python
-      config$libpython <- embedding$libpython
-      config$pythonhome <- embedding$python_home
+      if (is.null(captured)) {
+        # Preserve reticulate's discovery metadata. Console owns the embedding
+        # fields for both native startup and reticulate's later attachment.
+        captured <- tryCatch(
+          .Call("mcp_console_inspect_python", config$python),
+          error = inspection_error
+        )
+        identity <- jsonlite::fromJSON(captured)
+        embedding <- identity$embedding
+        config$platform <- identity$platform
+        config$python <- embedding$python
+        config$executable <- embedding$python
+        config$libpython <- embedding$libpython
+        config$pythonhome <- embedding$python_home
+      }
+      inspected <<- captured
       selected <<- config
       config
     }
