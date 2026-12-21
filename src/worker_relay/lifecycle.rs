@@ -1,6 +1,6 @@
 //! Shared relay policy; native owners retire their worker and I/O before finish.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use super::event_writer::{EventSender, EventWriter};
@@ -8,26 +8,40 @@ use crate::relay_protocol::RelayEvent;
 
 pub(super) const WORKER_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
 
+pub(super) fn expected_sideband_eof(
+    reader: &crate::sideband::Reader,
+    error: &std::io::Error,
+    interrupted: &Mutex<bool>,
+) -> bool {
+    error.kind() == std::io::ErrorKind::UnexpectedEof
+        && (!reader.has_buffered_data() || *interrupted.lock().expect("worker termination result"))
+}
+
 #[derive(Default)]
-pub(super) struct Retirement(Option<Instant>);
+pub(super) struct Retirement {
+    deadline: Option<Instant>,
+    // Only a partial EOF needs the result. Hold this lock from the pipe
+    // check until the native owner knows whether it killed a live writer.
+    pub(super) frame_interrupted: Arc<Mutex<bool>>,
+}
 
 impl Retirement {
     pub(super) fn accepts_commands(&self) -> bool {
-        self.0.is_none()
+        self.deadline.is_none()
     }
 
     pub(super) fn remaining(&self) -> Option<Duration> {
-        self.0
+        self.deadline
             .map(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     pub(super) fn start_if_idle(&mut self, deadline: impl FnOnce() -> Instant) -> bool {
-        if self.0.is_some() {
+        if self.deadline.is_some() {
             return false;
         }
         // Closing admission and retaining the first budget are one transition.
         // Later EOF or control observations cannot renew worker lifetime.
-        self.0 = Some(deadline());
+        self.deadline = Some(deadline());
         true
     }
 

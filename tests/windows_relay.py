@@ -577,6 +577,35 @@ class WindowsRelay(unittest.TestCase):
     def test_clean_controller_eof_retires_without_shutdown_acceptance(self):
         self.shutdown_admission("retirement_eof")
 
+    def test_forced_stop_preserves_unread_partial_eof(self):
+        process, kernel, worker, _ = self.start("retirement_closed_tail")
+        process.stdin.write(b'{"kind":"evaluate","language":"r","source":"output"}\n')
+        process.stdin.flush()
+        # Keep stdout blocked until the worker has closed its sideband and
+        # the relay has terminated it. Readable bytes can outlive the writer.
+        self.assertEqual(self.framing_stream.readline(), b"closed\n")
+        self.assertEqual(process.stdout.peek(1)[:1], b"{")
+        process.stdin.write(b'{"kind":"shutdown","grace_millis":0}\n')
+        process.stdin.flush()
+        self.assertEqual(kernel.WaitForSingleObject(worker, 10000), 0)
+        events = self.finish(process)
+        # Shutdown admission can interleave with queued output.
+        started = {"kind": "shutdown_started"}
+        self.assertIn(started, events[1:-5])
+        events.remove(started)
+        self.assertEqual(
+            events[0], {"kind": "console_output", "data": "x" * (1024 * 1024)}
+        )
+        self.assertEqual(
+            events[1:1025],
+            [{"kind": "console_output", "data": f"{i:04}"} for i in range(1024)],
+        )
+        assert_failure_tail(
+            events[1025:],
+            "worker sideband read failed: worker sideband closed midway through a frame",
+            {"kind": "worker_exited", "code": 1},
+        )
+
     def test_retires_after_sideband_forwarding_fails_with_blocked_stdout(self):
         process, kernel, worker, _ = self.start("retirement_backpressure")
         process.stdin.write(b'{"kind":"evaluate","language":"r","source":"output"}\n')

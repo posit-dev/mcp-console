@@ -16,7 +16,7 @@ Windows uses the same message shapes over native pipes, process handles, and int
 Each direction has one writer emitting complete UTF-8 JSONL frames.
 Unknown kinds/fields, wrong types, malformed JSON, and partial-frame EOF fail an open command transport.
 The first explicit shutdown ends command parsing; trailing command bytes are ignored.
-Worker output remains strictly framed through retirement.
+The relay validates complete worker frames through retirement.
 
 Raw stream chunks use text events when the complete chunk is valid UTF-8 and padded standard base64 otherwise.
 Incremental decoding belongs to the server.
@@ -74,7 +74,11 @@ Public interrupt grace and follow-up cells belong to [send ordering](API.md#oper
 
 Retirement cancels local I/O before joining tasks and drains available output within bounds.
 It cannot wait indefinitely for descendants holding streams or a blocked consumer.
-Forced retirement can abandon an incomplete trailing sideband frame; malformed ordinary traffic still fails the boundary.
+The relay forwards complete frames even if it has to kill the worker.
+Just before killing the worker, the relay checks for a closed pipe and leaves all bytes for the reader.
+If a partial frame reaches EOF during the kill, the reader waits for the termination result.
+It discards the unfinished tail only if the pipe was still open and the forced stop took effect.
+Ordinary partial EOF, malformed complete frames, and I/O failures remain errors.
 
 No bytes follow their stream closure, and no event follows the final child exit/signal event.
 Clean output EOF requires expected stream closures and the worker outcome.

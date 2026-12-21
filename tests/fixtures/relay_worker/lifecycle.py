@@ -41,6 +41,12 @@ if scenario.startswith("retirement_"):
                     os.close(writer)
                     writer = -1
                 elif command["kind"] == "shutdown":
+                    if scenario == "retirement_receipt":
+                        # Leave the last frame open until the relay kills us.
+                        os.write(
+                            writer,
+                            b'{"kind":"console_output","data":"final"}\n{"kind":',
+                        )
                     checkpoint.sendall(b"shutdown\n")
         # Remain alive even if the relay closes the command sideband.
         signal.pause()
