@@ -59,6 +59,7 @@ def test_modern_discovery_and_tool_results_identify_server(binary: Path) -> Tran
         assert result["resultType"] == "complete" and not result["isError"], result
         assert result["_meta"][SERVER_INFO] == identity, result
         assert isinstance(result["_meta"][RUNTIME_META]["r"], bool), result
+        assert result["_meta"][RUNTIME_META]["rEnabled"] is True, result
 
         failed = client.request(
             "tools/call",
