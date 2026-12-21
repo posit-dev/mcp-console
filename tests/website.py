@@ -3,6 +3,7 @@
 
 from html.parser import HTMLParser
 import ast
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -21,7 +22,7 @@ from urllib.request import urlopen
 from xml.etree import ElementTree
 
 from bs4 import BeautifulSoup
-from websockets.sync.client import connect
+from playwright.async_api import async_playwright
 from yaml12 import read_yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -961,25 +962,7 @@ class WebsiteTests(unittest.TestCase):
                             self.assertIn("QuartoPreview", response.read().decode())
 
                 source = workspace / "docs/BUILTIN_RUNTIME.md"
-                marker = "Preview updates this guide without restarting the server."
-                with connect(
-                    base.replace("http:", "ws:") + "/builtin_runtime/",
-                    proxy=None,
-                    open_timeout=15,
-                ) as client:
-                    source.write_text(source.read_text() + f"\n{marker}\n")
-                    deadline = time.monotonic() + 180
-                    while True:
-                        message = client.recv(
-                            timeout=max(0, deadline - time.monotonic())
-                        )
-                        if message.startswith("reload"):
-                            self.assertEqual(message, "reload")
-                            break
-                with urlopen(base + "/builtin_runtime/", timeout=15) as response:
-                    html = response.read().decode()
-                self.assertIn(marker, html)
-                self.assertIn("quarto-preview.js", html)
+                asyncio.run(self.assert_preview_reload(base, source))
                 self.assertIsNone(process.poll(), "".join(log))
             finally:
                 if process.poll() is None:
@@ -1011,6 +994,78 @@ class WebsiteTests(unittest.TestCase):
                     "quarto-preview.js",
                     (site / route.lstrip("/") / "index.html").read_text(),
                 )
+
+    async def assert_preview_reload(self, base: str, source: Path) -> None:
+        url = base + "/builtin_runtime/"
+        marker = "Preview updates this guide without restarting the server."
+        async with async_playwright() as playwright:
+            browser = await playwright.chromium.launch(channel="chrome")
+            page = await browser.new_page()
+            # The remote badge script can delay DOMContentLoaded.
+            await page.route(
+                "https://cdn.jsdelivr.net/**/badge.min.js", lambda route: route.abort()
+            )
+
+            # Playwright reports a socket when its request starts. Wait for
+            # Chrome to confirm the guide's upgrade, then follow that socket.
+            network = await page.context.new_cdp_session(page)
+            await network.send("Network.enable")
+            events: asyncio.Queue[dict] = asyncio.Queue()
+            for event in (
+                "Network.webSocketCreated",
+                "Network.webSocketHandshakeResponseReceived",
+                "Network.webSocketFrameReceived",
+                "Network.webSocketFrameError",
+                "Network.webSocketClosed",
+            ):
+                network.on(event, events.put_nowait)
+
+            async def receive(socket_id: str) -> dict:
+                while True:
+                    event = await events.get()
+                    if event["requestId"] != socket_id:
+                        continue
+                    if "response" not in event:
+                        self.fail(event.get("errorMessage", "Preview socket closed"))
+                    return event["response"]
+
+            # Let the guide finish its startup check before editing. Otherwise
+            # that check can reload the tab before Quarto sends its event.
+            async with (
+                asyncio.timeout(15),
+                page.expect_response(
+                    lambda response: (
+                        response.url == url
+                        and response.request.resource_type == "fetch"
+                    )
+                ) as initial,
+            ):
+                await page.goto(url, wait_until="domcontentloaded")
+                self.assertEqual(page.url, url)
+                endpoint = url.replace("http:", "ws:")
+                while True:
+                    socket = await events.get()
+                    if "url" in socket and socket["url"].partition("?")[0] == endpoint:
+                        socket_id = socket["requestId"]
+                        break
+                upgrade = await receive(socket_id)
+                self.assertEqual(upgrade["status"], 101)
+                revision = await initial.value
+                self.assertEqual(revision.status, 200)
+                self.assertNotIn(marker, await revision.text())
+
+            source.write_text(source.read_text() + f"\n{marker}\n")
+            async with asyncio.timeout(180):
+                while True:
+                    frame = await receive(socket_id)
+                    message = frame["payloadData"]
+                    if message.startswith("reload"):
+                        self.assertEqual(message, "reload")
+                        break
+            await page.get_by_text(marker, exact=True).wait_for(timeout=15_000)
+            self.assertEqual(page.url, url)
+            self.assertIn("quarto-preview.js", await page.content())
+            await browser.close()
 
     def test_get_started_has_connection_navigation(self) -> None:
         soup = BeautifulSoup(
