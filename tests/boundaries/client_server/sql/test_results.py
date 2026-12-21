@@ -788,16 +788,21 @@ def test_bridged_connections_preserve_results_and_transactions(
         client.expect(None, sql="SELECT id FROM values_table")
         client.expect(
             # fmt: python
-            python=code("""
+            python=code(r"""
                 def __getattr__(name):
                     if name in ("R", "r"):
                         return 123
                     raise AttributeError(name)
 
 
-                r, object = 42, 43
+                # Converting this signature to R would fail on the embedded NUL.
+                def r(separator="\x00"):
+                    return 42
+
+
+                object = 43
                 borrowed_r = _console.sql_connection()
-                assert (r, object) == (42, 43)
+                assert (r(), object) == (42, 43)
                 assert "R" not in globals() and __getattr__("R") == 123
                 """),
         )
@@ -807,7 +812,7 @@ def test_bridged_connections_preserve_results_and_transactions(
             # fmt: python
             python=code("""
                 _console.sql_connection(borrowed_r)
-                assert r == 42
+                assert r() == 42
                 del r
                 assert r["function(con) identical(con, selected_r)"](borrowed_r)
                 """),

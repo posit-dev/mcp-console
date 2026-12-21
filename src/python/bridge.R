@@ -496,7 +496,7 @@ base::local(
       # A user initialization hook can select an R connection through Python
       # before Console's onPyInit hook runs.
       services <- reticulate::import("_mcp_console_services", convert = FALSE)
-      services$`_r_proxy` <- r_proxy
+      services$`_r_proxy` <- r_module$r
       services$r_capsule_type <- reticulate:::py_capsule(NULL)$`__class__`
       # Keep the capsule intact through reticulate's do.call(). Converting
       # first could evaluate a quoted expression before SQL validates it.

@@ -509,7 +509,7 @@ base::local(
         original_use_python(python, required)
       })
       original_inject_r <- namespace$py_inject_r
-      replace_binding("py_inject_r", function() {
+      new_r_module <- function() {
         # Reticulate creates and deletes class R(object) in __main__. Run
         # its injector in a private module so tracing and background threads
         # never see temporary bindings or lose writes to the live workspace.
@@ -528,9 +528,19 @@ base::local(
           parent = namespace
         )
         inject()
-        state$r_proxy <- module$r
-        workspace <- reticulate::import_main(convert = FALSE)$`__dict__`
-        builtins$dict$setdefault(workspace, "r", state$r_proxy)
+        module
+      }
+      replace_binding("py_inject_r", function() {
+        # Reticulate repeats this for every Python chunk in a knitr document.
+        if (is.null(state$r_module)) {
+          state$r_module <- new_r_module()
+        }
+        # Discard setdefault's result in Python. Even with convert = FALSE,
+        # reticulate would inspect the signature of an existing function.
+        reticulate::import_builtins(convert = FALSE)$exec(
+          "__import__('__main__').__dict__.setdefault('r', r)",
+          state$r_module$`__dict__`
+        )
         TRUE
       })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)
