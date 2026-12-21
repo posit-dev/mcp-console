@@ -25,8 +25,7 @@ pub fn load(
     overrides: &[String],
     required: &[PathBuf],
 ) -> Result<Loaded, String> {
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
+    let mut layers = Layers::new(defaults)?;
     let mut sources = Vec::new();
     let mut identities = std::collections::HashSet::new();
     for path in paths {
@@ -63,46 +62,81 @@ pub fn load(
                 }
                 let source = std::fs::read_to_string(&absolute)
                     .map_err(|error| format!("cannot read '{}': {error}", path.display()))?;
-                let mut overlay =
+                let overlay =
                     yaml::load(&source).map_err(|error| format!("{}: {error}", path.display()))?;
-                normalize_layer(&mut overlay);
-                merge(
-                    value.get_or_insert_with(|| Value::Object(Map::new())),
-                    overlay,
-                );
+                layers.apply(overlay);
                 sources.push(path.clone());
             }
         }
     }
-    apply_values(&mut value, overrides, "override")?;
     Ok(Loaded {
-        value,
+        value: layers.finish(overrides)?,
         paths: sources,
     })
 }
 
-fn apply_values(value: &mut Option<Value>, arguments: &[String], kind: &str) -> Result<(), String> {
-    for argument in arguments {
-        let (key, source) = argument
-            .split_once('=')
-            .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
-        let key = key.trim();
-        let context = |error| format!("invalid configuration {kind} '{key}': {error}");
-        let keys: Vec<_> = key.split('.').map(str::trim).collect();
-        if keys.iter().any(|key| key.is_empty()) {
-            return Err(context("expected a nonempty dotted key".into()));
-        }
-        let mut overlay = inline::parse(source).map_err(context)?;
-        for key in keys.into_iter().rev() {
-            overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
-        }
+#[derive(Default)]
+struct Layers {
+    value: Option<Value>,
+    default_r_executable: bool,
+}
+
+impl Layers {
+    fn new(defaults: &[String]) -> Result<Self, String> {
+        let mut layers = Self::default();
+        layers.assign(defaults, "default")?;
+        layers.default_r_executable = layers
+            .value
+            .as_ref()
+            .is_some_and(|value| value.pointer("/r/executable").is_some());
+        Ok(layers)
+    }
+
+    fn apply(&mut self, mut overlay: Value) {
         normalize_layer(&mut overlay);
+        if overlay.pointer("/r/executable").is_some() {
+            self.default_r_executable = false;
+        }
         merge(
-            value.get_or_insert_with(|| Value::Object(Map::new())),
+            self.value.get_or_insert_with(|| Value::Object(Map::new())),
             overlay,
         );
     }
-    Ok(())
+
+    fn finish(mut self, overrides: &[String]) -> Result<Option<Value>, String> {
+        self.assign(overrides, "override")?;
+        // The R adapter supplies the calling installation as a launch preference.
+        // Disabling R supersedes that preference, never an authored executable.
+        if self.default_r_executable
+            && let Some(r) = self.value.as_mut().and_then(|value| value.get_mut("r"))
+            && r.get("enabled") == Some(&Value::Bool(false))
+        {
+            r.as_object_mut()
+                .expect("R settings mapping")
+                .remove("executable");
+        }
+        Ok(self.value)
+    }
+
+    fn assign(&mut self, arguments: &[String], kind: &str) -> Result<(), String> {
+        for argument in arguments {
+            let (key, source) = argument
+                .split_once('=')
+                .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
+            let key = key.trim();
+            let context = |error| format!("invalid configuration {kind} '{key}': {error}");
+            let keys: Vec<_> = key.split('.').map(str::trim).collect();
+            if keys.iter().any(|key| key.is_empty()) {
+                return Err(context("expected a nonempty dotted key".into()));
+            }
+            let mut overlay = inline::parse(source).map_err(context)?;
+            for key in keys.into_iter().rev() {
+                overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
+            }
+            self.apply(overlay);
+        }
+        Ok(())
+    }
 }
 
 /// Select one public configuration document from the launch environment.
@@ -114,17 +148,13 @@ pub fn load_environment(
 ) -> Result<Value, String> {
     let source = std::env::var(name)
         .map_err(|error| format!("cannot read configuration environment '{name}': {error}"))?;
-    let mut overlay = yaml::load(&source)
+    let overlay = yaml::load(&source)
         .map_err(|error| format!("configuration environment '{name}': {error}"))?;
-    normalize_layer(&mut overlay);
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
-    merge(
-        value.get_or_insert_with(|| Value::Object(Map::new())),
-        overlay,
-    );
-    apply_values(&mut value, overrides, "override")?;
-    Ok(value.expect("selected configuration document"))
+    let mut layers = Layers::new(defaults)?;
+    layers.apply(overlay);
+    Ok(layers
+        .finish(overrides)?
+        .expect("selected configuration document"))
 }
 
 // Normalize equivalent forms before merging each input layer. Keep canonical

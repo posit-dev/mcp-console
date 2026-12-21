@@ -149,7 +149,9 @@ The check runs with your shell's environment; a client launched with a different
 
 Each language reports `OK`, `FAIL`, or `SKIP`.
 If the server closes its connection before initialization completes, warmup reports the closed connection and exit status while preserving the server's diagnostics on stderr.
-Disabled languages report `SKIP (disabled)`; R reports `SKIP (not installed)` when runtime discovery confirms it is absent, while Python and SQL are still checked.
+Disabled languages report `SKIP (disabled)`.
+R also reports this when `r.enabled: false`.
+R reports `SKIP (not installed)` when runtime discovery confirms it is absent, while Python and SQL are still checked.
 An explicitly selected or discovered but broken R installation remains a failure, as do package preparation and runtime errors.
 Warmup prints diagnostics, continues after completed language failures, and exits with status 1 if a check or server shutdown fails.
 `--timeout SECONDS` limits initialization and each language check to 600 seconds by default.

@@ -351,8 +351,6 @@ def ready_without_send(
         resources.callback(release.close)
         if sans_r:
             python, site = isolated_python(root)
-            python_started = FifoCheckpoint.create(root / "python-ready")
-            resources.callback(python_started.close)
             (site / "sitecustomize.py").write_text(
                 # fmt: python
                 code(f"""
@@ -362,8 +360,6 @@ def ready_without_send(
 
                     if sys.argv[0] != "-c":
                         Path({str(root / "python-started")!r}).write_text(str(os.getpid()))
-                        with Path({str(python_started.path)!r}).open("wb", buffering=0) as ready:
-                            assert ready.write(b"1") == 1
                     """),
             )
             environment = selected_python(root, python)
@@ -382,6 +378,12 @@ def ready_without_send(
                 "MCP_CONSOLE_TEST_RELAY_READ_RELEASE": str(release.path),
             }
         )
+        if sans_r and not close:
+            # Observe completed startup before releasing Ready. On first use
+            # the same prelaunched worker must run the Python site hook.
+            environment["MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH"] = (
+                '"kind":"runtime_initialized"'
+            )
         launcher = code("""
             import os
             import sys
@@ -441,10 +443,12 @@ def ready_without_send(
                         return [*client.finish(), {"prelaunch_resources_retired": True}]
                     finally:
                         kill_processes(descendants)
+                if sans_r:
+                    assert not (root / "python-started").exists(), (
+                        "prelaunch initialized unused Python"
+                    )
                 release.release()
                 client.send(requirements={"action": "get"})
-                if sans_r:
-                    python_started.wait("prelaunch initialized Python without a cell")
                 cell = (
                     {"python": "import os; worker_pid = os.getpid(); worker_pid"}
                     if sans_r

@@ -1,0 +1,30 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: 40 + 2
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: 40 + 2
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: bridge
+  r: reticulate::py_eval("40 + 2")
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

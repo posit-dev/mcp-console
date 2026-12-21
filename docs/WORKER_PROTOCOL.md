@@ -49,6 +49,8 @@ For built-in workers it means services are connected, not that interpreters are 
 Bootstrap uses the interpreter thread and can emit output, input, and resolver requests before evaluation.
 
 `runtime_initialized` ends built-in bootstrap and reports interruption.
+It covers configured startup and native R startup where applicable.
+Python initialization and managed SQL connection creation can occur later, during the operation that first needs them.
 Interrupt admission, receipt handling, and enqueueing a pending cell share an ordering point: a pre-dispatch interrupt must withhold that cell even if bootstrap already sampled its interrupt flag.
 Later cells do not inherit the withholding.
 `r_initialization` reports native R entry/completion; incomplete R initialization requires explicit restart.

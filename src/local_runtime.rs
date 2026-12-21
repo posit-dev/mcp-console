@@ -139,9 +139,6 @@ impl Selection {
             .map_err(|error| format!("cannot encode runtime selections: {error}"))?,
         );
         if let Some(python) = &self.python {
-            command
-                .env_remove("PYTHONHOME")
-                .env_remove("PYTHONPLATLIBDIR");
             if let Some(explicit) = &python.explicit {
                 command.env("RETICULATE_PYTHON", explicit);
             } else if !python.managed {
@@ -150,11 +147,6 @@ impl Selection {
                 command.env("RETICULATE_PYTHON", "managed");
             } else {
                 command.env_remove("RETICULATE_PYTHON");
-            }
-            if let Some(directory) = &python.duckdb_extension_directory {
-                command.env(DUCKDB_EXTENSION_DIRECTORY, directory);
-            } else {
-                command.env_remove(DUCKDB_EXTENSION_DIRECTORY);
             }
             if !python.managed {
                 command.env_remove("MCP_CONSOLE_MANAGED_PYTHON");

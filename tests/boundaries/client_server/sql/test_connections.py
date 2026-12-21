@@ -19,10 +19,10 @@ from support.assertions import last_tool_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
-from support.normalization import code
+from support.normalization import code, normalize_recording
 from support.r import r_duckdb_snapshot_environment, r_test_environment
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
 
 
@@ -77,6 +77,88 @@ def test_prepares_builtin_extensions_without_downloads(
 
 @requires(R, SQL)
 @executions(RUNTIME)
+def test_first_query_uses_connection_selected_while_loading_duckdb(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            requirements={"r": ["RSQLite"]},
+            # fmt: r
+            r=code("""
+                stopifnot(!isNamespaceLoaded("duckdb"))
+                selected <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+                invisible(DBI::dbExecute(
+                  selected,
+                  "CREATE TABLE chosen AS SELECT 42 AS answer"
+                ))
+                setHook(packageEvent("duckdb", "onLoad"), function(...) {
+                  managed <<- .console$sql_connection()
+                  .console$sql_connection(selected)
+                })
+                """),
+        )
+        client.expect(None, sql="SELECT answer FROM chosen")
+        client.expect(
+            "[1] 42\n",
+            # fmt: r
+            r=code("""
+                stopifnot(identical(.console$sql_connection(), selected))
+                result <- .console$sql_last_result()
+                .console$sql_connection(NULL)
+                stopifnot(identical(.console$sql_connection(), managed))
+                result$answer
+                """),
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
+def test_duckdb_load_hook_can_switch_to_python_before_first_use(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        for session in ("query", "getter"):
+            client.expect(
+                session=session,
+                # fmt: python
+                python=code("""
+                    import sqlite3
+
+                    selected = sqlite3.connect(":memory:")
+                    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer").close()
+                    """),
+            )
+            client.expect(
+                session=session,
+                # fmt: r
+                r=code("""
+                    setHook(packageEvent("duckdb", "onLoad"), function(...) {
+                      .console$sql_connection(py$selected)
+                    })
+                    """),
+            )
+            if session == "getter":
+                client.expect(
+                    session=session,
+                    r='stopifnot(inherits(.console$sql_connection(), "sqlite3.Connection"))',
+                )
+            client.expect(None, session=session, sql="SELECT answer FROM chosen")
+            client.expect(
+                session=session,
+                # fmt: python
+                python=code("""
+                    assert _console.sql_connection() is selected
+                    assert _console.sql_last_result()["rows"] == [(42,)]
+                    """),
+            )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
 def test_getters_follow_selection_during_bridge_attachment(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -101,6 +183,9 @@ def test_getters_follow_selection_during_bridge_attachment(
                 assert _console.sql_connection() is native
                 """),
         )
+        # Separate native interpreter selection from the later attachment
+        # callback, which needs a Python connection to be selected already.
+        client.expect(session="r", python="import sqlite3")
         client.expect(
             session="r",
             # fmt: r
@@ -123,12 +208,7 @@ def test_getters_follow_selection_during_bridge_attachment(
         )
         client.expect(
             session="r",
-            # fmt: python
-            python=code("""
-                import sqlite3
-
-                _console.sql_connection(sqlite3.connect(":memory:"))
-                """),
+            python='_console.sql_connection(sqlite3.connect(":memory:"))',
         )
         client.expect(
             session="r", r="stopifnot(identical(.console$sql_connection(), managed))"
@@ -1460,27 +1540,25 @@ def display_width(text: str) -> int:
 
 @requires(R, POSIX, SQL)
 @executions(DIRECT, SANDBOXED)
-def test_interrupts_sql_warmup_without_losing_worker(
+def test_interrupts_managed_sql_initialization_without_losing_worker(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r, behavior in (
         (False, "interrupt"),
-        (False, "metadata-interrupt"),
         (True, "interrupt"),
         (True, "setup-interrupt"),
         (True, "setup-interrupt-disconnect-error"),
-        (True, "probe-interrupt-DBI"),
-        (True, "probe-interrupt-duckdb"),
     ):
         with startup_sql_client(binary, execution, with_r, behavior) as (
             client,
             _,
-            _,
+            release,
         ):
             wait_for_evaluation_output(
                 client,
                 '[input requested: "SQL warmup> "]\n[waiting for stdin]',
-                "managed SQL warmup interruption checkpoint",
+                "first-use managed SQL interruption checkpoint",
                 sql="CREATE TABLE withheld_cell AS SELECT 1",
                 timeout_ms=0,
                 completion_timeout_seconds=client.response_timeout,
@@ -1496,12 +1574,12 @@ def test_interrupts_sql_warmup_without_losing_worker(
                 assert "optional SQL disconnect failed" in last_tool_text(client), (
                     result
                 )
-            # The interrupt receipt can precede completion of the early cell's
-            # admission. Observe that completion before submitting another cell.
+            # The interrupt receipt can precede the active cell's completion.
+            # Observe that completion before submitting another cell.
             wait_for_evaluation_output(
                 client,
                 None,
-                "interrupted startup cell completes",
+                "interrupted SQL initialization cell completes",
                 completion_timeout_seconds=client.response_timeout,
             )
             if with_r:
@@ -1522,42 +1600,41 @@ def test_interrupts_sql_warmup_without_losing_worker(
                     )
             else:
                 client.expect(python="assert startup_sql_pid == os.getpid()")
-            client.send(
-                sql="SELECT count(*) AS withheld FROM information_schema.tables WHERE table_name = 'withheld_cell'"
+            client.expect(
+                None,
+                sql="SELECT count(*) AS withheld FROM information_schema.tables WHERE table_name = 'withheld_cell'",
             )
-            assert "0" in last_tool_text(client), client.transcript[-1]
-            client.send(sql="SELECT answer FROM startup_catalog")
+            assert last_tool_text(client).split()[-1] == "0", client.transcript[-1]
+            client.expect(None, sql="SELECT answer FROM startup_catalog")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [{"sql_warmup_interrupt_withholds_cell_and_retains_worker": True}]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-{behavior}.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("python-interrupt.yaml").transcript, transcripts
+    )
 
 
 @requires(R, POSIX, SQL)
 @executions(DIRECT, SANDBOXED)
-def test_optional_sql_warmup_failure_preserves_runtime(
+def test_managed_sql_initialization_failure_preserves_runtime(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r, behavior in (
         (True, "error"),
         (True, "setup-error-disconnect-error"),
         (False, "error"),
         (False, "import-error"),
-        (False, "metadata-error"),
         (False, "system-exit"),
     ):
-        with startup_sql_client(binary, execution, with_r, behavior) as (client, _, _):
-            # Startup may yield during dependency preparation. Inspect warmup
-            # diagnostics only after the submitted cell completes.
-            if with_r:
-                client.expect(
-                    None,
-                    r='stopifnot(startup_sql_pid == Sys.getpid()); cat("R available after SQL warmup failure\\n")',
-                )
-            else:
-                client.expect(
-                    None,
-                    python='assert startup_sql_pid == os.getpid(); print("Python available after SQL warmup failure")',
-                )
+        with startup_sql_client(binary, execution, with_r, behavior) as (
+            client,
+            _,
+            release,
+        ):
+            client.expect(None, sql="SELECT 42 AS answer")
             result = client.transcript[-1]["result"]
             assert result.get("isError") is not True, result
             output = last_tool_text(client)
@@ -1571,23 +1648,39 @@ def test_optional_sql_warmup_failure_preserves_runtime(
                         startup_allow_sql_setup <- TRUE
                         """),
                 )
+            elif behavior == "import-error":
+                assert "DuckDB is unavailable" in output, result
             else:
                 assert "optional SQL warmup failed" in output, result
-            assert "available after SQL warmup failure" in output, result
             assert "[worker" not in output, result
             if behavior == "system-exit":
                 assert "SystemExit: optional SQL warmup failed" in output, result
+            if with_r:
+                client.expect(
+                    "R available after SQL initialization failure\n",
+                    r='stopifnot(startup_sql_pid == Sys.getpid()); cat("R available after SQL initialization failure\\n")',
+                )
+            else:
+                client.expect(
+                    "Python available after SQL initialization failure\n",
+                    python='assert startup_sql_pid == os.getpid(); print("Python available after SQL initialization failure")',
+                )
             if not with_r:
                 client.expect(
                     python="import sqlite3; selected = sqlite3.connect(':memory:'); _console.sql_connection(selected)"
                 )
-                client.send(sql="SELECT 42 AS answer")
+                client.expect(None, sql="SELECT 42 AS answer")
                 assert "42" in last_tool_text(client), client.transcript[-1]
                 client.expect(python="_console.sql_connection(None)")
-            client.send(sql="SELECT 42 AS answer")
+            client.expect(None, sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [{"optional_sql_warmup_failure_preserves_runtime_and_later_sql": True}]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-{behavior}.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("r-error.yaml").transcript, transcripts
+    )
 
 
 @requires(R, POSIX, SQL)
@@ -1597,10 +1690,10 @@ def test_closes_provisional_connections_after_sql_setup_failure(
 ) -> Transcript:
     with startup_sql_client(binary, execution, True, "setup-error") as (client, _, _):
         for attempt in (1, 2):
-            if attempt == 2:
-                client.send(sql="SELECT 42 AS answer")
-                assert "optional SQL warmup setup failed" in last_tool_text(client)
-            client.send(
+            client.expect(None, sql="SELECT 42 AS answer")
+            assert "optional SQL warmup setup failed" in last_tool_text(client)
+            client.expect(
+                None,
                 # fmt: r
                 r=code(f"""
                     stopifnot(
@@ -1629,7 +1722,7 @@ def test_closes_provisional_connections_after_sql_setup_failure(
                 suppressMessages(invisible(untrace("dbExecute", where = asNamespace("DBI"))))
                 """),
         )
-        client.send(sql="SELECT 42 AS answer")
+        client.expect(None, sql="SELECT 42 AS answer")
         assert "42" in last_tool_text(client), client.transcript[-1]
         client.expect(
             # fmt: r
@@ -1705,6 +1798,7 @@ def startup_sql_client(
             environment.update(
                 MCP_CONSOLE_TEST_SQL_STARTED=str(started.path),
                 MCP_CONSOLE_TEST_SQL_RELEASE=str(release.path),
+                MCP_CONSOLE_TEST_SQL_OBSERVED=str(root / "connection-opened"),
                 MCP_CONSOLE_TEST_SQL_BEHAVIOR=behavior,
             )
             args = (
@@ -1713,6 +1807,13 @@ def startup_sql_client(
                 else execution.serve()
             )
             with McpClient(binary, args, environment, root) as client:
+                provider = "R" if with_r else "Python"
+                client.transcript.append(
+                    {
+                        "scenario": f"First use of the {provider} managed SQL connection.",
+                        "fixture": f"The {provider} startup hook intercepts DuckDB connection setup ({behavior}).",
+                    }
+                )
                 client.initialize_and_list_tools()
                 yield client, started, release
         finally:
@@ -1723,28 +1824,46 @@ def startup_sql_client(
 
 @requires(R, POSIX, SQL)
 @executions(DIRECT, SANDBOXED)
-def test_creates_managed_connection_without_a_send(
+def test_creates_managed_connection_on_first_use(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r in (True, False):
         with startup_sql_client(binary, execution, with_r, "observe") as (
             client,
             started,
             release,
         ):
-            started.wait("actual managed connection without send", timeout=60)
+            if with_r:
+                client.expect(r="stopifnot(startup_sql_pid == Sys.getpid())")
+            else:
+                client.expect(python="assert startup_sql_pid == os.getpid()")
+            assert not (release.path.parent / "connection-opened").exists(), (
+                "ordinary interpreter initialization opened a managed SQL connection"
+            )
+            client.send(sql="SELECT answer FROM startup_catalog", timeout_ms=0)
+            assert (
+                without_elapsed(last_tool_text(client))
+                == "\n[running; poll with an empty send]"
+            )
+            started.wait("first SQL cell opens the managed connection")
             client.request("ping")
             release.release()
-            client.send(sql="SELECT answer FROM startup_catalog")
+            wait_for_evaluation_output(
+                client,
+                lambda output: "42" in output,
+                "first SQL query uses the initialized catalog",
+                completion_timeout_seconds=client.response_timeout,
+            )
+            client.expect(None, sql="SELECT answer FROM startup_catalog")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [
-        {
-            "r_and_python_managed_connections_open_before_send": True,
-            "startup_catalog_retained": True,
-            "ping_available_during_warmup": True,
-        }
-    ]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-observe.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("r-observe.yaml").transcript, transcripts
+    )
 
 
 if __name__ == "__main__":

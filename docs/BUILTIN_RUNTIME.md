@@ -70,6 +70,10 @@ R and Python can each run without the other.
 SQL uses a database connection supplied by one of them.
 Console can prepare Python for you; to let your agent use R, [install it separately](CLIENTS.md#r-python-and-sql).
 
+Session startup runs configured startup code and starts native R when enabled and available.
+Console initializes Python on first use, which can be a Python cell, an R call into Python, or startup code itself.
+With R disabled or absent, a SQL query can also start Python.
+
 Console prepares packages in its own environments and libraries by default.
 The [Packages and environments](REQUIREMENTS.md) guide explains how those packages become available during an analysis.
 You can also use an existing Python environment, select an R installation, or limit the languages exposed to the agent.
@@ -81,7 +85,7 @@ Exact settings: [Languages and startup](RUNTIME_CONFIGURATION.md).
 <span id="select-a-native-connection"></span>
 
 Console can use any database with an R DBI or Python DB-API driver.
-By default, Console prepares an in-memory DuckDB database.
+By default, Console opens an in-memory DuckDB database the first time the session needs it.
 The agent can use it to query data frames and keep tables and views available between calls.
 
 With the R DuckDB package 2.0.0, an interrupt can leave a SQL query running while Console fetches its result through Arrow.

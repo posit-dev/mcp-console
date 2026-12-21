@@ -48,6 +48,7 @@ struct ConsoleServer {
     deliveries: crate::server_transport::ResponseDeliveries,
     languages: Languages,
     language_setting: &'static str,
+    r_enabled: bool,
     tool_router: ToolRouter<Self>,
     instructions: String,
     tool_settings: Arc<crate::settings::Tool>,
@@ -102,6 +103,7 @@ impl ConsoleServer {
             ),
         });
         let prelaunch = worker.is_none();
+        let r_enabled = r.enabled;
         let uses_client_profile = sandbox
             .profile
             .as_ref()
@@ -148,6 +150,8 @@ impl ConsoleServer {
                             r: r.clone(),
                             startup: startup.clone(),
                             languages: visibility,
+                            host_cache: sandbox.no_sandbox
+                                || matches!(sandbox.cache, Some(crate::settings::Cache::Host)),
                         },
                         sandbox.resolver,
                         &discovery,
@@ -180,6 +184,7 @@ impl ConsoleServer {
             deliveries: crate::server_transport::ResponseDeliveries::default(),
             languages,
             language_setting,
+            r_enabled,
             tool_router,
             instructions,
             tool_settings: Arc::new(tool_settings),
@@ -731,7 +736,7 @@ impl ServerHandler for ConsoleServer {
         {
             result.meta.get_or_insert_default().insert(
                 crate::warmup::RUNTIME_META.into(),
-                serde_json::json!({ "r": available }),
+                serde_json::json!({ "r": available, "rEnabled": self.r_enabled }),
             );
         }
         // Add identity before recording and response-delivery wrapping so the

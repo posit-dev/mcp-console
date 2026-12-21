@@ -129,7 +129,9 @@ Host caches may also be used by other tools, so preparation can change shared ho
 The selection rules live in [resolver cache selection](../src/resolver/cache.rs); recognized variables and overrides are listed in [Environment variables](ENVIRONMENT.md#cache-and-data-locations).
 
 `MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY` selects a host-mode extension directory; a relative nonempty value uses the launch directory.
-Otherwise extensions use the resolver home's `.duckdb/extensions`.
+This override also applies when R package resolution is disabled or an existing Python environment supplies SQL without R.
+Without an override, managed preparation uses the resolver home's `.duckdb/extensions`.
+Without package preparation or an override, installed R and existing Python environments keep DuckDB's native default.
 The choice is captured before execution, and changing a cell's environment does not move it or grant additional access.
 
 `--no-sandbox` requires host caches and rejects explicit worker/resolver sandbox mappings.

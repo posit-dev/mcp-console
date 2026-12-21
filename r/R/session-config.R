@@ -37,9 +37,16 @@ RConfig <- S7::new_class(
       "fixed",
       "disabled"
     )),
-    vanilla = config_flag()
+    vanilla = config_flag(),
+    enabled = config_flag()
   ),
   validator = function(self) {
+    if (
+      identical(self@enabled, FALSE) &&
+        (!is.null(self@executable) || length(self@packages))
+    ) {
+      return("disabled R cannot select an executable or startup packages")
+    }
     if (identical(self@resolution, "disabled") && length(self@packages)) {
       "packages must be empty when resolution = disabled"
     }
@@ -208,8 +215,8 @@ SessionsConfig <- S7::new_class(
 #'
 #' Use [load_console_config()] to read configuration files once. Both constructors
 #' return the same class, and passing either result to [console_tools()] disables
-#' further file discovery. Unspecified R selection uses the calling R installation
-#' at load or launch, below explicit configuration.
+#' further file discovery. When R is enabled, the calling R installation is the
+#' default at load or launch.
 #'
 #' `NULL` fields are omitted. Empty mappings and character vectors are retained.
 #' `as.list()` returns JSON-ready application settings; the launch-only choice
@@ -229,8 +236,10 @@ SessionsConfig <- S7::new_class(
 #'
 #' @param ... A single unnamed list of configuration fields, instead of named
 #'   arguments. All other arguments must be supplied by their full names.
-#' @param r An R executable path, or a list with `executable`, `packages`,
-#'   `resolution`, and `vanilla`. Resolution is `"implicit"` (prepare packages
+#' @param r An R executable path, or a list with `enabled`, `executable`,
+#'   `packages`, `resolution`, and `vanilla`. Use `list(enabled = FALSE)` to
+#'   skip R discovery and startup, including on hosts with R installed.
+#'   Resolution is `"implicit"` (prepare packages
 #'   as needed), `"explicit"` (only on request), `"fixed"` (startup packages
 #'   only), or `"disabled"` (use installed packages). `vanilla = TRUE` skips
 #'   native R startup files.
@@ -395,6 +404,14 @@ ConsoleConfig <- S7::new_class(
     config
   },
   validator = function(self) {
+    if (!is.null(self@r) && identical(self@r@enabled, FALSE)) {
+      if (!is.null(self@startup) && identical(self@startup@language, "r")) {
+        return("R startup source requires r.enabled = TRUE")
+      }
+      if (setequal(self@languages, "r")) {
+        return('languages = "r" requires r.enabled = TRUE')
+      }
+    }
     if (
       identical(self@sandbox, FALSE) &&
         !is.null(self@resolver) &&
@@ -493,7 +510,10 @@ console_cli_arguments <- function(
   )
   # An explicit serialized reset must not inspect the calling R installation.
   c(
-    if (is.null(document[["r"]][["executable"]])) {
+    if (
+      !identical(document[["r"]][["enabled"]], FALSE) &&
+        is.null(document[["r"]][["executable"]])
+    ) {
       c("--default-config", config_override("r.executable", current_r()))
     },
     if (disabled) "--no-sandbox",

@@ -23,8 +23,10 @@ ConsoleConfig(
 \item{...}{A single unnamed list of configuration fields, instead of named
 arguments. All other arguments must be supplied by their full names.}
 
-\item{r}{An R executable path, or a list with \code{executable}, \code{packages},
-\code{resolution}, and \code{vanilla}. Resolution is \code{"implicit"} (prepare packages
+\item{r}{An R executable path, or a list with \code{enabled}, \code{executable},
+\code{packages}, \code{resolution}, and \code{vanilla}. Use \code{list(enabled = FALSE)} to
+skip R discovery and startup, including on hosts with R installed.
+Resolution is \code{"implicit"} (prepare packages
 as needed), \code{"explicit"} (only on request), \code{"fixed"} (startup packages
 only), or \code{"disabled"} (use installed packages). \code{vanilla = TRUE} skips
 native R startup files.}
@@ -97,8 +99,8 @@ with \code{@}, including replacing a nested object with another named list.
 \details{
 Use \code{\link[=load_console_config]{load_console_config()}} to read configuration files once. Both constructors
 return the same class, and passing either result to \code{\link[=console_tools]{console_tools()}} disables
-further file discovery. Unspecified R selection uses the calling R installation
-at load or launch, below explicit configuration.
+further file discovery. When R is enabled, the calling R installation is the
+default at load or launch.
 
 \code{NULL} fields are omitted. Empty mappings and character vectors are retained.
 \code{as.list()} returns JSON-ready application settings; the launch-only choice

@@ -73,6 +73,11 @@ impl Requirements {
     }
 
     fn check_activation(&self) -> std::result::Result<(), &'static str> {
+        // Site hooks may already use R conversion. Package activation needs
+        // the managed environment published at the end of runtime setup.
+        if self.live.is_none() {
+            return Err("Retry Python package changes after Python initialization completes");
+        }
         if self.activation_pending() {
             return Err("Python activation is awaiting a requirement update");
         }
@@ -226,27 +231,32 @@ pub(super) fn prepare(packages: Vec<String>) -> Result<super::PreparationOutcome
 }
 
 fn prepare_packages(packages: Vec<String>) -> Result<super::PreparationOutcome, String> {
+    let initialized = super::library::initialized_selection()?.is_some();
+    if initialized && let Err(message) = STATE.with_borrow(Requirements::check_activation) {
+        return Ok(super::PreparationOutcome::Rejected {
+            message: message.into(),
+        });
+    }
     let mut requirements = declaration()?;
     requirements.packages.extend(packages.iter().cloned());
     let requirements = requirements.normalized();
-    let live = super::library::initialized_selection()?.is_some();
     let candidate = match crate::worker::resolve_python(PythonResolveRequest {
         requirements: requirements.clone(),
         retained_requirements: requirements,
         // MCP additions can include still-lazy R declarations.
         explicit_declaration: true,
-        initialized: live,
+        initialized,
         import_resolution: None,
     }) {
         Ok(candidate) => candidate,
         Err(message) => return Ok(super::PreparationOutcome::Rejected { message }),
     };
-    if live && let Err(error) = validate_selected(&candidate.selected) {
+    if initialized && let Err(error) = validate_selected(&candidate.selected) {
         return Ok(super::PreparationOutcome::Rejected {
             message: error.to_string(),
         });
     }
-    let inspected = if live {
+    let inspected = if initialized {
         match super::probe::inspect(&candidate.selected.embedding.python) {
             Ok(value) => Some(value),
             Err(error) => {
@@ -304,10 +314,6 @@ pub(super) fn materialized() -> Option<NativePythonActivation> {
     STATE.with(|slot| slot.borrow().resolved.clone())
 }
 
-pub(super) fn initialized() -> bool {
-    STATE.with(|slot| slot.borrow().live.is_some())
-}
-
 pub(super) fn interrupt_initialization() {
     STATE.with_borrow_mut(|state| {
         if state.live.is_none() {
@@ -318,11 +324,9 @@ pub(super) fn interrupt_initialization() {
     });
 }
 
-pub(crate) fn initialize(
-    selected: &NativePython,
-    requirements: PythonRequirementManifest,
-) -> Result<(), String> {
-    let requirements = requirements.normalized();
+pub(super) fn initialize() -> Result<(), String> {
+    let selected = super::library::selected_configuration()?;
+    let requirements = declaration()?.normalized();
     if STATE.with_borrow(|state| state.retry_initialization)
         && INITIAL_MANIFEST.get().and_then(Option::as_ref) != Some(&requirements)
     {
@@ -337,7 +341,7 @@ pub(crate) fn initialize(
             initialized: false,
             import_resolution: None,
         })?;
-        if candidate.selected != *selected {
+        if candidate.selected != selected {
             return Err(
                 "Python startup renewal changed the selected environment; restart required".into(),
             );
@@ -350,7 +354,7 @@ pub(crate) fn initialize(
             return Err("managed Python state is already initialized".to_string());
         }
         state.live = Some(NativePythonActivation {
-            selected: selected.clone(),
+            selected,
             requirements: requirements.clone(),
         });
         state.retry_initialization = false;

@@ -27,8 +27,8 @@ base::local(
     )
 
     open_connection <- function(config = list()) {
-      config$extension_directory <- Sys.getenv(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
+      config$extension_directory <- .Call(
+        "mcp_console_duckdb_extension_directory"
       )
       storage <- .Call("mcp_console_managed_duckdb_directory")
       if (is.null(storage)) {
@@ -66,7 +66,13 @@ base::local(
 
     ensure_managed_connection <- function() {
       if (is.null(managed_connection)) {
-        managed_connection <<- open_connection()
+        connection <- open_connection()
+        # A load hook may already have obtained and used the managed catalog.
+        if (is.null(managed_connection)) {
+          managed_connection <<- connection
+        } else if (!identical(connection, managed_connection)) {
+          DBI::dbDisconnect(connection)
+        }
       }
       invisible(managed_connection)
     }
@@ -82,35 +88,19 @@ base::local(
       rendering_connection
     }
 
-    initialize_managed_connection <- function() {
-      tryCatch(
-        {
-          # Bare environments may omit the optional managed provider.
-          if (
-            !nzchar(system.file(package = "DBI")) ||
-              !nzchar(system.file(package = "duckdb"))
-          ) {
-            return(0L)
-          }
-          ensure_managed_connection()
-          1L
-        },
-        interrupt = function(condition) {
-          cat("\n")
-          -1L
-        },
-        error = function(condition) {
-          cat("Error: ", conditionMessage(condition), "\n", sep = "")
-          0L
-        }
-      )
-    }
-
-    ensure_connection <- function() {
+    select_r_connection <- function() {
       if (is.null(selected_connection)) {
-        selected_connection <<- ensure_managed_connection()
+        # Every selection or reset in either language invalidates the result.
+        # If a load hook did that, consult the router again before using the
+        # default. The managed connection is now open, so this happens once.
+        epoch <- result_epoch
+        connection <- ensure_managed_connection()
+        if (epoch != result_epoch) {
+          return(FALSE)
+        }
+        selected_connection <<- connection
       }
-      selected_connection
+      TRUE
     }
 
     python_sql <- function() {
@@ -142,7 +132,10 @@ base::local(
         if (.Call("mcp_console_sql_take_restore_request")) {
           selected_connection <<- NULL
         }
-        return(ensure_connection())
+        if (!select_r_connection()) {
+          return(sql_connection())
+        }
+        return(selected_connection)
       }
       if (inherits(connection, "python.builtin.object")) {
         # Handles saved by a failed hook require the same attachment check
@@ -856,7 +849,12 @@ base::local(
       on.exit(if (!complete) close_last_result())
       tryCatch(
         {
-          ensure_connection()
+          if (!select_r_connection()) {
+            # Let the router dispatch to the hook's selection before sending
+            # the statement to any driver.
+            complete <- TRUE
+            return(FALSE)
+          }
           if (
             !isTRUE(tryCatch(
               DBI::dbIsValid(selected_connection),
@@ -880,7 +878,7 @@ base::local(
             render_preview(preview)
           }
           complete <- TRUE
-          NULL
+          TRUE
         },
         error = function(error) {
           message <- conditionMessage(error)

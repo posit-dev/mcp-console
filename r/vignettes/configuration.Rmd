@@ -43,6 +43,20 @@ Use `ConsoleConfig(r = list(executable = "/opt/R/bin/R"))` to select another ins
 An executable selected in a file or supplied object takes precedence over that default.
 `ConsoleConfig()` itself does not fill in an executable.
 
+To run Python and SQL without an R runtime in the worker, disable R explicitly.
+
+```r
+config <- ConsoleConfig(
+  r = list(enabled = FALSE),
+  python = ".venv",
+  languages = c("python", "sql")
+)
+```
+
+This skips R discovery, package preparation, and startup.
+The existing Python environment needs `duckdb` for managed SQL.
+Hiding the R source field alone leaves R available to the SQL provider.
+
 Select an existing Python environment with `python = ".venv"` or `python = list(existing = ".venv")`.
 It must already exist; Console does not install packages into it.
 Managed Python accepts `version`, `packages`, and `resolution`, either inside `managed` or directly in the Python mapping.

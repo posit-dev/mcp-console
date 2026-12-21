@@ -3,8 +3,11 @@
 import json
 import os
 import re
+import stat
 import sys
-from tempfile import TemporaryDirectory
+from contextlib import suppress
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 request = json.load(sys.stdin)
 if request.get("check_available"):
@@ -13,12 +16,74 @@ if request.get("check_available"):
     print(json.dumps(importlib.util.find_spec("duckdb") is not None))
     sys.exit(0)
 
+import importlib.metadata
+
 extensions = request["extensions"]
 assert isinstance(extensions, list) and extensions
 assert all(
     isinstance(name, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name)
     for name in extensions
 )
+
+
+def file_identity(path: Path) -> list[str | int]:
+    info = path.stat()
+    return [str(path.resolve()), info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def extension_files(directory: Path) -> list[Path]:
+    # Recursive globbing silently skips linked or unreadable directories.
+    # An incomplete inventory cannot prove that preparation is still valid.
+    pending = [directory]
+    files = []
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or (
+                os.name == "nt"
+                and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise OSError("linked DuckDB cache entry")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif ".duckdb_extension" in path.name:
+                files.append(path)
+    return sorted(files)
+
+
+def preparation_identity(directory: Path) -> str:
+    distribution = importlib.metadata.distribution("duckdb")
+    package_files = sorted(distribution.files or [])
+    if not package_files:
+        raise FileNotFoundError("DuckDB package file inventory is unavailable")
+    identity = {
+        "recipe": request["recipe"],
+        "extensions": sorted(extensions),
+        "runtime": [sys.version, sys.prefix, file_identity(Path(sys.executable))],
+        "package": [
+            distribution.version,
+            [
+                file_identity(Path(distribution.locate_file(path)))
+                for path in package_files
+                if Path(distribution.locate_file(path)).is_file()
+            ],
+        ],
+        "cache": str(directory.resolve()),
+        "artifacts": [file_identity(path) for path in extension_files(directory)],
+    }
+    return json.dumps(identity)
+
+
+directory = Path(request["extension_directory"])
+receipt = directory / ".mcp-console-python-duckdb.json"
+# No path or permission comes from cached data. An unreadable cache or
+# malformed package inventory disables receipt reuse and publication only.
+try:
+    identity = preparation_identity(directory)
+    if receipt.is_file() and receipt.read_bytes() == identity.encode():
+        sys.exit(0)
+except Exception:
+    pass
 
 try:
     import duckdb
@@ -56,3 +121,20 @@ with TemporaryDirectory(prefix="mcp-console-duckdb-builtins-") as builtin_direct
                 connection.install_extension(extension)
     finally:
         connection.close()
+
+# A failed install never publishes successful preparation. Cache receipt I/O
+# remains optional; DuckDB's own native artifacts and validation are authoritative.
+temporary = None
+try:
+    directory.mkdir(parents=True, exist_ok=True)
+    identity = preparation_identity(directory)
+    with NamedTemporaryFile(mode="w", dir=directory, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(identity)
+    os.replace(temporary, receipt)
+except Exception:
+    pass
+finally:
+    if temporary is not None:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)

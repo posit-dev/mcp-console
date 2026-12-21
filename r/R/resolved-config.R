@@ -17,8 +17,8 @@
 #'
 #' Explicit worker/resolver permissions and Python selections replace their
 #' corresponding inherited nodes. Other mappings merge recursively.
-#' The calling R installation is a low-priority default; file settings and
-#' overrides can select another executable. A file's `r: null` or
+#' The calling R installation is a low-priority default. Files and overrides
+#' can disable R or select another executable. A file's `r: null` or
 #' `r.executable: null` clears that preference and retains native R discovery
 #' when the loaded object is edited, exported with `as.list()`, reloaded, or
 #' launched.
@@ -128,10 +128,8 @@ load_console_config <- function(
     settings$sandbox <- FALSE
   }
   config <- ConsoleConfig(settings)
-  # Native capture already applied the calling-R preference. Its absence in
-  # the materialized result therefore records an explicit reset, unlike NULL
-  # in pure construction. The serializer carries this provenance as an explicit
-  # r.executable null unless the executable has since been selected.
+  # Native capture already applied the calling-R preference. Preserve its
+  # absence after an explicit reset or disabled R, even across export and edits.
   if (is.null(config@r@executable)) {
     attr(config, "r_executable_reset") <- TRUE
   }

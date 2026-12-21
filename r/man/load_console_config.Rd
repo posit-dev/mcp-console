@@ -56,8 +56,8 @@ Tool presentation is generated from the final configuration at launch.
 
 Explicit worker/resolver permissions and Python selections replace their
 corresponding inherited nodes. Other mappings merge recursively.
-The calling R installation is a low-priority default; file settings and
-overrides can select another executable. A file's \code{r: null} or
+The calling R installation is a low-priority default. Files and overrides
+can disable R or select another executable. A file's \code{r: null} or
 \code{r.executable: null} clears that preference and retains native R discovery
 when the loaded object is edited, exported with \code{as.list()}, reloaded, or
 launched.

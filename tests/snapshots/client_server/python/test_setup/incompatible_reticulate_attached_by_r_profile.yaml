@@ -1,6 +1,11 @@
 ---
 fixture: The R profile initializes reticulate 1.46.0 with py_config().
 ---
+config:
+  startup:
+    language: python
+    code: import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))
+---
 !same-as fixed MCP initialization for this execution mode
 ---
 send:

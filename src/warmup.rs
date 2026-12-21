@@ -258,13 +258,13 @@ async fn check_languages(
                     }
                 } else {
                     if field == "r" {
-                        // A successful empty send confirms discovery and startup
-                        // settled. Absence alone can skip R; unknown capabilities,
-                        // preparation errors, and runtime failures remain failures.
+                        // Only a successful empty send can confirm R is disabled
+                        // or absent. Unknown capabilities, preparation errors
+                        // and runtime failures remain failures.
                         match tokio::time::timeout_at(deadline, evaluate(client, tool, None)).await
                         {
-                            Ok(Ok((_, false, Some(false)))) => {
-                                println!("R: SKIP (not installed)");
+                            Ok(Ok((_, false, Some(reason)))) => {
+                                println!("R: SKIP ({reason})");
                                 continue;
                             }
                             Ok(Err(error)) => {
@@ -307,7 +307,7 @@ async fn evaluate(
     client: &Peer<RoleClient>,
     tool: &rmcp::model::Tool,
     cell: Option<(&str, &str)>,
-) -> Result<(String, bool, Option<bool>), String> {
+) -> Result<(String, bool, Option<&'static str>), String> {
     let mut arguments = serde_json::Map::from_iter(
         cell.into_iter()
             .map(|(field, source)| (field.into(), source.into())),
@@ -344,13 +344,20 @@ async fn evaluate(
         if !text.ends_with("[running; poll with an empty send]")
             && !text.ends_with("[worker starting]")
         {
-            let r_available = result
+            let r_skip_reason = result
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.get(RUNTIME_META))
-                .and_then(|runtime| runtime.get("r"))
-                .and_then(serde_json::Value::as_bool);
-            return Ok((output, is_error, r_available));
+                .filter(|runtime| runtime["r"] == false)
+                .map(|runtime| {
+                    // Older servers report absence and cannot disable R.
+                    if runtime["rEnabled"] == false {
+                        "disabled"
+                    } else {
+                        "not installed"
+                    }
+                });
+            return Ok((output, is_error, r_skip_reason));
         }
         // Status notices are complete lines without a trailing newline. Keep
         // the next reply separate without altering partial runtime output.

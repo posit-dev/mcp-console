@@ -192,9 +192,11 @@ pub(crate) struct Sessions {
     pub max: Option<std::num::NonZeroUsize>,
 }
 
-#[derive(Clone, Default, serde::Serialize, Deserialize)]
+#[derive(Clone, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct R {
+    #[serde(skip_serializing)]
+    pub enabled: bool,
     // Workers receive the accepted installation; only the controller selects a launcher.
     #[serde(skip_serializing)]
     pub executable: Option<PathBuf>,
@@ -203,6 +205,18 @@ pub(crate) struct R {
     #[serde(skip_serializing)]
     pub resolution: Resolution,
     pub vanilla: bool,
+}
+
+impl Default for R {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            executable: None,
+            packages: None,
+            resolution: Resolution::default(),
+            vanilla: false,
+        }
+    }
 }
 
 fn r_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<R>, D::Error> {
@@ -362,6 +376,26 @@ fn capture(
         *path = std::path::absolute(directory.join(expanded))
             .map_err(|error| format!("{name}: cannot locate cache.directory: {error}"))?;
     }
+    if let Some(r) = &project.r
+        && !r.enabled
+    {
+        if r.executable.is_some()
+            || r.packages
+                .as_ref()
+                .is_some_and(|packages| !packages.is_empty())
+        {
+            return Err(format!(
+                "{name}: disabled R cannot select an executable or startup packages"
+            ));
+        }
+        if project
+            .startup
+            .as_ref()
+            .is_some_and(|startup| matches!(startup.language, startup::Language::R))
+        {
+            return Err(format!("{name}: R startup source requires r.enabled=true"));
+        }
+    }
     if let Some(packages) = project.r.as_ref().and_then(|r| r.packages.as_ref()) {
         crate::worker_client::validate_r_requirements(packages)
             .map_err(|error| format!("{name}: r.packages: {error}"))?;
@@ -404,6 +438,9 @@ fn capture(
                     crate::cell::Language::Python => languages.python = true,
                     crate::cell::Language::Sql => languages.sql = true,
                 }
+            }
+            if languages.is_r_only() && project.r.as_ref().is_some_and(|r| !r.enabled) {
+                return Err(format!("{name}: languages=[r] requires r.enabled=true"));
             }
             Ok(languages)
         })

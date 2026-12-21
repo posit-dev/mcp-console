@@ -26,6 +26,16 @@ result:
   isError: false
 ---
 send:
+  requirements:
+    python:
+      - six
+result:
+  content:
+    - type: text
+      text: Retry Python package changes after Python initialization completes
+  isError: true
+---
+send:
   python: >-
     import yaml12; assert id(runtime_identity) == runtime_identity_id;
     print('managed import setup retried')

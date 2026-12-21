@@ -112,6 +112,9 @@ pub(crate) enum Mode {
     #[default]
     R,
     ROnly,
+    // Installed R uses native startup without discovering package tooling.
+    InstalledR,
+    AutoInstalledR,
     PythonOnly,
     Custom,
     Auto,

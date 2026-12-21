@@ -126,6 +126,7 @@ If reticulate lacks `py_require()`, [inspect the requirements](API.md#inspecting
 ## SQL and DuckDB
 
 Managed SQL uses one in-memory DuckDB connection and persistent catalog.
+Console opens the managed connection on first use, such as a SQL cell or a call to a connection getter.
 R owns the default through DBI when available; otherwise Python owns it through DB-API.
 No setup cell is required.
 Missing optional providers can be prepared on demand in managed sessions.
@@ -179,6 +180,7 @@ connection <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
 ```
 
 The latest selection controls SQL.
+If a hook selects or resets the connection while DuckDB starts, the first query or getter uses that selection.
 Either helper can retrieve or select a connection from either runtime through reticulate.
 Retrieving it preserves the selection and any unread SQL result.
 The connection keeps its native interface.

@@ -1,0 +1,107 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: query
+  python: |
+    import sqlite3
+
+    selected = sqlite3.connect(":memory:")
+    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer").close()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: query
+  r: |
+    setHook(packageEvent("duckdb", "onLoad"), function(...) {
+      .console$sql_connection(py$selected)
+    })
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: query
+  sql: SELECT answer FROM chosen
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  session: query
+  python: |
+    assert _console.sql_connection() is selected
+    assert _console.sql_last_result()["rows"] == [(42,)]
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: getter
+  python: |
+    import sqlite3
+
+    selected = sqlite3.connect(":memory:")
+    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer").close()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: getter
+  r: |
+    setHook(packageEvent("duckdb", "onLoad"), function(...) {
+      .console$sql_connection(py$selected)
+    })
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: getter
+  r: stopifnot(inherits(.console$sql_connection(), "sqlite3.Connection"))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: getter
+  sql: SELECT answer FROM chosen
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  session: getter
+  python: |
+    assert _console.sql_connection() is selected
+    assert _console.sql_last_result()["rows"] == [(42,)]
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

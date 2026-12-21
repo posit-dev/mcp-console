@@ -11,6 +11,7 @@ const SOURCE: &str = include_str!("programs/duckdb_extensions.py");
 struct ResolverInput<'a> {
     extensions: &'a [String],
     extension_directory: &'a Path,
+    recipe: String,
 }
 
 pub(crate) fn python_duckdb_available(
@@ -37,6 +38,7 @@ pub(crate) fn resolve_python_duckdb_extensions(
     let input = serde_json::to_vec(&ResolverInput {
         extensions,
         extension_directory,
+        recipe: super::recipe_digest(SOURCE),
     })
     .expect("DuckDB extension resolver input should serialize as JSON");
     run(managed_python, input, resolver, on_started).map(|_| ())

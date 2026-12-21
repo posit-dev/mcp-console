@@ -45,8 +45,8 @@
 #'   Pass `ConsoleConfig()` to skip files and use built-in defaults: host reads,
 #'   private temporary writes, and no worker networking. Resolver defaults are
 #'   independent. A supplied config never reads additional configuration files.
-#'   The calling R installation is the default unless `r.executable` selects
-#'   another installation. Explicit `NULL` is equivalent to
+#'   When R is enabled, the calling R installation is the default unless
+#'   `r.executable` selects another installation. Explicit `NULL` is equivalent to
 #'   `ConsoleConfig()`. Use the same `path`, `version`, and `project` when
 #'   inspecting and launching a config.
 #' @param project Existing directory to use as the child process's working

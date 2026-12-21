@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run --script
 
+import json
 import os
 import re
 import select
@@ -24,6 +25,7 @@ from support.checkpoints import checkpoint_evidence
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_process_diagnostic
 from support.r import r_test_environment
+from support.python_startup import PYTHON_STARTUP
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.snapshots import platform_snapshots
 from support.resolvers import (
@@ -668,7 +670,14 @@ def test_preparation_preserves_input_before_native_r_startup(
             PYTHONPATH=str(site),
             RETICULATE_PYTHONPATH=str(site),
         )
-        with McpClient(binary, execution.serve(), environment, root) as client:
+        # Explicit startup keeps Python's input hook ahead of native R startup.
+        startup = {"language": "python", "code": PYTHON_STARTUP}
+        with McpClient(
+            binary,
+            execution.serve("-c", "startup=" + json.dumps(startup)),
+            environment,
+            root,
+        ) as client:
             client.initialize_and_list_tools()
             wait_for_idle_output(
                 client,

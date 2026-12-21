@@ -390,6 +390,20 @@ def configuration_failure(
 
 @requires(SQL)
 @executions(RUNTIME)
+def test_reports_disabled_r_and_checks_python_and_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        result = warmup(binary, Path(temporary), execution, "-c", "r.enabled=false")
+        assert result.returncode == 0 and result.stderr == "", result
+        assert "R: SKIP (disabled)\n" in result.stdout, result
+        assert "Python: OK\n" in result.stdout, result
+        assert "SQL: OK\n" in result.stdout, result
+        return [{"exit_code": result.returncode, "stdout": result.stdout}]
+
+
+@requires(SQL)
+@executions(RUNTIME)
 def test_reports_missing_r_and_checks_python_and_sql(
     binary: Path, execution: Execution
 ) -> Transcript:

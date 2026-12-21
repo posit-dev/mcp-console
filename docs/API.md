@@ -418,6 +418,11 @@ requests <- reticulate::import("requests")
 Before Python initializes, declarations remain local to the worker until preparation succeeds.
 They can be prepared on first Python use or together with a later MCP requirements request.
 Requirements inspection reports the last accepted declaration, including R-side requirements after successful preparation.
+If a selection callback fails or preparation rejects a declaration, correct it in R and retry in the same session.
+
+Python site hooks can call R while Python is still starting.
+Wait until initialization finishes before adding managed packages through the bridge.
+If setup was interrupted, retry a Python cell before requesting a package change.
 
 After initialization, compatible additions use [live Python preparation](#live-python-preparation) and preserve live objects.
 Reticulate's declaration checks still apply: changing existing package requirements, removing packages, changing the publication cutoff, or requesting an incompatible interpreter requires restart.

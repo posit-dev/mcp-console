@@ -5,8 +5,8 @@ send:
     from pathlib import Path
 
     first_temporary = Path(os.environ["TMPDIR"])
-    assert "duckdb" in sys.modules
-    assert (first_temporary / "mcp-console-duckdb").is_dir()
+    assert "duckdb" not in sys.modules
+    assert not (first_temporary / "mcp-console-duckdb").exists()
     print(first_temporary)
 result:
   content:
@@ -28,6 +28,8 @@ result:
 ---
 send:
   python: |
+    assert "duckdb" in sys.modules
+    assert (first_temporary / "mcp-console-duckdb").is_dir()
     connection = _console.sql_connection()
     spill = Path(
         connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]

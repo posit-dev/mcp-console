@@ -1,0 +1,20 @@
+---
+plain: r-visible
+outputs:
+  - |
+    [1] 2
+  - |
+    [1] 2
+---
+plain: r-silent
+outputs:
+  - |
+    done
+  - |
+    done
+---
+console:
+  - |
+    [1] 2
+  - |
+    [1] 2

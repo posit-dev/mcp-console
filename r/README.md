@@ -62,7 +62,9 @@ tools <- console_tools(config, project = "/path/to/project")
 
 The project and existing Python environment must already exist.
 Relative paths use `project`, without changing the caller's working directory.
-Console uses the calling R installation unless `r.executable` selects another, and does not install packages into an existing Python environment.
+Console uses the calling R installation by default.
+Set `r = list(enabled = FALSE)` to skip R, or supply `r.executable` to choose another installation.
+Console does not install packages into an existing Python environment.
 
 To load files once and edit the result, use `load_console_config()`:
 

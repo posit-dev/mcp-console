@@ -200,12 +200,12 @@ pub(super) fn initialized_selection() -> Result<Option<super::NativePython>, Str
 
 pub(super) fn conversion_metadata() -> Result<super::inspection::ConversionMetadata, String> {
     api()?.with_gil(|api| unsafe {
-        let function = api.function(c"_mcp_console", c"conversion_metadata")?;
+        let function = api.function(c"_mcp_console_services", c"conversion_metadata")?;
         let result = (api.call_no_args)(function);
         if result.is_null() {
             api.display_pending_exception();
             return Err(python_function_error(
-                c"_mcp_console",
+                c"_mcp_console_services",
                 c"conversion_metadata",
             ));
         }
@@ -822,31 +822,6 @@ pub(super) fn r_sql_connection_selected() -> Result<bool, String> {
             0 => Ok(false),
             1 => Ok(true),
             _ => Err("Python SQL selection returned an invalid value".into()),
-        }
-    })
-}
-
-pub(super) fn initialize_managed_sql() -> Result<(), String> {
-    api()?.with_gil(|api| {
-        // The GIL covers the call, exception inspection, and reference release.
-        unsafe {
-            let function = api.function(c"_mcp_console_sql", c"initialize_managed_connection")?;
-            let result = (api.call_no_args)(function);
-            if result.is_null() {
-                let interrupted =
-                    (api.err_exception_matches)(api.keyboard_interrupt as *mut PyObject) != 0;
-                api.display_pending_exception();
-                if interrupted {
-                    crate::worker::record_bootstrap_interrupt();
-                    return Ok(());
-                }
-                return Err(python_function_error(
-                    c"_mcp_console_sql",
-                    c"initialize_managed_connection",
-                ));
-            }
-            (api.dec_ref)(result);
-            Ok(())
         }
     })
 }

@@ -173,7 +173,20 @@ def isolated_r_home(directory: Path, environment: dict[str, str]) -> Path:
     return selected
 
 
-def isolate_system_reticulate(environment: dict[str, str], library: Path) -> None:
+def standard_r_home(directory: Path, environment: dict[str, str]) -> Path:
+    """Use only R's base and recommended packages in a disposable POSIX home."""
+    original = Path(environment["R_HOME"])
+    selected = isolated_r_home(directory, environment)
+    packages = selected / "library"
+    packages.unlink()
+    packages.mkdir()
+    for desc in (original / "library").glob("*/DESCRIPTION"):
+        if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
+            (packages / desc.parent.name).symlink_to(desc.parent)
+    return selected
+
+
+def isolate_system_reticulate(environment: dict[str, str], directory: Path) -> None:
     """Keep the installation library from bootstrapping uv in bare R cases."""
     home = environment.get("R_HOME")
     if not home and (r := shutil.which("R", path=environment["PATH"])):
@@ -183,7 +196,7 @@ def isolate_system_reticulate(environment: dict[str, str], library: Path) -> Non
 
     # R always adds .Library even with R_LIBS, R_LIBS_USER and R_LIBS_SITE
     # redirected. Keep the selected R and only its standard packages.
-    library.mkdir(exist_ok=True)
+    directory.mkdir(exist_ok=True)
     environment["R_HOME"] = home
     if os.name == "nt":
         # Rterm derives its home from its executable. Copy the installation
@@ -191,20 +204,14 @@ def isolate_system_reticulate(environment: dict[str, str], library: Path) -> Non
         # without requiring symlink privileges.
         selected = shutil.copytree(
             home,
-            library / "R",
+            directory / "R",
             ignore=lambda path, names: (
                 {"reticulate"} if Path(path) == Path(home) / "library" else ()
             ),
         )
         environment.update(R_HOME=str(selected), RHOME=str(selected))
         return
-    selected = isolated_r_home(library, environment)
-    packages = selected / "library"
-    packages.unlink()
-    packages.mkdir()
-    for desc in (Path(home) / "library").glob("*/DESCRIPTION"):
-        if re.search(rb"^Priority: (base|recommended)$", desc.read_bytes(), re.M):
-            (packages / desc.parent.name).symlink_to(desc.parent)
+    standard_r_home(directory, environment)
 
 
 def reference_r_error(environment: dict[str, str], source: str) -> str:

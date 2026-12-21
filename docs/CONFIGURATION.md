@@ -36,6 +36,7 @@ See [Merge rules](#merge-rules) for `null` and empty values.
 | Setting        | Accepted values and defaults                                                                                                                                                                                                 |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `r`            | An executable path, a mapping of the fields below, or `null`. A path is shorthand for `r.executable`.                                                                                                                        |
+| `r.enabled`    | `true` (default) or `false`. False skips R discovery, package preparation, and startup. Omit `r.executable`, nonempty `r.packages`, and R startup source.                                                                    |
 | `r.executable` | A nonempty path to an R executable or launcher, or `null`. Omission uses installation hints and PATH; `null` clears an earlier selection. R package callers supply their calling R installation as a lower-priority default. |
 | `r.packages`   | A list of single-line `ir` package references. Omission keeps the default startup packages; `[]` requests no optional packages.                                                                                              |
 | `r.resolution` | `implicit` (default), `explicit`, `fixed`, or `disabled`; see [package policies](#dependency-resolution-policies).                                                                                                           |
@@ -43,6 +44,7 @@ See [Merge rules](#merge-rules) for `null` and empty values.
 
 Select an executable, not an installation directory, Rscript, or a command with arguments.
 See [R startup behavior](RUNTIME_CONFIGURATION.md#native-r-startup) for profiles and workspace restoration.
+For a Python and SQL session with R installed on the host, see [Run without R](RUNTIME_CONFIGURATION.md#without-r).
 
 ### Python {#python-environment-selection}
 

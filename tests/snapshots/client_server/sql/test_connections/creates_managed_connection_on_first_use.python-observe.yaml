@@ -1,0 +1,51 @@
+---
+scenario: First use of the Python managed SQL connection.
+fixture: The Python startup hook intercepts DuckDB connection setup (observe).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: assert startup_sql_pid == os.getpid()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT answer FROM startup_catalog
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+input:
+  method: ping
+result: {}
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  sql: SELECT answer FROM startup_catalog
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false

@@ -116,22 +116,11 @@ impl Coordinator {
         // serialized interpreter thread and never enters a user evaluation.
         let languages = crate::cell::Languages::from_environment()?;
         core::set_bootstrapping(true);
-        let startup_configured = self.startup.is_some();
-        let startup_complete = self.initialize_startup();
-        let complete = if startup_complete && languages.enables(Language::Python) {
-            crate::python::ensure_initialized().map_err(io::Error::other)?
-        } else {
-            true
-        };
-        if startup_complete && complete && languages.enables(Language::R) && super::r_available() {
+        // Configured startup runs exactly once. Native R startup mutates
+        // process-wide state, so finish it here. Python and the managed SQL
+        // connection start through their first cell, hook or bridge consumer.
+        if self.initialize_startup() && languages.enables(Language::R) && super::r_available() {
             super::ensure_r().map_err(io::Error::other)?;
-        }
-        if !startup_configured
-            && complete
-            && languages.enables(Language::Sql)
-            && !core::bootstrap_interrupted()
-        {
-            self.sql.initialize().map_err(io::Error::other)?;
         }
         self.r.finish_graphics().map_err(io::Error::other)?;
         // Acknowledge late signals before publishing the bootstrap receipt.

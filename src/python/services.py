@@ -143,3 +143,63 @@ def r_sql_connection(*args: object) -> object:
     # Use the private callback even if the workspace shadows r.
     attach_r()
     return _r_sql_connection(*args)
+
+
+def conversion_metadata() -> str:
+    """Describe the live import paths, including during a site hook's R callback."""
+    import importlib.metadata
+    import importlib.util
+    import re
+    import struct
+
+    numpy_version = re.compile(r"[0-9]+(?:\.[0-9]+)*(?:\.?[A-Za-z_+].*)?")
+    numpy = None
+    module = sys.modules.get("numpy")
+    if module is not None:
+        # Already imported NumPy can outlive a managed path activation.
+        namespace = vars(module)
+        version = namespace.get("__version__")
+        if (
+            namespace.get("__path__")
+            and isinstance(version, str)
+            and numpy_version.fullmatch(version)
+        ):
+            numpy = {
+                "path": os.path.realpath(namespace["__path__"][0]),
+                "version": version,
+            }
+    else:
+        specification = importlib.util.find_spec("numpy")
+        if specification is not None and specification.submodule_search_locations:
+            try:
+                distribution = importlib.metadata.distribution("numpy")
+                path = os.path.realpath(distribution.locate_file("numpy"))
+                version = distribution.version
+                # A workspace module/package may shadow the installed
+                # distribution. Metadata never executes that candidate.
+                if (
+                    isinstance(version, str)
+                    and numpy_version.fullmatch(version)
+                    and list(
+                        map(
+                            os.path.realpath,
+                            specification.submodule_search_locations,
+                        )
+                    )
+                    == [path]
+                ):
+                    numpy = {"path": path, "version": version}
+            except Exception:
+                # Optional distribution metadata may be stale or unreadable.
+                pass
+    return json.dumps(
+        {
+            "base_executable": sys._base_executable,
+            "pythonpath": os.pathsep.join(sys.path),
+            "version": sys.version.replace("\n", " "),
+            "version_number": f"{sys.version_info.major}.{sys.version_info.minor}",
+            "architecture": f"{struct.calcsize('P') * 8}bit",
+            "conda": os.path.isdir(os.path.join(sys.prefix, "conda-meta")),
+            "numpy": numpy,
+        }
+    )

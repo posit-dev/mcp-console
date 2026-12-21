@@ -4,6 +4,14 @@ const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
 
 #[allow(clippy::result_large_err)]
 #[harp::register]
+pub extern "C-unwind" fn mcp_console_duckdb_extension_directory() -> harp::Result<libr::SEXP> {
+    let directory =
+        super::duckdb_extension_directory().map_err(|error| harp::anyhow!("{error}"))?;
+    Ok(harp::object::RObject::from(directory).sexp)
+}
+
+#[allow(clippy::result_large_err)]
+#[harp::register]
 pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<libr::SEXP> {
     use harp::object::RObject;
     let directory = super::managed_duckdb_directory().map_err(|error| harp::anyhow!("{error}"))?;
@@ -24,23 +32,14 @@ impl Backend {
         Ok(outcome.as_deref() == Some("ready"))
     }
 
-    pub(super) fn initialize_managed(&self) -> Result<(), String> {
-        let outcome = crate::r_environment::without_automatic_resolution(|| {
-            self.0.call0_integer(c"initialize_managed_connection")
-        })?;
-        if outcome == -1 {
-            crate::worker::record_bootstrap_interrupt();
-        }
-        Ok(())
-    }
-
     pub(super) fn initialize() -> Result<Self, String> {
         crate::r_bridge::Bridge::initialize(SQL_BRIDGE_SOURCE, "SQL").map(Self)
     }
 
-    pub(super) fn evaluate(&self, source: &str) -> Result<(), String> {
+    pub(super) fn try_evaluate(&self, source: &str) -> Result<bool, String> {
         match self.0.evaluate_outcome(source)? {
             EvaluationOutcome::Complete => {}
+            EvaluationOutcome::NotHandled => return Ok(false),
             EvaluationOutcome::Error(message) => crate::worker::record_execution_error(
                 crate::worker_protocol::ExecutionError::new("SQLError", message),
             ),
@@ -48,7 +47,7 @@ impl Backend {
                 crate::worker_protocol::ExecutionError::new("KeyboardInterrupt", ""),
             ),
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn close_result(&self) -> Result<(), String> {

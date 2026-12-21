@@ -1,0 +1,53 @@
+---
+!same-as fixed MCP initialization for this execution mode
+---
+send:
+  r: |
+    retained <- 42L
+    options(reticulate.python.beforeInitialized = function() {
+      options(reticulate.python.beforeInitialized = NULL)
+      reticulate::py_require("six")
+      stop("selection callback failed")
+    })
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: raise AssertionError('failed callback ran code')
+result:
+  content:
+    - type: text
+      text: |
+        Error: selection callback failed
+  isError: false
+---
+send:
+  python: raise AssertionError('rejected declaration ran code')
+result:
+  content:
+    - type: text
+      text: >
+        Error: Python requirements cannot change under
+        python.managed.resolution=fixed (explicit declaration)
+  isError: false
+---
+send:
+  r: reticulate::py_require("six", action = "remove"); retained
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: r.retained
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

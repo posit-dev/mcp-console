@@ -57,14 +57,23 @@ Restart or failure settles that request against its original worker connection.
 ## Startup and runtime ownership
 
 The server captures configuration once.
-The connection retains the first successful built-in runtime discovery, including interpreter inspections and the resolver's initial bootstrap choices.
+The connection retains the first successful built-in runtime discovery, including inspections completed during discovery and the resolver's initial bootstrap choices.
 An overlapping start can finish its own discovery with a different result.
-Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices.
+Later starts, including retries, resume those choices under the connection's captured authority.
+Sessions that need a resolver open their own.
 The [startup cache](../src/worker_client/environment/startup.rs) belongs to that discovery and matches the normalized declaration, including which defaults are optional.
 Overlapping attempts run independently.
 The cache retains package selections and interpreter metadata from the first attempt that prepared the full declaration.
 Errors and skipped defaults stay local to the session.
 Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
+An existing Python environment with R disabled needs only a one-shot inspection.
+Its result is reusable after the inspection process retires.
+
+When a resolver does run, Matplotlib font preparation and DuckDB extension installation can reuse earlier work in the same cache, including across connections.
+Those receipts compare the current runtime, packages, embedded preparation source, requested extensions where applicable, and cache artifacts.
+They supply no paths or permissions and cannot satisfy a session's declaration or confirm retirement.
+The resolver publishes them only after the corresponding operation succeeds.
+
 Each session owns its startup, failure delivery, cancellation, requirements, and worker.
 The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
@@ -81,6 +90,11 @@ The captured policy survives retries and worker replacement.
 See the [sandbox adapter](../src/server/sandbox.rs) for translation rules.
 
 Transport readiness connects services before interpreter bootstrap.
+Configured startup runs first, then native R startup if needed.
+With R available on Unix, the worker captures the existing Python executable before R can change the environment and inspects it on first use.
+That inspection can observe the session's R profile and earlier cells, so its result stays with the worker.
+Windows and standalone Python retain discovery-time inspection.
+The first Python consumer owns interpreter setup, including its output and interruption.
 Early code can reserve the ordinary evaluation slot, but there is no cell queue and an admitted cell is never replayed.
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
@@ -101,9 +115,15 @@ Do not hold locks or mutable state borrows across reentrant calls.
 R and Python are peer runtimes.
 Console owns CPython bootstrap and services; reticulate provides compatibility and conversion.
 Bridge attachment must use the running interpreter.
+A Python site hook can request conversion during setup.
+That nested call attaches reticulate while the outer call retains ownership of site processing, the initial Python thread state, and completion.
 Late R initialization can mutate the process environment while native threads exist; this remains [open work](TODO.md#runtime-and-resource-limits).
 
 SQL connections and retained results stay in their owning runtime.
+The first consumer of the managed connection opens it.
+If a hook calls the getter during setup, the first completed catalog remains the managed one.
+Both providers invalidate the current result on selection or reset, so a change during setup can send the first query back to the router before any driver sees it.
+Selecting a user connection does not require opening the managed one.
 Actual R capability selects the default managed provider independently of language visibility or initialization order.
 Attaching a runtime must not replace a user-selected connection.
 Reticulate exposes the active connection as a Python proxy in R or an opaque R handle in Python.

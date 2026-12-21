@@ -6,6 +6,54 @@ test_that("the public R API contains the two makers and tool adapter", {
   expect_identical(ConsoleConfig@name, "ConsoleConfig")
 })
 
+test_that("disabled R omits the calling installation and rejects R startup", {
+  config <- ConsoleConfig(
+    r = list(enabled = FALSE),
+    languages = c("python", "sql")
+  )
+  expect_identical(
+    as.list(config),
+    list(r = list(enabled = FALSE), languages = list("python", "sql"))
+  )
+  with_console_config_probe(function(path, record) {
+    tools <- console_tools(path = path, config = config)
+    expect_false("--default-config" %in% readLines(record, warn = FALSE))
+    rm(tools)
+    invisible(gc())
+  })
+  for (setting in list(list(executable = "R"), list(packages = "stats"))) {
+    expect_error(
+      ConsoleConfig(r = c(list(enabled = FALSE), setting)),
+      "disabled R cannot select an executable or startup packages"
+    )
+  }
+  expect_error(
+    ConsoleConfig(
+      r = list(enabled = FALSE),
+      startup = list(language = "r", code = "1 + 1")
+    ),
+    "R startup source requires r.enabled = TRUE"
+  )
+  expect_error(
+    ConsoleConfig(r = list(enabled = FALSE), languages = "r"),
+    'languages = "r" requires r.enabled = TRUE'
+  )
+})
+
+test_that("file settings can disable the calling R default", {
+  with_sandbox_directory({
+    writeLines("r: {enabled: false}", "disabled.yaml")
+    config <- load_console_config(
+      global_file = NULL,
+      project_file = "disabled.yaml",
+      path = sandbox_test_binary()
+    )
+    expect_false(config@r@enabled)
+    expect_null(config@r@executable)
+    expect_identical(as.list(ConsoleConfig(as.list(config))), as.list(config))
+  })
+})
+
 test_that("configuration validates runtime, cache, and session choices", {
   cache <- file.path(tempdir(), "console cache")
   expect_identical(

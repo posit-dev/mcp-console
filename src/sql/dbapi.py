@@ -116,7 +116,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         if _connection is None:
             if not _native_enabled:
                 return _services.r_sql_connection()
-            _connection = _ensure_managed_connection()
+            _ensure_native_connection()
         return _connection
 
     if connection is None:
@@ -388,21 +388,17 @@ def take_managed_restore_request():
 import os as _os
 
 _native_enabled = False
-_native_extension_directory = None
 _managed_connection = None
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_extension_directory
+    global _native_enabled
 
     _native_enabled = True
-    _native_extension_directory = _os.environ.get(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
-    )
 
 
-def _ensure_managed_connection():
-    global _managed_connection
+def _ensure_native_connection():
+    global _connection, _managed_connection
 
     if _managed_connection is None:
         try:
@@ -415,7 +411,7 @@ def _ensure_managed_connection():
             )
             raise RuntimeError(message) from error
         config = {
-            "extension_directory": _native_extension_directory,
+            "extension_directory": _services.duckdb_extension_directory(),
             "python_enable_replacements": "false",
         }
         # Only the sandbox's managed mode owns DuckDB temporary storage.
@@ -432,43 +428,20 @@ def _ensure_managed_connection():
             except BaseException:
                 _traceback.print_exc()
             raise
-        _managed_connection = connection
-    return _managed_connection
-
-
-def initialize_managed_connection() -> None:
-    try:
-        import importlib.metadata
-        import importlib.util
-
-        specification = importlib.util.find_spec("duckdb")
-        if specification is None or not specification.submodule_search_locations:
-            return
-        try:
-            distribution = importlib.metadata.distribution("duckdb")
-        except importlib.metadata.PackageNotFoundError:
-            return
-        path = _os.path.realpath(distribution.locate_file("duckdb"))
-        # A workspace package can shadow an installed optional provider. Bootstrap
-        # must not execute that candidate or enter managed missing-import resolution.
-        if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
-            path
-        ]:
-            return
-        _runtime.without_automatic_resolution(_ensure_managed_connection)
-    except KeyboardInterrupt:
-        raise
-    except BaseException:
-        _traceback.print_exc()
+        # A hook can obtain the managed catalog or select another connection.
+        if _managed_connection is None:
+            _managed_connection = connection
+        elif connection is not _managed_connection:
+            connection.close()
+    if _connection is None:
+        _connection = _managed_connection
 
 
 def _select_native_connection():
-    global _connection
-
     if not _native_enabled:
         return False
     try:
-        _connection = _ensure_managed_connection()
+        _ensure_native_connection()
     except Exception as error:
         rendered = _traceback.TracebackException.from_exception(error)
         _services.report_execution_error(error, str(rendered))

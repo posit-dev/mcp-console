@@ -4,13 +4,15 @@
 send:
   r: |
     python_worker_marker <- TRUE
-    Sys.setenv(RETICULATE_PYTHON = "/mcp-console-missing-python")
     invisible(suppressMessages(base::trace(
-      "py_discover_config",
-      tracer = quote(base::signalCondition(base::structure(
-        base::list(message = "synthetic interrupt", call = NULL),
-        class = c("interrupt", "condition")
-      ))),
+      "py_available",
+      tracer = quote({
+        base::signalCondition(base::structure(
+          base::list(message = "synthetic interrupt", call = NULL),
+          class = c("interrupt", "condition")
+        ))
+        base::stop("cannot determine whether Python is running", call. = FALSE)
+      }),
       print = FALSE,
       where = asNamespace("reticulate")
     )))
@@ -27,8 +29,7 @@ result:
     - type: text
       text: |-
         Python bridge failed during R evaluation
-        Error in py_discover_config(required_module, use_environment) : 
-          Python specified in RETICULATE_PYTHON (/mcp-console-missing-python) does not exist
+        Error: cannot determine whether Python is running
         [worker sideband read failed: worker sideband closed]
         [worker exited with status 1]
         [worker stopped: in-memory state lost]

@@ -4,6 +4,22 @@
 use super::ImportResolution;
 use std::path::Path;
 
+thread_local! {
+    static SETUP_IN_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn setup_in_progress() -> bool {
+    SETUP_IN_PROGRESS.get()
+}
+
+struct SetupScope;
+
+impl Drop for SetupScope {
+    fn drop(&mut self) {
+        SETUP_IN_PROGRESS.set(false);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectedPython {
@@ -12,7 +28,44 @@ pub(crate) struct SelectedPython {
     pub(crate) python_home: String,
 }
 
+pub(super) fn captured_executable() -> Result<Option<std::path::PathBuf>, String> {
+    if let Some(candidate) = super::requirements::resolved_selection() {
+        return Ok(Some(candidate.embedding.python.into()));
+    }
+    super::SELECTION
+        .get()
+        .and_then(|selection| selection.python.as_ref())
+        .map(|python| python.executable().map(Path::to_owned))
+        .transpose()
+}
+
+/// Reticulate normalizes paths during discovery. Keep the selected spelling
+/// for aliases, but never equate virtualenvs that link to one base executable.
+fn same_executable(selected: &Path, requested: &Path) -> Result<bool, String> {
+    if selected == requested {
+        return Ok(true);
+    }
+    let identity = |path: &Path| -> Result<_, String> {
+        let parent = path
+            .parent()
+            .ok_or("Python executable has no parent directory")?;
+        Ok((
+            parent.canonicalize().map_err(|error| error.to_string())?,
+            path.canonicalize().map_err(|error| error.to_string())?,
+        ))
+    };
+    Ok(identity(selected)? == identity(requested)?)
+}
+
 pub(crate) fn initialize_selected(configuration: &super::NativePython) -> Result<bool, String> {
+    // A profile can initialize reticulate before Console attaches. Later
+    // managed activations have their own selection and receipt.
+    if super::library::initialized_selection()?.is_none()
+        && let Some(captured) = captured_executable()?
+        && !same_executable(&captured, Path::new(&configuration.embedding.python))?
+    {
+        return Err("Python interpreter differs from the captured selection".into());
+    }
     super::library::initialize(configuration, std::env::var_os("RETICULATE_PYTHON"))
 }
 
@@ -59,6 +112,18 @@ pub(super) fn configure_process_environment(selected: &super::NativePython) -> R
             std::env::set_var("PYTHONPATH", path);
         }
     }
+    #[cfg(windows)]
+    for name in [
+        "PYTHONHOME",
+        "PYTHONPLATLIBDIR",
+        "PATH",
+        "VIRTUAL_ENV",
+        "PYTHONPATH",
+    ] {
+        let value = std::env::var_os(name).unwrap_or_default();
+        super::platform::synchronize_crt_environment(name, &value)
+            .map_err(|error| error.to_string())?;
+    }
     Ok(())
 }
 
@@ -70,8 +135,9 @@ pub(super) fn install_services(libpython: &Path) -> Result<(), String> {
 }
 
 /// Install the shared evaluator after the selected interpreter is live.
-/// Reticulate may call this from its initialization hook. Both compositions
-/// install their captured import policy through this setup boundary.
+/// Fresh R-first selection calls this before conversion attachment; an
+/// externally initialized interpreter enters through reticulate's hook.
+/// Both compositions install their captured import policy through this boundary.
 /// Successful steps remain in the process-lifetime library state, so a later
 /// call resumes incomplete setup without replacing the interpreter.
 pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, String> {
@@ -79,6 +145,28 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
     if super::library::runtime_configured()? {
         return Ok(true);
     }
+    // Site hooks can request the R bridge. That request attaches conversion
+    // only; the outer setup owns site processing and its initial thread state.
+    if SETUP_IN_PROGRESS.replace(true) {
+        return Err("Python runtime setup reentered before completion".into());
+    }
+    let _setup = SetupScope;
+    if !install_runtime_components(libpython, managed)? {
+        if managed {
+            super::requirements::interrupt_initialization();
+        }
+        return Ok(false);
+    }
+    // Reticulate calls the user's afterInitialized callback before onPyInit.
+    // Both that callback and native cells may immediately resolve imports.
+    if managed {
+        super::requirements::initialize()?;
+    }
+    super::library::mark_runtime_configured()?;
+    Ok(true)
+}
+
+fn install_runtime_components(libpython: &Path, managed: bool) -> Result<bool, String> {
     // The hook may already have installed services. Native callers arrive
     // here directly, and perform the same installation once.
     if !super::library::services_installed()? {
@@ -115,7 +203,6 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
     {
         return Ok(false);
     }
-    super::library::mark_runtime_configured()?;
     Ok(true)
 }
 
@@ -134,6 +221,11 @@ fn import_policy(managed: bool) -> ImportResolution {
 }
 
 pub(crate) fn finish_initialization() -> Result<(), String> {
+    if setup_in_progress() {
+        // A callback can adopt an already-running interpreter while site
+        // processing still owns its active Python thread state.
+        return Ok(());
+    }
     super::library::finish_initialization()
 }
 
@@ -153,12 +245,5 @@ pub(super) fn initialize_native(
     let finished = finish_initialization();
     let configured = result?;
     finished?;
-    if !configured && managed {
-        super::requirements::interrupt_initialization();
-    }
-    if configured && managed && !super::requirements::initialized() {
-        let manifest = super::requirements::declaration()?;
-        super::requirements::initialize(configuration, manifest)?;
-    }
     Ok(configured)
 }

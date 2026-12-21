@@ -6,6 +6,7 @@ Choose an R installation or Python environment, control native R startup, and se
 
 - [Choose a Python environment](#python-environment-selection).
 - [Choose an R installation](#r-executable-selection).
+- [Run without R](#without-r).
 - [Control R startup files](#native-r-startup).
 - [Select a SQL connection at startup](#session-startup-source).
 - [Limit concurrent sessions](#session-limits).
@@ -145,6 +146,28 @@ Console retains the selected installation across runtime restarts.
 If its captured executable or resources change incompatibly, start a new server connection.
 Executables and the code they load are trusted inputs; selecting them does not make them immutable sandbox assets.
 
+### Run without R {#without-r}
+
+To run Python and SQL without starting R, even on a host with R installed, use this configuration.
+
+```yaml
+r:
+  enabled: false
+python: .venv
+languages: [python, sql]
+```
+
+Console skips R discovery, package preparation, and native startup.
+The existing environment needs `duckdb` for managed SQL.
+To let Console prepare Python and DuckDB, replace `python: .venv` with `python: {}`.
+The `languages` list controls which source fields the agent sees.
+Hiding R alone still allows an R-owned SQL connection.
+
+Disabling R overrides the R package's default choice of the calling installation.
+Clear any configured R executable, nonempty R package list, or R startup source.
+If you set `languages`, include Python or SQL so at least one visible language can run without R.
+To keep R and use its installed packages, set `r.resolution: disabled` instead.
+
 ## Control R startup files {#native-r-startup}
 
 R uses normal native startup by default: environment files, profiles, workspace restoration, `.First()`, and default-package attachment are R's responsibility.
@@ -168,6 +191,9 @@ A profile diagnostic that R survives does not make the session unusable.
 If R fails initialization or is interrupted, fix the startup file externally and explicitly restart; ordinary calls do not retry initialization.
 Edits to `.Rprofile` take effect on runtime restart because R reads the file again, even though YAML configuration remains captured for the server connection.
 
+On Windows, if a Python site hook starts R, a call from an R profile back into Python can fail before Console has attached its bridge.
+Move that call to the first cell after startup.
+
 On Windows ARM64, reticulate 1.47.0 reports R's architecture as `Unknown` during native R startup and rejects even an explicitly selected ARM64 Python interpreter.
 Move calls that initialize Python from `.Rprofile` or `.First()` into your first R cell.
 If a default package initializes Python when loaded, remove it from R's default packages and load it in that cell.
@@ -177,7 +203,7 @@ A [Console R startup block](#session-startup-source) that selects a SQL connecti
 
 <span id="session-startup"></span>
 
-Without a `startup` setting, SQL uses the session's managed DuckDB connection.
+Without a `startup` setting, Console opens the managed DuckDB connection on the first SQL query or request for that connection.
 Use startup source to create and select a different connection before the first SQL cell:
 
 ```yaml

@@ -83,7 +83,7 @@ impl Client {
             self.ensure_generation(&generation)?;
             let inspected = self
                 .resolution(&generation)
-                .inspect_managed_python(&current, resolver)
+                .current_managed_python(&environment, &current, resolver)
                 .map_err(|failure| failure.into_message())?;
             return Ok((current, inspected));
         }
