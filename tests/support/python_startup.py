@@ -51,8 +51,18 @@ def site_hook_calls_r(
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         python, site = isolated_python(root)
+        environment, _ = r_test_environment()
+        install = ["uv", "pip", "install", "--python", python]
+        if not start_r_in_hook:
+            # R-first attachment runs in sitecustomize. Put NumPy only on
+            # the worker's import path, outside reticulate's venv check.
+            modules = root / "configured modules"
+            install.extend(["--target", modules])
+            environment.pop("RETICULATE_PYTHONPATH", None)
+            environment["PYTHONPATH"] = str(modules)
+            environment["RETICULATE_CHECK_REQUIRED_PACKAGES"] = "false"
         subprocess.run(
-            ["uv", "pip", "install", "--python", python, "numpy"],
+            [*install, "numpy"],
             check=True,
             capture_output=True,
         )
@@ -74,7 +84,6 @@ def site_hook_calls_r(
                     assert builtins.site_answer == 42
                 """)
         )
-        environment, _ = r_test_environment()
         # fmt: r
         initialize_counter = code("""
             initialization_calls <- 0L

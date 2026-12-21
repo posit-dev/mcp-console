@@ -1038,12 +1038,18 @@ def test_r_first_runs_selection_callback_once(
               }
             )
             callback_calls <- 0L
+            replacement <- function() stop("selection callback repeated")
             options(reticulate.python.beforeInitialized = function() {
               callback_calls <<- callback_calls + 1L
+              options(reticulate.python.beforeInitialized = replacement)
               reticulate::use_python(expected_python, required = TRUE)
             })
             config <- reticulate::py_config()
             stopifnot(callback_calls == 1L)
+            stopifnot(identical(
+              getOption("reticulate.python.beforeInitialized"),
+              replacement
+            ))
             stopifnot(identical(normalizePath(config$python), expected_python))
             42L
             """)

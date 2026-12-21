@@ -57,7 +57,12 @@ base::local(
     conversion_config <- function(selection) {
       python <- selection$embedding$python
       metadata <- selection$metadata
-      if (isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
+      # Reticulate fixes its native NumPy conversion support on attachment.
+      # A site hook already sees paths excluded from isolated inspection.
+      if (
+        .Call("mcp_console_python_runtime_is_configured") ||
+          .Call("mcp_console_python_setup_in_progress")
+      ) {
         metadata <- jsonlite::fromJSON(.Call(
           "mcp_console_python_conversion_metadata"
         ))

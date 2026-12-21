@@ -200,12 +200,12 @@ pub(super) fn initialized_selection() -> Result<Option<super::NativePython>, Str
 
 pub(super) fn conversion_metadata() -> Result<super::inspection::ConversionMetadata, String> {
     api()?.with_gil(|api| unsafe {
-        let function = api.function(c"_mcp_console", c"conversion_metadata")?;
+        let function = api.function(c"_mcp_console_services", c"conversion_metadata")?;
         let result = (api.call_no_args)(function);
         if result.is_null() {
             api.display_pending_exception();
             return Err(python_function_error(
-                c"_mcp_console",
+                c"_mcp_console_services",
                 c"conversion_metadata",
             ));
         }

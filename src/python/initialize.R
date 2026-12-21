@@ -142,7 +142,11 @@ base::local(
           initializing <<- TRUE
           on.exit(initializing <<- was_initializing, add = TRUE)
           tryCatch(callback(), error = selection_error)
-          selection_callback <<- callback
+          # A callback can replace itself. Preserve the resulting option,
+          # but suppress it for this selection's later reticulate attachment.
+          selection_callback <<- getOption(
+            "reticulate.python.beforeInitialized"
+          )
         }
         if (!is.null(required_module)) {
           # Preserve reticulate's callback -> registration -> discovery order
