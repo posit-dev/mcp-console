@@ -304,6 +304,27 @@ impl Resolution<'_> {
         Ok(environment)
     }
 
+    /// Reuse the inspection committed with this generation's managed selection.
+    pub(super) fn current_managed_python(
+        &self,
+        environment: &Environment,
+        current: &crate::resolver::ManagedPython,
+        resolver: &crate::resolver::execution::PythonConfiguration,
+    ) -> Result<crate::python::NativePython, EnvironmentResolutionFailure> {
+        match environment
+            .local_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.python.as_ref())
+        {
+            Some(python) => Ok((*python.selected).clone()),
+            // R startup can initialize Python before Console's resolver hook
+            // supplies a launch identity. Inspect the accepted executable on
+            // its execution host; the worker also checks its actual live
+            // library before mutating an adopted interpreter.
+            None => self.inspect_managed_python(current, resolver),
+        }
+    }
+
     /// Resolve and inspect the complete candidate while the accepted running
     /// environment remains locked. The executable path is resolver input only;
     /// it never becomes a user declaration.
@@ -326,18 +347,7 @@ impl Resolution<'_> {
             })?
             .managed_parts()
             .map_err(EnvironmentResolutionFailure::Operation)?;
-        let running = match environment
-            .local_runtime
-            .as_ref()
-            .and_then(|runtime| runtime.python.as_ref())
-        {
-            Some(crate::local_runtime::Python { selected, .. }) => selected.as_ref().clone(),
-            // R startup can initialize Python before Console's resolver hook
-            // supplies a launch identity. Inspect the accepted executable on
-            // its execution host; the worker also checks its actual live
-            // library before mutating an adopted interpreter.
-            None => self.inspect_managed_python(current, resolver)?,
-        };
+        let running = self.current_managed_python(environment, current, resolver)?;
         let candidate = self.resolve_managed_python_host(
             requirements,
             resolver,

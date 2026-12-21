@@ -151,6 +151,22 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
         return Err("Python runtime setup reentered before completion".into());
     }
     let _setup = SetupScope;
+    if !install_runtime_components(libpython, managed)? {
+        if managed {
+            super::requirements::interrupt_initialization();
+        }
+        return Ok(false);
+    }
+    // Reticulate calls the user's afterInitialized callback before onPyInit.
+    // Both that callback and native cells may immediately resolve imports.
+    if managed {
+        super::requirements::initialize()?;
+    }
+    super::library::mark_runtime_configured()?;
+    Ok(true)
+}
+
+fn install_runtime_components(libpython: &Path, managed: bool) -> Result<bool, String> {
     // The hook may already have installed services. Native callers arrive
     // here directly, and perform the same installation once.
     if !super::library::services_installed()? {
@@ -187,7 +203,6 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
     {
         return Ok(false);
     }
-    super::library::mark_runtime_configured()?;
     Ok(true)
 }
 
@@ -230,12 +245,5 @@ pub(super) fn initialize_native(
     let finished = finish_initialization();
     let configured = result?;
     finished?;
-    if !configured && managed {
-        super::requirements::interrupt_initialization();
-    }
-    if configured && managed && !super::requirements::initialized() {
-        let manifest = super::requirements::declaration()?;
-        super::requirements::initialize(configuration, manifest)?;
-    }
     Ok(configured)
 }

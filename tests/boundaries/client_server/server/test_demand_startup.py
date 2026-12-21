@@ -18,6 +18,7 @@ from support.python_startup import R_INITIALIZATION_PROBE
 from support.r import r_test_environment
 from support.records import Transcript
 from support.requirements import POSIX, SQL, R, command, requires
+from support.resolvers import recording_uv_environment
 
 
 @requires(R, SQL)
@@ -318,6 +319,83 @@ def test_r_first_python_use_preserves_captured_selection_after_profile_changes_h
                 "42\n", python="import captured_fixture; captured_fixture.answer"
             )
             return client.finish()
+
+
+@requires(POSIX, R, command("uv"))
+@executions(DIRECT)
+def test_first_use_reuses_prepared_python_inspection(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        python, site = isolated_python(root)
+        starts = root / "subprocesses"
+        # Resolver inspection is isolated. The worker also needs a local
+        # site-path probe for each interpreter's live package transitions.
+        (site / "sitecustomize.py").write_text(
+            # fmt: python
+            code(f"""
+                import sys
+
+                if sys.argv[0] == "-c":
+                    with open({str(starts)!r}, "a") as stream:
+                        stream.write("resolver\\n" if sys.flags.isolated else "worker\\n")
+                """)
+        )
+        environment, _ = recording_uv_environment(root)
+        environment["MCP_CONSOLE_TEST_UV_PYTHON"] = str(python)
+        with McpClient(
+            binary,
+            execution.serve("--no-config", "-c", "python.managed.packages=[]"),
+            environment,
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect("[1] 42\n", r="40 + 2")
+            prepared = starts.read_text().splitlines()
+            assert prepared and set(prepared) == {"resolver"}, prepared
+            client.expect("42\n", python="40 + 2")
+            client.expect(
+                "[1] 42\n", session="bridge", r='reticulate::py_eval("40 + 2")'
+            )
+            assert starts.read_text().splitlines() == prepared + ["worker", "worker"]
+            return client.finish()
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_r_initialization_callback_resolves_python_imports(
+    binary: Path, execution: Execution
+) -> Transcript:
+    environment, _ = r_test_environment()
+    with McpClient(
+        binary,
+        execution.serve(
+            "--no-config",
+            "-c",
+            "python.managed.packages=[]",
+            "-c",
+            "python.managed.resolution=implicit",
+        ),
+        environment,
+    ) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            "[1] TRUE\n",
+            # fmt: r
+            r=code("""
+                options(reticulate.python.afterInitialized = function() {
+                  reticulate::py_run_string("import six")
+                })
+                invisible(reticulate::py_config())
+                "six" %in% reticulate::py_require()$packages
+                """),
+        )
+        client.expect(
+            "six packaging\n",
+            python="import packaging; print(six.__name__, packaging.__name__)",
+        )
+        return client.finish()
 
 
 @requires(R, command("uv"))

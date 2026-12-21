@@ -1,0 +1,25 @@
+---
+!same-as automatic MCP initialization for this execution mode
+---
+send:
+  r: |
+    options(reticulate.python.afterInitialized = function() {
+      reticulate::py_run_string("import six")
+    })
+    invisible(reticulate::py_config())
+    "six" %in% reticulate::py_require()$packages
+result:
+  content:
+    - type: text
+      text: |
+        [1] TRUE
+  isError: false
+---
+send:
+  python: import packaging; print(six.__name__, packaging.__name__)
+result:
+  content:
+    - type: text
+      text: |
+        six packaging
+  isError: false

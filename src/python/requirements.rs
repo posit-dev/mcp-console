@@ -304,10 +304,6 @@ pub(super) fn materialized() -> Option<NativePythonActivation> {
     STATE.with(|slot| slot.borrow().resolved.clone())
 }
 
-pub(super) fn initialized() -> bool {
-    STATE.with(|slot| slot.borrow().live.is_some())
-}
-
 pub(super) fn interrupt_initialization() {
     STATE.with_borrow_mut(|state| {
         if state.live.is_none() {
@@ -318,11 +314,9 @@ pub(super) fn interrupt_initialization() {
     });
 }
 
-pub(crate) fn initialize(
-    selected: &NativePython,
-    requirements: PythonRequirementManifest,
-) -> Result<(), String> {
-    let requirements = requirements.normalized();
+pub(super) fn initialize() -> Result<(), String> {
+    let selected = super::library::selected_configuration()?;
+    let requirements = declaration()?.normalized();
     if STATE.with_borrow(|state| state.retry_initialization)
         && INITIAL_MANIFEST.get().and_then(Option::as_ref) != Some(&requirements)
     {
@@ -337,7 +331,7 @@ pub(crate) fn initialize(
             initialized: false,
             import_resolution: None,
         })?;
-        if candidate.selected != *selected {
+        if candidate.selected != selected {
             return Err(
                 "Python startup renewal changed the selected environment; restart required".into(),
             );
@@ -350,7 +344,7 @@ pub(crate) fn initialize(
             return Err("managed Python state is already initialized".to_string());
         }
         state.live = Some(NativePythonActivation {
-            selected: selected.clone(),
+            selected,
             requirements: requirements.clone(),
         });
         state.retry_initialization = false;
