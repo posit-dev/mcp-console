@@ -171,7 +171,9 @@ It adds a filesystem grant without creating directories or selecting the workspa
 The value of `sandbox.network` or `resolver.sandbox.network` selects the network policy.
 The [permission field reference](CONFIGURATION.md#sandbox-settings) lists the boolean, string, sequence, and mapping forms.
 
-Worker networking defaults to restricted without a proxy.
+Built-in worker networking defaults to restricted without a proxy.
+The optional [Jupyter worker](JUPYTER.md#private-kernel-communication) adds private kernel communication automatically: temporary-directory Unix sockets on macOS, or isolated-namespace loopback with a deny-all proxy on Linux.
+These Jupyter defaults do not permit host services or external destinations.
 Resolver networking defaults to its [download proxy](PACKAGE_CONFIGURATION.md#expanded-public-default).
 The `enabled` and `restricted` modes, including their boolean aliases, replace that generated resolver proxy.
 

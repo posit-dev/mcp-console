@@ -187,6 +187,7 @@ class AsyncMCPConsole:
     async def send(
         self,
         *,
+        code: str | None = None,
         r: str | None = None,
         python: str | None = None,
         sql: str | None = None,
@@ -197,9 +198,9 @@ class AsyncMCPConsole:
         stdin: str | None = None,
         timeout_ms: int | None = None,
     ) -> ConsoleResult:
-        """Run or control the persistent R, Python, and SQL console.
+        """Run or control the persistent console.
 
-        Send at most one of r, python, or sql per call.
+        Send at most one of code, r, python, or sql per call.
         If `result.text` ends in ``[running; poll with an empty send]``, call again
         with the same `session` and without code or stdin until completion
         before submitting another cell to that session. Different sessions
@@ -209,6 +210,7 @@ class AsyncMCPConsole:
         If tool configuration hides `timeout_ms`, poll without that argument.
 
         Args:
+            code: One native cell for a server launched with `--jupyter-kernel`.
             r: One complete R cell.
             python: One complete Python cell.
             sql: One complete SQL cell on the selected connection.
@@ -268,6 +270,7 @@ class AsyncMCPConsole:
         from ._result import ConsoleError, ConsoleResult
 
         arguments = {
+            "code": code,
             "r": r,
             "python": python,
             "sql": sql,

@@ -144,6 +144,7 @@ struct TranscriptState {
     dynamic_resolution: bool,
     python_preparation: bool,
     r_available: bool,
+    jupyter_kernel: Option<String>,
     startup_requirements: crate::worker_client::Declaration,
     metadata_known: bool,
     storage: Arc<CaptureStorage>,
@@ -264,6 +265,7 @@ impl Transcript {
             false,
             true,
             crate::worker_client::Declaration::default(),
+            None,
         )
     }
     pub(crate) fn configured(
@@ -272,6 +274,7 @@ impl Transcript {
         python_preparation: bool,
         r_available: bool,
         startup_requirements: crate::worker_client::Declaration,
+        jupyter_kernel: Option<String>,
     ) -> Self {
         let storage = Arc::new(CaptureStorage::default());
         Self(
@@ -282,6 +285,7 @@ impl Transcript {
                 dynamic_resolution,
                 python_preparation,
                 r_available,
+                jupyter_kernel,
                 startup_requirements,
                 metadata_known: true,
                 storage: storage.clone(),
@@ -305,7 +309,14 @@ impl Transcript {
         )
     }
     pub(crate) fn pending(working_directory: std::io::Result<PathBuf>) -> Self {
-        let value = Self::configured(working_directory, false, false, false, Default::default());
+        let value = Self::configured(
+            working_directory,
+            false,
+            false,
+            false,
+            Default::default(),
+            None,
+        );
         value.0.lock().expect("transcript lock").metadata_known = false;
         value
     }
@@ -317,6 +328,7 @@ impl Transcript {
             python_preparation: configuration.python_preparation,
             r_available: configuration.r_available,
             startup_requirements: configuration.startup_requirements.clone(),
+            jupyter_kernel: configuration.jupyter_kernel.clone(),
         });
     }
     #[cfg(unix)]
@@ -346,7 +358,7 @@ impl Transcript {
         let at = Utc::now();
         let note_target = request.arguments.as_ref().and_then(|arguments| {
             (arguments.get("note").is_some_and(Value::is_string)
-                && !["r", "python", "sql"]
+                && !["code", "r", "python", "sql"]
                     .iter()
                     .any(|language| arguments.get(*language).is_some_and(Value::is_string)))
             .then(|| self.note_target())
@@ -414,7 +426,7 @@ impl Transcript {
         // finish() associates otherwise unclaimed source only if the worker
         // addressed here still owns output; actual replacement changes that owner.
         let has_source = request.arguments.as_ref().is_some_and(|arguments| {
-            ["r", "python", "sql"]
+            ["code", "r", "python", "sql"]
                 .iter()
                 .any(|language| arguments.get(*language).is_some_and(Value::is_string))
         });
@@ -635,6 +647,7 @@ impl ActiveTranscript {
                     configuration.r_available,
                     &configuration.startup_requirements,
                     configuration.metadata_known,
+                    configuration.jupyter_kernel.as_deref(),
                 )
             });
         let (projections, pending_projection_failure) = match projections {

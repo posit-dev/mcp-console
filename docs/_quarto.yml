@@ -70,6 +70,7 @@ website:
         - CLIENTS.md
         - BUILD_FROM_SOURCE.md
         - LINUX_COMPATIBILITY.md
+      - JUPYTER.md
       - SANDBOX_COMMAND.md
     - id: build
       title: Build

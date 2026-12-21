@@ -175,7 +175,7 @@ struct Project {
     python: Option<python::Python>,
     #[serde(deserialize_with = "r_settings")]
     r: Option<R>,
-    languages: Option<Vec<crate::cell::Language>>,
+    languages: Option<Vec<crate::cell::BuiltinLanguage>>,
     #[serde(default = "inherit_by_default")]
     inherit_environment: bool,
     #[serde(deserialize_with = "environment")]
@@ -264,16 +264,30 @@ pub(crate) struct Captured {
     pub resolver_sandbox_requested: bool,
 }
 
+pub(crate) enum ToolInterface {
+    Configured,
+    Jupyter(crate::cell::Languages),
+}
+
 pub fn discover(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
+    interface: ToolInterface,
 ) -> Result<Captured, String> {
-    read(directory, overrides).map(|(captured, _)| captured)
+    read_for_tool(directory, overrides, interface).map(|(captured, _)| captured)
 }
 
 pub(crate) fn read(
     directory: &Path,
     overrides: &crate::cli::ConfigOverrides,
+) -> Result<(Captured, Value), String> {
+    read_for_tool(directory, overrides, ToolInterface::Configured)
+}
+
+fn read_for_tool(
+    directory: &Path,
+    overrides: &crate::cli::ConfigOverrides,
+    interface: ToolInterface,
 ) -> Result<(Captured, Value), String> {
     if let Some(path) = overrides
         .optional_config_file
@@ -326,7 +340,7 @@ pub(crate) fn read(
         (_, true) => format!("configuration from {files}"),
         (_, false) => format!("configuration from {files} with CLI overrides"),
     };
-    capture(directory, value, name)
+    capture(directory, value, name, interface)
 }
 
 pub fn from_configuration_environment(
@@ -340,13 +354,14 @@ pub fn from_configuration_environment(
     if !overrides.values.is_empty() {
         source.push_str(" with CLI overrides");
     }
-    capture(directory, Some(value), source).map(|(captured, _)| captured)
+    capture(directory, Some(value), source, ToolInterface::Configured).map(|(captured, _)| captured)
 }
 
 fn capture(
     directory: &Path,
     value: Option<Value>,
     name: String,
+    interface: ToolInterface,
 ) -> Result<(Captured, Value), String> {
     let mut value = value.unwrap_or_else(|| serde_json::json!({}));
     let mut project: Project =
@@ -400,9 +415,9 @@ fn capture(
             let mut languages = crate::cell::Languages::default();
             for language in selected {
                 match language {
-                    crate::cell::Language::R => languages.r = true,
-                    crate::cell::Language::Python => languages.python = true,
-                    crate::cell::Language::Sql => languages.sql = true,
+                    crate::cell::BuiltinLanguage::R => languages.r = true,
+                    crate::cell::BuiltinLanguage::Python => languages.python = true,
+                    crate::cell::BuiltinLanguage::Sql => languages.sql = true,
                 }
             }
             Ok(languages)
@@ -410,7 +425,10 @@ fn capture(
         .transpose()?;
     project
         .tool
-        .validate(languages)
+        .validate(match interface {
+            ToolInterface::Configured => languages,
+            ToolInterface::Jupyter(languages) => Some(languages),
+        })
         .map_err(|error| format!("{name}: {error}"))?;
     let sandbox_requested = project.sandbox.is_some();
     let profile = project

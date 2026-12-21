@@ -36,7 +36,7 @@ impl Tool {
         materialize_parameters(&mut self.parameters, schema);
     }
 
-    pub fn validate(&self, languages: Option<crate::cell::Languages>) -> Result<(), String> {
+    pub fn validate(&mut self, languages: Option<crate::cell::Languages>) -> Result<(), String> {
         if self.parameters.is_empty() {
             return Ok(());
         }
@@ -44,6 +44,14 @@ impl Tool {
             Some(languages) => languages,
             None => crate::cell::Languages::from_environment()?,
         };
+        // Jupyter exposes only the required action. Hide its parent for
+        // both schema generation and validation before same-call effects.
+        if languages.kernel && !self.enabled("requirements.action") {
+            self.parameters
+                .get_mut("requirements")
+                .expect("disabled parameter")
+                .enabled = false;
+        }
         self.configure_schema(&mut crate::server::parameter_schema(languages))
     }
 

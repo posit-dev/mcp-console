@@ -37,7 +37,7 @@ impl Client {
         let execution = match cell.language {
             Language::R => PriorityExecution::RReentrant,
             Language::Python => PriorityExecution::PythonThread,
-            Language::Sql => {
+            Language::Sql | Language::Kernel => {
                 return Err(IntegratorError::Failed(
                     "immediate execution supports only R and Python".into(),
                 ));
@@ -73,7 +73,7 @@ impl Client {
                 && let Some(active) = active.cell()
                 && match active.language {
                     Language::R => !active.evaluation.has_entered_cell()?,
-                    Language::Python | Language::Sql => true,
+                    Language::Python | Language::Sql | Language::Kernel => true,
                 }
             {
                 return Err(IntegratorError::Busy);

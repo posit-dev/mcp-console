@@ -1,0 +1,23 @@
+---
+scenario: A published ipykernel kernel executes persistent cells.
+fixture: >-
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport.
+---
+!same-as jupyter MCP initialization for this execution mode
+---
+send:
+  code: |
+    import os
+    import tempfile
+    from pathlib import Path
+
+    assert Path(os.environ["PYTHONUSERBASE"]).resolve() == Path.cwd() / "user-site"
+    assert Path(os.environ["MPLCONFIGDIR"]).is_relative_to(tempfile.gettempdir())
+    6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

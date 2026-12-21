@@ -66,8 +66,15 @@ The cache retains package selections and interpreter metadata from the first att
 Errors and skipped defaults stay local to the session.
 Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
 Each session owns its startup, failure delivery, cancellation, requirements, and worker.
-The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
+The default built-in session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
 MCP initialization, discovery, and pings do not wait for runtimes.
+
+With `--jupyter-kernel`, each session launches its own kernel on demand.
+Tool discovery and requirements inspection do not launch it.
+The public [Jupyter mode](JUPYTER.md) uses `relay → Python adapter → local Jupyter kernel` inside the same execution boundary.
+The compile-time embedded [adapter](../src/jupyter/worker.py) owns the kernel child, translates Jupyter messages into Console worker events, and reaps the kernel before its own normal exit.
+The relay owns the adapter; native enforcement and descendant cleanup remain with the runner.
+The installed kernelspec supplies the runtime and its packages, so this mode does not use Console's dependency preparation or built-in interpreter coordination.
 
 The connection's capacity pool reserves a slot for the default session.
 Startup, preparation, and replacement retain their session's slot independently of request cancellation.

@@ -45,7 +45,7 @@ pub(crate) struct ClientConfiguration {
     pub(super) python_only: bool,
     pub(super) python_preparation: bool,
     pub(super) resolver_preparation: Mutex<Option<crate::resolver::preparation::Preparation>>,
-    /// Local built-in workers retain the controller selection across generations.
+    /// Captured source languages for built-in and Jupyter sessions.
     pub(super) languages: Option<crate::cell::Languages>,
     /// A default worker may be replaced without discarding user runtime state.
     pub(super) unused_default: AtomicBool,
@@ -101,6 +101,70 @@ impl ClientConfiguration {
             },
             Default::default(),
         )
+    }
+
+    pub(crate) fn jupyter(
+        selection: &crate::jupyter::Configuration,
+        no_sandbox: bool,
+        mut sandbox_settings: crate::settings::SandboxSettings,
+    ) -> Result<Self, String> {
+        let transport = selection.launch(no_sandbox, &mut sandbox_settings)?;
+        let mut arguments: Vec<OsString> = vec![
+            // Keep workspace modules out of adapter imports. The kernel
+            // starts separately with the kernelspec's own import policy.
+            "-P".into(),
+            "-u".into(),
+            "-c".into(),
+            include_str!("../jupyter/worker.py").into(),
+            format!("--kernel={}", selection.kernel).into(),
+            "--transport".into(),
+            transport.name().into(),
+        ];
+        if cfg!(target_os = "linux")
+            && !no_sandbox
+            && sandbox_settings
+                .get("proxy")
+                .and_then(|proxy| proxy.get("enabled"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            // The pinned runner's managed-network path always isolates the
+            // workload's network namespace. This bootstrap must never run with
+            // host interfaces: it changes numeric loopback binds to wildcard.
+            arguments.extend([
+                "--namespace-ipykernel".into(),
+                include_str!("../jupyter/namespace_ipykernel.py").into(),
+            ]);
+        }
+        if !no_sandbox
+            && matches!(
+                crate::settings::Tempdir::from_settings(&sandbox_settings),
+                crate::settings::Tempdir::Managed(_)
+            )
+        {
+            arguments.push("--private-runtime".into());
+        }
+        let mut configuration = Self::with_arguments(
+            selection.python.clone(),
+            arguments,
+            None,
+            no_sandbox,
+            sandbox_settings,
+            Environment {
+                startup: Default::default(),
+                local_runtime: None,
+                custom_worker: true,
+                duckdb_extensions: Default::default(),
+                duckdb_r_targets: Vec::new(),
+                python: None,
+                r: None,
+                r_resolver: RResolver::Disabled,
+                started_with_installed_r: false,
+            },
+            Default::default(),
+        );
+        configuration.languages = Some(selection.languages());
+        Ok(configuration)
     }
 
     pub(crate) fn builtin(

@@ -101,7 +101,7 @@ enum Request {
         id: String,
         #[serde(default = "default_session")]
         session: String,
-        language: crate::cell::Language,
+        language: crate::cell::BuiltinLanguage,
         code: String,
         #[serde(default)]
         execution: crate::worker_client::IntegratorExecution,
@@ -566,7 +566,7 @@ async fn handle(
     let mut typed_output = None;
     let arguments = match &request {
         Request::Evaluate { language, code, .. } => serde_json::Map::from_iter([(
-            crate::cell::Languages::field(*language).into(),
+            crate::cell::Languages::field((*language).into()).into(),
             json!(code),
         )]),
         _ => serde_json::Map::new(),
@@ -718,7 +718,7 @@ async fn handle(
                     return Err(("not_ready", "waiting for MCP client permissions".into()));
                 }
                 let cell = crate::cell::Cell {
-                    language,
+                    language: language.into(),
                     source: code,
                 };
                 let (response, evaluation_id, output) = match execution {

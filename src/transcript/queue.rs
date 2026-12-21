@@ -119,6 +119,7 @@ pub(super) enum QueuedEvent {
         python_preparation: bool,
         r_available: bool,
         startup_requirements: crate::worker_client::Declaration,
+        jupyter_kernel: Option<String>,
     },
     WorkerStarting,
     AssociateWaitingCall {
@@ -309,10 +310,12 @@ impl QueuedEvent {
                 python_preparation,
                 r_available,
                 startup_requirements,
+                jupyter_kernel,
             } => {
                 state.dynamic_resolution = *dynamic_resolution;
                 state.python_preparation = *python_preparation;
                 state.r_available = *r_available;
+                state.jupyter_kernel = jupyter_kernel.clone();
                 state.startup_requirements = startup_requirements.clone();
                 state.metadata_known = true;
                 return state.capture()?.append(
@@ -322,6 +325,7 @@ impl QueuedEvent {
                         python_preparation: *python_preparation,
                         r_available: *r_available,
                         startup_requirements,
+                        jupyter_kernel: jupyter_kernel.as_deref(),
                     },
                     at,
                 );

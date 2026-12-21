@@ -118,6 +118,25 @@ The relay can terminate and reap the direct child after grace; the native runner
 Outside intentional retirement, unexpected sideband EOF or worker exit, including status zero, fails the generation.
 Closure and direct-child exit do not prove native cleanup.
 
+## Jupyter adapter
+
+The [Jupyter adapter](JUPYTER.md) maps a public `code` cell to `evaluate` with `language: "kernel"` and forwards its source to the selected kernel.
+Dependency changes are rejected by the server before dispatch; the adapter implements no preparation callbacks.
+
+`ready` follows a successful kernel-information reply, matching IOPub idle status, and stdin connection.
+The first matching `busy` status or input request produces `cell_started`.
+The input request can arrive first because stdin and IOPub use separate channels.
+Both its shell `execute_reply` and IOPub `idle` status must arrive before `completed`, so a shell reply cannot discard pending IOPub results.
+The shell reply and idle status close any outstanding input request.
+The adapter reports interrupt failures as diagnostics and waits for all matching interrupt replies before allowing the next cell.
+Kernel language errors remain diagnostic output followed by completion.
+Jupyter input requests consume newline-terminated strings from the generation's queued stdin; direct kernel-process stdin is unavailable.
+
+The relay signals and reaps the adapter, which owns the kernel child and translates interruption according to the kernelspec's interrupt mode.
+Adapter shutdown requests kernel shutdown, then terminates and reaps an unresponsive kernel within the relay's retirement allowance.
+Kernel exit ends the adapter even while idle.
+The runner's descendant-retirement barrier still governs sandboxed replacement; adapter exit alone is not that receipt.
+
 ## Test worker fixtures {#custom-worker-conformance}
 
 `--worker PATH` selects one executable without arguments or shell parsing.

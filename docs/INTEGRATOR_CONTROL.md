@@ -4,6 +4,8 @@ Applications can inspect and evaluate Console sessions through a local socket wh
 This interface is experimental and has no compatibility guarantee; use the protocol matching the Console build.
 The hidden `--control-socket` option is available on macOS/Linux, disabled by default, and unavailable on Windows.
 
+Console rejects `--control-socket` together with `--jupyter-kernel` at launch.
+
 Control and MCP requests for the same `session` share its worker, objects, requirements, and permissions.
 Names select separate workers in the same registry and capacity pool.
 The channel can use a configured runtime hidden from the model's tool schema, but cannot grant additional permissions.

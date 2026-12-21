@@ -4,6 +4,7 @@
 #     "py-yaml12>=0.2.0",
 #     "joblib",
 #     "numpy",
+#     "pillow",
 #     "ipython>=8",
 #     "anyio>=4.15.1",
 #     "mcp==2.*,>=2.3.0",

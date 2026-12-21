@@ -530,13 +530,14 @@ impl Client {
             output.recover_to(self.0.output.clone());
             return Ok(SendResponse::Failed(output));
         }
-        let stopped = matches!(*worker, WorkerState::Initial | WorkerState::Stopped)
-            && self.0.session_kind == super::SessionKind::Named;
+        let inactive = matches!(*worker, WorkerState::Initial | WorkerState::Stopped);
+        let stopped = inactive && self.0.session_kind == super::SessionKind::Named;
+        let dormant_kernel = inactive && self.0.languages.is_some_and(|languages| languages.kernel);
         drop(worker);
         let mut output = self.0.output.drain_through(snapshot.cut);
-        // An empty stopped observation has no payload to recover. Its synthetic
+        // An empty stopped or dormant observation has no payload to recover. Its synthetic
         // banner must not become pending output after cancellation.
-        if !stopped || output.has_pending_output() {
+        if !(stopped || dormant_kernel) || output.has_pending_output() {
             output.recover_to(self.0.output.clone());
         }
         Ok(if snapshot.input_requested {

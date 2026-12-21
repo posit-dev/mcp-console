@@ -1,0 +1,140 @@
+---
+input:
+  method: initialize
+  params:
+    protocolVersion: 2025-11-25
+    capabilities: {}
+    clientInfo:
+      name: acceptance-test
+      version: 1.0.0
+result:
+  protocolVersion: 2025-11-25
+  capabilities:
+    tools: {}
+  serverInfo:
+    name: mcp-console
+    title: MCP Console
+    version: <Console version>
+    description: >-
+      An interactive workbench for agents working in R, Python, and SQL.
+    websiteUrl: https://github.com/posit-dev/mcp-console
+  instructions: >-
+    Persistent Jupyter kernel session. Send code in the selected kernel's
+    language and reuse objects across calls.
+---
+input:
+  method: notifications/initialized
+---
+input:
+  method: tools/list
+result:
+  tools:
+    - name: send
+      title: Run code
+      description: >-
+        Persistent Jupyter kernel session. Send code in the selected kernel's
+        language and reuse objects across calls.
+
+
+        Send one complete `code` cell per call.
+
+
+        The installed kernel supplies evaluation, display, history, and
+        packages. Console returns text and supported images; interactive
+        displays are unavailable. Dependency preparation and Console's built-in
+        SQL and language helpers are unavailable.
+
+
+        Run one cell at a time per session; collect its result before more code.
+        Sessions can run concurrently. Use `control="interrupt"` to interrupt.
+        An error can leave earlier changes in place. Poll without code; do not
+        resubmit. Empty calls poll all sessions; supply `session` to select one.
+        Use `timeout_ms=300000` for a long poll of one session; it returns early
+        on completion or input. Avoid repeated short polls such as
+        `timeout_ms=1000`. Default: `timeout_ms=60000` (60 seconds).
+
+
+        Text results, including notices, have an 8 KiB limit, retaining the
+        beginning and latest tail; images have separate limits. Response notices
+        report state and omitted-output locations.
+
+
+        Evaluated code runs without a sandbox, with the server's permissions,
+        including filesystem and network access.
+      inputSchema:
+        $schema: https://json-schema.org/draft/2020-12/schema
+        additionalProperties: false
+        type: object
+        properties:
+          code:
+            description: Evaluate the selected Julia kernel.
+            type:
+              - string
+              - "null"
+          note:
+            description: |-
+              Plain text or Markdown journal annotation, recorded as prose before any same-call code.
+              Use it to record observations, questions, or the purpose of a step. May accompany other
+              arguments or stand alone. A note-only call returns without waiting for or collecting
+              worker output. Notes are not evaluated.
+            type:
+              - string
+              - "null"
+          session:
+            description: >-
+              Select a session (default: default). Each session runs a separate
+              kernel. Use the same name to poll, interrupt, or restart it. An
+              empty call without a name polls all active sessions. Restart
+              without code or nonempty stdin stops a named session until its
+              next code or nonempty input.
+            type: string
+            default: default
+          timeout_ms:
+            description: >-
+              Wait for output for up to this many milliseconds (default 60,000).
+              Use 300000 for a long poll; it returns early when work finishes or
+              needs input. 0 returns immediately. Expiry leaves execution
+              running; poll with an empty send.
+            type: integer
+            format: uint64
+            minimum: 0
+            default: 60000
+          control:
+            description: >-
+              Apply control before same-call input or code. interrupt requests
+              kernel interruption; a following cell runs only if prior work
+              stops. restart discards the kernel's live state and queued input,
+              then sends bundled input and code to the replacement.
+            type: string
+            enum:
+              - interrupt
+              - restart
+          stdin:
+            description: >-
+              Answer Jupyter input requests with newline-terminated text. Input
+              queues before a bundled cell; unread input can satisfy later
+              requests. Restart discards queued input. Direct reads from the
+              kernel process's stdin are unsupported.
+            type:
+              - string
+              - "null"
+          requirements:
+            description: >-
+              Inspect Console's empty dependency declaration with action=get.
+              Package installation and dependency changes are unavailable; use
+              packages already installed in the kernel environment.
+            type:
+              - object
+              - "null"
+            properties:
+              action:
+                description: >-
+                  get returns the empty Console declaration, not an
+                  installed-package inventory. Use it alone without code, stdin,
+                  or control.
+                type: string
+                enum:
+                  - get
+            additionalProperties: false
+            required:
+              - action

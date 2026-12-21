@@ -61,6 +61,9 @@ Reference: [Retrieve the last SQL result](RUNTIME_REFERENCE.md#retrieve-the-last
 
 ## Turn the code into a report {#render-a-reviewed-copy}
 
+Jupyter mode produces non-executable source archives with the selected kernelspec recorded in metadata.
+See [Jupyter history and exports](JUPYTER.md#history-and-exports) for their limitations; the IR rendering workflow below applies to the built-in worker.
+
 Each `sessions/session-NNN.qmd` is a starting point for a report, **not a replay or checkpoint**.
 It includes failed evaluations and rejected source, and omits interactive input, polling, controls, output, and images.
 Review the recording to decide which code belongs in the report.

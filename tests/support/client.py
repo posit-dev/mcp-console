@@ -239,7 +239,7 @@ class McpClient:
                 arguments.get("control") is not None
                 and any(
                     arguments.get(language) is not None
-                    for language in ("r", "python", "sql")
+                    for language in ("code", "r", "python", "sql")
                 )
             ),
             completion_timeout_seconds=self.response_timeout,

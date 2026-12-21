@@ -1,0 +1,83 @@
+---
+scenario: >-
+  A kernel crash loses state; explicit restart recovers and reaps prior
+  processes.
+fixture: >-
+  An isolated kernelspec selects the test host's installed release using IPC
+  transport.
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.jupyter.direct.yaml
+---
+send:
+  code: |-
+    import os
+    print(os.getpid())
+result:
+  content:
+    - type: text
+      text: |
+        <original kernel PID>
+  isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false
+---
+send:
+  code: |-
+    import os
+    print(os.getpid())
+result:
+  content:
+    - type: text
+      text: |
+        <crashing kernel PID>
+  isError: false
+---
+send:
+  code: os._exit(7)
+result:
+  content:
+    - type: text
+      text: "  + Exception Group Traceback (most recent call last):\n  |   File \"<string>\", line 586, in <module>\n  |     main()\n  |     ~~~~^^\n  |   File \"<string>\", line 582, in main\n  |     asyncio.run(Adapter(options).run())\n  |     ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"<python-stdlib>/asyncio/runners.py\", line 196, in run\n  |     return runner.run(main)\n  |            ~~~~~~~~~~^^^^^^\n  |   File \"<python-stdlib>/asyncio/runners.py\", line 119, in run\n  |     return self._loop.run_until_complete(task)\n  |            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^\n  |   File \"<python-stdlib>/asyncio/base_events.py\", line 726, in run_until_complete\n  |     return future.result()\n  |            ~~~~~~~~~~~~~^^\n  |   File \"<string>\", line 572, in run\n  |     raise outcome\n  |   File \"<string>\", line 564, in run\n  |     task.result()\n  |     ~~~~~~~~~~~^^\n  |   File \"<string>\", line 489, in serve\n  |     async with asyncio.TaskGroup() as group:\n  |                ~~~~~~~~~~~~~~~~~^^\n  |   File \"<python-stdlib>/asyncio/taskgroups.py\", line 71, in __aexit__\n  |     return await self._aexit(et, exc)\n  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^\n  |   File \"<python-stdlib>/asyncio/taskgroups.py\", line 173, in _aexit\n  |     raise BaseExceptionGroup(\n  |     ...<2 lines>...\n  |     ) from None\n  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n  +-+---------------- 1 ----------------\n    | Traceback (most recent call last):\n    |   File \"<string>\", line 149, in watch_child\n    |     raise RuntimeError(f\"Jupyter kernel exited with status {status}\")\n    | RuntimeError: Jupyter kernel exited with status 7\n    +------------------------------------\n[worker sideband read failed: worker sideband closed]\n[worker exited with status 1]\n[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]"
+  isError: true
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false
+---
+send:
+  code: 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  code: |-
+    import os
+    print(os.getpid())
+result:
+  content:
+    - type: text
+      text: |
+        <replacement kernel PID>
+  isError: false
+---
+processes: Restart, crash, and shutdown each retired the kernel process.

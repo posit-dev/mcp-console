@@ -35,6 +35,7 @@ Different sessions can execute concurrently.
 
 | Argument             | Meaning                                                                                                                     |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `code` | Native source for the selected [Jupyter kernel](JUPYTER.md). In this mode `code` replaces the built-in source fields and `requirements` supports only `action: "get"`. |
 | `r`, `python`, `sql` | Optional source string. At most one may be non-null. The configured language selection determines which fields are exposed. |
 | `note`               | Optional plain text or Markdown string annotating the recording; see [Journal notes](#journal-notes).                       |
 | `session`            | String selecting a session; defaults to `"default"`. Omit it on an empty poll to collect all active sessions.               |

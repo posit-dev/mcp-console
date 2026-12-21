@@ -191,6 +191,10 @@ def test_initializes_and_lists_tools(
             }
         )
 
+    if POSIX.available:
+        variants["jupyter.yaml"] = {"jupyter": True}
+        if execution == SANDBOXED:
+            variants["jupyter-writable.yaml"] = {"jupyter": True, "writable": True}
     # Each probe owns its workspace, client, and cleanup. Bound concurrency so
     # this discovery matrix keeps every real probe within the case deadline.
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -218,6 +222,57 @@ def test_initializes_and_lists_tools(
     return TranscriptWithCompanions(baseline, companions)
 
 
+def _jupyter_initialization(
+    binary: Path, execution: Execution, *, writable: bool
+) -> Transcript:
+    # Discovery is lazy: this canonical schema needs neither installed kernels
+    # nor Jupyter packages, and never asks the selected worker to start.
+    environment = os.environ.copy()
+    environment.pop("MCP_CONSOLE_LANGUAGES", None)
+    with tempfile.TemporaryDirectory() as directory:
+        workspace = Path(directory)
+        with McpClient(
+            binary,
+            execution.serve(
+                "--no-config",
+                "--jupyter-kernel",
+                "unused-kernel",
+                "--jupyter-python",
+                sys.executable,
+                *(
+                    (
+                        "--writable-root",
+                        str(workspace),
+                        "-c",
+                        "sandbox.network={proxy: {mode: limited}, sockets: {unix_sockets: dangerously_allow_all}, allow_local_binding: true}",
+                    )
+                    if writable
+                    else ()
+                ),
+            ),
+            environment,
+            current_directory=workspace,
+            record_in_project=False,
+        ) as client:
+            client.initialize_and_list_tools()
+            (send,) = client.transcript[-1]["result"]["tools"]
+            assert send["name"] == "send", send
+            assert set(send["inputSchema"]["properties"]) == {
+                "code",
+                "note",
+                "session",
+                "control",
+                "stdin",
+                "timeout_ms",
+                "requirements",
+            }, send
+            assert (
+                client.transcript[0]["result"]["instructions"]
+                == (send["description"].split("\n\n", 1)[0])
+            )
+            return client.finish()
+
+
 def _initializes_and_lists_tools(
     binary: Path,
     execution: Execution,
@@ -234,7 +289,10 @@ def _initializes_and_lists_tools(
     bootstrap_languages: str | None = None,
     languages: tuple[str, ...] | None = None,
     modern_client_info: dict[str, str] | None = None,
+    jupyter: bool = False,
 ) -> Transcript:
+    if jupyter:
+        return _jupyter_initialization(binary, execution, writable=writable)
     with tempfile.TemporaryDirectory() as library:
         environment = (
             environment_without_r_preparation(Path(library))

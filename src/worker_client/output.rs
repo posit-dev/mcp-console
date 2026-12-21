@@ -165,6 +165,12 @@ impl Response {
         !self.is_empty() || self.is_error
     }
 
+    pub(crate) fn is_empty_idle(&mut self) -> bool {
+        !self.is_error
+            && matches!(self.terminal, Some(TerminalState::Idle))
+            && matches!(self.preview.render_recorded().0.as_slice(), [Content::Text(text)] if text=="\n[idle]")
+    }
+
     pub(crate) fn is_empty_stopped(&mut self) -> bool {
         !self.is_error
             && matches!(self.terminal, Some(TerminalState::Stopped))
