@@ -234,6 +234,8 @@ def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
             ("malformed", 2),
             ("removed", 3),
             ("package_changed", 4),
+            ("invalid_record", 5),
+            ("invalid_record_retry", 6),
         ),
     )
 
@@ -323,6 +325,10 @@ def python_duckdb_preparation(
                 extension.unlink()
             if scenario == "package_changed":
                 engine.write_text(engine.read_text() + "\n# changed fixture engine\n")
+            if scenario == "invalid_record":
+                (metadata / "RECORD").write_text(
+                    "duckdb/__init__.py,,invalid-size\n", encoding="utf-8"
+                )
             transcripts[scenario] = preparation_session(
                 binary,
                 env,

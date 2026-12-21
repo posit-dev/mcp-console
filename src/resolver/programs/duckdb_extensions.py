@@ -76,13 +76,13 @@ def preparation_identity(directory: Path) -> str:
 
 directory = Path(request["extension_directory"])
 receipt = directory / ".mcp-console-python-duckdb.json"
-# Receipts are cache hints, not executable selections or filesystem grants.
-# Compare current identities directly; no path is taken from cached data.
+# No path or permission comes from cached data. An unreadable cache or
+# malformed package inventory disables receipt reuse and publication only.
 try:
     identity = preparation_identity(directory)
     if receipt.is_file() and receipt.read_bytes() == identity.encode():
         sys.exit(0)
-except (OSError, importlib.metadata.PackageNotFoundError):
+except Exception:
     pass
 
 try:
@@ -132,7 +132,7 @@ try:
         temporary = Path(stream.name)
         stream.write(identity)
     os.replace(temporary, receipt)
-except (OSError, importlib.metadata.PackageNotFoundError):
+except Exception:
     pass
 finally:
     if temporary is not None:
