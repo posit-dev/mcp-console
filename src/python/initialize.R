@@ -8,6 +8,18 @@ base::local(
     initializing <- FALSE
     incomplete_attachment <- FALSE
 
+    # Callbacks, declarations and inspection can fail before CPython starts.
+    # Keep their R conditions and leave bridge errors and interrupts alone.
+    selection_error <- function(error) {
+      class(error) <- c(class(error), "console_python_selection_error")
+      stop(error)
+    }
+
+    inspection_error <- function(error) {
+      class(error) <- c("console_python_inspection_error", class(error))
+      selection_error(error)
+    }
+
     same_python_selection <- function(requested, running) {
       requested <- reticulate:::normalize_python_path(requested)$path
       # Virtualenv executables can link to the same base binary. Compare their
@@ -129,7 +141,7 @@ base::local(
           was_initializing <- initializing
           initializing <<- TRUE
           on.exit(initializing <<- was_initializing, add = TRUE)
-          callback()
+          tryCatch(callback(), error = selection_error)
           selection_callback <<- callback
         }
         if (!is.null(required_module)) {
@@ -144,14 +156,11 @@ base::local(
       # callbacks, through the host. A profile's RETICULATE_PYTHON cannot select
       # another environment for an already prepared session.
       if (!is.na(state$managed)) {
-        state$requirements_adapter$resolve()
+        tryCatch(state$requirements_adapter$resolve(), error = selection_error)
       }
       captured <- tryCatch(
         .Call("mcp_console_captured_python"),
-        error = function(error) {
-          class(error) <- c("console_python_inspection_error", class(error))
-          stop(error)
-        }
+        error = inspection_error
       )
       if (!is.null(captured)) {
         config <- state$conversion_config(jsonlite::fromJSON(captured))
@@ -205,10 +214,7 @@ base::local(
       # and reticulate's later attachment to that same interpreter.
       inspected <<- tryCatch(
         .Call("mcp_console_inspect_python", config$python),
-        error = function(error) {
-          class(error) <- c("console_python_inspection_error", class(error))
-          stop(error)
-        }
+        error = inspection_error
       )
       identity <- jsonlite::fromJSON(inspected)
       embedding <- identity$embedding
@@ -253,10 +259,10 @@ base::local(
       # selection may already belong to a running interpreter.
       pending <- is.null(selected) &&
         !reticulate::py_available(initialize = FALSE)
-      on.exit(if (pending && !is.null(selected)) cancel_selection(), add = TRUE)
+      on.exit(if (pending) cancel_selection(), add = TRUE)
       config <- tryCatch(
         select_python(run_before_initialized = TRUE, optional = optional),
-        console_python_inspection_error = function(error) {
+        console_python_selection_error = function(error) {
           message("Error: ", conditionMessage(error))
           NULL
         }
@@ -264,8 +270,7 @@ base::local(
       if (identical(config, FALSE)) {
         return("null")
       }
-      # Inspection has not committed an interpreter or environment. Report
-      # its failure as cell output and leave the existing worker retryable.
+      # The current cell failed. A later cell can retry in the same worker.
       if (is.null(config)) {
         return("")
       }

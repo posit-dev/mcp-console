@@ -1,0 +1,38 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: before <- reticulate::py_require()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: print(outcome)
+result:
+  content:
+    - type: text
+      text: |
+        Retry Python package changes after Python initialization completes
+  isError: false
+---
+send:
+  r: |
+    stopifnot(identical(reticulate::py_require(), before))
+    reticulate::py_require("six")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: import six; print(six.__name__)
+result:
+  content:
+    - type: text
+      text: |
+        six
+  isError: false

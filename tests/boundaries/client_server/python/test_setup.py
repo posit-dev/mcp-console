@@ -156,6 +156,37 @@ def startup_client(
             yield client
 
 
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_site_hook_defers_managed_package_changes(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            outcome = r['tryCatch(reticulate::py_require("six"), error = conditionMessage)']
+        """)
+    with startup_client(
+        binary, execution, source, "--no-config", "-c", "python.managed.packages=[]"
+    ) as client:
+        client.expect(r="before <- reticulate::py_require()")
+        client.expect(
+            "Retry Python package changes after Python initialization completes\n",
+            python="print(outcome)",
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(identical(reticulate::py_require(), before))
+                reticulate::py_require("six")
+                """),
+        )
+        client.expect("six\n", python="import six; print(six.__name__)")
+        return client.finish()
+
+
 @requires(R, SQL, command("ir"))
 @executions(DIRECT, SANDBOXED)
 def test_unloadable_reticulate_preserves_r_and_selected_python(
@@ -1634,6 +1665,11 @@ def test_retries_managed_import_setup_after_interrupt(
             "KeyboardInterrupt\n",
             "managed import setup interruption",
             control="interrupt",
+        )
+        client.expect(
+            "Retry Python package changes after Python initialization completes",
+            expected_error=True,
+            requirements={"python": ["six"]},
         )
         client.send(
             python="import yaml12; assert id(runtime_identity) == runtime_identity_id; print('managed import setup retried')"

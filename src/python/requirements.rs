@@ -73,6 +73,11 @@ impl Requirements {
     }
 
     fn check_activation(&self) -> std::result::Result<(), &'static str> {
+        // Site hooks may already use R conversion. Package activation needs
+        // the managed environment published at the end of runtime setup.
+        if self.live.is_none() {
+            return Err("Retry Python package changes after Python initialization completes");
+        }
         if self.activation_pending() {
             return Err("Python activation is awaiting a requirement update");
         }
@@ -226,27 +231,32 @@ pub(super) fn prepare(packages: Vec<String>) -> Result<super::PreparationOutcome
 }
 
 fn prepare_packages(packages: Vec<String>) -> Result<super::PreparationOutcome, String> {
+    let initialized = super::library::initialized_selection()?.is_some();
+    if initialized && let Err(message) = STATE.with_borrow(Requirements::check_activation) {
+        return Ok(super::PreparationOutcome::Rejected {
+            message: message.into(),
+        });
+    }
     let mut requirements = declaration()?;
     requirements.packages.extend(packages.iter().cloned());
     let requirements = requirements.normalized();
-    let live = super::library::initialized_selection()?.is_some();
     let candidate = match crate::worker::resolve_python(PythonResolveRequest {
         requirements: requirements.clone(),
         retained_requirements: requirements,
         // MCP additions can include still-lazy R declarations.
         explicit_declaration: true,
-        initialized: live,
+        initialized,
         import_resolution: None,
     }) {
         Ok(candidate) => candidate,
         Err(message) => return Ok(super::PreparationOutcome::Rejected { message }),
     };
-    if live && let Err(error) = validate_selected(&candidate.selected) {
+    if initialized && let Err(error) = validate_selected(&candidate.selected) {
         return Ok(super::PreparationOutcome::Rejected {
             message: error.to_string(),
         });
     }
-    let inspected = if live {
+    let inspected = if initialized {
         match super::probe::inspect(&candidate.selected.embedding.python) {
             Ok(value) => Some(value),
             Err(error) => {

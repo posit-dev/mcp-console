@@ -364,6 +364,51 @@ def test_first_use_reuses_prepared_python_inspection(
 
 @requires(R, command("uv"))
 @executions(RUNTIME)
+def test_retries_rejected_declaration_on_first_python_use(
+    binary: Path, execution: Execution
+) -> Transcript:
+    environment, _ = r_test_environment()
+    with McpClient(
+        binary,
+        execution.serve(
+            "--no-config",
+            "-c",
+            "python.managed.packages=[]",
+            "-c",
+            "python.managed.resolution=fixed",
+        ),
+        environment,
+    ) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            # fmt: r
+            r=code("""
+                retained <- 42L
+                options(reticulate.python.beforeInitialized = function() {
+                  options(reticulate.python.beforeInitialized = NULL)
+                  reticulate::py_require("six")
+                  stop("selection callback failed")
+                })
+                """),
+        )
+        client.expect(
+            "Error: selection callback failed\n",
+            python="raise AssertionError('failed callback ran code')",
+        )
+        client.expect(
+            "Error: Python requirements cannot change under "
+            "python.managed.resolution=fixed (explicit declaration)\n",
+            python="raise AssertionError('rejected declaration ran code')",
+        )
+        client.expect(
+            "[1] 42\n", r='reticulate::py_require("six", action = "remove"); retained'
+        )
+        client.expect("42\n", python="r.retained")
+        return client.finish()
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
 def test_r_initialization_callback_resolves_python_imports(
     binary: Path, execution: Execution
 ) -> Transcript:
