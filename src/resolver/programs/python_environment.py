@@ -79,5 +79,5 @@ with open(sys.argv[-1], "w", encoding="utf-8") as stream:
 
 # Unavailable Matplotlib and unwritable font caches have never made managed
 # Python resolution fail. Only a completed warmup can publish a receipt.
-with suppress(Exception):
+with suppress(Exception, SystemExit):
     warm_matplotlib()

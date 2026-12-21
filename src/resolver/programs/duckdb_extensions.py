@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -26,8 +27,28 @@ assert all(
 
 
 def file_identity(path: Path) -> list[str | int]:
-    stat = path.stat()
-    return [str(path.resolve()), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+    info = path.stat()
+    return [str(path.resolve()), info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def extension_files(directory: Path) -> list[Path]:
+    # Recursive globbing silently skips linked or unreadable directories.
+    # An incomplete inventory cannot prove that preparation is still valid.
+    pending = [directory]
+    files = []
+    while pending:
+        for path in pending.pop().iterdir():
+            info = path.lstat()
+            if stat.S_ISLNK(info.st_mode) or (
+                os.name == "nt"
+                and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            ):
+                raise OSError("linked DuckDB cache entry")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(path)
+            elif ".duckdb_extension" in path.name:
+                files.append(path)
+    return sorted(files)
 
 
 def preparation_identity(directory: Path) -> str:
@@ -48,11 +69,7 @@ def preparation_identity(directory: Path) -> str:
             ],
         ],
         "cache": str(directory.resolve()),
-        "artifacts": [
-            file_identity(path)
-            for path in sorted(directory.rglob("*.duckdb_extension*"))
-            if path.is_file()
-        ],
+        "artifacts": [file_identity(path) for path in extension_files(directory)],
     }
     return json.dumps(identity)
 

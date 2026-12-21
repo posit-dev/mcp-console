@@ -86,6 +86,8 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
                     record.write("imported\\n")
                 if (cache / "fail").exists():
                     raise RuntimeError("fixture font preparation failed")
+                if (cache / "exit").exists():
+                    raise SystemExit(1)
                 (cache / "fontlist-v1.json").write_text("{}")
                 """),
             encoding="utf-8",
@@ -111,7 +113,8 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
             ("removed", 3),
             ("package_changed", 4),
             ("failed", 5),
-            ("retry", 6),
+            ("exit", 6),
+            ("retry", 7),
         ):
             if scenario == "malformed":
                 receipts = list(cache.glob(".mcp-console-fonts-*.json"))
@@ -126,8 +129,11 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
                 )
             if scenario == "failed":
                 (cache / "fail").touch()
-            if scenario == "retry":
+            if scenario == "exit":
                 (cache / "fail").unlink()
+                (cache / "exit").touch()
+            if scenario == "retry":
+                (cache / "exit").unlink()
             transcripts[scenario] = preparation_session(
                 binary,
                 env,
@@ -220,6 +226,30 @@ def test_failed_r_duckdb_close_is_attempted_once_and_not_cached(
 def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
     binary: Path,
 ) -> TranscriptWithCompanions:
+    return python_duckdb_preparation(
+        binary,
+        (
+            ("initial", 1),
+            ("reused", 1),
+            ("malformed", 2),
+            ("removed", 3),
+            ("package_changed", 4),
+        ),
+    )
+
+
+@requires(POSIX, command("rustc"), command("uv"))
+def test_reinstalls_missing_duckdb_extension_in_linked_directory(
+    binary: Path,
+) -> TranscriptWithCompanions:
+    return python_duckdb_preparation(
+        binary, (("initial", 1), ("linked", 2), ("removed", 3))
+    )
+
+
+def python_duckdb_preparation(
+    binary: Path, scenarios: tuple[tuple[str, int], ...]
+) -> TranscriptWithCompanions:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         (root / "bin").mkdir()
@@ -279,20 +309,18 @@ def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
             "DUCKDB_PREPARATION_RECORD": str(record),
         }
         transcripts = {}
-        for scenario, expected in (
-            ("initial", 1),
-            ("reused", 1),
-            ("malformed", 2),
-            ("removed", 3),
-            ("package_changed", 4),
-        ):
+        extension = cache / "v1/fixture/sqlite.duckdb_extension"
+        for scenario, expected in scenarios:
+            if scenario == "linked":
+                version = (cache / "v1").rename(root / "relocated")
+                (cache / "v1").symlink_to(version, target_is_directory=True)
             if scenario == "malformed":
                 receipts = list(cache.glob(".mcp-console-python-duckdb.json"))
                 assert receipts
                 for receipt in receipts:
                     receipt.write_bytes(b"\xff")
             if scenario == "removed":
-                next(cache.rglob("sqlite.duckdb_extension")).unlink()
+                extension.unlink()
             if scenario == "package_changed":
                 engine.write_text(engine.read_text() + "\n# changed fixture engine\n")
             transcripts[scenario] = preparation_session(
@@ -303,6 +331,7 @@ def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
                 python="value = 1",
             )
             prepared = record.read_text().splitlines()
+            assert extension.read_text() == "prepared extension"
             assert prepared == ["prepared"] * expected, (scenario, prepared, expected)
         return preparation_evidence(transcripts)
 
