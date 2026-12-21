@@ -1,0 +1,75 @@
+---
+scenario: First use of the Python managed SQL connection.
+fixture: >-
+  The Python startup hook intercepts DuckDB connection setup
+  (system-exit).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<string>", line 370, in dispatch
+          File "<string>", line 802, in _mcp_console_without_automatic_resolution
+          File "<string>", line 360, in _dispatch
+          File "<string>", line 445, in _select_native_connection
+          File "<string>", line 426, in _ensure_managed_connection
+          File "<workspace>/sitecustomize.py", line 22, in observed_connect
+            raise SystemExit("optional SQL warmup failed")
+        SystemExit: optional SQL warmup failed
+  isError: false
+---
+send:
+  python: >-
+    assert startup_sql_pid == os.getpid(); print("Python available after SQL
+    initialization failure")
+result:
+  content:
+    - type: text
+      text: |
+        Python available after SQL initialization failure
+  isError: false
+---
+send:
+  python: >-
+    import sqlite3; selected = sqlite3.connect(':memory:');
+    _console.sql_connection(selected)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false
+---
+send:
+  python: _console.sql_connection(None)
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false

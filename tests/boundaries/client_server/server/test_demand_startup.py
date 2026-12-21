@@ -1,7 +1,6 @@
 """Optional runtimes and connections initialize when public operations need them."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -15,9 +14,10 @@ from support.client import McpClient
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.python import isolated_python
-from support.records import Transcript
-from support.requirements import R, SQL, command, requires
+from support.python_startup import R_INITIALIZATION_PROBE
 from support.r import r_test_environment
+from support.records import Transcript
+from support.requirements import POSIX, SQL, R, command, requires
 
 
 @requires(R, SQL)
@@ -100,6 +100,35 @@ def test_r_defers_python_and_sql_until_use(
             return client.finish()
 
 
+@requires(POSIX, R)
+@executions(DIRECT, SANDBOXED)
+def test_r_precedes_existing_python_inspection(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        python = workspace / "python"
+        python.write_text("#!/bin/sh\nprintf 'broken environment' >&2\nexit 17\n")
+        python.chmod(0o755)
+        with McpClient(
+            binary,
+            execution.serve("--no-config", "-c", "python=./python"),
+            current_directory=workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect("[1] 42\n", r="answer <- 42L; answer")
+            client.expect(
+                "Error: selected Python inspection failed (exit status: 17): broken environment\n",
+                python="rejected = True",
+            )
+            python.unlink()
+            python.symlink_to(sys.executable)
+            client.expect(
+                "42\n", python="assert 'rejected' not in globals(); int(r['answer'])"
+            )
+            return client.finish()
+
+
 @requires(R)
 @executions(RUNTIME)
 def test_python_startup_precedes_native_r_without_replacing_state(
@@ -109,29 +138,9 @@ def test_python_startup_precedes_native_r_without_replacing_state(
         workspace = Path(temporary)
         # fmt: python
         startup = code("""
-            import ctypes
             import io
-            import os
             import sqlite3
             import sys
-
-
-            def r_initialized():
-                if os.name == "nt":
-                    kernel = ctypes.WinDLL("kernel32")
-                    kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-                    kernel.GetModuleHandleW.restype = ctypes.c_void_p
-                    handle = kernel.GetModuleHandleW("R.dll")
-                    if not handle:
-                        return False
-                    library = ctypes.CDLL(None, handle=handle)
-                else:
-                    library = ctypes.CDLL(None)
-                try:
-                    return bool(ctypes.c_void_p.in_dll(library, "R_GlobalEnv").value)
-                except ValueError:
-                    return False
-
 
             assert not r_initialized(), "native R preceded configured Python startup"
             persistent = object()
@@ -156,7 +165,13 @@ def test_python_startup_precedes_native_r_without_replacing_state(
                 "-c",
                 "r.packages=[]",
                 "-c",
-                "startup=" + json.dumps({"language": "python", "code": startup}),
+                "startup="
+                + json.dumps(
+                    {
+                        "language": "python",
+                        "code": R_INITIALIZATION_PROBE + "\n" + startup,
+                    }
+                ),
             ),
             environment,
             workspace,
@@ -220,16 +235,14 @@ def test_r_startup_preserves_captured_python_selection(
         profile = workspace / "profile.R"
         profile.write_text(
             # fmt: r
-            code(f"""
-                setwd({
-                  json.dumps(str(replacement))
-                })
-                Sys.setenv(RETICULATE_PYTHON = {
-                  json.dumps(str(other))
-                })
-                """),
+            code("""
+                setwd(Sys.getenv("MCP_CONSOLE_TEST_OTHER_DIR"))
+                Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"))
+                """)
         )
         environment, _ = r_test_environment()
+        environment["MCP_CONSOLE_TEST_OTHER_DIR"] = str(replacement)
+        environment["MCP_CONSOLE_TEST_OTHER_PYTHON"] = str(other)
         environment["R_PROFILE_USER"] = str(profile)
         environment["MCP_CONSOLE_TEST_EXPECTED_PREFIX"] = str(original / "python")
         arguments = execution.serve(
@@ -271,14 +284,10 @@ def test_r_first_python_use_preserves_captured_selection_after_profile_changes_h
         (site / "captured_fixture.py").write_text("answer = 42\n")
         profile = workspace / "profile.R"
         profile.write_text(
-            # fmt: r
-            code(f"""
-            Sys.setenv(RETICULATE_PYTHON = {
-              json.dumps(str(workspace / "missing-python"))
-            })
-                """)
+            'Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"))\n'
         )
         environment, _ = r_test_environment()
+        environment["MCP_CONSOLE_TEST_OTHER_PYTHON"] = str(workspace / "missing-python")
         environment["R_PROFILE_USER"] = str(profile)
         with McpClient(
             binary,
@@ -307,6 +316,52 @@ def test_r_first_python_use_preserves_captured_selection_after_profile_changes_h
             )
             client.expect(
                 "42\n", python="import captured_fixture; captured_fixture.answer"
+            )
+            return client.finish()
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_profile_cannot_redirect_managed_python(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        other, _ = isolated_python(workspace)
+        profile = workspace / "profile.R"
+        profile.write_text(
+            'Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"))\n'
+        )
+        environment, _ = r_test_environment()
+        environment["R_PROFILE_USER"] = str(profile)
+        environment["MCP_CONSOLE_TEST_OTHER_PYTHON"] = str(other)
+        with McpClient(
+            binary,
+            execution.serve(
+                "--no-config", "-c", 'python.managed.packages=["packaging"]'
+            ),
+            environment,
+            workspace,
+            use_r_startup_files=True,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "True\n",
+                python="import importlib.util; importlib.util.find_spec('packaging') is not None",
+            )
+            client.expect(
+                "[1] TRUE\n",
+                session="bridge",
+                # fmt: r
+                r=code("""
+                    reticulate::py_require("six")
+                    reticulate::py_eval("all(__import__(name) for name in ('packaging', 'six'))")
+                    """),
+            )
+            client.expect(
+                "True\n",
+                session="bridge",
+                python="import packaging, six; True",
             )
             return client.finish()
 
@@ -350,15 +405,14 @@ def test_rejects_r_startup_replacing_captured_python(
         profile = workspace / "profile.R"
         profile.write_text(
             # fmt: r
-            code(f"""
-                Sys.setenv(RETICULATE_PYTHON = {
-                  json.dumps(str(other))
-                })
+            code("""
+                Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_OTHER_PYTHON"))
                 reticulate::py_require(character(), action = "set")
                 reticulate::py_run_string("profile_value = 41")
-                """),
+                """)
         )
         environment, _ = r_test_environment()
+        environment["MCP_CONSOLE_TEST_OTHER_PYTHON"] = str(other)
         environment["R_PROFILE_USER"] = str(profile)
         with McpClient(
             binary,

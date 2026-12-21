@@ -1,0 +1,78 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
+---
+send:
+  session: alpha
+  python: rejected_cell = True
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
+---
+send:
+  control: restart
+  python: default_value = 42
+result:
+  content:
+    - type: text
+      text: |-
+        [runtime discovery retried]
+        [done]
+  isError: false
+---
+send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  session: alpha
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: >-
+        selected Python executable is not an absolute file:
+        <workspace>/selected-python
+  isError: true
+---
+send:
+  python: default_value
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+stderr: >
+  selected Python executable is not an absolute file:
+  <workspace>/selected-python

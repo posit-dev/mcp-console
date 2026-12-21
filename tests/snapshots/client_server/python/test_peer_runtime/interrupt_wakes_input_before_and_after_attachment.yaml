@@ -1,8 +1,19 @@
 ---
-scenario: Python runs independently before the R/Python bridge attaches.
-fixture: >-
-  R native startup has completed; reticulate has not initialized its
-  Python adapter.
+send:
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: stopifnot(!reticulate::py_available(initialize = FALSE))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
 ---
 send:
   python: |
@@ -31,7 +42,8 @@ result:
         [waiting for stdin]
   isError: false
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text
@@ -83,7 +95,8 @@ result:
         [waiting for stdin]
   isError: false
 ---
-send: {}
+send:
+  session: default
 result:
   content:
     - type: text

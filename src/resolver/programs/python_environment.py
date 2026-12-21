@@ -1,13 +1,13 @@
 """Report uv's selected interpreter and prepare its optional plotting cache."""
 
-from contextlib import suppress
 import hashlib
 import importlib.metadata
 import json
 import os
-from pathlib import Path
 import sys
 import tempfile
+from contextlib import suppress
+from pathlib import Path
 
 
 def file_identity(path: Path) -> list[str | int]:
@@ -79,7 +79,5 @@ with open(sys.argv[-1], "w", encoding="utf-8") as stream:
 
 # Unavailable Matplotlib and unwritable font caches have never made managed
 # Python resolution fail. Only a completed warmup can publish a receipt.
-try:
+with suppress(Exception):
     warm_matplotlib()
-except Exception:
-    pass

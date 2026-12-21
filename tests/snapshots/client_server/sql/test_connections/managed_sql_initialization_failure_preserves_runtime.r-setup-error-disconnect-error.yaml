@@ -1,0 +1,50 @@
+---
+scenario: First use of the R managed SQL connection.
+fixture: >-
+  The R startup hook intercepts DuckDB connection setup
+  (setup-error-disconnect-error).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Error closing SQL connection: optional SQL disconnect failed
+        Error: optional SQL warmup setup failed
+  isError: false
+---
+send:
+  r: |
+    stopifnot(!DBI::dbIsValid(startup_setup_connections[[1L]]))
+    startup_allow_sql_setup <- TRUE
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: >-
+    stopifnot(startup_sql_pid == Sys.getpid()); cat("R available after SQL
+    initialization failure\n")
+result:
+  content:
+    - type: text
+      text: |
+        R available after SQL initialization failure
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+           answer
+          <int32>
+        1      42
+  isError: false

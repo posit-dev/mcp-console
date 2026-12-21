@@ -11,6 +11,34 @@ from support.normalization import code
 from support.python import isolated_python
 from support.r import r_test_environment
 
+# An explicit native connection is an eager consumer of Python, including
+# when the server has no R installation.
+PYTHON_STARTUP = "import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))"
+
+# Check R itself without accessing the bridge, which could initialize it.
+# fmt: python
+R_INITIALIZATION_PROBE = code("""
+    import ctypes
+    import os
+
+
+    def r_initialized():
+        try:
+            if os.name == "nt":
+                kernel = ctypes.WinDLL("kernel32")
+                kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
+                kernel.GetModuleHandleW.restype = ctypes.c_void_p
+                handle = kernel.GetModuleHandleW("R.dll")
+                if not handle:
+                    return False
+                library = ctypes.CDLL(None, handle=handle)
+            else:
+                library = ctypes.CDLL(None)
+            return bool(ctypes.c_void_p.in_dll(library, "R_GlobalEnv").value)
+        except ValueError:
+            return False
+    """)
+
 
 def site_hook_calls_r(
     binary: Path,
@@ -70,7 +98,7 @@ def site_hook_calls_r(
                 + json.dumps(
                     {
                         "language": "python",
-                        "code": "import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))",
+                        "code": PYTHON_STARTUP,
                     }
                 ),
             )

@@ -6,7 +6,8 @@ result:
   content:
     - type: text
       text: >-
-        DuckDB extension preparation requires an absolute HOME at server startup
+        [DuckDB extension preparation requires an absolute HOME at server
+        startup]
   isError: true
 ---
 send:
@@ -15,13 +16,37 @@ send:
 result:
   content:
     - type: text
-      text: >-
-        DuckDB extension preparation requires an absolute HOME at server startup
-  isError: true
+      text: |-
+        {
+          "requirements": {
+            "r": [],
+            "python": [
+              "duckdb"
+            ],
+            "duckdb": [],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": false,
+          "runtime_requirements": {
+            "r": [],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r: []
+      python:
+        - duckdb
+      duckdb: []
+      python_version: []
+      exclude_newer: ~
+    prepared: false
+    runtime_requirements:
+      r: []
+      python: []
+  isError: false
 ---
 input:
   method: ping
 result: {}
----
-stderr: |
-  DuckDB extension preparation requires an absolute HOME at server startup

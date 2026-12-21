@@ -20,9 +20,15 @@ The agent can request an interrupt or restart an unresponsive session.
 
 <span id="current-limitations"></span>
 
-Each connection has one session and runs one code cell at a time.
-Restarting clears live objects and in-memory database state; reconnecting starts a new session.
+Each connection starts with a session named `default`.
+The agent can supply another `session` name with code to start an independent session, so separate analyses can run concurrently.
+Each session runs one code cell at a time and keeps its own objects, database state, input, and package requirements.
+An empty call collects output from all active sessions and lists their statuses; supplying a name polls only that session.
+
+Restarting clears the selected session's live objects and in-memory database state while retaining its accepted package requirements.
+Closing the connection stops all its sessions.
 Recordings preserve a record of the work, not a saved session that can be resumed.
+For client-side controls, see [Drive send directly](SEND_OPERATIONS.md).
 
 ## Combine languages in one session {#r-and-python-interoperability}
 
@@ -64,6 +70,10 @@ R and Python can each run without the other.
 SQL uses a database connection supplied by one of them.
 Console can prepare Python for you; to let your agent use R, [install it separately](CLIENTS.md#r-python-and-sql).
 
+Session startup runs configured startup code and starts native R when enabled and available.
+Console initializes Python on first use, which can be a Python cell, an R call into Python, or startup code itself.
+With R disabled or absent, a SQL query can also start Python.
+
 Console prepares packages in its own environments and libraries by default.
 The [Packages and environments](REQUIREMENTS.md) guide explains how those packages become available during an analysis.
 You can also use an existing Python environment, select an R installation, or limit the languages exposed to the agent.
@@ -75,7 +85,7 @@ Exact settings: [Languages and startup](RUNTIME_CONFIGURATION.md).
 <span id="select-a-native-connection"></span>
 
 Console can use any database with an R DBI or Python DB-API driver.
-By default, Console creates an in-memory DuckDB database when SQL or a connection helper first needs it.
+By default, Console opens an in-memory DuckDB database the first time the session needs it.
 The agent can use it to query data frames and keep tables and views available between calls.
 
 With the R DuckDB package 2.0.0, an interrupt can leave a SQL query running while Console fetches its result through Arrow.

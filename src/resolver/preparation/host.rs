@@ -1,53 +1,66 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Mutex, mpsc};
 use std::thread;
 
-use super::{Discovery, Input, Mode, Operation, Output, RPreparation, Selections};
+use super::{Discovery, Input, Mode, Operation, Output, RLibraryFallback, Selections};
 #[cfg(unix)]
 use crate::process_io::{Io, duplicate};
 use crate::resolver::{self, ResolverControlOutcome, ResolverStopHandle};
 
+#[derive(serde::Deserialize, serde::Serialize)]
 struct Context {
     mode: Mode,
     installation: Option<crate::local_runtime::RInstallation>,
     bootstrap: Option<resolver::ManagedRBootstrap>,
+    /// Cached only after the selected R preparation tools pass validation.
+    #[serde(skip)]
     r: Option<resolver::ManagedRResolverConfiguration>,
     python: resolver::ManagedPythonResolverConfiguration,
-    rscript: Option<PathBuf>,
+    rscript: Option<OsString>,
     managed_python: bool,
+}
+
+fn configure_installation(
+    installation: Option<&crate::local_runtime::RInstallation>,
+) -> Result<(), String> {
+    if let Some(installation) = installation {
+        installation.validate()?;
+        // Apply accepted native paths after the preparation launcher's
+        // configured environment, before discovery captures any R choices.
+        installation.configure_environment();
+        unsafe { std::env::set_var("RHOME", &installation.home) };
+    }
+    Ok(())
 }
 
 impl Context {
     fn discover(
         mode: Mode,
-        r_preparation: RPreparation,
         installation: Option<crate::local_runtime::RInstallation>,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<(Self, Discovery), String> {
-        if let Some(installation) = &installation {
-            installation.validate()?;
-            // Apply accepted native paths after the preparation launcher's
-            // configured environment, before discovery captures any R choices.
-            installation.configure_environment();
-            unsafe { std::env::set_var("RHOME", &installation.home) };
-        }
-        let mode = if matches!(mode, Mode::Auto) {
-            if crate::local_runtime::Selection::r_is_present() {
-                Mode::R
-            } else {
+        configure_installation(installation.as_ref())?;
+        let mode = match mode {
+            Mode::Auto | Mode::AutoInstalledR
+                if !crate::local_runtime::Selection::r_is_present() =>
+            {
                 Mode::PythonOnly
             }
-        } else {
-            mode
+            Mode::Auto => Mode::R,
+            Mode::AutoInstalledR => Mode::InstalledR,
+            Mode::R | Mode::ROnly | Mode::InstalledR | Mode::PythonOnly | Mode::Custom => mode,
         };
         let configured_python = std::env::var_os("RETICULATE_PYTHON");
-        let managed_python = !configured_python
-            .as_deref()
-            .is_some_and(|python| !python.is_empty() && python != OsStr::new("managed"));
+        // An R-only session can still use uv to run ir, but it does not need
+        // uv to prepare Python if that bootstrap fails.
+        let managed_python = !matches!(mode, Mode::ROnly)
+            && configured_python
+                .as_deref()
+                .is_none_or(|python| python.is_empty() || python == OsStr::new("managed"));
         let configured_python = configured_python.and_then(|python| python.into_string().ok());
-        if !matches!(mode, Mode::R) {
+        if !matches!(mode, Mode::R | Mode::ROnly | Mode::InstalledR) {
             let python =
                 resolver::ManagedPythonResolverConfiguration::capture().without_r_bootstrap();
             let has_uv = python.has_uv();
@@ -73,7 +86,8 @@ impl Context {
             ));
         }
         let python = resolver::ManagedPythonResolverConfiguration::capture();
-        let (bootstrap, rscript) = resolver::discover(&python, r_preparation, on_started)?;
+        let tooling = (!matches!(mode, Mode::InstalledR)).then_some(&python);
+        let (bootstrap, rscript) = resolver::discover(tooling, on_started)?;
         let home = rscript
             .parent()
             .and_then(std::path::Path::parent)
@@ -106,11 +120,21 @@ impl Context {
                 bootstrap,
                 r: None,
                 python,
-                rscript: Some(rscript),
+                rscript: Some(rscript.into_os_string()),
                 managed_python,
             },
             discovery,
         ))
+    }
+
+    fn resume(value: serde_json::Value) -> Result<Self, String> {
+        let context: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        configure_installation(context.installation.as_ref())?;
+        Ok(context)
+    }
+
+    fn rscript(&self) -> &Path {
+        Path::new(self.rscript.as_ref().expect("managed R has an Rscript"))
     }
 
     fn execute(
@@ -127,43 +151,41 @@ impl Context {
                 crate::local_runtime::RInstallation::inspect(&executable, on_started)?,
             )
             .map_err(|error| error.to_string()),
-            Operation::Bootstrap => {
-                let bootstrap = self
-                    .bootstrap
-                    .as_ref()
-                    .ok_or("dynamic environment resolution is unavailable")?;
-                // Capture choices once; a failed selected bootstrap remains an error.
-                if self.r.is_none() {
-                    self.r = Some(bootstrap.prepare(&mut self.python, on_started)?);
-                }
-                Ok(serde_json::Value::Null)
-            }
             Operation::R {
                 requirements,
                 defaults,
+                fallback,
             } => {
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-                let (r, _) = resolver::defaults::resolve(
-                    "R package",
-                    requirements,
-                    defaults,
-                    |requirements, started| {
-                        resolver::resolve_r_with(configuration, requirements, started)
-                    },
-                    on_started,
-                    report,
-                )?;
+                let prepared = self.prepare_r(requirements, defaults, on_started, report);
+                let r = match (prepared, fallback) {
+                    (Ok(r), _) => Some(r),
+                    (
+                        Err(resolver::defaults::Failure::Unavailable(error)),
+                        RLibraryFallback::UseInstalled { require_tooling },
+                    ) if !require_tooling || self.r.is_some() => {
+                        report(format!(
+                            "Using installed R libraries after package preparation failed: {error}\n"
+                        ))?;
+                        None
+                    }
+                    (Err(error), _) => return Err(error.into()),
+                };
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }
             Operation::ResolveRStandalone { requirements } => {
                 let r = if let Some(configuration) = &self.r {
-                    resolver::resolve_r_with(configuration, requirements, on_started)?
+                    resolver::resolve_r_with(
+                        configuration,
+                        requirements,
+                        &resolver::process::ResolverProcess::new(),
+                        on_started,
+                    )?
                 } else {
                     resolver::resolve_r(requirements, on_started, |configuration| {
                         self.r = Some(configuration);
                     })?
                 };
-                self.rscript = Some(r.rscript().to_path_buf());
+                self.rscript = Some(r.rscript().as_os_str().to_owned());
                 serde_json::to_value(r).map_err(|error| error.to_string())
             }
             Operation::Python {
@@ -172,20 +194,20 @@ impl Context {
                 r,
                 selected_python,
             } => {
-                let r =
-                    r.map(|r| r.on_host(self.rscript.as_ref().expect("managed R has an Rscript")));
+                let r = r.map(|r| r.on_host(self.rscript()));
                 self.prepare_uv(r.as_ref(), on_started)?;
                 let (python, _) = resolver::defaults::resolve(
                     "Python package",
                     requirements.packages.clone(),
                     defaults,
-                    |packages, started| {
+                    |packages, process, started| {
                         let mut requirements = requirements.clone();
                         requirements.packages = packages;
                         resolver::resolve_python_manifest_for_host(
                             requirements,
                             &self.python,
                             selected_python.as_deref(),
+                            process,
                             started,
                         )
                     },
@@ -195,8 +217,7 @@ impl Context {
                 serde_json::to_value(python).map_err(|error| error.to_string())
             }
             Operation::PythonVersion { constraints, r } => {
-                let r =
-                    r.map(|r| r.on_host(self.rscript.as_ref().expect("managed R has an Rscript")));
+                let r = r.map(|r| r.on_host(self.rscript()));
                 self.prepare_uv(r.as_ref(), on_started)?;
                 let version =
                     resolver::resolve_python_version(constraints, &self.python, on_started)?;
@@ -206,31 +227,21 @@ impl Context {
                 serde_json::to_value(crate::python::inspect_native(&executable, on_started)?)
                     .map_err(|error| error.to_string())
             }
-            Operation::Uv { r } => {
-                let r = r.on_host(self.rscript.as_ref().expect("managed R has an Rscript"));
-                if let Some(uv) = self.python.selected_uv() {
-                    return serde_json::to_value(uv).map_err(|error| error.to_string());
-                }
-                let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-                let uv = configuration.resolve_uv(&r, &self.python, on_started)?;
-                self.python.set_resolved_uv(uv.clone());
-                serde_json::to_value(uv).map_err(|error| error.to_string())
-            }
             Operation::Duckdb {
                 r,
                 extensions,
                 defaults,
             } => {
-                let r = r.on_host(self.rscript.as_ref().expect("managed R has an Rscript"));
+                let r = r.on_host(self.rscript());
                 let (_, accepted) = resolver::defaults::resolve(
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
-                        resolver::resolve_duckdb_extensions(&r, &extensions, started)
+                        resolver::resolve_duckdb_extensions(&r, &extensions, process, started)
                     },
                     on_started,
                     report,
@@ -256,7 +267,7 @@ impl Context {
                     "DuckDB extension",
                     extensions,
                     defaults,
-                    |extensions, started| {
+                    |extensions, process, started| {
                         if extensions.is_empty() {
                             return Ok(());
                         }
@@ -264,6 +275,7 @@ impl Context {
                             &python,
                             &extensions,
                             &extension_directory,
+                            process,
                             started,
                         )
                     },
@@ -275,6 +287,49 @@ impl Context {
         }
     }
 
+    fn prepare_r(
+        &mut self,
+        requirements: Vec<String>,
+        defaults: Vec<String>,
+        on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
+        report: &dyn Fn(String) -> Result<(), String>,
+    ) -> Result<resolver::ManagedR, resolver::defaults::Failure> {
+        use resolver::defaults::{Failure, attempt};
+        let configuration = match &self.r {
+            Some(r) => r,
+            None => {
+                let bootstrap = self.bootstrap.as_ref().ok_or_else(|| {
+                    Failure::Operation("dynamic environment resolution is unavailable".into())
+                })?;
+                let selected = attempt(on_started, |process, started| {
+                    bootstrap.prepare(&mut self.python, process, started)
+                })
+                .map_err(|failure| {
+                    // Python still needs a successful reticulate bootstrap if
+                    // it is the only source of uv for both package managers.
+                    if bootstrap.needs_ambient_uv() && self.managed_python && !self.python.has_uv()
+                    {
+                        Failure::Operation(failure.into())
+                    } else {
+                        failure
+                    }
+                })?;
+                self.r.insert(selected)
+            }
+        };
+        resolver::defaults::resolve(
+            "R package",
+            requirements,
+            defaults,
+            |requirements, process, started| {
+                resolver::resolve_r_with(configuration, requirements, process, started)
+            },
+            on_started,
+            report,
+        )
+        .map(|(r, _)| r)
+    }
+
     fn prepare_uv(
         &mut self,
         r: Option<&resolver::ManagedR>,
@@ -284,9 +339,9 @@ impl Context {
             return Err("managed Python requirements are disabled because the session uses a user-selected Python environment".into());
         }
         if !self.python.has_uv() {
-            let r = r.ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
-            let configuration = self.r.as_ref().ok_or("R bootstrap has not been prepared")?;
-            let uv = configuration.resolve_uv(r, &self.python, on_started)?;
+            let rscript = self.rscript.as_ref().ok_or("Python sessions without R require `uv` on PATH; set python in .agents/console/config.yaml to use an existing environment")?;
+            let uv =
+                resolver::managed_r::resolve_uv(Path::new(rscript), r, &self.python, on_started)?;
             self.python.set_resolved_uv(uv);
         }
         Ok(())
@@ -352,14 +407,9 @@ pub(super) fn run() -> Result<(), String> {
     #[cfg(windows)]
     let mut input = BufReader::new(io::stdin());
     let first: Input = super::read_jsonl(&mut input)?;
-    let Input::Open {
-        mode,
-        r_preparation,
-        installation,
-    } = first
-    else {
+    if !matches!(first, Input::Open { .. } | Input::Resume { .. }) {
         return Err("expected resolver open".into());
-    };
+    }
     let (events, received) = mpsc::channel();
     let (outgoing, output) = mpsc::channel::<Output>();
     #[cfg(unix)]
@@ -408,8 +458,29 @@ pub(super) fn run() -> Result<(), String> {
         let mut context = perform(
             0,
             &job_events,
-            |started| Context::discover(mode, r_preparation, installation, started),
-            |(_, discovery)| serde_json::to_value(discovery).expect("discovery serializes"),
+            |started| match first {
+                Input::Open {
+                    mode,
+                    installation,
+                    capture,
+                } => {
+                    let (context, discovery) = Context::discover(mode, installation, started)?;
+                    let result = if capture {
+                        serde_json::to_value(&context).and_then(|context| {
+                            serde_json::to_value(super::Snapshot { discovery, context })
+                        })
+                    } else {
+                        serde_json::to_value(discovery)
+                    }
+                    .map_err(|error| error.to_string())?;
+                    Ok((context, result))
+                }
+                Input::Resume { context } => {
+                    Context::resume(context).map(|context| (context, serde_json::Value::Null))
+                }
+                _ => unreachable!("validated opening frame"),
+            },
+            |(_, result)| result.clone(),
         )?
         .0;
         for (id, operation) in work {

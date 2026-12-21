@@ -10,14 +10,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.assertions import last_result_text
 from support.client import McpClient
-from support.execution import RUNTIME, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
-from support.records import Transcript
-from support.requirements import R, SQL, command, requires
+from support.python import isolated_python
 from support.r import r_test_environment
+from support.records import Transcript
+from support.requirements import SQL, R, command, requires
 
 
-@executions(RUNTIME)
+@executions(DIRECT, SANDBOXED)
 def test_disabled_r_uses_existing_python(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -25,6 +26,18 @@ def test_disabled_r_uses_existing_python(
         workspace = Path(temporary)
         # A broken R hint must be irrelevant when the runtime is disabled.
         environment = {**os.environ, "R_HOME": str(workspace / "absent-r")}
+        selected, site = isolated_python(workspace)
+        inspections = workspace / "inspections"
+        (site / "sitecustomize.py").write_text(
+            # fmt: python
+            code(f"""
+                import sys
+
+                if sys.argv[0] == "-c":
+                    with open({str(inspections)!r}, "a") as stream:
+                        stream.write("inspected\\n")
+                """)
+        )
         with McpClient(
             binary,
             execution.serve(
@@ -34,7 +47,12 @@ def test_disabled_r_uses_existing_python(
                 "-c",
                 "languages=[python,sql]",
                 "-c",
-                "python=" + json.dumps(sys.executable),
+                "python=" + json.dumps(str(selected)),
+                *(
+                    ("--writable-root", str(workspace))
+                    if execution == SANDBOXED
+                    else ()
+                ),
             ),
             environment,
             workspace,
@@ -55,8 +73,15 @@ def test_disabled_r_uses_existing_python(
                 "2\n",
                 python='print(_console.sql_connection().execute("SELECT answer FROM answers").fetchone()[0])',
             )
-            client.send(control="restart")
+            client.expect(
+                "42\n", session="fresh", python="assert 'sqlite3' not in globals(); 42"
+            )
+            client.expect(
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
             client.expect("2\n", python="1 + 1")
+            assert inspections.read_text() == "inspected\n"
             return client.finish()
 
 

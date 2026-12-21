@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +25,11 @@ from support.records import Transcript
 from support.installation import native_console
 from support.requirements import POSIX, requires
 from support.suites import run_this_suite
+
+
+SCHEMA_LIMIT_COMMENT = (
+    "# Limit schema size to less than roughly 1% of the stock 272k-token context."
+)
 
 
 def environment(root: Path) -> dict[str, str]:
@@ -142,6 +148,10 @@ def test_multiple_clients_pins_names_and_serve_arguments(binary: Path) -> Transc
                 assert list(mapping) == [name], config
                 assert mapping[name]["command"] == "uvx"
                 assert mapping[name]["args"] == expected[client], mapping[name]
+                if client == "codex":
+                    assert mapping[name]["tool_input_schema_max_bytes"] == 12_000
+                    assert path.read_text().count(SCHEMA_LIMIT_COMMENT) == 1
+                    assert result.stdout.count(SCHEMA_LIMIT_COMMENT) == 1
             records.append({"version_suffix": pin, "clients": 2, "args": expected})
     return records
 
@@ -282,6 +292,8 @@ def test_all_clients_are_validated_before_changes(binary: Path) -> Transcript:
 
 def test_version_validation_and_current_pin(binary: Path) -> Transcript:
     version = subprocess.check_output([binary, "--version"], text=True).split()[1]
+    # A current pin selects the distribution, whose metadata excludes Git provenance.
+    version = re.sub(r"(?<=\+dev)\.g[0-9a-f]{12}$", "", version)
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         for suffix in ("typo", ">=0.0.5", "v", "0.0.5@latest", ""):
@@ -484,6 +496,7 @@ def test_comments_on_updated_toml_fields_are_preserved(binary: Path) -> Transcri
             'args = ["old"] # argument annotation\n'
             "enabled = false # enable annotation\n"
             "omit_tools_from = [] # discovery annotation\n"
+            "tool_input_schema_max_bytes = 5000 # schema annotation\n"
         )
         path.write_text(source, encoding="utf-8")
         result = configure(binary, root, root, "codex")
@@ -495,6 +508,8 @@ def test_comments_on_updated_toml_fields_are_preserved(binary: Path) -> Transcri
             "# argument annotation",
             "# enable annotation",
             "# discovery annotation",
+            "# schema annotation",
+            SCHEMA_LIMIT_COMMENT,
         ):
             assert updated.count(comment) == 1, updated
         assert server(read_config(path, "codex"), "codex")["args"] == [
@@ -503,6 +518,10 @@ def test_comments_on_updated_toml_fields_are_preserved(binary: Path) -> Transcri
             "--default-config",
             "sandbox.profile=inherit_codex",
         ]
+        assert (
+            server(read_config(path, "codex"), "codex")["tool_input_schema_max_bytes"]
+            == 12_000
+        )
         result = configure(binary, root, root, "codex")
         assert result.returncode == 0 and path.read_text(encoding="utf-8") == updated, (
             result
@@ -921,18 +940,23 @@ def test_send_approval_preserves_other_tool_settings(binary: Path) -> Transcript
             assert result.returncode == 0 and not result.stderr, result
             entry = read_config(path, "codex")["mcp_servers"][name]
             assert entry["tools"] == {
-                "send": {"approval_mode": "approve", "output_token_limit": 5000},
+                "send": {"approval_mode": "prompt", "output_token_limit": 5000},
                 "other": {"approval_mode": "prompt"},
             }, entry
+            assert entry["default_tools_approval_mode"] == "approve", entry
             if not project:
-                assert entry["default_tools_approval_mode"] == "prompt"
                 assert "# Keep this comment." in path.read_text(encoding="utf-8")
             written = path.read_bytes()
             again = configure(binary, root, root, *arguments)
             assert again.returncode == 0 and not again.stderr, again
             assert path.read_bytes() == written
             records.append(
-                {"project": project, "server": name, "tools": entry["tools"]}
+                {
+                    "project": project,
+                    "server": name,
+                    "default_tools_approval_mode": entry["default_tools_approval_mode"],
+                    "tools": entry["tools"],
+                }
             )
     return records
 
@@ -950,9 +974,9 @@ def test_claude_send_permission_paths_names_and_preservation(
         for project in (False, True):
             name = "console.test_custom-1:@/local" if project else "console"
             rule = (
-                "mcp__console_test_custom-1___local__send"
+                "mcp__console_test_custom-1___local__*"
                 if project
-                else "mcp__console__send"
+                else "mcp__console__*"
             )
             settings = (
                 target / ".claude/settings.json"
@@ -966,9 +990,9 @@ def test_claude_send_permission_paths_names_and_preservation(
             original = {
                 "model": "example",
                 "permissions": {
-                    "allow": ["Read", "mcp__other__send"],
-                    "ask": ["Bash"],
-                    "deny": ["Read(./.env)"],
+                    "allow": ["Read", "mcp__other__send", rule[:-1] + "send"],
+                    "ask": ["Bash", rule[:-1] + "inspect"],
+                    "deny": ["Read(./.env)", rule[:-1] + "remove"],
                 },
             }
             settings.write_text(json.dumps(original), encoding="utf-8")
@@ -1082,6 +1106,8 @@ def test_global_install_preserves_configuration_and_is_repeatable(
             assert entry["env"] == {"KEEP": "value"}
             if client == "codex":
                 assert "[mcp_servers.console]\n" in result.stdout, result
+                assert entry["default_tools_approval_mode"] == "approve", entry
+                assert "tools" not in entry, entry
                 assert (
                     entry["omit_tools_from"] == ["deferred"]
                     and entry["enabled"] is True
@@ -1096,7 +1122,7 @@ def test_global_install_preserves_configuration_and_is_repeatable(
             else:
                 assert entry["type"] == "stdio" and entry["alwaysLoad"] is True
                 assert read_config(home / "settings.json", client) == {
-                    "permissions": {"allow": ["mcp__console__send"]}
+                    "permissions": {"allow": ["mcp__console__*"]}
                 }
                 before["mcpServers"]["console"] = entry
             assert config == before
@@ -1208,7 +1234,7 @@ def test_project_directory_destinations(binary: Path) -> Transcript:
                 assert server(read_config(path, client), client)["command"] == "uvx"
                 if client == "claude":
                     assert read_config(target / ".claude/settings.json", client) == {
-                        "permissions": {"allow": ["mcp__console__send"]}
+                        "permissions": {"allow": ["mcp__console__*"]}
                     }
                 assert not (workspace / relative).exists()
                 assert not (root / relative).exists()
@@ -1705,6 +1731,18 @@ def test_inline_toml_and_existing_project_json(binary: Path) -> Transcript:
                 'console = { command = "old", env = { KEEP = "value" } } }\n',
             ),
             (
+                "codex",
+                '[mcp_servers]\nother = { command = "other" }\n'
+                '# Keep the server comment.\nconsole = { command = "old", '
+                'env = { KEEP = "value" } }\n',
+            ),
+            (
+                "codex",
+                '# Keep dotted keys.\nmcp_servers.other.command = "other"\n'
+                'mcp_servers.console.command = "old"\n'
+                'mcp_servers.console.env.KEEP = "value"\n',
+            ),
+            (
                 "claude",
                 '{"mcpServers": {"other": {"command": "other"}, '
                 '"console": {"command": "old", "env": {"KEEP": "value"}}}}',
@@ -1729,7 +1767,18 @@ def test_inline_toml_and_existing_project_json(binary: Path) -> Transcript:
             assert entry["env"] == {"KEEP": "value"}
             mapping = config["mcp_servers" if client == "codex" else "mcpServers"]
             assert mapping["other"] == {"command": "other"}
-            records.append({"client": client, "console": entry})
+            updated = path.read_text(encoding="utf-8")
+            if client == "codex":
+                assert updated.count(SCHEMA_LIMIT_COMMENT) == 1, updated
+                for line in source.splitlines():
+                    if line.startswith("#"):
+                        assert updated.count(line) == 1, updated
+            repeated = configure(binary, root, root, client, "--directory", ".")
+            assert repeated.returncode == 0 and not repeated.stderr, repeated
+            assert path.read_text(encoding="utf-8") == updated
+            records.append(
+                {"client": client, "console": entry, "configuration": updated}
+            )
     return records
 
 
@@ -1745,8 +1794,6 @@ def test_invalid_configuration_is_not_overwritten(binary: Path) -> Transcript:
                     'mcp_servers = "wrong"',
                     '[mcp_servers]\nconsole = "wrong"',
                     '[mcp_servers.console]\nurl = "https://example.com/mcp"',
-                    "[mcp_servers.console]\ntools = []",
-                    '[mcp_servers.console.tools]\nsend = "wrong"',
                 ),
             ),
             (

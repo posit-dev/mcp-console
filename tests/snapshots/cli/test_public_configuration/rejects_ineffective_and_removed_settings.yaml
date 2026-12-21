@@ -40,17 +40,65 @@ stderr: >
   `unmanaged`, expected one of `managed`, `read_write`, `read_only`; see
   docs/CONFIGURATION.md for the public format
 ---
-path: sandbox.network
+path: sandbox.tempdir.managed.parent
 stderr: >
-  configuration with CLI overrides: sandbox: network: unknown variant
-  `full`, expected `restricted` or `enabled`; see docs/CONFIGURATION.md
+  configuration with CLI overrides: sandbox.tempdir.managed.parent must be
+  an absolute path
+---
+path: resolver.sandbox.tempdir.managed.parent
+stderr: >
+  configuration with CLI overrides:
+  resolver.sandbox.tempdir.managed.parent must be an absolute path
+---
+path: resolver.sandbox.tempdir
+stderr: >
+  configuration with CLI overrides: resolver: sandbox: tempdir:
+  read_write: invalid type: map, expected unit; see docs/CONFIGURATION.md
   for the public format
 ---
 path: sandbox.network
 stderr: >
-  configuration with CLI overrides: sandbox: network: expected restricted,
-  enabled, or a mapping containing proxy; see docs/CONFIGURATION.md for
-  the public format
+  configuration with CLI overrides: sandbox: network: expected enabled,
+  restricted, a boolean, a destination pattern or list, a mapping
+  containing proxy, or null; see docs/CONFIGURATION.md for the public
+  format
+---
+path: sandbox.network
+stderr: >
+  configuration with CLI overrides: sandbox: network: proxy: domains:
+  allow[0]: invalid type: boolean `true`, expected a string; see
+  docs/CONFIGURATION.md for the public format
+---
+path: sandbox.network
+stderr: >
+  configuration with CLI overrides: sandbox: network: proxy: domains:
+  allow[0]: invalid type: null, expected a string; see
+  docs/CONFIGURATION.md for the public format
+---
+path: sandbox.network
+stderr: >
+  configuration with CLI overrides: sandbox: network: proxy: domains:
+  allow[0]: invalid type: map, expected a string; see
+  docs/CONFIGURATION.md for the public format
+---
+path: sandbox.network
+stderr: >
+  configuration with CLI overrides:
+  sandbox.network.proxy.domains.allow[0]: expected a hostname pattern or
+  IP literal without a port; native rules do not restrict destination
+  ports or URL paths
+---
+path: sandbox.network.allow
+stderr: >
+  configuration with CLI overrides: sandbox: network: allow: unknown field
+  `allow`, expected one of `proxy`, `sockets`, `allow_local_binding`; see
+  docs/CONFIGURATION.md for the public format
+---
+path: sandbox.network.deny
+stderr: >
+  configuration with CLI overrides: sandbox: network: deny: unknown field
+  `deny`, expected one of `proxy`, `sockets`, `allow_local_binding`; see
+  docs/CONFIGURATION.md for the public format
 ---
 path: sandbox.network
 stderr: >
@@ -229,8 +277,9 @@ stderr: >
 path: sandbox.filesystem
 stderr: >
   configuration with CLI overrides: sandbox: filesystem: entries: unknown
-  field `entries`, expected one of `read_only`, `read_write`, `deny`; see
-  docs/CONFIGURATION.md for the public format
+  field `entries`, expected one of `read_only`, `read_write`, `deny`,
+  `read_only_if_exists`, `deny_if_exists`; see docs/CONFIGURATION.md for
+  the public format
 ---
 path: sandbox.filesystem.read_write
 stderr: >
@@ -268,9 +317,9 @@ stderr: >
 path: extends
 stderr: >
   configuration with CLI overrides: extends: unknown field `extends`,
-  expected one of `tool`, `startup`, `cache`, `python`, `r`, `languages`,
-  `inherit_environment`, `environment`, `sandbox`, `resolver`; see
-  docs/CONFIGURATION.md for the public format
+  expected one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
+  `languages`, `inherit_environment`, `environment`, `sandbox`,
+  `resolver`; see docs/CONFIGURATION.md for the public format
 ---
 path: sandbox.unsupported
 stderr: >

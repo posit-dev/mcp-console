@@ -6,13 +6,33 @@ Choose an R installation or Python environment, control native R startup, and se
 
 - [Choose a Python environment](#python-environment-selection).
 - [Choose an R installation](#r-executable-selection).
+- [Run without R](#without-r).
 - [Control R startup files](#native-r-startup).
 - [Select a SQL connection at startup](#session-startup-source).
+- [Limit concurrent sessions](#session-limits).
 
 Put these settings in a [configuration file](CONFIGURATION.md).
 Relative interpreter paths use Console's launch directory, including when written in a global file; a leading `~` follows the shared [path rules](CONFIGURATION.md#paths).
 Settings are captured when the server starts.
 Open a new server connection to change them; restarting the runtime does not reload YAML.
+
+## Limit concurrent sessions {#session-limits}
+
+Set `sessions.max` to limit live sessions on each MCP connection, including `default`:
+
+```yaml
+sessions:
+  max: 4
+```
+
+The value must be a positive integer or `null`.
+Omission and `null` mean unlimited; `1` allows only the default session.
+The default session reserves a slot for the connection's lifetime, including when its startup fails.
+Starting named sessions count toward the limit, and a restart that starts a replacement worker retains the slot.
+A stopped named session releases its slot after worker cleanup, and can be started again when capacity is available.
+Preparing requirements in a stopped named session occupies a slot until preparation cleanup finishes.
+Calls that would exceed the limit fail without running their code; calls to existing live sessions remain available.
+See [Named sessions](API.md#named-sessions) for creation, polling, and stopping workers.
 
 ## Choose a Python environment {#python-environment-selection}
 
@@ -20,17 +40,19 @@ Open a new server connection to change them; restarting the runtime does not rel
 
 Use an existing environment when you want to manage its packages yourself, or managed Python when you want Console to prepare the environment and packages.
 
-| Setting                  | Accepted values                  | Selection behavior                                                                                                                                                                              |
-| ------------------------ | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `python`                 | Omitted or `null`                | Honor a launch-time `RETICULATE_PYTHON` selection; otherwise use managed Python. See [Environment variables](ENVIRONMENT.md#server-paths-and-executable-discovery) for the compatibility rules. |
-| `python`                 | Nonempty path string             | Use an existing Python executable or standard virtual environment. Equivalent to `python: {existing: PATH}`.                                                                                    |
-| `python`                 | Managed settings mapping or `{}` | Select managed Python explicitly, overriding launch-time `RETICULATE_PYTHON`. An empty mapping uses managed defaults.                                                                           |
-| `python.existing`        | Nonempty path string             | Use the installed packages in that executable's environment or virtual environment.                                                                                                             |
-| `python.managed`         | Mapping                          | Nested form of the [managed settings](#managed-python).                                                                                                                                         |
-| `python.first_available` | Nonempty list of candidates      | Select the first available candidate in order; see [fallback choices](#first-available-python).                                                                                                 |
+The [Python field reference](CONFIGURATION.md#python-environment-selection) lists selection forms and defaults.
 
-A Python mapping contains either managed fields directly or exactly one of `existing`, `managed`, or `first_available`.
-Combining direct managed fields with a selection key in the same mapping is an error.
+By default, Console uses the existing Python interpreter named by `RETICULATE_PYTHON` at launch or prepares managed Python.
+With `languages: [r]` and no Python selection, Console skips Python preparation, even when `uv` is on `PATH`.
+Python startup code (`startup.language: python`) still requests Python.
+R package preparation can still use `uv` to run `ir`.
+
+To use managed Python through reticulate while exposing only R to the model, set `python` to an empty mapping.
+
+```yaml
+languages: [r]
+python: {}
+```
 
 ### Use an existing environment
 
@@ -53,24 +75,6 @@ An explicit selection overrides launch-time `RETICULATE_PYTHON`.
 A broken environment fails rather than falling back to another interpreter.
 The session's filesystem and network permissions still apply.
 
-Python initializes when a Python cell, SQL provider, configured startup program, or R/Python bridge first needs it.
-For R-capable sessions on Unix, inspection of an existing Python environment also waits until first use; an unusable environment therefore fails at that operation.
-The executable choice is captured at connection startup, so R startup files cannot silently select a different environment.
-Windows retains its preparation-policy inspection before worker launch.
-
-To use only Python and SQL, including on a host with R installed:
-
-```yaml
-r:
-  enabled: false
-python: .venv
-languages: [python, sql]
-```
-
-Omit `python` to use managed Python instead.
-With R disabled, Console skips R discovery and startup, and SQL uses a Python provider.
-`languages` controls the tool's accepted source fields independently of runtime availability.
-
 ### Managed Python
 
 ```yaml
@@ -78,9 +82,7 @@ python:
   version: ">=3.12,<3.14"
 ```
 
-| Setting          | Accepted values                                                                      | Meaning and default                                                                                                      |
-| ---------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `python.version` | One quoted Python version or constraint string, such as `"3.13"` or `">=3.12,<3.14"` | Restrict the managed CPython version. Omission adds no version constraint; versions older than 3.10 are always excluded. |
+Use a quoted version or constraint string; see the [Python field reference](CONFIGURATION.md#python-environment-selection).
 
 The same fields are accepted under `python.managed` and in a managed fallback candidate.
 For `packages` and `resolution` fields in these mappings, see [Package settings](PACKAGE_CONFIGURATION.md#startup-package-declarations).
@@ -89,9 +91,7 @@ Managed selection uses uv-managed CPython, rather than selecting a fallback inte
 It excludes versions older than CPython 3.10 before ranking available versions or applying constraints.
 Without R, managed preparation requires `uv` on the execution host.
 
-Before merging each configuration layer, Console expands direct managed fields to `python.managed`.
-Flat and nested settings in separate layers therefore combine under the ordinary [merge rules](CONFIGURATION.md#merge-rules).
-`config resolve` output and validation diagnostics use the nested paths.
+Flat and nested managed settings combine under the [configuration merge rules](CONFIGURATION.md#merge-rules); resolved output uses nested paths.
 Changing one selection form does not remove incompatible fields inherited from an earlier layer; clear the earlier branch before replacing it when necessary.
 
 ### Try environments in order {#first-available-python}
@@ -111,10 +111,8 @@ python:
 | `active_venv`    | Use the incoming `VIRTUAL_ENV`. An unset or empty value advances to the next candidate; a supplied but unusable environment fails. The launcher must preserve this variable. |
 | `managed: {...}` | Use managed Python with the settings above. This candidate must be last.                                                                                                     |
 
-The list must be flat and nonempty, with at most one `active_venv` and at most one managed candidate.
 Only absence advances to the next candidate; a broken selection does not.
 Exhausting the list is an error.
-Managed candidate fields have paths such as `python.first_available[].managed.packages`, where `[]` denotes a list item.
 
 ## Choose an R installation {#r-executable-selection}
 
@@ -136,12 +134,7 @@ r:
   vanilla: true
 ```
 
-| Setting        | Accepted values                     | Meaning and default                                                                                                                |
-| -------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `r`            | Executable path, mapping, or `null` | Select an installation and its package/startup settings. Omission or `null` uses normal R discovery and defaults.                  |
-| `r.executable` | Nonempty path string                | Installed R executable or ordinary launcher. Omission uses installation hints and `PATH` discovery.                                |
-| `r.enabled`    | `true` or `false`                   | Default: `true`. Set `false` to skip R discovery, preparation, and initialization, even when R is installed or `R_HOME` is set.    |
-| `r.vanilla`    | `true` or `false`                   | Request R's native `--vanilla` startup. Default: `false`, retaining normal environment files, profiles, and workspace restoration. |
+The [R field reference](CONFIGURATION.md#r-executable-selection) lists executable, package, and startup settings.
 
 For `r.packages` and `r.resolution`, see [Package settings](PACKAGE_CONFIGURATION.md).
 
@@ -153,18 +146,30 @@ Console retains the selected installation across runtime restarts.
 If its captured executable or resources change incompatibly, start a new server connection.
 Executables and the code they load are trusted inputs; selecting them does not make them immutable sandbox assets.
 
-Disabled R cannot select an R executable, request R startup packages, or run an R startup program.
-`r.resolution: disabled` only disables R package preparation; it keeps the R runtime available.
+### Run without R {#without-r}
 
-<span id="startup-package-declarations"></span> <span id="default-startup-packages"></span> <span id="dependency-resolution-policies"></span> <span id="resolution-policies"></span>
+To run Python and SQL without starting R, even on a host with R installed, use this configuration.
 
-Startup declarations, default packages, and resolution policies are documented in [Package settings](PACKAGE_CONFIGURATION.md).
+```yaml
+r:
+  enabled: false
+python: .venv
+languages: [python, sql]
+```
+
+Console skips R discovery, package preparation, and native startup.
+The existing environment needs `duckdb` for managed SQL.
+To let Console prepare Python and DuckDB, replace `python: .venv` with `python: {}`.
+The `languages` list controls which source fields the agent sees.
+Hiding R alone still allows an R-owned SQL connection.
+
+Disabling R overrides the R package's default choice of the calling installation.
+Clear any configured R executable, nonempty R package list, or R startup source.
+To keep R and use its installed packages, set `r.resolution: disabled` instead.
 
 ## Control R startup files {#native-r-startup}
 
 R uses normal native startup by default: environment files, profiles, workspace restoration, `.First()`, and default-package attachment are R's responsibility.
-This startup runs eagerly when R is enabled and available, independently of `languages`.
-Use `r.enabled: false` to disable R entirely.
 Startup has the session's ordinary permissions.
 Console passes `--quiet`, `--interactive`, and `--no-save`, and does not save a workspace at shutdown.
 
@@ -181,26 +186,23 @@ Use [resolver environment settings](ENVIRONMENT.md#where-to-set-variables) for p
 See [R startup and libraries](ENVIRONMENT.md#r-startup-and-libraries) for the recognized native variables.
 
 Console attaches its bridges and managed graphics after native startup, so startup plots use R's native device.
-When managed Python has been prepared but not initialized, R startup files see its absolute executable path in `RETICULATE_PYTHON`.
-Console restores `managed` before attaching bridges unless startup changed the variable.
-Python initialized during native R startup can retain the temporary path in its cached `os.environ`; Console does not refresh that cached value.
-If a startup file initializes a different interpreter from the captured selection, Console reports an error.
-
 A profile diagnostic that R survives does not make the session unusable.
 If R fails initialization or is interrupted, fix the startup file externally and explicitly restart; ordinary calls do not retry initialization.
 Edits to `.Rprofile` take effect on runtime restart because R reads the file again, even though YAML configuration remains captured for the server connection.
 
-On Windows, a Python startup hook that starts R cannot initialize reticulate from an R profile.
-Reticulate cannot detect the already-running Python interpreter in that native-startup path and reports `ModuleNotFoundError: No module named 'rpytools'`.
-Move those cross-language calls out of startup hooks and profiles into ordinary cells after startup.
-The same nested startup is supported on macOS and Linux.
+On Windows, if a Python site hook starts R, a call from an R profile back into Python can fail before Console has attached its bridge.
+Move that call to the first cell after startup.
+
+On Windows ARM64, reticulate 1.47.0 reports R's architecture as `Unknown` during native R startup and rejects even an explicitly selected ARM64 Python interpreter.
+Move calls that initialize Python from `.Rprofile` or `.First()` into your first R cell.
+If a default package initializes Python when loaded, remove it from R's default packages and load it in that cell.
+A [Console R startup block](#session-startup-source) that selects a SQL connection can also run these calls.
 
 ## Select a SQL connection at startup {#session-startup-source}
 
 <span id="session-startup"></span>
 
-Without a `startup` setting, SQL uses the session's managed DuckDB connection.
-Console creates that connection on the first SQL operation or connection-helper access.
+Without a `startup` setting, Console opens the managed DuckDB connection on the first SQL query or request for that connection.
 Use startup source to create and select a different connection before the first SQL cell:
 
 ```yaml
@@ -212,11 +214,7 @@ startup:
     _console.sql_connection(connection)
 ```
 
-| Setting            | Accepted values                    | Meaning                                                                                              |
-| ------------------ | ---------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `startup`          | Mapping or `null`                  | Optional SQL connection setup. Omitted or `null`: no user startup source.                            |
-| `startup.language` | `r` or `python`                    | Interpreter that runs the source. Required when `startup` is a mapping.                              |
-| `startup.code`     | Nonblank source string without NUL | Create and select a user-owned connection on that interpreter. Required when `startup` is a mapping. |
+Both `language` and `code` are required; see the [startup field reference](CONFIGURATION.md#tools-and-sessions).
 
 For R, use `language: r`, create a normal DBI connection, and select it with `.console$sql_connection(connection)`.
 Python uses a DB-API connection and `_console.sql_connection(connection)`.

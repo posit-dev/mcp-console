@@ -237,17 +237,15 @@ fn native_python_activation_preserves_runtime_without_r() {
         python_version: vec![],
         exclude_newer: None,
     };
-    let initial = crate::resolver::resolve_python_manifest_for_host(
+    let initial = crate::resolver::resolve_python_manifest(
         manifest(vec!["duckdb".into()]),
         &resolver,
-        None,
         |_| Ok(()),
     )
     .expect("prepare initial managed Python environment");
-    let candidate = crate::resolver::resolve_python_manifest_for_host(
+    let candidate = crate::resolver::resolve_python_manifest(
         manifest(vec!["duckdb".into(), "py-yaml12".into()]),
         &resolver,
-        None,
         |_| Ok(()),
     )
     .expect("prepare candidate managed Python environment");
@@ -547,7 +545,6 @@ fn native_probe() {
             automatic_python_resolution: false,
             r: false,
             installation: None,
-            pending_python: None,
             python: Some(crate::local_runtime::Python {
                 selected: Box::new(initial.clone()),
                 explicit: None,
@@ -652,20 +649,6 @@ fn native_probe() {
         let configuration =
             crate::python::inspect_native(std::path::Path::new(&executable), |_| Ok(()))
                 .expect("inspect selected Python executable");
-        let _runtime = crate::python::Runtime::new(crate::local_runtime::WorkerSelection {
-            r_settings: Default::default(),
-            automatic_python_resolution: false,
-            r: false,
-            installation: None,
-            pending_python: None,
-            python: Some(crate::local_runtime::Python {
-                selected: Box::new(configuration.clone()),
-                explicit: Some(executable.into()),
-                managed: false,
-                duckdb_extension_directory: None,
-            }),
-        })
-        .expect("configure native Python runtime");
         crate::python::initialize_selected(&configuration).expect("initialize known Python");
         assert!(
             crate::python::setup_runtime(

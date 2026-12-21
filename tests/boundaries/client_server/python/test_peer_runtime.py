@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from contextlib import ExitStack
 from functools import cache
@@ -29,6 +30,7 @@ from support.linux_sandbox import retain_system_bwrap
 from support.normalization import code
 from support.native import build_interposer
 from support.processes import host_process_id, process_exists
+from support.python_startup import R_INITIALIZATION_PROBE
 from support.records import (
     McpTranscript,
     ToolResult,
@@ -37,7 +39,6 @@ from support.records import (
 )
 from support.resolvers import (
     checkpoint_uv_environment,
-    send_and_collect_runtime_python_resolution,
 )
 from support.r import isolated_r_home, r_test_environment, reference_plots
 from support.python import virtualenv_python, write_test_wheel
@@ -106,35 +107,8 @@ PYTHON_STARTUP_COUNTER = code("""
 
 
 def start_python_before_bridge(client: McpClient) -> None:
-    # R startup remains eager. The first Python cell starts its independent
-    # runtime; reticulate attaches only when a later bridge operation needs it.
-    initialized = client.transcript.copy()
-    client.expect(
-        # fmt: python
-        python=code("""
-            import ctypes
-            import os
-
-            if os.name == "nt":
-                kernel = ctypes.WinDLL("kernel32")
-                kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-                kernel.GetModuleHandleW.restype = ctypes.c_void_p
-                handle = kernel.GetModuleHandleW("R.dll")
-                assert handle, "eager R startup did not load R"
-                native_r = ctypes.CDLL(None, handle=handle)
-            else:
-                native_r = ctypes.CDLL(None)
-            assert ctypes.c_void_p.in_dll(native_r, "R_GlobalEnv").value
-            """),
-    )
+    client.expect(python="pass")
     client.expect(r="stopifnot(!reticulate::py_available(initialize = FALSE))")
-    client.transcript[:] = initialized
-    client.transcript.append(
-        {
-            "scenario": "Python runs independently before the R/Python bridge attaches.",
-            "fixture": "R native startup has completed; reticulate has not initialized its Python adapter.",
-        }
-    )
 
 
 def without_r(environment: dict[str, str], root: Path) -> None:
@@ -152,28 +126,10 @@ def exercise_late_bridge(client: McpClient, trigger: str = "python-access") -> N
     # fmt: python
     source = code("""
         import builtins
-        import ctypes
         import io
-        import os
         import sqlite3
         import sys
         import numpy as np
-
-        def r_initialized():
-            try:
-                if os.name == "nt":
-                    kernel = ctypes.WinDLL("kernel32")
-                    kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
-                    kernel.GetModuleHandleW.restype = ctypes.c_void_p
-                    handle = kernel.GetModuleHandleW("R.dll")
-                    if not handle:
-                        return False
-                    library = ctypes.CDLL(None, handle=handle)
-                else:
-                    library = ctypes.CDLL(None)
-                return bool(ctypes.c_void_p.in_dll(library, "R_GlobalEnv").value)
-            except ValueError:
-                return False
 
         assert r_initialized(), "native R startup was not eager"
         assert builtins.peer_startups == 1
@@ -191,7 +147,10 @@ def exercise_late_bridge(client: McpClient, trigger: str = "python-access") -> N
         redirected_stderr = io.StringIO()
         sys.stdout, sys.stderr = redirected_stdout, redirected_stderr
         """)
-    client.expect("Python live; R bridge unattached\n", python=source)
+    client.expect(
+        "Python live; R bridge unattached\n",
+        python=R_INITIALIZATION_PROBE + "\n" + source,
+    )
     if trigger == "r-cell":
         client.expect(
             "[done]",
@@ -241,7 +200,7 @@ def exercise_late_bridge(client: McpClient, trigger: str = "python-access") -> N
 @requires(SQL)
 @requires(R)
 @executions(DIRECT, SANDBOXED)
-def test_late_r_preserves_python_runtime(
+def test_late_bridge_preserves_python_runtime(
     binary: Path, execution: Execution
 ) -> Transcript:
     records = None
@@ -275,9 +234,7 @@ def test_late_attachment_preserves_environment_metadata(
     records = []
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        modules = root / "modules"
-        modules.mkdir()
-        (modules / "sitecustomize.py").write_text(PYTHON_STARTUP_COUNTER)
+        (root / "sysconfig.py").write_text("project_value = 42\n")
         executable = Path(sys._base_executable)
         prefix = root / "virtualenv"
         for kind in ("base", "virtualenv", "conda-marker"):
@@ -301,16 +258,27 @@ def test_late_attachment_preserves_environment_metadata(
             environment = dict(
                 os.environ,
                 RETICULATE_PYTHON=str(executable),
-                RETICULATE_PYTHONPATH=str(modules),
                 MCP_CONSOLE_TEST_PYTHON=str(executable),
+                MCP_CONSOLE_TEST_PYTHON_PLATFORM=sysconfig.get_platform(),
                 MCP_CONSOLE_TEST_ENVIRONMENT_KIND=kind,
                 MCP_CONSOLE_TEST_VIRTUALENV="" if kind == "base" else str(prefix),
             )
             with McpClient(binary, execution.serve(), environment, root) as client:
                 client.initialize_and_list_tools()
                 start_python_before_bridge(client)
+                # A startup hook can cache the standard library's sysconfig.
+                # Load the workspace module before asking R to attach.
                 client.expect(
-                    python="peer_object = object(); peer_identity = id(peer_object)",
+                    # fmt: python
+                    python=code("""
+                        import sys
+
+                        if "sysconfig" in sys.modules:
+                            del sys.modules["sysconfig"]
+                        import sysconfig as project_sysconfig
+
+                        assert project_sysconfig.project_value == 42
+                        """),
                 )
                 # fmt: r
                 client.expect(
@@ -320,6 +288,7 @@ def test_late_attachment_preserves_environment_metadata(
                     sys <- reticulate::import("sys")
                     stopifnot(
                       identical(config$python, Sys.getenv("MCP_CONSOLE_TEST_PYTHON")),
+                      identical(config$platform, Sys.getenv("MCP_CONSOLE_TEST_PYTHON_PLATFORM")),
                       identical(normalizePath(config$prefix), normalizePath(sys$prefix)),
                       identical(normalizePath(config$exec_prefix), normalizePath(sys$exec_prefix)),
                       identical(normalizePath(config$base_prefix), normalizePath(sys$base_prefix)),
@@ -343,7 +312,13 @@ def test_late_attachment_preserves_environment_metadata(
                 )
                 client.expect(
                     "same interpreter\n",
-                    python="assert id(peer_object) == peer_identity; print('same interpreter')",
+                    # fmt: python
+                    python=code("""
+                        import sysconfig
+
+                        assert sysconfig is project_sysconfig
+                        print("same interpreter")
+                        """),
                 )
                 records.extend([{"environment": kind}, *client.finish()[3:]])
     return records
@@ -357,14 +332,10 @@ def test_interrupt_wakes_input_before_and_after_attachment(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        modules = root / "modules"
-        modules.mkdir()
-        (modules / "sitecustomize.py").write_text(PYTHON_STARTUP_COUNTER)
         release = FifoCheckpoint.create(root / "interrupt")
         environment = dict(
             os.environ,
             RETICULATE_PYTHON=sys.executable,
-            RETICULATE_PYTHONPATH=str(modules),
         )
         serve = (
             execution.serve("--writable-root", str(root))
@@ -429,10 +400,7 @@ def test_idle_preparation_keeps_bridge_unattached(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
-        modules = root / "modules"
-        modules.mkdir()
-        (modules / "sitecustomize.py").write_text(PYTHON_STARTUP_COUNTER)
-        environment = dict(os.environ, RETICULATE_PYTHONPATH=str(modules))
+        environment = os.environ.copy()
         environment.pop("RETICULATE_PYTHON", None)
         environment["UV_TOOL_DIR"] = str(root)
         arguments = root / "uv-arguments"
@@ -478,10 +446,9 @@ def test_idle_preparation_keeps_bridge_unattached(
             client.expect("[prepared]", requirements={"python": ["packaging"]})
             calls = [json.loads(line) for line in arguments.read_text().splitlines()]
             resolution = next(call for call in calls if call[:2] == ["tool", "run"])
-            assert (
-                resolution[resolution.index("--python") + 1]
-                == (root / "running-python").read_text()
-            ), resolution
+            selected = resolution[resolution.index("--python") + 1]
+            running = (root / "running-python").read_text()
+            assert selected == running, (selected, running)
             assert not any(call[:2] == ["python", "list"] for call in calls), calls
             arguments.write_text("")
             rejected = client.send(requirements={"python": ["NumPy>=0"]})
@@ -494,14 +461,8 @@ def test_idle_preparation_keeps_bridge_unattached(
             )
             # fmt: python
             source = code("""
-                import ctypes
                 import packaging
 
-                try:
-                    initialized = bool(ctypes.c_void_p.in_dll(ctypes.CDLL(None), "R_GlobalEnv").value)
-                except ValueError:
-                    initialized = False
-                assert initialized, "native R startup was not eager"
                 assert sentinel is original
                 print("idle preparation uses the Python owner")
                 """)
@@ -976,7 +937,10 @@ def test_shared_managed_bootstrap_and_replacement(
     for mode in ("without-r", "python-first", "r-first"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            environment = dict(os.environ)
+            index = write_test_wheel(root, "mcp_console_test_added", "answer = 42\n")
+            environment = dict(
+                os.environ, UV_INDEX=index.as_uri(), UV_INDEX_STRATEGY="first-index"
+            )
             environment.pop("RETICULATE_PYTHON", None)
             if mode == "python-first":
                 environment["RETICULATE_PYTHON"] = "managed"
@@ -1058,7 +1022,7 @@ def test_shared_managed_bootstrap_and_replacement(
                     )
                 client.expect(
                     "live import retained objects\n",
-                    python="import more_itertools; assert id(peer_object) == peer_id; assert os.path.samefile(sys.base_prefix, peer_library); print('live import retained objects')",
+                    python="import mcp_console_test_added; assert mcp_console_test_added.answer == 42; assert id(peer_object) == peer_id; assert os.path.samefile(sys.base_prefix, peer_library); print('live import retained objects')",
                 )
                 client.send(python="raise ValueError('after accepted activation')")
                 assert last_result_text(client).endswith(
@@ -1067,12 +1031,12 @@ def test_shared_managed_bootstrap_and_replacement(
                 client.send(control="restart")
                 client.expect(
                     "accepted additions survived restart\n",
-                    python="import yaml12, more_itertools; print('accepted additions survived restart')",
+                    python="import yaml12, mcp_console_test_added; assert mcp_console_test_added.answer == 42; print('accepted additions survived restart')",
                 )
                 client.send(python="import os; os._exit(47)")
                 client.expect(
                     "accepted additions survived crash\n",
-                    python="import yaml12, more_itertools; print('accepted additions survived crash')",
+                    python="import yaml12, mcp_console_test_added; assert mcp_console_test_added.answer == 42; print('accepted additions survived crash')",
                 )
                 current = client.finish()[3:]
                 if not with_r:
@@ -1187,14 +1151,13 @@ def test_restart_cancels_managed_setup_after_r_startup(
         profile = root / "profile.R"
         profile.write_text(
             # fmt: r
-            code(f"""
+            code("""
                 reticulate::py_run_string("startup_value = 42")
-                Sys.setenv(PYTHONPATH = {
-                  json.dumps(str(hooks))
-                })
+                Sys.setenv(PYTHONPATH = Sys.getenv("MCP_CONSOLE_TEST_HOOKS"))
                 """)
         )
         environment, _ = r_test_environment()
+        environment["MCP_CONSOLE_TEST_HOOKS"] = str(hooks)
         environment["R_PROFILE_USER"] = str(profile)
         environment.pop("PYTHONPATH", None)
         environment.pop("RETICULATE_PYTHONPATH", None)
@@ -1229,7 +1192,7 @@ def test_restart_cancels_managed_setup_after_r_startup(
 @requires(POSIX)
 @requires(R)
 @executions(DIRECT, SANDBOXED)
-def test_late_r_startup_preserves_plot_capture(
+def test_r_startup_with_python_preserves_plot_capture(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
     def startup(trigger: str) -> Transcript:
@@ -1252,7 +1215,7 @@ def test_late_r_startup_preserves_plot_capture(
 @requires(R)
 @executions(DIRECT, SANDBOXED)
 @execution_snapshots
-def test_system_default_packages_survive_late_r_startup(
+def test_system_default_packages_survive_python_setup(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:
     return TranscriptWithCompanions(
@@ -1437,6 +1400,7 @@ def test_conversion_metadata_matches_configured_import_paths(
                         sys <- reticulate::import("sys")
                         numpy <- reticulate::import("numpy")
                         stopifnot(
+                          identical(config$platform, reticulate::import("sysconfig")$get_platform()),
                           identical(config$pythonpath, paste(sys$path, collapse = .Platform$path.sep)),
                           identical(
                             normalizePath(config$numpy$path),
@@ -1535,11 +1499,20 @@ def test_attaches_to_reticulate_initialized_by_r_startup(
         MCP_CONSOLE_LANGUAGES="r",
         R_LIBS=os.pathsep.join(filter(None, (str(library), environment.get("R_LIBS")))),
         R_DEFAULT_PACKAGES="datasets,utils,grDevices,graphics,stats,methods,mcpconsoleearlypython",
-        RETICULATE_PYTHON=sys.executable,
+        MCP_CONSOLE_TEST_PYTHON_PLATFORM=sysconfig.get_platform(),
+        RETICULATE_CHECK_REQUIRED_PACKAGES="false",
     )
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         environment["TMPDIR"] = str(root)
+        # NumPy can preload the standard library's sysconfig before adoption.
+        selected = root / "early Python"
+        subprocess.run(
+            [sys.executable, "-m", "venv", "--without-pip", str(selected)],
+            check=True,
+        )
+        environment["RETICULATE_PYTHON"] = str(virtualenv_python(selected))
+        (root / "sysconfig.py").write_text("")
         worker = root / "worker"
         worker.write_text(
             "#!/bin/sh\nexec " + shlex.join([str(binary), "worker"]) + "\n"
@@ -1558,7 +1531,13 @@ def test_attaches_to_reticulate_initialized_by_r_startup(
                     reticulate::py_run_string(
                       "assert id(early_object) == early_identity; assert sys.executable == early_executable; assert (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix) == early_prefixes"
                     )
-                    stopifnot(identical(reticulate::py_eval("{'answer': 42}"), list(answer = 42L)))
+                    stopifnot(
+                      identical(reticulate::py_eval("{'answer': 42}"), list(answer = 42L)),
+                      identical(
+                        reticulate::py_config()$platform,
+                        Sys.getenv("MCP_CONSOLE_TEST_PYTHON_PLATFORM")
+                      )
+                    )
                     cat("attached to startup Python\\n")
                     """),
             )
@@ -1664,13 +1643,17 @@ def r_startup_with_python(
             if system_default_packages and execution == SANDBOXED
             else execution.serve()
         )
+        if system_default_packages:
+            # Each launch has a new R home. Exercise its installed startup
+            # package and reticulate without resolving a fresh managed library.
+            serve += ("-c", "r.resolution=disabled")
         if managed:
             serve += ("-c", "python.managed.resolution=implicit")
         with McpClient(binary, serve, environment, root) as client:
             client.initialize_and_list_tools()
             if managed:
-                # This case replaces a settled initial generation. Cancellation
-                # during R-first managed setup has a separate checkpointed case.
+                # Finish eager default-package hooks before the setup restart so
+                # interruption cannot become a package-loading diagnostic.
                 client.expect(r="invisible(NULL)")
                 client.expect(
                     None, control="restart", requirements={"python_version": [version]}
@@ -1680,8 +1663,8 @@ def r_startup_with_python(
             )
             if python_followup and not system_default_packages:
                 client.expect(python=followup)
-            # The startup package initializes Python under eager native R
-            # startup; either language can be the first admitted follow-up.
+            # Either language may be the first cell after an R startup package
+            # initializes Python. Hold the package until that cell is admitted.
             if system_default_packages:
                 try:
                     ready.wait("R startup package", timeout=client.response_timeout)
@@ -1701,7 +1684,7 @@ def r_startup_with_python(
                     ), client.transcript[-1]
                 finally:
                     release.release()
-                client.expect()
+                client.expect(session="default")
             elif plot_after_startup:
                 # Check identity before the first R graphics cell after startup.
                 identity = (
@@ -1815,15 +1798,6 @@ def r_startup_with_python(
                 ]["requirements"]
                 assert retained == accepted, (retained, accepted)
             records = client.finish()
-            if not (system_default_packages or plot_after_startup):
-                records = records[3:]
-            records.insert(
-                0,
-                {
-                    "scenario": "An R startup package initializes Python before Console attaches its bridge.",
-                    "fixture": "Native R startup is eager; retained Python state is checked through R and Python follow-up cells.",
-                },
-            )
             if managed:
                 records = json.loads(
                     json.dumps(records).replace(version, "<selected Python version>")

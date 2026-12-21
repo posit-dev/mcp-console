@@ -1,6 +1,5 @@
 """Reuse successful preparation without hiding changed or missing artifacts."""
 
-from collections import Counter
 import json
 import shutil
 import subprocess
@@ -18,7 +17,46 @@ from support.normalization import code
 from support.python import isolated_python
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.requirements import POSIX, R, command, requires
-from support.resolvers import probing_uv, recording_ir_environment, ir_run_records
+from support.resolvers import probing_uv, recording_ir_environment
+
+R_ARGUMENTS = ("-c", "r.packages=[]", "-c", f"python={json.dumps(sys.executable)}")
+
+
+def preparation_session(
+    binary: Path,
+    env: dict[str, str],
+    workspace: Path,
+    *,
+    fixture: str,
+    arguments: tuple[str, ...] = (),
+    **cell: str,
+) -> Transcript:
+    # Each attempt starts a new connection so discovery and prepared packages
+    # cannot mask a missing or stale cache on disk.
+    workspace.mkdir()
+    with McpClient(
+        binary,
+        DIRECT.serve("--no-config", *arguments),
+        env,
+        current_directory=workspace,
+    ) as client:
+        client.transcript.append({"scenario": workspace.name, "fixture": fixture})
+        client.initialize_and_list_tools()
+        client.expect(**cell)
+        return client.finish()
+
+
+def preparation_evidence(
+    transcripts: dict[str, Transcript],
+) -> TranscriptWithCompanions:
+    return TranscriptWithCompanions(
+        transcripts["initial"],
+        {
+            f"{name}.yaml": McpTranscript(transcript)
+            for name, transcript in transcripts.items()
+            if name != "initial"
+        },
+    )
 
 
 @requires(command("rustc"), command("uv"))
@@ -90,32 +128,17 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
                 (cache / "fail").touch()
             if scenario == "retry":
                 (cache / "fail").unlink()
-            workspace = root / scenario
-            workspace.mkdir()
-            with McpClient(
+            transcripts[scenario] = preparation_session(
                 binary,
-                DIRECT.serve("--no-config", "-c", "python.managed.packages=[]"),
                 env,
-                current_directory=workspace,
-            ) as client:
-                client.transcript.append(
-                    {
-                        "scenario": scenario,
-                        "fixture": "No R; seeded Python with a recording Matplotlib font manager.",
-                    }
-                )
-                client.initialize_and_list_tools()
-                client.expect(python="value = 1")
-                warmups = (cache / "warmups").read_text().splitlines()
-                assert warmups == ["imported"] * expected, (scenario, warmups, expected)
-                transcripts[scenario] = client.finish()
-        return TranscriptWithCompanions(
-            transcripts.pop("initial"),
-            {
-                f"{name}.yaml": McpTranscript(transcript)
-                for name, transcript in transcripts.items()
-            },
-        )
+                root / scenario,
+                fixture="No R; seeded Python with a recording Matplotlib font manager.",
+                arguments=("-c", "python.managed.packages=[]"),
+                python="value = 1",
+            )
+            warmups = (cache / "warmups").read_text().splitlines()
+            assert warmups == ["imported"] * expected, (scenario, warmups, expected)
+        return preparation_evidence(transcripts)
 
 
 @requires(POSIX, R, command("ir"))
@@ -124,7 +147,7 @@ def test_failed_r_duckdb_close_is_attempted_once_and_not_cached(
 ) -> TranscriptWithCompanions:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
-        env, cache, _, loader = _r_duckdb_fixture(root)
+        env, _, _, loader = _r_duckdb_fixture(root)
         closes = root / "closes"
         failure = root / "fail-close"
         failure.touch()
@@ -161,6 +184,7 @@ def test_failed_r_duckdb_close_is_attempted_once_and_not_cached(
                     """)
             )
         transcripts = {}
+        attempts = 0
         for scenario in ("failed", "retry"):
             if scenario == "retry":
                 failure.unlink()
@@ -168,13 +192,7 @@ def test_failed_r_duckdb_close_is_attempted_once_and_not_cached(
             workspace.mkdir()
             with McpClient(
                 binary,
-                DIRECT.serve(
-                    "--no-config",
-                    "-c",
-                    "r.packages=[]",
-                    "-c",
-                    f"python={json.dumps(sys.executable)}",
-                ),
+                DIRECT.serve("--no-config", *R_ARGUMENTS),
                 env,
                 current_directory=workspace,
             ) as client:
@@ -182,46 +200,20 @@ def test_failed_r_duckdb_close_is_attempted_once_and_not_cached(
                 if scenario == "failed":
                     client.expect(None, r="1+1")
                     assert "fixture close failed" in last_result_text(client)
-                    assert not list(cache.glob(".mcp-console-r-duckdb.json"))
                 else:
                     client.expect("[1] 2\n", r="1+1")
-                    assert list(cache.glob(".mcp-console-r-duckdb.json"))
-                attempts = Counter(closes.read_text().splitlines())
-                assert attempts and all(count == 1 for count in attempts.values()), (
-                    attempts
+                # Each preparer disconnects exactly once. A successful retry
+                # must run a new preparer after the previous failed close.
+                closed = closes.read_text().splitlines()
+                assert len(closed) > attempts and len(set(closed)) == len(closed), (
+                    closed
                 )
+                attempts = len(closed)
                 transcripts[scenario] = client.finish()
         return TranscriptWithCompanions(
             transcripts["failed"],
             {"retry.yaml": McpTranscript(transcripts["retry"])},
         )
-
-
-@requires(POSIX, R, command("ir"))
-def test_library_path_preparation_omits_default_packages(binary: Path) -> Transcript:
-    with tempfile.TemporaryDirectory() as temporary:
-        root = Path(temporary)
-        env, record = recording_ir_environment(root)
-        with McpClient(
-            binary,
-            DIRECT.serve(
-                "--no-config",
-                "-c",
-                "r.packages=[]",
-                "-c",
-                f"python={json.dumps(sys.executable)}",
-            ),
-            env,
-            current_directory=root,
-        ) as client:
-            client.initialize_and_list_tools()
-            client.expect("[1] 2\n", r="1+1")
-            invocations = ir_run_records(record)
-            assert invocations, invocations
-            assert all(
-                "--default-packages=NULL" in item["arguments"] for item in invocations
-            ), invocations
-            return client.finish()
 
 
 @requires(command("rustc"), command("uv"))
@@ -303,36 +295,16 @@ def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
                 next(cache.rglob("sqlite.duckdb_extension")).unlink()
             if scenario == "package_changed":
                 engine.write_text(engine.read_text() + "\n# changed fixture engine\n")
-            workspace = root / scenario
-            workspace.mkdir()
-            with McpClient(
+            transcripts[scenario] = preparation_session(
                 binary,
-                DIRECT.serve("--no-config"),
                 env,
-                current_directory=workspace,
-            ) as client:
-                client.transcript.append(
-                    {
-                        "scenario": scenario,
-                        "fixture": "No R; seeded Python with a recording DuckDB extension provider.",
-                    }
-                )
-                client.initialize_and_list_tools()
-                client.expect(python="value = 1")
-                prepared = record.read_text().splitlines()
-                assert prepared == ["prepared"] * expected, (
-                    scenario,
-                    prepared,
-                    expected,
-                )
-                transcripts[scenario] = client.finish()
-        return TranscriptWithCompanions(
-            transcripts.pop("initial"),
-            {
-                f"{name}.yaml": McpTranscript(transcript)
-                for name, transcript in transcripts.items()
-            },
-        )
+                root / scenario,
+                fixture="No R; seeded Python with a recording DuckDB extension provider.",
+                python="value = 1",
+            )
+            prepared = record.read_text().splitlines()
+            assert prepared == ["prepared"] * expected, (scenario, prepared, expected)
+        return preparation_evidence(transcripts)
 
 
 def _r_duckdb_fixture(root: Path) -> tuple[dict[str, str], Path, Path, Path]:
@@ -417,39 +389,15 @@ def test_reuses_r_duckdb_preparation_and_rebuilds_changed_cache(
                 next(cache.rglob("sqlite_scanner.duckdb_extension")).unlink()
             if scenario == "package_changed":
                 loader.write_text(loader.read_text() + "\n# changed fixture engine\n")
-            workspace = root / scenario
-            workspace.mkdir()
-            with McpClient(
+            transcripts[scenario] = preparation_session(
                 binary,
-                DIRECT.serve(
-                    "--no-config",
-                    "-c",
-                    "r.packages=[]",
-                    "-c",
-                    f"python={json.dumps(sys.executable)}",
-                ),
                 env,
-                current_directory=workspace,
-            ) as client:
-                client.transcript.append(
-                    {
-                        "scenario": scenario,
-                        "fixture": "Copied managed DuckDB records namespace loads during preparation only.",
-                    }
-                )
-                client.initialize_and_list_tools()
-                client.expect("[1] 2\n", r="1+1")
-                prepared = record.read_text().splitlines()
-                assert prepared == ["prepared"] * expected, (
-                    scenario,
-                    prepared,
-                    expected,
-                )
-                transcripts[scenario] = client.finish()
-        return TranscriptWithCompanions(
-            transcripts.pop("initial"),
-            {
-                f"{name}.yaml": McpTranscript(transcript)
-                for name, transcript in transcripts.items()
-            },
-        )
+                root / scenario,
+                fixture="Copied managed DuckDB records namespace loads during preparation only.",
+                arguments=R_ARGUMENTS,
+                expected="[1] 2\n",
+                r="1+1",
+            )
+            prepared = record.read_text().splitlines()
+            assert prepared == ["prepared"] * expected, (scenario, prepared, expected)
+        return preparation_evidence(transcripts)

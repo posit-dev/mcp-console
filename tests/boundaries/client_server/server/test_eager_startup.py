@@ -297,7 +297,7 @@ def test_invalid_early_cell_does_not_poison_default_startup(
                     phase_progress(last_result_text(client)) == "dependency preparation"
                 )
                 release.release()
-                failure = client.send()
+                failure = client.send(session="default")
                 assert failure["isError"]
                 assert (
                     last_result_text(client)
@@ -322,9 +322,9 @@ def test_accepts_zero_timeout_cell_during_discovery(binary: Path) -> Transcript:
             r='started <- get0("started", ifnotfound = 0L) + 1L; started', timeout_ms=0
         )
         assert without_elapsed(last_result_text(client)) == RUNNING
-        client.send(timeout_ms=0)
+        client.send(session="default", timeout_ms=0)
         assert without_elapsed(last_result_text(client)) == RUNNING
-        client.send(timeout_ms=250)
+        client.send(session="default", timeout_ms=250)
         assert without_elapsed(last_result_text(client)) == RUNNING
         age, silent = elapsed_progress(last_result_text(client))
         assert age >= 0.2 and silent
@@ -333,7 +333,7 @@ def test_accepts_zero_timeout_cell_during_discovery(binary: Path) -> Transcript:
         client.request("ping")
         release.release()
         client.response_timeout = 600
-        client.send(timeout_ms=600_000)
+        client.send(session="default", timeout_ms=600_000)
         assert last_result_text(client) == "[1] 1\n"
         client.send(r="started")
         assert last_result_text(client) == "[1] 1\n"
@@ -378,6 +378,12 @@ def ready_without_send(
                 "MCP_CONSOLE_TEST_RELAY_READ_RELEASE": str(release.path),
             }
         )
+        if sans_r and not close:
+            # Observe completed startup before releasing Ready. On first use
+            # the same prelaunched worker must run the Python site hook.
+            environment["MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH"] = (
+                '"kind":"runtime_initialized"'
+            )
         launcher = code("""
             import os
             import sys
@@ -430,11 +436,17 @@ def ready_without_send(
                             {pid for pid, _, _ in descendants} - retirement.wait(0)
                         )
                         assert not survivors, (
-                            f"prelaunch resources survived MCP closure: {survivors}"
+                            f"prelaunch resources survived MCP closure: {survivors}; "
+                            f"captured identities: {descendants}; "
+                            f"identities still present: {live_processes(descendants)}"
                         )
                         return [*client.finish(), {"prelaunch_resources_retired": True}]
                     finally:
                         kill_processes(descendants)
+                if sans_r:
+                    assert not (root / "python-started").exists(), (
+                        "prelaunch initialized unused Python"
+                    )
                 release.release()
                 client.send(requirements={"action": "get"})
                 cell = (
@@ -537,12 +549,12 @@ def test_early_replacement_requirements_withholds_cell_until_prepared(
         assert phase_progress(last_result_text(client)) == "dependency preparation"
         client.send(python="counter += 1", timeout_ms=20)
         assert client.transcript[-1]["result"]["isError"]
-        client.send(timeout_ms=20)
+        client.send(session="default", timeout_ms=20)
         assert without_elapsed(last_result_text(client)) == RUNNING
         assert phase_progress(last_result_text(client)) == "dependency preparation"
         fixture.release.release()
         client.response_timeout = 600
-        client.send(timeout_ms=600_000)
+        client.send(session="default", timeout_ms=600_000)
         assert last_result_text(client) == "1\n", last_result_text(client)
         client.send(python="counter")
         assert last_result_text(client) == "1\n"
@@ -638,7 +650,7 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
                     client=client,
                 )
                 client.initialize_and_list_tools()
-                pending = client.start_send(timeout_ms=10_000)
+                pending = client.start_send(session="default", timeout_ms=10_000)
                 client.request("ping")
                 (root / "write-armed").touch()
                 submitted = client.start_send(
@@ -648,7 +660,11 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
                 write_reached.wait(
                     "early cell's running response write is held", client=client
                 )
+                # The held write returns only on release, so the recording
+                # cannot yet hold this reply's delivery.
+                client.recording_receipts = False
                 client.receive(submitted)
+                client.recording_receipts = True
                 assert without_elapsed(last_result_text(client)) == RUNNING
                 assert phase_progress(last_result_text(client)) == "startup"
                 proceed.release()
@@ -679,7 +695,7 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
                 wait_for_checkpoint(
                     poll_result_recorded,
                     "startup poll deadline expires before response delivery",
-                    root=journal.parent,
+                    root=journal,
                     client=client,
                     timeout=15,
                 )
@@ -792,7 +808,7 @@ def early_requirements_with_pending_poll(
                 )
             client.initialize_and_list_tools()
             if not completed_response:
-                pending = client.start_send(timeout_ms=600_000)
+                pending = client.start_send(session="default", timeout_ms=600_000)
                 client.request("ping")
             (root / "write-armed").touch()
             try:
@@ -810,7 +826,7 @@ def early_requirements_with_pending_poll(
                         submitted
                     )
                     assert phase_progress(last_result_text(client)) == "startup"
-                    submitted = client.start_send(timeout_ms=600_000)
+                    submitted = client.start_send(session="default", timeout_ms=600_000)
                     discovery.release()
                     prepared.wait(
                         "initial polling does not block candidate preparation"
@@ -825,7 +841,11 @@ def early_requirements_with_pending_poll(
                         else 10
                     ),
                 )
+                # The held write returns only on release, so the recording
+                # cannot yet hold this reply's delivery.
+                client.recording_receipts = False
                 client.receive(submitted)
+                client.recording_receipts = True
                 if completed_response:
                     assert last_result_text(client) == "[1] 42\n"
                     pending = client.start_send(
@@ -851,7 +871,7 @@ def early_requirements_with_pending_poll(
                     wait_for_checkpoint(
                         pending_received,
                         "poll received while terminal response delivery is held",
-                        root=journal.parent,
+                        root=journal,
                         client=client,
                     )
                     assert "result" not in pending and "error" not in pending, pending

@@ -10,14 +10,14 @@ pub(super) const SEND_WORKFLOW: &str = " cell per call.";
 pub(super) const DISPLAY: &str =
     " Results display automatically; supported plots return as images.";
 
-pub(super) const SEND_ORDERING: &str = "Run one cell at a time. Wait for its `send` to return before another call with code. You can interrupt a pending call with `send(control=\"interrupt\")`. An error can leave earlier changes in place.";
+pub(super) const SEND_ORDERING: &str = "Run one cell at a time per session; collect its result before more code. Sessions can run concurrently. Use `control=\"interrupt\"` to interrupt. An error can leave earlier changes in place.";
 
-pub(super) const POLLING: &str = "If work is still running, poll with an empty `send`; do not resubmit the cell. When waiting for completion, use `timeout_ms=300000` for a long poll; it returns early when work finishes or needs input. Avoid repeated short polls such as `timeout_ms=1000`.";
+pub(super) const POLLING: &str = "Poll without code; do not resubmit. Empty calls poll all sessions; supply `session` to select one. Use `timeout_ms=300000` for a long poll of one session; it returns early on completion or input. Avoid repeated short polls such as `timeout_ms=1000`.";
 
 pub(super) const DEFAULTS: &str =
     r#" Defaults: `timeout_ms=60000` (60 seconds), `requirements.action="add"`."#;
 
-pub(super) const POLLING_DEFAULT_TIMEOUT: &str = r#"If work is still running, poll with an empty `send`; do not resubmit the cell. Each call waits for output for up to 60 seconds; it returns early when work finishes or needs input. Expiry returns available output while work continues. Default: `requirements.action="add"`."#;
+pub(super) const POLLING_DEFAULT_TIMEOUT: &str = r#"Poll without code; do not resubmit. Empty calls poll all sessions; supply `session` to select one. Calls wait up to 60 seconds; a targeted poll returns early on completion or input. Expiry leaves work running. Default: `requirements.action="add"`."#;
 
 pub(super) const OUTPUT: &str = "Text results, including notices, have an 8 KiB limit, retaining the beginning and latest tail; images have separate limits. Response notices report state and omitted-output locations.";
 
@@ -59,7 +59,7 @@ pub(super) const R_RUNTIME: &str = r#"Evaluate one complete R cell in persistent
 
 pub(super) const R_BRIDGE: &str = " Access Python globals through `py$name`.";
 
-pub(super) const R_SQL: &str = r#" `.console$sql_connection()` returns the active native DBI connection for DBI/dplyr, or errors if another runtime owns SQL. Select a user-owned DBI connection for SQL cells with `.console$sql_connection(connection)`; restore managed DuckDB with `.console$sql_connection(NULL)`. Never disconnect the managed connection; restore it before disconnecting a selection. After R-owned SQL, `.console$sql_last_result(n = 100)` returns a data frame of up to n successive rows, including the original preview first, without re-executing SQL; omit n to materialize all remaining rows. Column types and precision follow the database driver. Cleanup is automatic on exhaustion, replacement, or retrieval failure."#;
+pub(super) const R_SQL: &str = r#" `.console$sql_connection()` returns the active native DBI connection for DBI/dplyr, or a reticulate proxy for another runtime's connection. Call proxy methods with `$` and convert their results with `reticulate::py_to_r()`. Select a user-owned DBI connection or bridged DB-API connection for SQL cells with `.console$sql_connection(connection)`; restore managed DuckDB with `.console$sql_connection(NULL)`. Never disconnect the managed connection; restore it before disconnecting a selection. After R-owned SQL, `.console$sql_last_result(n = 100)` returns a data frame of up to n successive rows, including the original preview first, without re-executing SQL; omit n to materialize all remaining rows. Column types and precision follow the database driver. Cleanup is automatic on exhaustion, replacement, or retrieval failure."#;
 
 pub(super) const R_PLOTS: &str = r#" Default-device plots return as PNGs and finalize at cell end, including after errors; draw each plot in one cell. Explicit devices are not captured. Set persistent dimensions in inches and DPI with `options(console.plot.width_in = ..., console.plot.height_in = ..., console.plot.dpi = ...)`."#;
 
@@ -76,14 +76,14 @@ pub(super) const PYTHON_INSTALLED: &str =
 
 pub(super) const PYTHON_BRIDGE: &str = " Access R globals and call functions through `r.name`.";
 
-pub(super) const PYTHON_SQL: &str = r#" Select a user-owned DB-API connection for SQL cells with `_console.sql_connection(connection)`; restore managed DuckDB with `_console.sql_connection(None)`. After Python-owned SQL, `data = _console.sql_last_result(n=100)` retrieves up to n successive native rows, including the original preview first, without re-executing SQL; omit n to materialize all remaining rows. It returns a dictionary with `rows` and ordered `columns`, without requiring pandas. Optional `pandas.DataFrame(data["rows"], columns=data["columns"])` conversion follows pandas' type rules. Cleanup is automatic on exhaustion, replacement, or retrieval failure; connections stay open."#;
+pub(super) const PYTHON_SQL: &str = r#" Select a user-owned DB-API connection or bridged DBI connection for SQL cells with `_console.sql_connection(connection)`; restore managed DuckDB with `_console.sql_connection(None)`. After Python-owned SQL, `data = _console.sql_last_result(n=100)` retrieves up to n successive native rows, including the original preview first, without re-executing SQL; omit n to materialize all remaining rows. It returns a dictionary with `rows` and ordered `columns`, without requiring pandas. Optional `pandas.DataFrame(data["rows"], columns=data["columns"])` conversion follows pandas' type rules. Cleanup is automatic on exhaustion, replacement, or retrieval failure; connections stay open."#;
 
 pub(super) const PYTHON_SQL_R: &str =
     " For R-owned DuckDB, bind Python frames to an R name through `r` before querying.";
 
-pub(super) const PYTHON_SQL_CONNECTION: &str = r#" `_console.sql_connection()` returns the active native Python connection, or errors if SQL uses R; on Python-owned DuckDB, register frames with `_console.sql_connection().register(name, frame)` (globals are not scanned)."#;
+pub(super) const PYTHON_SQL_CONNECTION: &str = r#" `_console.sql_connection()` returns the active native Python connection, or an opaque R DBI handle. Pass that handle to R functions, for example `r['DBI::dbGetQuery'](_console.sql_connection(), 'SELECT 42 AS answer')`. To query frames on Python-owned DuckDB, register them with `_console.sql_connection().register(name, frame)` (globals are not scanned)."#;
 
-pub(super) const PYTHON_SQL_CONNECTION_SELECTED: &str = r#" `_console.sql_connection()` returns the active native Python connection, or errors if another runtime owns SQL; on Python-owned DuckDB, register frames with `_console.sql_connection().register(name, frame)` (globals are not scanned)."#;
+pub(super) const PYTHON_SQL_CONNECTION_SELECTED: &str = r#" `_console.sql_connection()` returns the active native Python connection, or an opaque bridged handle for another runtime's connection. Pass bridged handles back to that runtime's functions. To query frames on Python-owned DuckDB, register them with `_console.sql_connection().register(name, frame)` (globals are not scanned)."#;
 
 pub(super) const PYTHON_PLOTS: &str = r#" `matplotlib.pyplot.show()` returns open figures as PNGs immediately and closes them. At cell end, even after errors, remaining open figures return as PNGs and close; `show()` is optional. Closing an unshown figure suppresses capture."#;
 
@@ -106,7 +106,7 @@ pub(super) const SQL_R_FRAMES: &str = r#" With R-owned managed DuckDB, query R d
 pub(super) const SQL_R_STATEMENTS: &str =
     " Use DBI from an R cell for commands requiring the statement interface.";
 
-pub(super) const TIMEOUT: &str = r#"Wait for output for up to this many milliseconds (default 60,000). When waiting for completion, use `timeout_ms=300000` for a long poll; it returns early when work finishes or needs input. Avoid repeated short polls such as `timeout_ms=1000`. `0` returns without waiting for completion. Expiry returns available output while work continues. This is a wait budget, not cancellation or a whole-call deadline: preparation and control can exceed it; standalone preparation has no timeout."#;
+pub(super) const TIMEOUT: &str = r#"Wait for output for up to this many milliseconds (default 60,000). Use `timeout_ms=300000` with `session` for a long poll; it returns early when that session finishes or needs input. An empty call without session polls all sessions concurrently within this budget and can wait for other busy sessions. Avoid repeated short polls such as `timeout_ms=1000`. `0` returns without waiting for completion. Expiry returns available output while work continues. This is a wait budget, not cancellation or a whole-call deadline: preparation and control can exceed it; standalone preparation has no timeout."#;
 
 pub(super) const SQL_OPERATIONS: &str = r#" Managed conveniences/extensions apply only to DuckDB. Read JSON/JSONL file globs as tables, including nested fields, with `read_json('data/*.json*')`. Read SQLite with `ATTACH 'path' AS name (TYPE sqlite, READ_ONLY)`. With a sandbox, attach existing DuckDB databases outside writable paths using `ATTACH 'path' AS name (READ_ONLY)`. Use `SHOW TABLES`, `DESCRIBE`, `SUMMARIZE`, or `EXPLAIN`; CLI dot commands are not supported."#;
 

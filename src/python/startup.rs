@@ -28,51 +28,45 @@ pub(crate) struct SelectedPython {
     pub(crate) python_home: String,
 }
 
-pub(crate) fn initialize_selected(configuration: &super::NativePython) -> Result<bool, String> {
-    let selection = super::SELECTION
-        .get()
-        .ok_or("Python capability is not configured")?;
-    let adopting = super::library::initialized_selection()?.is_none();
-    let prepared = super::requirements::materialized();
-    let captured = super::pending_executable()
-        .transpose()?
-        .or_else(|| {
-            prepared
-                .as_ref()
-                .filter(|_| adopting)
-                .map(|candidate| Path::new(&candidate.selected.embedding.python))
-        })
-        .or_else(|| {
-            selection
-                .python
-                .as_ref()
-                .filter(|python| !python.managed || adopting)
-                .map(|python| Path::new(&python.selected.embedding.python))
-        });
-    if let Some(captured) = captured {
-        let requested = Path::new(&configuration.embedding.python);
-        // A profile can initialize reticulate before Console attaches its R
-        // adapter. Adopt it only when it preserves the configured environment;
-        // different virtualenvs can link to the same base executable. Managed
-        // activation can replace that environment after its first adoption.
-        if captured != requested {
-            let parent = |path: &Path| {
-                path.parent()
-                    .ok_or("Python executable has no parent directory")?
-                    .canonicalize()
-                    .map_err(|error| error.to_string())
-            };
-            if parent(captured)? != parent(requested)?
-                || captured.canonicalize().map_err(|error| error.to_string())?
-                    != requested
-                        .canonicalize()
-                        .map_err(|error| error.to_string())?
-            {
-                return Err("Python interpreter differs from the captured selection".into());
-            }
-        }
+pub(super) fn captured_executable() -> Result<Option<std::path::PathBuf>, String> {
+    if let Some(candidate) = super::requirements::resolved_selection() {
+        return Ok(Some(candidate.embedding.python.into()));
     }
-    super::library::initialize(configuration)
+    super::SELECTION
+        .get()
+        .and_then(|selection| selection.python.as_ref())
+        .map(|python| python.executable().map(Path::to_owned))
+        .transpose()
+}
+
+/// Reticulate normalizes paths during discovery. Keep the selected spelling
+/// for aliases, but never equate virtualenvs that link to one base executable.
+fn same_executable(selected: &Path, requested: &Path) -> Result<bool, String> {
+    if selected == requested {
+        return Ok(true);
+    }
+    let identity = |path: &Path| -> Result<_, String> {
+        let parent = path
+            .parent()
+            .ok_or("Python executable has no parent directory")?;
+        Ok((
+            parent.canonicalize().map_err(|error| error.to_string())?,
+            path.canonicalize().map_err(|error| error.to_string())?,
+        ))
+    };
+    Ok(identity(selected)? == identity(requested)?)
+}
+
+pub(crate) fn initialize_selected(configuration: &super::NativePython) -> Result<bool, String> {
+    // A profile can initialize reticulate before Console attaches. Later
+    // managed activations have their own selection and receipt.
+    if super::library::initialized_selection()?.is_none()
+        && let Some(captured) = captured_executable()?
+        && !same_executable(&captured, Path::new(&configuration.embedding.python))?
+    {
+        return Err("Python interpreter differs from the captured selection".into());
+    }
+    super::library::initialize(configuration, std::env::var_os("RETICULATE_PYTHON"))
 }
 
 // Invoked once, after selection validation and before CPython runs any hooks.
@@ -225,9 +219,10 @@ pub(crate) fn finish_initialization() -> Result<(), String> {
 pub(super) fn initialize_native(
     configuration: &super::NativePython,
     managed: bool,
+    reticulate_python: Option<std::ffi::OsString>,
 ) -> Result<bool, String> {
     let selected = &configuration.embedding;
-    initialize_selected(configuration)?;
+    super::library::initialize(configuration, reticulate_python)?;
     let result = setup_runtime(Path::new(&selected.libpython), managed);
     if !matches!(result, Ok(true)) {
         super::library::display_setup_exception()?;

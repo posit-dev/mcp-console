@@ -15,12 +15,12 @@ project:
     - cli-help.qmd
     - README.md
     - "*.md"
-    - benchmarks/*.md
     - python/index.qmd
     - python/reference/*.qmd
     - "!python/**/*.md"
     - "!templates/"
   resources:
+    - llms.txt
     - python/objects.json
     - python/index.md
     - python/reference/*.md
@@ -68,22 +68,22 @@ website:
       - section: Set up
         contents:
         - CLIENTS.md
-      - section: Other tasks
-        contents:
-        - SANDBOX_COMMAND.md
+        - BUILD_FROM_SOURCE.md
+        - LINUX_COMPATIBILITY.md
+      - SANDBOX_COMMAND.md
     - id: build
       title: Build
       style: docked
       collapse-level: 2
       contents:
       - href: BUILD.md
-        text: Overview
-      - href: BUILD_ON_CONSOLE.md
         text: Build a data assistant
       - section: Integrate
         contents:
         - href: R.md
           text: From R (ellmer)
+        - href: SHINY.md
+          text: Shiny for R
         - href: PYTHON.md
           text: From Python
         - href: SEND_OPERATIONS.md
@@ -107,7 +107,7 @@ website:
       - href: REFERENCE.md
         text: Reference index
       - CONFIGURATION.md
-      - section: Settings
+      - section: Configuration details
         contents:
         - RUNTIME_CONFIGURATION.md
         - href: PACKAGE_CONFIGURATION.md
@@ -143,23 +143,24 @@ website:
       - ARCHITECTURE.md
       - RELAY_PROTOCOL.md
       - WORKER_PROTOCOL.md
+      - INTEGRATOR_CONTROL.md
       - TOOL_DESCRIPTIONS.md
       - WINDOWS_DEVELOPMENT.md
       - TODO.md
-      - section: Evidence and release
-        contents:
-        - RESOLVER_RELEASE_AUDIT.md
-        - benchmarks/transcript-concurrency.md
-        - benchmarks/first-evaluation.md
-        - href: https://github.com/posit-dev/mcp-console/blob/main/RELEASE.md
-          text: Release procedure
+      - href: https://github.com/posit-dev/mcp-console/blob/main/RELEASE.md
+        text: Release procedure
   page-footer:
-    left: MCP Console · MIT License
+    left: >-
+      MCP Console · [MIT
+      License](https://github.com/posit-dev/mcp-console/blob/main/LICENSE) ·
+      [Supported by Posit](https://opensource.posit.co/)
     right:
       - text: Development
         href: DEVELOPMENT.md
       - text: Source
         href: https://github.com/posit-dev/mcp-console
+      - text: For agents
+        href: llms.txt
 
 filters:
   - _filters/python-reference.lua
@@ -170,6 +171,9 @@ execute:
 
 format:
   html:
+    include-in-header:
+      text: |
+        <script defer src="https://cdn.jsdelivr.net/gh/posit-dev/supported-by-posit@f501539c7f80f71b17659741734cc9cca33c0bf0/js/badge.min.js"></script>
     theme:
       light: [cosmo, theme.scss]
       dark: [cosmo, theme.scss, dark.scss]

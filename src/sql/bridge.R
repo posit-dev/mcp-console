@@ -30,12 +30,10 @@ base::local(
       config$extension_directory <- Sys.getenv(
         "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
       )
-      parent <- if (identical(Sys.getenv("MCP_CONSOLE_MANAGED_TEMPDIR"), "1")) {
-        Sys.getenv("TMPDIR")
-      } else {
-        tempdir()
+      storage <- .Call("mcp_console_managed_duckdb_directory")
+      if (is.null(storage)) {
+        storage <- file.path(tempdir(), "mcp-console-duckdb")
       }
-      storage <- file.path(parent, "mcp-console-duckdb")
       config$secret_directory <- file.path(storage, "stored-secrets")
       config$temp_directory <- file.path(storage, "spill")
       connection <- DBI::dbConnect(
@@ -91,18 +89,46 @@ base::local(
       selected_connection
     }
 
+    python_sql <- function() {
+      # The lazy py binding is NULL until the beforeInitialized callback returns.
+      if (is.null(reticulate::py)) {
+        stop(
+          "Cannot access Python SQL during reticulate's beforeInitialized callback",
+          call. = FALSE
+        )
+      }
+      if (!isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
+        # An R-first hook can request SQL before Console's onPyInit hook.
+        # Enter the same runtime setup used for explicit bridge access.
+        services <- reticulate::import("_mcp_console_services", convert = FALSE)
+        services$attach_r()
+      }
+      reticulate::import("_mcp_console_sql", convert = FALSE)
+    }
+
     sql_connection <- function(connection) {
       if (missing(connection)) {
         if (.Call("mcp_console_sql_has_python_connection")) {
-          stop(paste(
-            "The active SQL connection belongs to Python;",
-            "use _console.sql_connection() in Python"
-          ))
+          python <- python_sql()
+          # Attaching reticulate can run a hook that selects an R connection.
+          if (.Call("mcp_console_sql_has_python_connection")) {
+            return(python$sql_connection())
+          }
         }
         if (.Call("mcp_console_sql_take_restore_request")) {
           selected_connection <<- NULL
         }
         return(ensure_connection())
+      }
+      if (inherits(connection, "python.builtin.object")) {
+        # Handles saved by a failed hook require the same attachment check
+        # as Python connections, even when they wrap a native DBI object.
+        python <- python_sql()
+        if (!inherits(connection, "python.builtin.PyCapsule")) {
+          python$sql_connection(connection)
+          return(invisible(NULL))
+        }
+        connection <- reticulate::py_to_r(connection)
       }
       if (is.null(connection)) {
         connection <- ensure_managed_connection()
@@ -338,7 +364,7 @@ base::local(
         # Bound SQL LIMIT by fetched rows, not the caller's numeric allowance.
         duckdb_result_data_frame(parts, pending$schema, fetched, offset)
       } else if (length(parts)) {
-        do.call(rbind, parts)
+        dbi_bind_rows(parts)
       } else {
         pending$empty
       }
@@ -373,6 +399,92 @@ base::local(
       list(schema = schema, batch = batch)
     }
 
+    # Combine DBI batches and list elements by position, including nested
+    # structs. rbind.data.frame drops matrix classes such as integer64, while
+    # concatenating those matrices as vectors can discard entire columns.
+    dbi_bind_rows <- function(parts) {
+      if (!length(parts)) {
+        return(NULL)
+      }
+      first <- parts[[1L]]
+      if (length(parts) == 1L) {
+        return(first)
+      }
+      if (is.data.frame(first)) {
+        columns <- lapply(seq_along(first), function(i) {
+          dbi_bind_rows(lapply(parts, `[[`, i))
+        })
+        names(columns) <- names(first)
+        # Empty structs have rows but no fields to infer their size from.
+        n <- sum(vctrs::list_sizes(parts))
+        return(vctrs::vec_restore(vctrs::new_data_frame(columns, n), first))
+      }
+      if (is.matrix(first)) {
+        return(vctrs::vec_restore(do.call(rbind, parts), first))
+      }
+      vctrs::list_unchop(parts)
+    }
+
+    dbi_preview_array <- function(x) {
+      if (is.data.frame(x)) {
+        return(nanoarrow::nanoarrow_array_modify(
+          nanoarrow::nanoarrow_array_init(nanoarrow::na_struct()),
+          list(length = nrow(x), children = lapply(x, dbi_preview_array))
+        ))
+      }
+      # An empty or all-NULL list column has no child type to infer.
+      if (is.null(x)) {
+        return(nanoarrow::nanoarrow_array_init(nanoarrow::na_na()))
+      }
+      if (is.matrix(x) && (is.object(x) || is.list(x))) {
+        # Use one list per row for classed and list-backed matrices. DuckDB
+        # misreads dictionaries inside Arrow fixed-size lists. Nanoarrow
+        # handles ordinary primitive matrices directly.
+        values <- t(x)
+        dim(values) <- NULL
+        valid <- rep(TRUE, nrow(x))
+        sizes <- rep.int(ncol(x), nrow(x))
+      } else if (vctrs::vec_is_list(x)) {
+        # vec_is_list() and the ptype attribute work back to vctrs 0.5.0.
+        valid <- !vapply(x, is.null, logical(1))
+        parts <- x[valid]
+        if (!length(parts) && inherits(x, "vctrs_list_of")) {
+          parts <- list(attr(x, "ptype", exact = TRUE))
+        }
+        # Arrow lists have one child type. Check before combining values
+        # so a VARIANT column cannot silently turn FALSE into 0.
+        types <- unique(lapply(parts, vctrs::vec_slice, integer()))
+        if (length(types) > 1L) {
+          stop("Cannot preview a DBI list with mixed element types")
+        }
+        # Keep nanoarrow's binary mapping for DBI blobs.
+        if (length(types) && is.raw(types[[1L]])) {
+          return(nanoarrow::as_nanoarrow_array(x))
+        }
+        values <- dbi_bind_rows(parts)
+        sizes <- vctrs::list_sizes(x)
+      } else {
+        return(nanoarrow::as_nanoarrow_array(x))
+      }
+
+      # Build one list level at a time without the optional arrow package.
+      # NULL and [] have the same size but different validity bits.
+      child <- dbi_preview_array(values)
+      schema <- nanoarrow::na_list(nanoarrow::infer_nanoarrow_schema(child))
+      nanoarrow::nanoarrow_array_modify(
+        nanoarrow::nanoarrow_array_init(schema),
+        list(
+          length = length(valid),
+          null_count = sum(!valid),
+          buffers = list(
+            nanoarrow::as_nanoarrow_array(valid)$buffers[[2L]],
+            c(0L, cumsum(sizes))
+          ),
+          children = list(item = child)
+        )
+      )
+    }
+
     fetch_dbi <- function() {
       epoch <- result_epoch
       # DBI has no dialect-neutral way to classify a cell before dispatch.
@@ -398,8 +510,8 @@ base::local(
         last_result <<- candidate
         retained <- TRUE
       }
-      schema <- nanoarrow::infer_nanoarrow_schema(data)
-      batch <- nanoarrow::as_nanoarrow_array(data, schema = schema)
+      batch <- dbi_preview_array(data)
+      schema <- nanoarrow::infer_nanoarrow_schema(batch)
       if (batch$length == 0L) {
         batch <- NULL
       }
@@ -439,6 +551,9 @@ base::local(
       data
     }
 
+    # The scratch catalog also formats previews without invalidating the source
+    # query. Keep it when removing the temporary Arrow retrieval adapter above.
+    # Only fetched batches enter this catalog; query_arrow never replays user SQL.
     query_arrow <- function(batches, schema, query) {
       render_connection <- ensure_rendering_connection()
       table <- list(schema = schema, batches = batches)
@@ -741,12 +856,14 @@ base::local(
             render_preview(preview)
           }
           complete <- TRUE
+          NULL
         },
         error = function(error) {
-          cat("Error: ", conditionMessage(error), "\n", sep = "")
+          message <- conditionMessage(error)
+          cat("Error: ", message, "\n", sep = "")
+          message
         }
       )
-      invisible(NULL)
     }
 
     interrupted <- FALSE

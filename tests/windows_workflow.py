@@ -208,7 +208,7 @@ class WindowsWorkflow(unittest.TestCase):
                     sys.exit(23)
             """,
             )
-        for arguments in ((), ("--quick",), ("--full",)):
+        for arguments in ((), ("--quick",), ("--pr",), ("--full",)):
             result = self.run_command("check", *arguments)
             self.assertEqual(result.returncode, 0, result.stderr)
             records = [
@@ -229,7 +229,7 @@ class WindowsWorkflow(unittest.TestCase):
             for phase in record["phases"][:2]:
                 self.assertEqual(
                     Path(phase["log"]).read_text().strip(),
-                    "['--full']" if arguments == ("--full",) else "[]",
+                    repr(list(arguments)) if arguments != ("--quick",) else "[]",
                 )
         result = self.run_command(
             "check", environment=self.environment | {"FAIL_CORE": "1"}
@@ -329,6 +329,11 @@ class WindowsWorkflow(unittest.TestCase):
             "WindowsPreparation.test_source_build_and_descendants_obey_resolver_permissions",
             result.stdout,
         )
+        native = result.stdout
+        self.write("tests/boundaries/_run.py", 'print("cli/test_public::selected")')
+        result = self.run_command("test", "--pr", "--list")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, native + "cli/test_public::selected\n")
         result = self.run_command(
             "test", "--locate", "WindowsRelay.test_drains_sideband_after_exit"
         )
@@ -387,6 +392,17 @@ class WindowsWorkflow(unittest.TestCase):
             "uv",
             "import json,sys\nfrom pathlib import Path\nPath('shared-arguments.json').write_text(json.dumps(sys.argv[1:]))\n",
         )
+        # Boundary selectors re-enter the checkout owner after discovery.
+        self.write(
+            "tests/boundaries/_run.py",
+            """
+            import subprocess, sys
+            assert sys.argv[1:3] == ["--bootstrap", "--build"]
+            raise SystemExit(subprocess.call(
+                [sys.executable, "scripts/checkout_workflow.py", "test", *sys.argv[3:]]
+            ))
+            """,
+        )
         environment = self.environment | {"MCP_CONSOLE_TEST_BINARY": "installed.exe"}
         for arguments, expected in (
             (
@@ -394,20 +410,19 @@ class WindowsWorkflow(unittest.TestCase):
                 ["transcripts"],
             ),
             (("--full",), ["native-tests", "transcripts"]),
+            (("--pr", "--jobs=6", "--timeout=60"), ["native-tests", "transcripts"]),
             (("--stress",), ["transcripts"]),
         ):
             with self.subTest(arguments=arguments):
-                result = self.run_command(
-                    "checkout_workflow.py", "test", *arguments, environment=environment
-                )
+                result = self.run_command("test", *arguments, environment=environment)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                records = list((self.root / ".dev-workflow/runs").glob("*/result.json"))
-                record = max(records, key=lambda path: path.stat().st_mtime_ns)
+                records = (
+                    json.loads(path.read_text())
+                    for path in (self.root / ".dev-workflow/runs").glob("*/result.json")
+                )
+                (record,) = (r for r in records if r["command"] == ["test", *arguments])
                 self.assertEqual(
-                    [
-                        phase["name"]
-                        for phase in json.loads(record.read_text())["phases"]
-                    ],
+                    [phase["name"] for phase in record["phases"]],
                     expected,
                 )
                 self.assertEqual(
@@ -652,7 +667,7 @@ class WindowsWorkflow(unittest.TestCase):
     def test_check_rejects_invalid_flags_without_creating_build_state(self):
         result = self.run_command("check", "--bogus")
         self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertIn("accepts --full or --quick", result.stderr)
+        self.assertIn("accepts --full, --pr or --quick", result.stderr)
         self.assertFalse((self.root / "target").exists())
 
 

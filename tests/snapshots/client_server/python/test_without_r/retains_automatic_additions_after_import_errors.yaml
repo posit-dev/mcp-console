@@ -42,12 +42,8 @@ send:
     action: get
 result:
   accepted_python_requirements:
-    - numpy
-    - pandas
-    - matplotlib
-    - plotnine
-    - duckdb
     - mcp_console_test_empty_pkg
+    - mcp_console_test_initial_pkg
     - mcp_console_test_raises_pkg
 ---
 send:

@@ -6,9 +6,8 @@ pub(crate) struct Preparation;
 
 impl Preparation {
     pub(crate) fn open_local(
-        _: super::DiscoveryPolicy,
-        _: crate::settings::SandboxSettings,
-        _: bool,
+        _: super::Mode,
+        _: Option<crate::settings::SandboxSettings>,
         _: Option<&std::ffi::OsStr>,
         _: Option<crate::local_runtime::RInstallation>,
         _: crate::process_output::Diagnostics,
@@ -24,6 +23,8 @@ impl Preparation {
     ) -> Result<T, String> {
         Err("host resolution requires macOS, Linux, or Windows".into())
     }
+
+    pub(crate) fn request_close(&self) {}
 
     pub(crate) fn close(&self) -> Result<(), String> {
         Ok(())

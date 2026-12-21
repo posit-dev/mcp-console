@@ -1,2 +1,37 @@
 ---
-sql_initialization_failure_preserves_runtime_and_later_sql: true
+scenario: First use of the R managed SQL connection.
+fixture: The R startup hook intercepts DuckDB connection setup (error).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        Error: optional SQL warmup failed
+  isError: false
+---
+send:
+  r: >-
+    stopifnot(startup_sql_pid == Sys.getpid()); cat("R available after SQL
+    initialization failure\n")
+result:
+  content:
+    - type: text
+      text: |
+        R available after SQL initialization failure
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+           answer
+          <int32>
+        1      42
+  isError: false

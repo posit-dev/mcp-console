@@ -22,15 +22,6 @@ base::local(
         )
     }
 
-    replace_binding <- function(name, value) {
-      was_locked <- bindingIsLocked(name, namespace)
-      if (was_locked) {
-        unlockBinding(name, namespace)
-      }
-      assign(name, value, envir = namespace)
-      if (was_locked) lockBinding(name, namespace)
-    }
-
     select_python <- function(
       required_module = NULL,
       use_environment = NULL,
@@ -75,6 +66,28 @@ base::local(
         # do not rediscover an executable or rerun environment activation.
         config <- globals$py_config
         sys <- reticulate::import("sys", convert = TRUE)
+        platform <- config[["platform"]]
+        if (is.null(platform)) {
+          # Older reticulate did not record the platform. Ask the same Python
+          # executable with workspace imports and site startup disabled.
+          probe <- shQuote("import sysconfig; print(sysconfig.get_platform())")
+          platform <- system2(
+            sys$executable,
+            c("-I", "-S", "-c", probe),
+            stdout = TRUE
+          )
+          if (
+            !is.null(attr(platform, "status")) ||
+              length(platform) != 1L ||
+              !nzchar(platform)
+          ) {
+            stop(
+              "Could not determine the platform of Python at ",
+              sys$executable,
+              call. = FALSE
+            )
+          }
+        }
         inspected <<- jsonlite::toJSON(
           list(
             embedding = list(
@@ -82,6 +95,7 @@ base::local(
               libpython = config$libpython,
               python_home = config$pythonhome
             ),
+            platform = platform,
             prefix = sys$prefix,
             exec_prefix = sys$exec_prefix,
             base_prefix = sys$base_prefix,
@@ -126,6 +140,12 @@ base::local(
         }
       }
 
+      # Resolve the current managed declaration, including py_require() in
+      # callbacks, through the host. A profile's RETICULATE_PYTHON cannot select
+      # another environment for an already prepared session.
+      if (!is.na(state$managed)) {
+        state$requirements_adapter$resolve()
+      }
       captured <- tryCatch(
         .Call("mcp_console_captured_python"),
         error = function(error) {
@@ -171,11 +191,11 @@ base::local(
           "Installation of Python not found, Python bindings not loaded."
         )
       } else if (reticulate:::is_incompatible_arch(config)) {
-        fmt <- "Your current architecture is %s; however, this version of Python was compiled for %s."
         message <- sprintf(
-          fmt,
-          reticulate:::current_python_arch(),
-          config$architecture
+          "Python at '%s' (%s) is incompatible with this build of R (%s).",
+          config$python,
+          paste(c(config$platform, config$architecture), collapse = ", "),
+          R.version$arch
         )
         python_not_found(message)
       }
@@ -190,7 +210,9 @@ base::local(
           stop(error)
         }
       )
-      embedding <- jsonlite::fromJSON(inspected)$embedding
+      identity <- jsonlite::fromJSON(inspected)
+      embedding <- identity$embedding
+      config$platform <- identity$platform
       config$python <- embedding$python
       config$executable <- embedding$python
       config$libpython <- embedding$libpython
@@ -208,6 +230,25 @@ base::local(
     }
 
     state$selected_python <- function(optional = FALSE) {
+      if (is.null(namespace)) {
+        # Native R startup can load CPython before Console sees reticulate.
+        # Without a compatible adapter we cannot register its identity or
+        # safely load the selected interpreter alongside it.
+        if (
+          reticulate::py_available(initialize = FALSE) &&
+            is.null(.Call("mcp_console_running_python"))
+        ) {
+          if (optional) {
+            return("null")
+          }
+          message(
+            "Error: R startup initialized Python with an incompatible version of reticulate. ",
+            "Restart without initializing Python in R startup."
+          )
+          return("")
+        }
+        return("adapter_unavailable")
+      }
       # Extend a fresh selection's cleanup through serialization. A cached
       # selection may already belong to a running interpreter.
       pending <- is.null(selected) &&
@@ -237,6 +278,8 @@ base::local(
       0L
     }
 
+    state$attachment_in_progress <- function() as.integer(initializing)
+
     finish_python_initialization <- function() {
       invisible(.Call("mcp_console_finish_python_initialization"))
     }
@@ -261,16 +304,21 @@ base::local(
       )
       # Console owns CPython's environment. Reticulate attaches conversion
       # and callbacks without activating or changing the running interpreter.
-      reticulate:::py_initialize(
-        config$python,
-        config$libpython,
-        config$pythonhome,
-        "",
-        config$version$major,
-        config$version$minor,
-        interactive(),
-        numpy_load_error
+      arguments <- list(
+        python = config$python,
+        libpython = config$libpython,
+        pythonhome = config$pythonhome,
+        virtualenv_activate = "",
+        python_minor_version = config$version$minor,
+        interactive = interactive(),
+        numpy_load_error = numpy_load_error
       )
+      py_initialize <- reticulate:::py_initialize
+      # Reticulate dropped this argument when it removed Python 2 support.
+      if ("python_major_version" %in% names(formals(py_initialize))) {
+        arguments$python_major_version <- config$version$major
+      }
+      do.call(py_initialize, arguments)
 
       # Reticulate owns conversion, cross-language calls, and event integration.
       reg.finalizer(
@@ -351,8 +399,91 @@ base::local(
     }
 
     install_python_initializer <- function(...) {
-      namespace <<- asNamespace("reticulate")
+      candidate <- asNamespace("reticulate")
+      replace_binding <- function(name, value) {
+        if (bindingIsLocked(name, candidate)) {
+          unlockBinding(name, candidate)
+          on.exit(lockBinding(name, candidate))
+        }
+        if (bindingIsActive(name, candidate)) {
+          makeActiveBinding(name, value, candidate)
+        } else {
+          assign(name, value, envir = candidate)
+        }
+      }
+      # Check both installers' targets before installing either adapter,
+      # including when native startup loaded reticulate.
+      hooks <- c(
+        "py",
+        "initialize_python",
+        "ensure_python_initialized",
+        "use_python",
+        "py_inject_r",
+        "py_inject_hooks",
+        "install_interrupt_handlers"
+      )
+      if (!is.na(state$managed)) {
+        hooks <- c(
+          hooks,
+          "uv_get_or_create_env",
+          "resolve_python_version",
+          "py_reqs_transition"
+        )
+      }
+      bindings <- names(candidate)
+      compatible <- all(hooks %in% bindings) && bindingIsActive("py", candidate)
+      if (!is.na(state$managed)) {
+        state$install_managed_python(replace_binding, compatible)
+      }
+      if (!compatible) {
+        bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
+        unavailable <- function(...) {
+          stop(bridge_error, call. = FALSE)
+        }
+        # Native startup can initialize Python before these hooks run. The
+        # evaluation helpers then skip the initialization check.
+        calls <- c(
+          "ensure_python_initialized",
+          "py_eval_impl",
+          "py_run_string_impl"
+        )
+        for (name in intersect(calls, bindings)) {
+          replace_binding(name, unavailable)
+        }
+        # Even a saved r proxy resolves its environment before evaluating or
+        # assigning. Return a Python error directly through reticulate's callback
+        # restart. Converting an R condition would reenter the disabled bridge.
+        if ("py_resolve_envir" %in% bindings) {
+          replace_binding("py_resolve_envir", function() {
+            invokeRestart("raise_py_exception", bridge_error)
+          })
+        }
+        # library() reads py to check for conflicts. Reject all three forms
+        # of indexing so assignment cannot create an unrelated R list.
+        if ("py" %in% bindings && bindingIsActive("py", candidate)) {
+          proxy <- structure(list(), class = "mcp_console_unavailable_py")
+          for (op in c("$", "$<-", "[", "[<-", "[[", "[[<-")) {
+            registerS3method(op, class(proxy), unavailable, envir = baseenv())
+          }
+          replace_binding("py", function() proxy)
+        }
+        return(invisible())
+      }
+      namespace <<- candidate
       globals <<- get(".globals", envir = namespace)
+      if (
+        .Platform$OS.type == "windows" &&
+          exists("current_python_arch", envir = namespace, inherits = FALSE) &&
+          namespace$current_python_arch() == "Unknown"
+      ) {
+        # Reticulate 1.47 infers pointer width from R's subarchitecture suffix,
+        # which is empty on native Windows ARM64. Mixed x64/ARM64 installations
+        # must select a native Python explicitly with this reticulate version.
+        # Newer reticulate checks the build platform and has no such helper.
+        replace_binding("current_python_arch", function() {
+          paste0(.Machine$sizeof.pointer * 8L, "bit")
+        })
+      }
       replace_binding("initialize_python", initialize_python)
       original_ensure_initialized <- get(
         "ensure_python_initialized",
@@ -417,33 +548,22 @@ base::local(
       )
       original_py <- activeBindingFunction("py", namespace)
       lazy_main <- NULL
-      was_locked <- bindingIsLocked("py", namespace)
-      if (was_locked) {
-        unlockBinding("py", namespace)
-      }
-      makeActiveBinding(
-        "py",
-        function() {
-          if (!is.null(globals$py_config)) {
-            namespace$ensure_python_initialized()
-            return(original_py())
-          }
-          # Initialization hooks retain reticulate's previous NULL behavior.
-          if (initializing) {
-            return(NULL)
-          }
-          # Package conflict checks read active bindings. A delayed module
-          # attaches only on attribute access, through reticulate's own proxy.
-          if (is.null(lazy_main)) {
-            lazy_main <<- namespace$import_main(delay_load = TRUE)
-          }
-          lazy_main
-        },
-        namespace
-      )
-      if (was_locked) {
-        lockBinding("py", namespace)
-      }
+      replace_binding("py", function() {
+        if (!is.null(globals$py_config)) {
+          namespace$ensure_python_initialized()
+          return(original_py())
+        }
+        # Initialization hooks retain reticulate's previous NULL behavior.
+        if (initializing) {
+          return(NULL)
+        }
+        # Package conflict checks read active bindings. A delayed module
+        # attaches only on attribute access, through reticulate's own proxy.
+        if (is.null(lazy_main)) {
+          lazy_main <<- namespace$import_main(delay_load = TRUE)
+        }
+        lazy_main
+      })
       original_use_python <- get("use_python", envir = namespace)
       replace_binding("use_python", function(python, required = NULL) {
         running <- .Call("mcp_console_running_python")
@@ -458,11 +578,47 @@ base::local(
         }
         original_use_python(python, required)
       })
+      original_inject_r <- namespace$py_inject_r
+      new_r_module <- function() {
+        # Reticulate creates and deletes class R(object) in __main__. Run
+        # its injector in a private module so tracing and background threads
+        # never see temporary bindings or lose writes to the live workspace.
+        module <- reticulate::import("types", convert = FALSE)$ModuleType(
+          "__main__"
+        )
+        builtins <- reticulate::import_builtins(convert = FALSE)
+        inject <- original_inject_r
+        environment(inject) <- list2env(
+          list(
+            import_main = function(convert) module,
+            py_run_string = function(code) {
+              builtins$exec(code, module$`__dict__`)
+            }
+          ),
+          parent = namespace
+        )
+        inject()
+        module
+      }
+      replace_binding("py_inject_r", function() {
+        # Reticulate repeats this for every Python chunk in a knitr document.
+        if (is.null(state$r_module)) {
+          state$r_module <- new_r_module()
+        }
+        # Discard setdefault's result in Python. Even with convert = FALSE,
+        # reticulate would inspect the signature of an existing function.
+        reticulate::import_builtins(convert = FALSE)$exec(
+          "__import__('__main__').__dict__.setdefault('r', r)",
+          state$r_module$`__dict__`
+        )
+        TRUE
+      })
       original_inject_hooks <- get("py_inject_hooks", envir = namespace)
       inject_hooks <- function() {
         original_inject_hooks()
         # Install after reticulate's input hook, including R-first startup.
         install_console_services()
+        state$install_bridge_services()
       }
       replace_binding("py_inject_hooks", inject_hooks)
       # Reticulate reinstalls its interrupt handler after injecting hooks.
@@ -477,6 +633,9 @@ base::local(
         ))
         finish_python_initialization()
         install_console_services()
+        # Native R startup may already have shadowed reticulate's r.
+        namespace$py_inject_r()
+        state$install_bridge_services()
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

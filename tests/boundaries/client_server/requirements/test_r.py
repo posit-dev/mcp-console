@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import select
 import shutil
 import subprocess
@@ -24,7 +25,8 @@ from support.checkpoints import checkpoint_evidence
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_process_diagnostic
 from support.r import r_test_environment
-from support.records import Transcript
+from support.python_startup import PYTHON_STARTUP
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.snapshots import platform_snapshots
 from support.resolvers import (
     checkpoint_uv_environment,
@@ -43,39 +45,168 @@ def named_requirement_error(requirement: str) -> str:
     )
 
 
+def unsupported_ir_environment(workspace: Path) -> tuple[dict[str, str], Path]:
+    environment, _ = r_test_environment()
+    environment["RETICULATE_PYTHON"] = ""
+    fake_bin = workspace / "bin"
+    fake_bin.mkdir()
+    fake_ir = fake_bin / "ir"
+    fake_ir.write_text(
+        code(r"""
+            #!/bin/sh
+
+            set -eu
+            if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
+              printf 'ir 0.3.0\n'
+              exit 0
+            fi
+            printf 'started\n' > "$MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"
+            exit 97
+            """),
+        encoding="utf-8",
+    )
+    fake_ir.chmod(0o755)
+    path = environment.get("PATH")
+    assert path is not None, "PATH is required"
+    environment["PATH"] = os.pathsep.join((str(fake_bin), path))
+    run_marker = workspace / "unsupported-ir-ran"
+    environment["MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"] = str(run_marker)
+    return environment, run_marker
+
+
+@requires(POSIX, R)
+@executions(DIRECT, SANDBOXED)
+def test_optional_r_resolver_cannot_start(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        resolver = workspace / "ir"
+        resolver.touch(mode=0o644)
+        environment, _ = r_test_environment()
+        environment["PATH"] = os.pathsep.join((str(workspace), environment["PATH"]))
+        with McpClient(
+            binary,
+            execution.serve("-c", "r.packages=[]", "-c", f"python={sys.executable}"),
+            environment,
+            workspace,
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(session="no-exec", python="6 * 7")
+            message = last_result_text(client)
+            assert not result.get("isError") and message.splitlines()[-1] == "42", (
+                result
+            )
+            assert (
+                "Using installed R libraries" in message
+                and "Permission denied" in message
+            ), result
+            client.expect("[1] 42\n", session="no-exec", r="6 * 7")
+            return client.finish()
+
+
+@requires(POSIX, R, command("ir"))
+@executions(DIRECT)
+def test_r_preparation_without_a_temporary_directory(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary).resolve()
+        missing = workspace / "missing"
+        environment, _ = r_test_environment()
+        with McpClient(
+            binary,
+            execution.serve(
+                "-c",
+                "r.packages=[]",
+                "-c",
+                f"python={sys.executable}",
+                "-c",
+                f"resolver.environment.TMPDIR={missing}",
+            ),
+            environment,
+            workspace,
+        ) as client:
+            client.transcript.append(
+                {"fixture": "The resolver's TMPDIR does not exist."}
+            )
+            client.initialize_and_list_tools()
+            initial = client.expect(None, session="mre", python="1 + 1")
+            message = last_result_text(client)
+            assert "Using installed R libraries" in message and message.endswith(
+                "2\n"
+            ), message
+            required = client.send(
+                session="mre", requirements={"r": ["jsonlite"]}, python="ran = True"
+            )
+            assert required.get("isError"), required
+            for result in (initial, required):
+                output = result["content"][0]
+                output["text"], paths = re.subn(
+                    re.escape(str(missing)) + r"/[\w-]+",
+                    "<temporary path>",
+                    output["text"],
+                )
+                assert paths == 1, output
+            client.expect("False\n", session="mre", python="'ran' in globals()")
+            return client.finish()
+
+
+@requires(POSIX, R)
+@executions(DIRECT)
+def test_startup_with_unsupported_ir(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, Transcript] = {}
+    with tempfile.TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        environment, run_marker = unsupported_ir_environment(workspace)
+        for mode in ("explicit", "fixed", "implicit"):
+            with McpClient(
+                binary,
+                execution.serve(
+                    "-c",
+                    f"r.resolution={mode}",
+                    "-c",
+                    "r.packages=[]",
+                    "-c",
+                    f"python={sys.executable}",
+                ),
+                environment,
+                workspace,
+            ) as client:
+                client.transcript.append({"r.resolution": mode, "ir_version": "0.3.0"})
+                client.initialize_and_list_tools()
+                result = client.send(session="old-ir", python="1 + 1")
+                message = last_result_text(client)
+                assert "requires `ir` 0.4.0 or later; found `ir` 0.3.0" in message, (
+                    result
+                )
+                assert not run_marker.exists(), "unsupported ir ran package resolution"
+                if mode == "implicit":
+                    assert (
+                        not result.get("isError") and message.splitlines()[-1] == "2"
+                    ), result
+                else:
+                    assert result.get("isError"), result
+                transcripts[mode] = client.finish()
+    return TranscriptWithCompanions(
+        transcripts.pop("implicit"),
+        {
+            f"{mode}.yaml": McpTranscript(records)
+            for mode, records in transcripts.items()
+        },
+    )
+
+
 @requires(POSIX)
 @executions(DIRECT, SANDBOXED)
 def test_rejects_unsupported_ir_version(
     binary: Path, execution: Execution
 ) -> Transcript:
-    environment, _ = r_test_environment()
-    environment["RETICULATE_PYTHON"] = ""
-
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary).resolve()
-        fake_bin = workspace / "bin"
-        fake_bin.mkdir()
-        fake_ir = fake_bin / "ir"
-        fake_ir.write_text(
-            code(r"""
-                #!/bin/sh
-
-                set -eu
-                if [ "$#" -eq 1 ] && [ "$1" = "--version" ]; then
-                  printf 'ir 0.3.0\n'
-                  exit 0
-                fi
-                printf 'started\n' > "$MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"
-                exit 97
-                """),
-            encoding="utf-8",
-        )
-        fake_ir.chmod(0o755)
-        path = environment.get("PATH")
-        assert path is not None, "PATH is required"
-        environment["PATH"] = os.pathsep.join((str(fake_bin), path))
-        run_marker = workspace / "unsupported-ir-ran"
-        environment["MCP_CONSOLE_UNSUPPORTED_IR_RUN_MARKER"] = str(run_marker)
+        environment, run_marker = unsupported_ir_environment(workspace)
         zod = Path(__file__).resolve().parents[3] / "fixtures" / "zod"
 
         client = McpClient(
@@ -309,8 +440,8 @@ def test_prepares_r_requirements_after_worker_startup(
         )
         42L
         """)
-    client.send(r=r, requirements={"r": ["zeallot"]})
-    assert last_result_text(client) == "[1] 42\n"
+    client.expect(None, r=r, requirements={"r": ["zeallot"]}, timeout_ms=0)
+    assert last_result_text(client) == "[1] 42\n", client.transcript[-1]
     return client.finish()
 
 
@@ -361,7 +492,7 @@ def test_stops_live_preparation_for_idle_callback_input(
         later::later(run_callback, delay = 0.01)
         cat(callback_gate, callback_checkpoint, sep = "\n")
         """)
-    client.send(r=r)
+    client.expect(None, r=r)
     release_worker_callback_gate(client, "idle input callback")
     wait_for_idle_output(
         client,
@@ -430,7 +561,7 @@ def test_failed_mixed_preparation_retains_live_python_activation(
                 managed_index <- if (Sys.getenv("MCP_CONSOLE_SANDBOX") == "1") 2L else 1L
                 cat(.libPaths()[[managed_index]])
                 """)
-            client.send(r=setup)
+            client.expect(None, r=setup)
             initial_library = Path(last_result_text(client))
             assert initial_library.is_dir(), initial_library
             client.transcript[-1]["result"]["content"][0]["text"] = (
@@ -540,10 +671,7 @@ def test_preparation_preserves_input_before_native_r_startup(
             RETICULATE_PYTHONPATH=str(site),
         )
         # Explicit startup keeps Python's input hook ahead of native R startup.
-        startup = {
-            "language": "python",
-            "code": "import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))",
-        }
+        startup = {"language": "python", "code": PYTHON_STARTUP}
         with McpClient(
             binary,
             execution.serve("-c", "startup=" + json.dumps(startup)),
@@ -631,7 +759,6 @@ def test_evaluates_with_default_managed_r(
     with tempfile.TemporaryDirectory() as temporary:
         workspace = Path(temporary)
         environment, record = recording_ir_environment(workspace)
-        environment["MCP_CONSOLE_LANGUAGES"] = "r"
         ambient_library = workspace / "ambient-library"
         ambient_library.mkdir()
         environment["R_LIBS"] = os.pathsep.join(
@@ -640,7 +767,7 @@ def test_evaluates_with_default_managed_r(
 
         client = McpClient(
             binary,
-            execution.serve("-c", "cache=host"),
+            execution.serve("-c", "cache=host", "-c", "languages=[r]"),
             environment,
             current_directory=workspace,
         )
@@ -685,8 +812,10 @@ def test_evaluates_with_default_managed_r(
             stopifnot(identical(as.integer(csv$value), json$value))
             dplyr::summarise(csv, answer = sum(.data$value))$answer
             """)
-        client.send(r=r)
+        client.expect(None, r=r)
         assert last_result_text(client) == "[1] 42\n", client.transcript[-1]
+        inventory = client.send(requirements={"action": "get"})
+        assert inventory["structuredContent"]["requirements"]["python"] == []
         # Repository labels vary by mirror. Check the default package references
         # passed to ir, including the registry release of reticulate.
         runs = ir_run_records(record)

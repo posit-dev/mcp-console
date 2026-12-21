@@ -13,9 +13,12 @@ from yaml12 import format_yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.output.test_recovery import cancel_result
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_boundaries import await_event
 from support.python import isolated_python
+from support.python_startup import PYTHON_STARTUP
+from boundaries.client_server.sql.test_startup import configure
 from boundaries.client_server.python.test_without_r import (
     environment as without_r_environment,
 )
@@ -109,22 +112,9 @@ def python_bootstrap(
                         builtins.bootstrap_input = input("startup> ")
                 """),
         )
-        if configured_startup:
-            # Python itself is lazy. An explicit connection startup program
-            # gives these admission and interruption cases eager work to hold.
-            configuration = root / ".agents/console/config.yaml"
-            configuration.parent.mkdir(parents=True)
-            configuration.write_text(
-                json.dumps(
-                    {
-                        "startup": {
-                            "language": "python",
-                            "code": "import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))",
-                        },
-                    }
-                )
-            )
         environment = selected_python(root, python)
+        if configured_startup:
+            configure(root, "python", PYTHON_STARTUP)
         environment["MCP_CONSOLE_LANGUAGES"] = (
             "r,python,sql" if startup_error else "python,sql"
         )
@@ -162,7 +152,7 @@ def bootstrap_output(
     collected = ""
     deadline = time.monotonic() + client.response_timeout
     while True:
-        result = client.send(**send_arguments)
+        result = client.send(session="default", **send_arguments)
         assert not result["isError"], result
         output = last_result_text(client)
         assert output.endswith(terminal), repr(output)
@@ -179,7 +169,7 @@ def record_blocked_python_setup(client: McpClient) -> None:
     # Admission can observe worker startup or host preparation. The caller's
     # setup gate establishes that both finished and local Python setup is held.
     submitted = client.transcript[-1]
-    client.expect(RUNNING, timeout_ms=0)
+    client.expect(RUNNING, session="default", timeout_ms=0)
     assert "phase:" not in last_result_text(client), last_result_text(client)
     submitted["result"] = client.transcript.pop()["result"]
 
@@ -366,7 +356,7 @@ def queued_input(client: McpClient, release: FifoCheckpoint) -> list:
     assert without_elapsed(last_result_text(client)) == RUNNING, repr(
         last_result_text(client)
     )
-    client.send(timeout_ms=20)
+    client.send(session="default", timeout_ms=20)
     assert without_elapsed(last_result_text(client)) == RUNNING, repr(
         last_result_text(client)
     )
@@ -710,15 +700,16 @@ def test_cancelled_response_preserves_bootstrap_and_first_cell(
         profile.pause_results(True)
         try:
             pending = client.start_send(python="counter = 1; counter", timeout_ms=0)
-            result_reached.wait("first cell response owns delivery")
-            client.notify("notifications/cancelled", requestId=pending["id"])
-            client.request("ping")
+            cancel_result(client, pending, result_reached, result_release)
         finally:
             profile.pause_results(False)
             result_release.release()
-        client.send(timeout_ms=0)
+        client.send(session="default", timeout_ms=0)
         assert without_elapsed(last_result_text(client)) == RUNNING
-        assert "result" not in pending
+        cancelled = pending["result"]
+        assert not cancelled["isError"], pending
+        [content] = cancelled["content"]
+        assert without_elapsed(content["text"]) == RUNNING, pending
         release.release()
         wait_for_evaluation_output(
             client,
@@ -855,7 +846,10 @@ def managed_bootstrap(
                     bootstrapped.wait(
                         "default worker's bootstrap receipt is held", client=client
                     )
-                    client.send(requirements={"action": "get"})
+                    status = client.send(requirements={"action": "get"})
+                    assert not status["isError"] and "structuredContent" in status, (
+                        status
+                    )
                     ready = await_event(client, root, "worker_ready")
                     started = await_event(
                         client,
@@ -954,7 +948,7 @@ def test_first_declaration_replaces_blocked_bootstrap(
         assert without_elapsed(last_result_text(client)) == RUNNING
         assert phase_progress(last_result_text(client)) == "startup"
         launching.wait("replacement process creation is held")
-        client.send(timeout_ms=0)
+        client.send(session="default", timeout_ms=0)
         assert without_elapsed(last_result_text(client)) == RUNNING
         assert phase_progress(last_result_text(client)) == "startup"
         launch.release()
@@ -1023,7 +1017,7 @@ def test_failed_declaration_preserves_bootstrap_and_reset_remains_allowed(
         assert without_elapsed(last_result_text(client)) == RUNNING
         assert phase_progress(last_result_text(client)) == "startup"
         launching.wait("reset process creation is held")
-        client.send(timeout_ms=0)
+        client.send(session="default", timeout_ms=0)
         assert without_elapsed(last_result_text(client)) == RUNNING
         assert phase_progress(last_result_text(client)) == "startup"
         launch.release()

@@ -1068,12 +1068,13 @@ def test_interrupts_python_cache_warmup_without_committing(
         preparation_result = preparation["result"]
         assert preparation_result["isError"] is True, preparation_result
         preparation_text = preparation_result["content"][0]["text"]
-        assert "managed Python" in preparation_text, preparation_text
-        assert "interrupt" in preparation_text, preparation_text
+        assert preparation_text == "managed Python resolution interrupted", (
+            preparation_text
+        )
         interrupt_result = interrupt["result"]
         assert interrupt_result.get("isError") is not True, interrupt_result
 
-        client.send()
+        client.send(session="default")
         assert last_result_text(client) == "\n[idle]", client.transcript[-1]
         client.send(requirements={"python": ["py-yaml12"]})
         assert last_result_text(client) == "[prepared]"
@@ -1193,7 +1194,7 @@ def test_stops_before_inspection_after_python_resolver_interrupt(
             "Python inspection started after the resolver accepted an interrupt"
         )
 
-        client.send()
+        client.send(session="default")
         assert last_result_text(client) == "\n[idle]", client.transcript[-1]
         block_tool_run.unlink()
         client.send(requirements={"python": ["py-yaml12"]})

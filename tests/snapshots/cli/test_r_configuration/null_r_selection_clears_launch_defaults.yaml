@@ -1,0 +1,23 @@
+---
+selected_r: ~
+materialized_r:
+  enabled: true
+  vanilla: false
+  resolution: implicit
+---
+selected_r:
+  enabled: false
+materialized_r:
+  enabled: false
+  vanilla: true
+  resolution: implicit
+---
+selected_r:
+  executable: ~
+  packages: []
+  resolution: disabled
+materialized_r:
+  enabled: true
+  vanilla: true
+  resolution: disabled
+  packages: []

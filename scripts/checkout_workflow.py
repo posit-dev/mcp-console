@@ -154,7 +154,9 @@ def stop_phase(process: subprocess.Popen, *, owns_group: bool) -> None:
             if owns_group:
                 os.killpg(process.pid, number)
             else:
-                os.kill(process.pid, number)
+                # Popen checks whether the child has been reaped. Its numeric
+                # PID alone may already identify another process.
+                process.send_signal(number)
         except ProcessLookupError:
             return False
         except PermissionError:
@@ -248,6 +250,7 @@ class Run:
             tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=runs)
         )
         self.path = self.directory / "result.json"
+        self.phase_number = 0
         self.started = time.monotonic()
         self.record = {
             "checkout": str(root),
@@ -301,8 +304,10 @@ class Run:
                 # and keep the preceding complete record until replacement.
                 time.sleep(0.01 * 2**attempt)
 
-    def phase(self, name: str, command: list[str]) -> int:
-        log_path = self.directory / f"{len(self.record['phases']) + 1:02}-{name}.log"
+    @contextmanager
+    def phase(self, name: str, command: list[str]) -> Iterator[subprocess.Popen]:
+        self.phase_number += 1
+        log_path = self.directory / f"{self.phase_number:02}-{name}.log"
         environment = os.environ | {RUN_ENV: str(self.path)}
         timings = None
         if self.record["command"][0] == "test" and name == "transcripts":
@@ -324,7 +329,7 @@ class Run:
                 log_path.open("wb") as log,
                 command_process(command, log=log, environment=environment) as process,
             ):
-                status = wait_process(process)
+                yield process
         finally:
             if process is not None:
                 status = process.returncode
@@ -340,6 +345,7 @@ class Run:
                     **({"case_timings": str(timings)} if timings else {}),
                 }
             )
+            self.record["phases"].sort(key=lambda phase: phase["log"])
             self.save()
             failures = []
             rerun_seen = False
@@ -363,10 +369,28 @@ class Run:
             print(
                 f"[{name}] exit {status}; log: {log_path}", file=sys.stderr, flush=True
             )
-        return status
+
+    def parallel(self, suites: list[tuple[str, list[str]]]) -> int:
+        with ExitStack() as active:
+            children = []
+            pending = {}
+            for name, command in suites:
+                scope = active.enter_context(ExitStack())
+                process = scope.enter_context(self.phase(name, command))
+                children.append(process)
+                pending[process.pid] = scope
+            # These suites are the checker's only children. Observe exits in
+            # completion order, leaving each PID claimed until its phase closes.
+            while pending:
+                exited = os.waitid(os.P_ALL, 0, os.WEXITED | os.WNOWAIT)
+                pending.pop(exited.si_pid).close()
+        # Keep the serial check's exit code regardless of completion order.
+        return next((child.returncode for child in children if child.returncode), 0)
 
 
-def main() -> None:
+def main(
+    *, native_selectors: list[str] | None = None, run_transcripts: bool = True
+) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("check", "check-core", "test", "run", "phase"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -374,10 +398,12 @@ def main() -> None:
     if options.mode in {"check", "check-core"} and options.arguments not in (
         [],
         ["--quick"],
+        ["--pr"],
         ["--full"],
     ):
-        parser.error(f"{options.mode} accepts --full or --quick (the default)")
+        parser.error(f"{options.mode} accepts --full, --pr or --quick (the default)")
     full = options.arguments == ["--full"]
+    profile = options.arguments if full or options.arguments == ["--pr"] else []
     if options.mode in {"run", "phase"} and not options.arguments:
         parser.error("run requires a command")
     root = Path(__file__).resolve().parent.parent
@@ -388,6 +414,7 @@ def main() -> None:
         os.environ[GROUP_ENV] = str(os.getpgrp())
         os.execvp(options.arguments[0], options.arguments)
     tooling = [
+        ("build-version-tests", [sys.executable, "tests/build_version.py"]),
         ("release-tests", [sys.executable, "tests/release.py"]),
         ("staging-tests", [sys.executable, "tests/staging.py"]),
         ("runner-tests", ["uv", "run", "--script", "tests/transcript_runner.py"]),
@@ -398,6 +425,7 @@ def main() -> None:
     ]
     if WINDOWS:
         tooling = [
+            ("build-version-tests", [sys.executable, "tests/build_version.py"]),
             ("workflow-tests", [sys.executable, "tests/windows_workflow.py"]),
             ("format-tests", [sys.executable, "tests/format.py"]),
             ("development-tests", [sys.executable, "tests/development.py"]),
@@ -405,15 +433,17 @@ def main() -> None:
             ("client-tests", ["uv", "run", "--script", "tests/mcp_client.py"]),
             ("release-tests", [sys.executable, "tests/release.py"]),
         ]
+    # Windows and Python before 3.13 on macOS lack non-reaping waitid.
+    tooling_steps = [tooling] if hasattr(os, "waitid") else tooling
     core = [
         ("runtime-sources", [sys.executable, "scripts/validate_runtime_sources.py"]),
-        *(tooling if full else []),
+        *(tooling_steps if full else []),
         (
             "architecture",
             [
                 sys.executable,
                 "tests/architecture.py",
-                *([] if full or WINDOWS else ["SandboxProcessBoundaryTests"]),
+                *([] if profile or WINDOWS else ["SandboxProcessBoundaryTests"]),
             ],
         ),
         ("rust-format", ["cargo", "fmt", "--all", "--check"]),
@@ -440,11 +470,11 @@ def main() -> None:
             ),
             (
                 "core",
-                [sys.executable, "scripts/check-core", *(["--full"] if full else [])],
+                [sys.executable, "scripts/check-core", *profile],
             ),
             (
                 "native-tests" if WINDOWS else "transcripts",
-                [sys.executable, "scripts/test", *(["--full"] if full else [])],
+                [sys.executable, "scripts/test", *profile],
             ),
             *(
                 [
@@ -463,78 +493,41 @@ def main() -> None:
             ),
         ],
         "check-core": core,
-        "test": [
-            *(
-                []
-                if os.environ.get("MCP_CONSOLE_TEST_BINARY")
-                else [
-                    (
-                        "build",
-                        [
-                            "cargo",
-                            "build",
-                            *([] if WINDOWS else ["--release"]),
-                            "--target-dir",
-                            "target",
-                        ],
-                    )
-                ]
-            ),
-            (
-                "native-tests" if WINDOWS else "transcripts",
-                [
-                    sys.executable,
-                    "tests/windows.py",
-                    "-v",
-                    *[
-                        argument
-                        for argument in options.arguments
-                        if argument not in {"--full", "--quick"}
-                    ],
-                ]
-                if WINDOWS
-                else [
-                    "uv",
-                    "run",
-                    "--script",
-                    "tests/boundaries/_run.py",
-                    *options.arguments,
-                ],
-            ),
-        ],
+        "test": [],
     }
 
-    if WINDOWS and options.mode == "test":
-        native_arguments = []
-        arguments = iter(options.arguments)
-        for argument in arguments:
-            if argument in {"--jobs", "--timeout"}:
-                next(arguments)
-            elif argument not in {"--full", "--quick", "--stress", "--update"}:
-                native_arguments.append(argument)
-        boundary_selection = "--stress" in options.arguments or any(
-            "/" in argument for argument in options.arguments
-        )
-        if boundary_selection:
-            plans["test"] = [
-                phase for phase in plans["test"] if phase[0] != "native-tests"
-            ]
-        else:
-            plans["test"][-1] = (
-                "native-tests",
-                [sys.executable, "tests/windows.py", "-v", *native_arguments],
+    if options.mode == "test":
+        tests = plans["test"]
+        if not os.environ.get("MCP_CONSOLE_TEST_BINARY"):
+            tests.append(
+                (
+                    "build",
+                    [
+                        "cargo",
+                        "build",
+                        *([] if WINDOWS else ["--release"]),
+                        "--target-dir",
+                        "target",
+                    ],
+                )
             )
-        if boundary_selection or (
-            "--full" in options.arguments and not native_arguments
-        ):
-            plans["test"].append(
+        # The Windows runner owns native selection. An empty list runs all
+        # native tests. Boundary selectors enter here via the shared runner.
+        if native_selectors is not None:
+            tests.append(
+                (
+                    "native-tests",
+                    [sys.executable, "tests/windows.py", "-v", *native_selectors],
+                )
+            )
+        if run_transcripts:
+            tests.append(
                 (
                     "transcripts",
                     [
                         "uv",
                         "run",
-                        "--python",
-                        sys.executable,
+                        *(["--python", sys.executable] if WINDOWS else []),
                         "--script",
                         "tests/boundaries/_run.py",
                         *options.arguments,
@@ -565,13 +558,19 @@ def main() -> None:
                     status = wait_process(process)
                 raise SystemExit(128 - status if status < 0 else status)
             run.capture_checkout()
-            for name, command in plans[options.mode]:
-                status = 1
-                status = run.phase(name, command)
-                if status < 0:
-                    status = 128 - status
-                if status:
+            for step in plans[options.mode]:
+                if isinstance(step, list):
+                    result = run.parallel(step)
+                else:
+                    with run.phase(*step) as process:
+                        result = wait_process(process)
+                if result:
+                    status = 128 - result if result < 0 else result
                     break
+            else:
+                # A successful child can still be followed by a failure in
+                # cleanup or diagnostics. Only a completed plan has passed.
+                status = 0
         except SystemExit as error:
             status = error.code
             raise

@@ -1,11 +1,11 @@
 """Install validated extension names with the selected managed Python DuckDB."""
 
-from contextlib import suppress
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from contextlib import suppress
+from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 request = json.load(sys.stdin)

@@ -1,0 +1,93 @@
+---
+scenario: First use of the R managed SQL connection.
+fixture: >-
+  The R startup hook intercepts DuckDB connection setup (setup-interrupt).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: CREATE TABLE withheld_cell AS SELECT 1
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL warmup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+  timeout_ms: 30000
+result:
+  content:
+    - type: text
+      text: "\n"
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  r: stopifnot(startup_sql_pid == Sys.getpid())
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: |
+    stopifnot(
+      length(startup_setup_connections) == 1L,
+      !DBI::dbIsValid(startup_setup_connections[[1L]])
+    )
+    startup_allow_sql_setup <- TRUE
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: >-
+    stopifnot(!"withheld_cell" %in%
+    DBI::dbListTables(.console$sql_connection()))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: >-
+    SELECT count(*) AS withheld FROM information_schema.tables WHERE
+    table_name = 'withheld_cell'
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+          withheld
+           <int64>
+        1        0
+  isError: false
+---
+send:
+  sql: SELECT answer FROM startup_catalog
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+           answer
+          <int32>
+        1      42
+  isError: false

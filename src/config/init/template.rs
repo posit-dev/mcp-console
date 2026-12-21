@@ -164,6 +164,7 @@ pub(super) fn render(value: Value, profile: Option<&ProfileSelection>) -> Result
                 "\
 ## Temporary storage options:
 ## - managed (default): private writable storage with Console cleanup.
+##   Use {managed: {parent: /absolute/path}} to place it in an existing directory.
 ## - read_write: writable host temp directories, without Console cleanup.
 ## - read_only: no private storage or automatic temporary write grants;
 ##   other filesystem permissions still apply.
@@ -237,6 +238,16 @@ pub(super) fn render(value: Value, profile: Option<&ProfileSelection>) -> Result
 ## The environment and its required packages must already be installed.
 # python: .venv
 ",
+        ),
+        Field::new(
+            "sessions",
+            "\
+## Limit live sessions, including default. null (default) means unlimited.
+## Default reserves a slot while the MCP connection is open.
+## Starting sessions and restarts with replacement count toward the limit.
+## Stopped named sessions release capacity after cleanup.
+",
+            "# sessions:\n#   max: 4\n",
         ),
         Field::new(
             "environment",

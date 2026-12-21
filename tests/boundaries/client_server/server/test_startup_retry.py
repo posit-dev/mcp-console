@@ -1,4 +1,4 @@
-"""Explicit restart retries failed initial setup without replaying rejected cells."""
+"""Initial setup retries preserve ownership and do not replay rejected cells."""
 
 import base64
 import json
@@ -17,6 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server.python.test_startup import selected_python
 from support.python import isolated_python
+from support.python_startup import PYTHON_STARTUP
+from boundaries.client_server.sql.test_startup import configure
 from boundaries.client_server.python.test_without_r import environment as without_r
 from boundaries.client_server.server.test_startup import (
     wait_for_send_admission,
@@ -102,20 +104,8 @@ def test_retry_retains_preparation_startup_and_idle_output(
         )
         startup_text = "recorded Python startup\n"
         idle_text = "idle head\n" + "s" * 32768 + "\nidle tail\n"
-        # This case owns startup recording, so explicitly request Python work
-        # before cells. Ordinary Python startup remains deferred until first use.
-        configuration = root / ".agents/console/config.yaml"
-        configuration.parent.mkdir(parents=True)
-        configuration.write_text(
-            json.dumps(
-                {
-                    "startup": {
-                        "language": "python",
-                        "code": "import sqlite3; _console.sql_connection(sqlite3.connect(':memory:'))",
-                    },
-                }
-            )
-        )
+        # Keep interpreter setup in the startup recording, before any cell.
+        configure(root, "python", PYTHON_STARTUP)
         with (
             closing(FifoCheckpoint.create(root / "startup-release")) as startup,
             closing(FifoCheckpoint.create(root / "idle-release")) as idle,
@@ -139,7 +129,7 @@ def test_retry_retains_preparation_startup_and_idle_output(
                     """),
             )
             client.initialize_and_list_tools()
-            failure = client.send()
+            failure = client.send(session="default")
             assert failure.get("isError"), failure
             assert "selected Python executable is not an absolute file" in str(failure)
             (recording,) = (root / ".agents/console/sessions").iterdir()
@@ -161,7 +151,7 @@ def test_retry_retains_preparation_startup_and_idle_output(
             wait_for_checkpoint(
                 lambda: journal if preparation_capture() == preparation * 2 else None,
                 "retry preparation remains process output before worker launch",
-                root=recording,
+                root=journal,
                 client=client,
             )
             client.receive(restart)
@@ -200,10 +190,10 @@ def test_retry_retains_preparation_startup_and_idle_output(
                     log if log.exists() and log.read_bytes() == expected_raw else None
                 ),
                 "post-repair idle text is retained outside the completed cell",
-                root=log.parent,
+                root=log,
                 client=client,
             )
-            client.send()
+            client.send(session="default")
             preview = last_tool_text(client)
             assert preview.endswith("\n[idle]"), preview
             omitted = assert_preview(preview.removesuffix("\n[idle]"), idle_text)
@@ -301,7 +291,7 @@ def test_code_free_retry_starts_prepared_replacement(
             assert failure.get("isError"), failure
             assert "require `uv` on PATH" in str(failure), failure
             expose_uv(root)
-            assert client.send() == failure
+            assert client.send(session="default") == failure
             client.expect(
                 "[runtime discovery retried]\n[idle]",
                 control="restart",
@@ -473,6 +463,75 @@ def test_restart_repairs_missing_selected_python(
             )
 
 
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_discovery_failure_and_retry_are_session_local(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        python = root / "selected-python"
+        environment = without_r(root)
+        environment["RETICULATE_PYTHON"] = str(python)
+        with McpClient(binary, execution.serve(), environment, root) as client:
+            client.initialize_and_list_tools()
+            failure = client.send(session="default", python="rejected_cell = True")
+            assert failure.get("isError"), failure
+            assert "selected Python executable is not an absolute file" in str(failure)
+            for name in ("alpha", "beta"):
+                assert (
+                    client.send(session=name, python="rejected_cell = True") == failure
+                )
+
+            python.symlink_to(sys.executable)
+            client.expect(
+                "42\n", session="gamma", python="private = 42; print(private)"
+            )
+            assert (
+                client.send(session="default", python="rejected_cell = True") == failure
+            )
+            assert client.send(session="alpha") == failure
+            assert client.send(session="alpha", stdin="rejected input\n") == failure
+
+            # Later starts reuse gamma's successful Python-only selection.
+            launcher = root / "R"
+            launcher.write_text("#!/bin/sh\nexit 17\n")
+            launcher.chmod(0o755)
+            client.expect(
+                '[input requested: "retry> "]\naccepted input\n',
+                session="alpha",
+                # fmt: python
+                python=code("""
+                    assert "rejected_cell" not in globals() and "private" not in globals()
+                    print(input("retry> "))
+                    """),
+                stdin="accepted input\n",
+            )
+            client.expect(
+                "[runtime discovery retried]\n42\n[done]",
+                session="default",
+                control="restart",
+                python="assert 'rejected_cell' not in globals(); 6 * 7",
+            )
+            client.expect("\n[stopped]", session="beta", control="restart")
+            client.expect("\n[stopped]", session="beta")
+            client.expect("42\n", session="gamma", python="private")
+            assert client.send(timeout_ms=0) == {
+                "content": [
+                    {
+                        "type": "text",
+                        "text": '[session: "alpha"; status: idle]\n\n[idle]\n'
+                        '[session: "default"; status: idle]\n\n[idle]\n'
+                        '[session: "gamma"; status: idle]\n\n[idle]',
+                    }
+                ],
+                "isError": False,
+            }
+            return json.loads(
+                json.dumps(client.finish()).replace(str(root), "<workspace>")
+            )
+
+
 @requires(R, command("rustc"))
 def test_restart_repairs_failed_r_discovery(binary: Path) -> Transcript:
     r_environment, _ = r_test_environment()
@@ -530,13 +589,13 @@ def test_restart_refreshes_failed_inspection_evidence(
             failure = client.send(python="raise AssertionError('must not run')")
             assert "initial setup is broken" in str(failure), failure
             break_inspection("repair is still incomplete")
-            assert client.send() == failure
+            assert client.send(session="default") == failure
             refreshed = client.send(control="restart")
             assert refreshed.get("isError"), refreshed
             assert "repair is still incomplete" in str(refreshed), refreshed
             assert "initial setup is broken" not in str(refreshed), refreshed
             assert attempts.read_text().splitlines() == ["probe", "probe"]
-            assert client.send() == refreshed
+            assert client.send(session="default") == refreshed
             transcript, stderr = client.finish_with_standard_error(
                 expected_exit_status=1
             )
@@ -625,7 +684,7 @@ def retry_inspection(
             ) as client,
         ):
             client.initialize_and_list_tools()
-            assert client.send().get("isError")
+            assert client.send(session="default").get("isError")
             (site / "sitecustomize.py").write_text(
                 # fmt: python
                 code(f"""
@@ -645,6 +704,10 @@ def retry_inspection(
                                 assert reached.write(b"1") == 1
                             if mode == "interrupt":
                                 assert signal.sigwait({{signal.SIGINT}}) == signal.SIGINT
+                                with Path({str(reached.path)!r}).open("wb", buffering=0) as reached:
+                                    assert reached.write(b"1") == 1
+                                with Path({str(release.path)!r}).open("rb", buffering=0) as release:
+                                    assert release.read(1) == b"1"
                                 os._exit(130)
                             with Path({str(release.path)!r}).open("rb", buffering=0) as release:
                                 assert release.read(1) == b"1"
@@ -718,7 +781,7 @@ def test_requirements_retry_stdin_reaches_early_input_cell(
             ) as client,
         ):
             client.initialize_and_list_tools()
-            failure = client.send()
+            failure = client.send(session="default")
             assert failure.get("isError"), failure
             assert "require `uv` on PATH" in str(failure), failure
             (root / "uv").symlink_to(fixture["RETICULATE_UV"])
@@ -823,7 +886,7 @@ def test_cancelled_restart_shares_retry_and_preserves_next_cell(
         wait_for_checkpoint(
             cancellation_recorded,
             "cancelled restart stops waiting before shared inspection completes",
-            root=journal.parent,
+            root=journal,
             client=client,
         )
         next_cell = client.start_send(
@@ -899,7 +962,7 @@ def cancelled_retry_preparation(
             ) as client,
         ):
             client.initialize_and_list_tools()
-            failure = client.send()
+            failure = client.send(session="default")
             assert failure.get("isError"), failure
             assert "require `uv` on PATH" in str(failure), failure
             (root / "uv").symlink_to(fixture["RETICULATE_UV"])
@@ -954,7 +1017,7 @@ def cancelled_retry_preparation(
             wait_for_checkpoint(
                 cancellation_recorded,
                 "retry cancellation is recorded while changed preparation is gated",
-                root=journal.parent,
+                root=journal,
                 client=client,
             )
             release.release()
@@ -980,7 +1043,7 @@ def cancelled_retry_preparation(
                     for event in events
                 ):
                     return None
-                result = client.send()
+                result = client.send(session="default")
                 return (
                     journal
                     if result.get("isError")
@@ -991,7 +1054,7 @@ def cancelled_retry_preparation(
             wait_for_checkpoint(
                 retry_finished,
                 "retry cancellation result is recovered before further admission",
-                root=journal.parent,
+                root=journal,
                 client=client,
             )
             client.transcript[poll_start:] = [client.transcript[-1]]
@@ -1037,22 +1100,26 @@ def test_interrupted_retry_can_be_restarted(
     with retry_inspection(binary, execution, interruptible=True) as (
         client,
         reached,
-        _,
+        release,
         attempts,
     ):
         pending = client.start_send(control="restart", python="rejected_cell = True")
         reached.wait("retried Python inspection can receive interrupt")
-        interrupt = client.start_send(control="interrupt")
-        client.receive_many([pending, interrupt])
+        interrupt = client.start_send(control="interrupt", timeout_ms=0)
+        reached.wait("retried inspection received interrupt and remains owned")
+        client.receive(interrupt)
         observation = interrupt["result"]
-        assert not observation.get("isError"), observation
-        assert observation["content"] in (
-            [{"type": "text", "text": "[worker starting]"}],
-            [{"type": "text", "text": "\n[phase: startup]\n[worker starting]"}],
-        ), observation
-        # The phase announcement depends on which response observes startup
-        # first; the interrupted inspection and subsequent retry settle below.
-        observation["content"] = [{"type": "text", "text": "[worker starting]"}]
+        assert observation == {
+            "content": [
+                {
+                    "type": "text",
+                    "text": "\n[phase: dependency preparation]\n[worker starting]",
+                }
+            ],
+            "isError": False,
+        }, observation
+        release.release()
+        client.receive(pending)
         failure = pending["result"]
         assert failure == {
             "content": [
@@ -1063,10 +1130,12 @@ def test_interrupted_retry_can_be_restarted(
             ],
             "isError": True,
         }, failure
-        assert client.send() == failure
+        assert client.send(session="default") == failure
         (attempts.parent / "inspection-mode").write_text("ready")
-        repaired = client.send(
-            control="restart", python="assert 'rejected_cell' not in globals(); 42"
+        repaired = client.expect(
+            "[runtime discovery retried]\n42\n[done]",
+            control="restart",
+            python="assert 'rejected_cell' not in globals(); 42",
         )
         assert repaired["content"] == [
             {"type": "text", "text": "[runtime discovery retried]\n42\n[done]"}

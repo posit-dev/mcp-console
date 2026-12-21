@@ -158,8 +158,8 @@ def test_replaces_library_prepared_before_r_initialization(
             use_r_startup_files=True,
         ) as client:
             client.initialize_and_list_tools()
-            # Hiding R defers its native profile until the Python bridge is
-            # used, while public requirements can still prepare R libraries.
+            # The internal worker language mask leaves R startup to the
+            # Python bridge. Public requirements still prepare R libraries.
             client.expect(
                 "[done]",
                 # fmt: python

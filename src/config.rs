@@ -1,4 +1,4 @@
-//! Public configuration sources and command-line layering with runtime shorthands.
+//! Public configuration sources and command-line layering with shared shorthands.
 
 use std::path::{Path, PathBuf};
 
@@ -17,16 +17,15 @@ pub struct Loaded {
 /// Assignments within each CLI layer retain their argument order.
 /// Absence is distinct from an explicitly supplied empty configuration.
 /// Relative source paths use the captured launch directory.
-/// Explicitly selected files are required; discovered files may be absent.
+/// Explicitly selected files in `required` must exist; other files may be absent.
 pub fn load(
     directory: &Path,
     paths: &[PathBuf],
     defaults: &[String],
     overrides: &[String],
-    required: bool,
+    required: &[PathBuf],
 ) -> Result<Loaded, String> {
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
+    let mut layers = Layers::new(defaults)?;
     let mut sources = Vec::new();
     let mut identities = std::collections::HashSet::new();
     for path in paths {
@@ -36,7 +35,7 @@ pub fn load(
         let absolute = directory.join(expanded);
         match std::fs::symlink_metadata(&absolute) {
             Err(error)
-                if !required
+                if !required.contains(path)
                     && matches!(
                         error.kind(),
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
@@ -63,46 +62,81 @@ pub fn load(
                 }
                 let source = std::fs::read_to_string(&absolute)
                     .map_err(|error| format!("cannot read '{}': {error}", path.display()))?;
-                let mut overlay =
+                let overlay =
                     yaml::load(&source).map_err(|error| format!("{}: {error}", path.display()))?;
-                expand_runtime_shorthands(&mut overlay);
-                merge(
-                    value.get_or_insert_with(|| Value::Object(Map::new())),
-                    overlay,
-                );
+                layers.apply(overlay);
                 sources.push(path.clone());
             }
         }
     }
-    apply_values(&mut value, overrides, "override")?;
     Ok(Loaded {
-        value,
+        value: layers.finish(overrides)?,
         paths: sources,
     })
 }
 
-fn apply_values(value: &mut Option<Value>, arguments: &[String], kind: &str) -> Result<(), String> {
-    for argument in arguments {
-        let (key, source) = argument
-            .split_once('=')
-            .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
-        let key = key.trim();
-        let context = |error| format!("invalid configuration {kind} '{key}': {error}");
-        let keys: Vec<_> = key.split('.').map(str::trim).collect();
-        if keys.iter().any(|key| key.is_empty()) {
-            return Err(context("expected a nonempty dotted key".into()));
+#[derive(Default)]
+struct Layers {
+    value: Option<Value>,
+    default_r_executable: bool,
+}
+
+impl Layers {
+    fn new(defaults: &[String]) -> Result<Self, String> {
+        let mut layers = Self::default();
+        layers.assign(defaults, "default")?;
+        layers.default_r_executable = layers
+            .value
+            .as_ref()
+            .is_some_and(|value| value.pointer("/r/executable").is_some());
+        Ok(layers)
+    }
+
+    fn apply(&mut self, mut overlay: Value) {
+        normalize_layer(&mut overlay);
+        if overlay.pointer("/r/executable").is_some() {
+            self.default_r_executable = false;
         }
-        let mut overlay = inline::parse(source).map_err(context)?;
-        for key in keys.into_iter().rev() {
-            overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
-        }
-        expand_runtime_shorthands(&mut overlay);
         merge(
-            value.get_or_insert_with(|| Value::Object(Map::new())),
+            self.value.get_or_insert_with(|| Value::Object(Map::new())),
             overlay,
         );
     }
-    Ok(())
+
+    fn finish(mut self, overrides: &[String]) -> Result<Option<Value>, String> {
+        self.assign(overrides, "override")?;
+        // The R adapter supplies the calling installation as a launch preference.
+        // Disabling R supersedes that preference, never an authored executable.
+        if self.default_r_executable
+            && let Some(r) = self.value.as_mut().and_then(|value| value.get_mut("r"))
+            && r.get("enabled") == Some(&Value::Bool(false))
+        {
+            r.as_object_mut()
+                .expect("R settings mapping")
+                .remove("executable");
+        }
+        Ok(self.value)
+    }
+
+    fn assign(&mut self, arguments: &[String], kind: &str) -> Result<(), String> {
+        for argument in arguments {
+            let (key, source) = argument
+                .split_once('=')
+                .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
+            let key = key.trim();
+            let context = |error| format!("invalid configuration {kind} '{key}': {error}");
+            let keys: Vec<_> = key.split('.').map(str::trim).collect();
+            if keys.iter().any(|key| key.is_empty()) {
+                return Err(context("expected a nonempty dotted key".into()));
+            }
+            let mut overlay = inline::parse(source).map_err(context)?;
+            for key in keys.into_iter().rev() {
+                overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
+            }
+            self.apply(overlay);
+        }
+        Ok(())
+    }
 }
 
 /// Select one public configuration document from the launch environment.
@@ -114,22 +148,18 @@ pub fn load_environment(
 ) -> Result<Value, String> {
     let source = std::env::var(name)
         .map_err(|error| format!("cannot read configuration environment '{name}': {error}"))?;
-    let mut overlay = yaml::load(&source)
+    let overlay = yaml::load(&source)
         .map_err(|error| format!("configuration environment '{name}': {error}"))?;
-    expand_runtime_shorthands(&mut overlay);
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
-    merge(
-        value.get_or_insert_with(|| Value::Object(Map::new())),
-        overlay,
-    );
-    apply_values(&mut value, overrides, "override")?;
-    Ok(value.expect("selected configuration document"))
+    let mut layers = Layers::new(defaults)?;
+    layers.apply(overlay);
+    Ok(layers
+        .finish(overrides)?
+        .expect("selected configuration document"))
 }
 
-// Normalize equivalent runtime forms before merging each input layer. Keep the
-// existing managed representation for typed capture and configuration exports.
-fn expand_runtime_shorthands(value: &mut Value) {
+// Normalize equivalent forms before merging each input layer. Keep canonical
+// mappings for typed capture and exports, so shorthands retain ordinary merging.
+fn normalize_layer(value: &mut Value) {
     if let Some(r) = value.get_mut("r")
         && r.is_string()
     {
@@ -146,6 +176,32 @@ fn expand_runtime_shorthands(value: &mut Value) {
             .find(|key| mapping.contains_key(*key));
         if selector.is_none() && (field.is_some() || mapping.is_empty()) {
             *python = serde_json::json!({"managed": python.take()});
+        }
+    }
+    for path in ["/sandbox", "/resolver/sandbox"] {
+        let Some(policy) = value.pointer_mut(path).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        match policy.get_mut("network") {
+            // Network null is omission in this layer, including when an earlier
+            // layer selected a policy. Keep its containing permission node.
+            Some(Value::Null) => {
+                policy.remove("network");
+            }
+            Some(network) => match network {
+                Value::Bool(enabled) => {
+                    *network = if *enabled { "enabled" } else { "restricted" }.into();
+                }
+                Value::String(mode) if !matches!(mode.as_str(), "enabled" | "restricted") => {
+                    *network =
+                        serde_json::json!({"proxy": {"domains": {"allow": [network.take()]}}});
+                }
+                Value::Array(_) => {
+                    *network = serde_json::json!({"proxy": {"domains": {"allow": network.take()}}});
+                }
+                _ => {}
+            },
+            None => {}
         }
     }
 }
@@ -173,11 +229,11 @@ mod tests {
     fn absent_and_empty_sources_remain_distinct() {
         let directory = tempfile::tempdir().unwrap();
         let paths = [PathBuf::from("global.yaml"), PathBuf::from("project.yaml")];
-        let absent = load(directory.path(), &paths, &[], &[], false).unwrap();
+        let absent = load(directory.path(), &paths, &[], &[], &[]).unwrap();
         assert_eq!(absent.value, None);
         assert!(absent.paths.is_empty());
         std::fs::write(directory.path().join(&paths[0]), "{}").unwrap();
-        let empty = load(directory.path(), &paths, &[], &[], false).unwrap();
+        let empty = load(directory.path(), &paths, &[], &[], &[]).unwrap();
         assert_eq!(empty.value, Some(json!({})));
         assert_eq!(empty.paths, paths[..1]);
     }
@@ -204,7 +260,7 @@ reset: null
 "#,
         )
         .unwrap();
-        let layered = load(directory.path(), &paths, &[], &[], false).unwrap();
+        let layered = load(directory.path(), &paths, &[], &[], &[]).unwrap();
         assert_eq!(layered.paths, paths);
         assert_eq!(
             layered.value,
@@ -220,14 +276,14 @@ reset: null
             "environment.CHANGE=last",
         ]
         .map(String::from);
-        let overridden = load(directory.path(), &paths, &[], &arguments, false).unwrap();
+        let overridden = load(directory.path(), &paths, &[], &arguments, &[]).unwrap();
         let mut expected = layered.value.unwrap();
         expected["environment"]["CHANGE"] = json!("last");
         expected["reset"] = json!({"new": true});
         assert_eq!(overridden.value, Some(expected));
         std::fs::write(directory.path().join(&paths[1]), "{}").unwrap();
-        let empty_project = load(directory.path(), &paths, &[], &[], false).unwrap();
-        let global_only = load(directory.path(), &paths[..1], &[], &[], false).unwrap();
+        let empty_project = load(directory.path(), &paths, &[], &[], &[]).unwrap();
+        let global_only = load(directory.path(), &paths[..1], &[], &[], &[]).unwrap();
         assert_eq!(empty_project.value, global_only.value);
     }
 
@@ -238,7 +294,7 @@ reset: null
         std::fs::write(directory.path().join(&paths[1]), "{}").unwrap();
         for source in ["sandbox: [", "[]", "null", "---\n{}\n---\n{}", ""] {
             std::fs::write(directory.path().join(&paths[0]), source).unwrap();
-            let error = load(directory.path(), &paths, &[], &["sandbox={}".into()], false)
+            let error = load(directory.path(), &paths, &[], &["sandbox={}".into()], &[])
                 .err()
                 .unwrap();
             assert!(error.contains("global.yaml"), "{error}");
@@ -251,16 +307,10 @@ reset: null
         let path = PathBuf::from("config.yaml");
         std::fs::create_dir(directory.path().join(&path)).unwrap();
         assert!(
-            load(
-                directory.path(),
-                std::slice::from_ref(&path),
-                &[],
-                &[],
-                false
-            )
-            .err()
-            .unwrap()
-            .contains("must be a regular file")
+            load(directory.path(), std::slice::from_ref(&path), &[], &[], &[])
+                .err()
+                .unwrap()
+                .contains("must be a regular file")
         );
         std::fs::remove_dir(directory.path().join(&path)).unwrap();
         std::fs::write(directory.path().join(&path), "{}").unwrap();
@@ -269,7 +319,7 @@ reset: null
             &[directory.path().join(&path), path],
             &[],
             &[],
-            false,
+            &[],
         )
         .unwrap();
         assert_eq!(loaded.paths.len(), 1);
@@ -290,12 +340,12 @@ reset: null
             &[global.clone(), project.clone()],
             &[],
             &[],
-            false,
+            &[],
         )
         .unwrap();
         assert_eq!(loaded.paths.as_slice(), std::slice::from_ref(&global));
         std::fs::remove_file(&target).unwrap();
-        let error = load(directory.path(), &[project], &[], &[], false)
+        let error = load(directory.path(), &[project], &[], &[], &[])
             .err()
             .unwrap();
         assert!(
@@ -305,7 +355,7 @@ reset: null
         let target_c = std::ffi::CString::new(target.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(target_c.as_ptr(), 0o600) }, 0);
         for path in [global, PathBuf::from("/dev/null")] {
-            let error = load(directory.path(), &[path], &[], &[], false)
+            let error = load(directory.path(), &[path], &[], &[], &[])
                 .err()
                 .unwrap();
             assert!(error.contains("must be a regular file"), "{error}");

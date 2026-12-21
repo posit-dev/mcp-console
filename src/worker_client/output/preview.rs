@@ -49,9 +49,118 @@ pub(super) struct Preview {
     omitted_artifacts: Location,
     omitted_controls: u64,
     omitted_control_bytes: u64,
+    /// The outcome of the reply's bounded wait for the recording writer.
+    writer: crate::transcript::WriterState,
+}
+
+#[derive(Clone, Copy)]
+enum ProjectionMode {
+    Measure,
+    Inspect,
+    Record,
 }
 
 impl Preview {
+    pub(super) fn inspection_copy(&self) -> Self {
+        let mut preview = self.clone();
+        for part in &mut preview.parts {
+            if let Part::Source(source) = part {
+                source.file = source
+                    .file
+                    .as_ref()
+                    .map(crate::transcript::OutputRecord::inspection_copy);
+            }
+        }
+        preview
+    }
+
+    /// Whether the bounded rendering carries an omission marker that names
+    /// retained files a reader may open. Omitted output that no file retained
+    /// does not count: the recording writer cannot change what its marker
+    /// says. `phase` is the phase notice the reply will add, with whether it
+    /// joins the cell clock.
+    pub(super) fn cites_recording(&self, phase: Option<(&str, bool)>) -> bool {
+        let mut probe = self.inspection_copy();
+        probe.bound();
+        if let Some((phase, cell_clock)) = phase {
+            probe.phase_before_terminal(phase, cell_clock);
+            probe.bound();
+        }
+        probe.omission().cites(&probe.omitted_artifacts)
+    }
+
+    /// The combined accounting of every omitted text interval.
+    fn omission(&self) -> Summary {
+        let mut summary = Summary::default();
+        let mut gap = Gap::default();
+        for part in &self.parts {
+            match part {
+                Part::Gap(omitted) => {
+                    gap.bytes += omitted.bytes;
+                    gap.notices += omitted.notices;
+                }
+                Part::Source(source) => {
+                    if gap.bytes != 0 {
+                        summary.gap.bytes += gap.bytes;
+                        summary.gap.notices += gap.notices;
+                        summary.source(source);
+                    }
+                    gap = Gap::default();
+                }
+                Part::Summary(omitted) => summary.extend(omitted.clone()),
+                _ => {}
+            }
+        }
+        if gap.bytes != 0 {
+            summary.gap.bytes += gap.bytes;
+            summary.gap.notices += gap.notices;
+            summary.source(&Source::default());
+        }
+        summary
+    }
+
+    /// Apply the outcome of the reply's wait for the recording writer: place
+    /// each write failure the writer reported before the first interval of the
+    /// file it truncated, and let the omission marker qualify the files it
+    /// names when the writer is still behind or recording stopped.
+    ///
+    /// The writer hands over each report once. `recoverable` holds the copies
+    /// that return an aggregate reply's sessions when it is not delivered, so
+    /// they receive the same outcome as the reply.
+    pub(super) fn recording_settled<'a>(
+        &'a mut self,
+        writer: crate::transcript::WriterState,
+        recoverable: impl Iterator<Item = &'a mut Preview>,
+    ) {
+        let failures: Vec<_> = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Source(Source {
+                    file: Some(file), ..
+                }) => file.take_notice().map(|notice| (file.clone(), notice)),
+                _ => None,
+            })
+            .collect();
+        for preview in recoverable.chain(std::iter::once(self)) {
+            preview.writer = writer;
+            let mut failures: Vec<_> = failures.iter().collect();
+            for part in std::mem::take(&mut preview.parts) {
+                if let Part::Source(Source {
+                    file: Some(file), ..
+                }) = &part
+                    && let Some(index) = failures
+                        .iter()
+                        .position(|(failed, _)| failed.same_file(file))
+                {
+                    let (_, notice) = failures.swap_remove(index);
+                    preview.notice(format!("[{notice}]\n"));
+                }
+                preview.parts.push(part);
+            }
+        }
+    }
+
     pub(super) fn phase_before_terminal(&mut self, phase: &str, cell_clock: bool) {
         if let Some(progress) = self.parts.iter_mut().rev().find_map(|part| match part {
             Part::Notice(control) if cell_clock && control.head.starts_with("\n[elapsed: ") => {
@@ -301,6 +410,15 @@ impl Preview {
         }
     }
 
+    /// Whether the last visible part is text that ends mid-line. A notice
+    /// occupies its own line, so it never leaves a line open for later output.
+    pub(super) fn ends_with_partial_text_line(&self) -> bool {
+        matches!(
+            self.last_visible(),
+            Some(Part::Text(text) | Part::Information(text)) if !text.ends_with('\n')
+        )
+    }
+
     pub(super) fn last_visible(&self) -> Option<&Part> {
         self.parts
             .iter()
@@ -456,21 +574,35 @@ impl Preview {
     /// Reserve notices first, then divide ordinary text between its head and tail.
     pub(super) fn render_recorded(&mut self) -> (Vec<Content>, Vec<crate::transcript::ResultPart>) {
         self.bound();
-        let projection = self.project(true);
+        let projection = self.project(ProjectionMode::Record);
         (
             projection.content.expect("rendered projection"),
             projection.parts,
         )
     }
 
+    /// Inspect the same bounded rendering without publishing receipts or
+    /// accounting omissions as if a client had received the output. `writer`
+    /// is what the recording already knows; see `Transcript::writer_state`.
+    pub(super) fn render_preview(
+        &mut self,
+        writer: crate::transcript::WriterState,
+    ) -> Vec<Content> {
+        self.writer = writer;
+        self.bound();
+        self.project(ProjectionMode::Inspect)
+            .content
+            .expect("rendered preview")
+    }
+
     pub(super) fn bound(&mut self) {
         let mut allowance = TEXT_BYTES;
         loop {
             self.trim(allowance);
-            let mut bytes = self.project(false).text_bytes;
+            let mut bytes = self.project(ProjectionMode::Measure).text_bytes;
             if bytes > TEXT_BYTES {
                 self.trim_controls(CONTROL_BYTES, TEXT_BYTES / 8);
-                bytes = self.project(false).text_bytes;
+                bytes = self.project(ProjectionMode::Measure).text_bytes;
             }
             if bytes <= TEXT_BYTES {
                 return;
@@ -496,9 +628,10 @@ impl Preview {
         }
     }
 
-    fn project(&self, account: bool) -> Projection {
+    fn project(&self, mode: ProjectionMode) -> Projection {
+        let account = matches!(mode, ProjectionMode::Record);
         let mut projection = Projection {
-            content: account.then(Vec::new),
+            content: (!matches!(mode, ProjectionMode::Measure)).then(Vec::new),
             text_bytes: 0,
             owner: None,
             parts: Vec::new(),
@@ -511,37 +644,14 @@ impl Preview {
         }
         // Recompute after each trim. Sizing and delivery use exactly the same
         // combined notice, without retaining a list of omitted source paths.
-        let mut summary = Summary::default();
-        let mut gap = Gap::default();
-        for part in &self.parts {
-            match part {
-                Part::Gap(omitted) => {
-                    gap.bytes += omitted.bytes;
-                    gap.notices += omitted.notices;
-                }
-                Part::Source(source) => {
-                    if gap.bytes != 0 {
-                        summary.gap.bytes += gap.bytes;
-                        summary.gap.notices += gap.notices;
-                        summary.source(source);
-                    }
-                    gap = Gap::default();
-                }
-                Part::Summary(omitted) => summary.extend(omitted.clone()),
-                _ => {}
-            }
-        }
-        if gap.bytes != 0 {
-            summary.gap.bytes += gap.bytes;
-            summary.gap.notices += gap.notices;
-            summary.source(&Source::default());
-        }
+        let mut summary = self.omission();
         let mut marker = (summary.gap.bytes != 0 || self.omitted_images != 0).then(|| {
             summary.notice(
                 self.omitted_images,
                 self.omitted_image_bytes,
                 self.recorded_omitted_images,
                 &self.omitted_artifacts,
+                self.writer,
             )
         });
         // A combined omission can span cells or workers. Preserve one owner only

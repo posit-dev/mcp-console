@@ -2,7 +2,6 @@ use std::path::Path;
 use std::process::Stdio;
 
 use serde::Serialize;
-use sha2::Digest as _;
 
 use super::process::{ResolverProcess, ResolverStopHandle, resolver_command};
 
@@ -22,6 +21,7 @@ pub(crate) fn python_duckdb_available(
     let output = run(
         managed_python,
         br#"{"check_available":true}"#.to_vec(),
+        &ResolverProcess::new(),
         on_started,
     )?;
     serde_json::from_slice(&output)
@@ -32,23 +32,22 @@ pub(crate) fn resolve_python_duckdb_extensions(
     managed_python: &super::ManagedPython,
     extensions: &[String],
     extension_directory: &Path,
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(), String> {
     let input = serde_json::to_vec(&ResolverInput {
         extensions,
         extension_directory,
-        recipe: sha2::Sha256::digest(SOURCE.as_bytes())
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
+        recipe: super::recipe_digest(SOURCE),
     })
     .expect("DuckDB extension resolver input should serialize as JSON");
-    run(managed_python, input, on_started).map(|_| ())
+    run(managed_python, input, resolver, on_started).map(|_| ())
 }
 
 fn run(
     managed_python: &super::ManagedPython,
     input: Vec<u8>,
+    resolver: &ResolverProcess,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<Vec<u8>, String> {
     let python = managed_python.python();
@@ -58,7 +57,6 @@ fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let resolver = ResolverProcess::new();
     let invocation = resolver.spawn(&mut command, Some(input)).map_err(|error| {
         format!(
             "failed to run DuckDB extension resolver with `{}`: {error}",

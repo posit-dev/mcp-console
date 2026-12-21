@@ -1,0 +1,86 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  session: python
+  r: |
+    setHook("reticulate.onPyInit", function() {
+      reticulate::py_run_string("_console.sql_connection(native)")
+    })
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: python
+  python: |
+    import sqlite3
+
+    native = sqlite3.connect(":memory:")
+    assert _console.sql_connection() is native
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: r
+  python: import sqlite3
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: r
+  r: |
+    managed <- .console$sql_connection()
+    options(reticulate.python.beforeInitialized = function() {
+      options(reticulate.python.beforeInitialized = NULL)
+      message <- tryCatch(.console$sql_connection(), error = conditionMessage)
+      stopifnot(identical(
+        message,
+        "Cannot access Python SQL during reticulate's beforeInitialized callback"
+      ))
+    })
+    setHook(
+      "reticulate.onPyInit",
+      function() reticulate::py_run_string("_console.sql_connection(r.managed)"),
+      action = "prepend"
+    )
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: r
+  python: _console.sql_connection(sqlite3.connect(":memory:"))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: r
+  r: stopifnot(identical(.console$sql_connection(), managed))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: python
+  python: assert _console.sql_connection() is native
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

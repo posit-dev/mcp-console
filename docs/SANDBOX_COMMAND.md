@@ -3,17 +3,17 @@
 Use `mcp-console sandbox` to run a program and its child processes with limits on file and network access.
 You can use it directly from your terminal, scripts, or build jobs, independently of the MCP server.
 
-Read [Sandbox and trust](SANDBOX.md) for the permission model, or [Sandbox permissions](SANDBOX_CONFIGURATION.md) for exact settings and platform limits.
+Read [Sandbox and capabilities](SANDBOX.md) for the permission model, or [Sandbox configuration](SANDBOX_CONFIGURATION.md) for exact settings and platform limits.
 
 ## Install
 
-Install Console with [uv](https://docs.astral.sh/uv/getting-started/installation/):
+On [supported platforms](CLIENTS.md#supported-platforms), install Console with [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 uv tool install mcp-console
 ```
 
-The sandbox supports macOS, Linux, and Windows x64.
+To install without uv or Python, download the [standalone executable](CLIENTS.md#standalone-executable).
 See [platform requirements](SANDBOX_CONFIGURATION.md#native-capabilities) for host setup, including MXC on Windows.
 
 ## Run a program

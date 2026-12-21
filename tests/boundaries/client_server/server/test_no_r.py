@@ -71,14 +71,10 @@ def test_rejects_managed_preparation_with_only_a_symlinked_system_python(
             result = client.send(python="6 * 7")
             assert result.get("isError"), result
             assert last_result_text(client) == (
-                "managed Python version resolution failed: "
-                "uv did not report a supported CPython interpreter"
+                "[managed Python version resolution failed: "
+                "uv did not report a supported CPython interpreter]"
             ), result
-            transcript, stderr = client.finish_with_standard_error(
-                expected_exit_status=1
-            )
-            assert stderr == last_result_text(client) + "\n", stderr
-            return transcript + [{"exit_status": 1, "stderr": stderr}]
+            return client.finish()
 
 
 @executions(DIRECT, SANDBOXED)
@@ -291,7 +287,7 @@ def test_no_r_interrupt_requirements_reject_before_control_and_stdin(
             )
             assert result["isError"], result
             assert last_result_text(client) == expected, result
-            client.send()
+            client.send(session="default")
             assert "[waiting for stdin]" in last_result_text(client), last_result_text(
                 client
             )

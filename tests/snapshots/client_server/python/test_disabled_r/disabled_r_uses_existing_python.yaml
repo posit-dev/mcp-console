@@ -41,6 +41,16 @@ result:
   isError: false
 ---
 send:
+  session: fresh
+  python: assert 'sqlite3' not in globals(); 42
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
   control: restart
 result:
   content:

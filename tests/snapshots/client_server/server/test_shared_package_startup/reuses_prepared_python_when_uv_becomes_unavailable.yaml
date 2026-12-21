@@ -1,0 +1,21 @@
+---
+!same-as fixed MCP initialization for this execution mode
+---
+send:
+  python: import packaging; x = 2; x
+result:
+  content:
+    - type: text
+      text: |
+        2
+  isError: false
+---
+send:
+  session: alpha
+  python: import packaging; assert 'x' not in globals(); 6 * 7
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

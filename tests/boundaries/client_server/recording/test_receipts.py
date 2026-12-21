@@ -109,7 +109,7 @@ def test_failed_publication_invalidates_startup_output_receipts(
                         client=client,
                     )
                     (root / ".agents/console/sessions").write_text("not a directory")
-                    result = client.send()
+                    result = client.send(session="default")
                     text = "".join(
                         c["text"] for c in result["content"] if c["type"] == "text"
                     )
@@ -184,7 +184,7 @@ def test_failed_publication_does_not_advertise_omitted_startup_images(
                     client=client,
                 )
                 (root / ".agents/console/sessions").write_text("not a directory")
-                result = client.send()
+                result = client.send(session="default")
                 images = [c for c in result["content"] if c["type"] == "image"]
                 assert len(images) == 1, [c["type"] for c in result["content"]]
                 assert 4 * 1024 * 1024 < len(images[0]["data"]) <= 8 * 1024 * 1024
@@ -280,14 +280,17 @@ def replacement_with_stalled_journal(
                     wait_for_checkpoint(
                         lambda: pid if pid.read_text() != previous else None,
                         f"replacement acquired while {event} journal write is stalled",
-                        root=root,
+                        root=pid,
                         client=client,
                     )
+                    # The stalled writer cannot record a delivery.
+                    client.recording_receipts = False
+                    client.receive(restart)
+                    assert restart["result"]["isError"] == ("r" in arguments), restart
                     assert client.request("ping")["result"] == {}
                 finally:
                     release.release()
-                client.receive(restart)
-                assert restart["result"]["isError"] == ("r" in arguments), restart
+                client.recording_receipts = True
                 transcript = client.finish()
             (recording,) = (root / ".agents/console/sessions").iterdir()
             events = recording_events(recording)
@@ -305,7 +308,7 @@ def replacement_with_stalled_journal(
             return [
                 *transcript[:3],
                 {
-                    "capture": f"worker retirement and replacement do not wait for {event} journal I/O"
+                    "capture": f"worker retirement, replacement, and the reply do not wait for {event} journal I/O"
                 },
             ]
 

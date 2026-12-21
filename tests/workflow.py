@@ -15,11 +15,32 @@ from pathlib import Path
 
 from support.capture import read_lines
 from support.checkpoints import FifoCheckpoint
+from support.client import TextReader
 from support.events import Events
 from support.normalization import code
-from support.requirements import PROCESS_EVENTS
+from support.python import python_script_header
+from support.requirements import PROCESS_EVENTS, WAITID
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class InterpreterPathTests(unittest.TestCase):
+    def test_core_checks_with_python_path_containing_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            interpreter = Path(temporary) / "Python runtime with spaces" / "python"
+            interpreter.parent.mkdir()
+            interpreter.symlink_to(sys.executable)
+            result = subprocess.run(
+                [
+                    interpreter,
+                    __file__,
+                    "WorkflowTests.test_core_profiles_keep_tooling_self_tests_in_full",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class RCacheTests(unittest.TestCase):
@@ -157,7 +178,7 @@ class WorkflowTests(unittest.TestCase):
 
     def write_script(self, name: str, source: str) -> None:
         path = self.root / name
-        path.write_text(f"#!{sys.executable}\n" + code(source))
+        path.write_text(python_script_header() + code(source))
         path.chmod(0o755)
 
     def run_command(
@@ -244,7 +265,7 @@ class WorkflowTests(unittest.TestCase):
             result.stderr,
         )
 
-    def test_check_profiles_record_scope_and_forward_full_to_both_children(
+    def test_check_profiles_record_scope_and_forward_to_both_children(
         self,
     ) -> None:
         for script in ("scripts/test", "scripts/check-core"):
@@ -260,6 +281,7 @@ class WorkflowTests(unittest.TestCase):
         for arguments, phases, test_arguments in (
             ((), ["stage", "core", "transcripts"], "[]"),
             (("--quick",), ["stage", "core", "transcripts"], "[]"),
+            (("--pr",), ["stage", "core", "transcripts"], "['--pr']"),
             (
                 ("--full",),
                 ["stage", "core", "transcripts", "installation"],
@@ -279,26 +301,11 @@ class WorkflowTests(unittest.TestCase):
                             Path(phase["log"]).read_text().strip(), test_arguments
                         )
 
-    def test_core_profiles_keep_tooling_self_tests_in_full(self) -> None:
+    def prepare_core(self) -> None:
         shutil.copy2(ROOT / "scripts/check-core", self.root / "scripts/check-core")
-        common = [
-            "runtime-sources",
-            "architecture",
-            "rust-format",
-            "clippy",
-            "rust-tests",
-        ]
-        tooling = [
-            "release-tests",
-            "staging-tests",
-            "runner-tests",
-            "workflow-tests",
-            "format-tests",
-            "development-tests",
-            "client-tests",
-        ]
         for script in (
             "scripts/validate_runtime_sources.py",
+            "tests/build_version.py",
             "tests/release.py",
             "tests/staging.py",
             "tests/transcript_runner.py",
@@ -310,12 +317,32 @@ class WorkflowTests(unittest.TestCase):
             "scripts/cargo",
         ):
             self.write_script(script, 'print("checked")')
+
+    def test_core_profiles_keep_tooling_self_tests_in_full(self) -> None:
+        self.prepare_core()
+        common = [
+            "runtime-sources",
+            "architecture",
+            "rust-format",
+            "clippy",
+            "rust-tests",
+        ]
+        tooling = [
+            "build-version-tests",
+            "release-tests",
+            "staging-tests",
+            "runner-tests",
+            "workflow-tests",
+            "format-tests",
+            "development-tests",
+            "client-tests",
+        ]
         # Exercise a shebang alias whose spelling differs from this interpreter.
         (self.root / "scripts/python3").symlink_to(sys.executable)
         self.environment["PATH"] = (
             f"{self.root / 'scripts'}{os.pathsep}{os.environ['PATH']}"
         )
-        for arguments in ((), ("--quick",), ("--full",)):
+        for arguments in ((), ("--quick",), ("--pr",), ("--full",)):
             with self.subTest(arguments=arguments):
                 result = self.run_command("scripts/check-core", *arguments)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -337,9 +364,89 @@ class WorkflowTests(unittest.TestCase):
                 )
                 self.assertTrue(Path(interpreter).samefile(sys.executable))
                 architecture = f"[architecture] {interpreter} tests/architecture.py"
-                if arguments != ("--full",):
+                if arguments in ((), ("--quick",)):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
+
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
+    def test_tooling_failures_preserve_ownership_and_plan_order(self) -> None:
+        self.prepare_core()
+        # The first suite cannot finish until the second has reported its exit.
+        self.write_script("tests/release.py", "raise SystemExit(9)")
+        self.write_script(
+            "tests/build_version.py",
+            # fmt: python
+            """
+            import sys
+
+            assert sys.stdin.buffer.read(1) == b"1"
+            raise SystemExit(7)
+            """,
+        )
+        with subprocess.Popen(
+            ["scripts/check-core", "--full"],
+            cwd=self.root,
+            env=self.environment,
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as process:
+            assert process.stderr is not None
+            lines = iter(TextReader(process.stderr).readline, "")
+            self.assertTrue(
+                any(line.startswith("[release-tests] exit 9;") for line in lines)
+            )
+            # Ownership must extend through the remaining suite's cleanup.
+            probe = self.run_command(
+                "scripts/with-checkout", sys.executable, "-c", "pass"
+            )
+            self.assertIn("checkout is busy", probe.stderr)
+            _, stderr = process.communicate("1", timeout=10)
+            self.assertEqual(process.returncode, 7, stderr)
+        (record,) = self.records()
+        self.assertEqual(record["exit_status"], 7)
+        exits = {p["name"]: p["exit_status"] for p in record["phases"]}
+        self.assertEqual(exits["build-version-tests"], 7)
+        self.assertEqual(exits["release-tests"], 9)
+        self.assertNotIn("architecture", exits)
+
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
+    def test_cancellation_retires_running_tooling_suites(self) -> None:
+        self.prepare_core()
+        os.mkfifo(self.root / "tooling-ready")
+        self.write_script(
+            "tests/release.py",
+            # fmt: python
+            """
+            import os
+            import signal
+            from pathlib import Path
+
+            assert Path("tooling-ready").read_bytes() == b"1"
+            os.kill(os.getppid(), signal.SIGTERM)
+            """,
+        )
+        self.write_script(
+            "tests/build_version.py",
+            # fmt: python
+            """
+            import os
+            import signal
+            from pathlib import Path
+
+            # Signal the owner again while it is retiring this sibling.
+            signal.signal(signal.SIGTERM, lambda *_: os.kill(os.getppid(), signal.SIGTERM))
+            signal.alarm(8)
+            Path("tooling-ready").write_bytes(b"1")
+            while True:
+                signal.pause()
+            """,
+        )
+        result = self.run_command("scripts/check-core", "--full")
+        self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+        (record,) = self.records()
+        exits = {p["name"]: p["exit_status"] for p in record["phases"]}
+        self.assertEqual(exits["build-version-tests"], -signal.SIGKILL)
 
     def test_validation_output_is_kept_in_advertised_phase_logs(self) -> None:
         self.write_script(
@@ -361,6 +468,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(phase["log"], result.stderr)
         self.assertIn("complete phase output\n", Path(phase["log"]).read_text())
         self.assertIn("complete phase diagnostic\n", Path(phase["log"]).read_text())
+
+    def test_aborted_check_cannot_report_success_after_a_passing_phase(self) -> None:
+        process = self.start_check()
+        # Close the diagnostic pipe while the successful stage is still held.
+        assert process.stdout is not None
+        process.stdout.close()
+        process.communicate("1", timeout=10)
+        self.assertNotEqual(process.returncode, 0)
+        (record,) = self.records()
+        self.assertEqual([p["exit_status"] for p in record["phases"]], [0])
+        self.assertEqual(record["exit_status"], 1)
 
     def test_cancellation_during_diagnostic_replay_preserves_phase_record(self) -> None:
         self.write_script(
@@ -636,6 +754,7 @@ class WorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     @unittest.skipUnless(PROCESS_EVENTS.available, PROCESS_EVENTS.reason)
+    @unittest.skipUnless(WAITID.available, WAITID.reason)
     def test_cancellation_preserves_status_with_only_zombie_group_members(self) -> None:
         ready = FifoCheckpoint.create(self.directory / "zombie-ready")
         release = FifoCheckpoint.create(self.directory / "reap-zombie")

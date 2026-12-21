@@ -5,10 +5,10 @@ import json
 import os
 from pathlib import Path
 import posixpath
-import re
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
+from _markdown import rewrite_links
 from bs4 import BeautifulSoup
 from yaml12 import read_yaml
 
@@ -75,6 +75,9 @@ for path in pages:
     route = page_url(source)
     destination = route + "index.html" if not route or route.endswith("/") else route
     soup = BeautifulSoup(path.read_text(), "html.parser")
+    # pkgdown uses one footer at every depth. Keep its agent link inside the preview.
+    if agents := soup.select_one(f'footer a[href="{base}llms.txt"]'):
+        agents["href"] = posixpath.relpath("llms.txt", posixpath.dirname(source))
     for element in soup.find_all(True):
         for attribute in ("href", "src", "data-original-href", "data-search-index"):
             if attribute in element.attrs:
@@ -186,9 +189,8 @@ write_changed(inventory_file, json.dumps(inventory, ensure_ascii=False) + "\n")
 # Keep the downloadable Python documentation's links aligned with the website.
 for path in [*(site / "python").rglob("*.md"), *(site / "python").glob("llms*.txt")]:
     source = path.relative_to(site).as_posix()
-    text = re.sub(
-        r"(?<=\]\()([^)\s]+)(?=\))",
-        lambda match: rewrite_url(match[0], source, source),
+    text = rewrite_links(
         path.read_text(),
+        lambda destination: rewrite_url(destination, source, source),
     )
     write_changed(path, text)

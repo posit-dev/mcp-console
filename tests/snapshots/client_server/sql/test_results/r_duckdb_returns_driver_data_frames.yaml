@@ -422,7 +422,12 @@ result:
 ---
 send:
   r: |
-    configured <- DBI::dbConnect(duckdb::duckdb(), bigint = "integer64")
+    configured <- DBI::dbConnect(
+      duckdb::duckdb(),
+      bigint = "integer64",
+      array = "matrix",
+      map = "list_of"
+    )
     .console$sql_connection(configured)
 result:
   content:
@@ -432,35 +437,128 @@ result:
 ---
 send:
   sql: |-
-    SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
+    SELECT xs, [xs] AS nested, 'abc'::BLOB AS payload,
+                    CASE WHEN xs IS NOT NULL THEN [9007199254740993::BIGINT] END AS big
+                FROM (VALUES (NULL), ([1, 2]), ([]), ([3, NULL])) AS t(xs)
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 4 × 4
+          xs                  nested                          payload  big                
+          <list<item: int32>> <list<item: list<item: int32>>> <binary> <list<item: int64>>
+        1 NULL                [NULL]                          abc      NULL               
+        2 [1, 2]              [[1, 2]]                        abc      [9007199254740993] 
+        3 []                  [[]]                            abc      [9007199254740993] 
+        4 [3, NULL]           [[3, NULL]]                     abc      [9007199254740993] 
+  isError: false
+---
+send:
+  r: |
+    data <- .console$sql_last_result()
+    stopifnot(identical(data$xs, list(NULL, 1:2, integer(), c(3L, NA_integer_))))
+    stopifnot(identical(data$nested, lapply(data$xs, list)))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: |-
+    SELECT [[i, i + 10]::BIGINT[2]] AS xs,
+                    [{'pair': [i, i + 10]::BIGINT[2]}] AS records,
+                    [['red', 'blue']::ENUM('red', 'blue')[2]] AS colors
+                FROM range(2) AS t(i)
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 2 × 3
+          xs                              records                                       colors                                             
+          <list<item: list<item: int64>>> <list<item: struct<pair: list<item: int64>>>> <list<item: list<item: dictionary(int32)<string>>>>
+        1 [[0, 10]]                       [{'pair': [0, 10]}]                           [[red, blue]]                                      
+        2 [[1, 11]]                       [{'pair': [1, 11]}]                           [[red, blue]]                                      
+  isError: false
+---
+send:
+  r: |
+    colors <- .console$sql_last_result()$colors
+    pair <- factor(c("red", "blue"), levels = c("red", "blue"))
+    dim(pair) <- c(1L, 2L)
+    stopifnot(identical(colors, list(pair, pair)))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: |-
+    SELECT [['a'::BLOB, 'b'::BLOB]::BLOB[2]] AS blobs,
+                    [MAP(['x'], [[1, 2]])] AS maps
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 2
+          blobs                            maps                                                                   
+          <list<item: list<item: binary>>> <list<item: list<item: struct<key: string, value: list<item: int32>>>>>
+        1 [[a, b]]                         [[{'key': x, 'value': [1, 2]}]]                                        
+  isError: false
+---
+send:
+  sql: SELECT [1::VARIANT, FALSE::VARIANT] AS xs
+result:
+  content:
+    - type: text
+      text: |
+        Error: Cannot preview a DBI list with mixed element types
+  isError: false
+---
+send:
+  sql: SELECT [1, 2]::BIGINT[2] AS pair WHERE FALSE
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 0 × 1
+        # ℹ 1 variable: pair <list<item: int64>>
+        [0 rows]
+  isError: false
+---
+send:
+  sql: |-
+    SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+                    [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
                 FROM range(30) AS t(i)
 result:
   content:
     - type: text
       text: |
-        # A tibble: 20 × 2
-                id              big
-           <int32>          <int64>
-         1       0 9007199254740993
-         2       1 9007199254740993
-         3       2 9007199254740993
-         4       3 9007199254740993
-         5       4 9007199254740993
-         6       5 9007199254740993
-         7       6 9007199254740993
-         8       7 9007199254740993
-         9       8 9007199254740993
-        10       9 9007199254740993
-        11      10 9007199254740993
-        12      11 9007199254740993
-        13      12 9007199254740993
-        14      13 9007199254740993
-        15      14 9007199254740993
-        16      15 9007199254740993
-        17      16 9007199254740993
-        18      17 9007199254740993
-        19      18 9007199254740993
-        20      19 9007199254740993
+        # A tibble: 20 × 4
+                id              big pair                items              
+           <int32>          <int64> <list<item: int64>> <list<item: int32>>
+         1       0 9007199254740993 [0, 10]             [0]                
+         2       1 9007199254740993 [1, 11]             [1]                
+         3       2 9007199254740993 [2, 12]             [2]                
+         4       3 9007199254740993 [3, 13]             [3]                
+         5       4 9007199254740993 [4, 14]             [4]                
+         6       5 9007199254740993 [5, 15]             [5]                
+         7       6 9007199254740993 [6, 16]             [6]                
+         8       7 9007199254740993 [7, 17]             [7]                
+         9       8 9007199254740993 [8, 18]             [8]                
+        10       9 9007199254740993 [9, 19]             [9]                
+        11      10 9007199254740993 [10, 20]            [10]               
+        12      11 9007199254740993 [11, 21]            [11]               
+        13      12 9007199254740993 [12, 22]            [12]               
+        14      13 9007199254740993 [13, 23]            [13]               
+        15      14 9007199254740993 [14, 24]            [14]               
+        16      15 9007199254740993 [15, 25]            [15]               
+        17      16 9007199254740993 [16, 26]            [16]               
+        18      17 9007199254740993 [17, 27]            [17]               
+        19      18 9007199254740993 [18, 28]            [18]               
+        20      19 9007199254740993 [19, 29]            [19]               
         [additional rows omitted]
   isError: false
 ---
@@ -468,13 +566,16 @@ send:
   r: |
     first <- .console$sql_last_result(5)
     rest <- .console$sql_last_result()
-    expected <- DBI::dbGetQuery(configured,
-      "SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big FROM range(30) AS t(i)")
+    expected <- DBI::dbGetQuery(configured, "
+      SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+        [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
+      FROM range(30) AS t(i)")
     stopifnot(inherits(first$big, "integer64"))
     stopifnot(identical(as.character(first$big), rep("9007199254740993", 5)))
     # Binding driver batches can change their implicit row names.
     # Compare all column values and types with the native driver.
-    stopifnot(identical(as.list(rbind(first, rest)), as.list(expected)))
+    stopifnot(identical(as.list(first), as.list(expected[1:5, ])))
+    stopifnot(identical(as.list(rest), as.list(expected[6:30, ])))
     .console$sql_connection(NULL)
     DBI::dbDisconnect(configured, shutdown = TRUE)
     writeLines("connection type options apply to retrieved data frames")

@@ -1,10 +1,5 @@
 ---
-scenario: >-
-  An R startup package initializes Python before Console attaches its
-  bridge.
-fixture: >-
-  Native R startup is eager; retained Python state is checked through R
-  and Python follow-up cells.
+!same-as python-only MCP initialization for this execution mode
 ---
 send:
   r: invisible(NULL)

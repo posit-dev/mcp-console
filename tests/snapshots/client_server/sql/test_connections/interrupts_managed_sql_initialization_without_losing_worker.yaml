@@ -1,2 +1,78 @@
 ---
-sql_initialization_interrupt_withholds_cell_and_retains_worker: true
+scenario: First use of the Python managed SQL connection.
+fixture: The Python startup hook intercepts DuckDB connection setup (interrupt).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: CREATE TABLE withheld_cell AS SELECT 1
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL warmup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+  timeout_ms: 30000
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<string>", line 370, in dispatch
+          File "<string>", line 802, in _mcp_console_without_automatic_resolution
+          File "<string>", line 360, in _dispatch
+          File "<string>", line 445, in _select_native_connection
+          File "<string>", line 426, in _ensure_managed_connection
+          File "<workspace>/sitecustomize.py", line 18, in observed_connect
+            input("SQL warmup> ")
+            ~~~~~^^^^^^^^^^^^^^^^
+          File "<string>", line 54, in _console_input
+        KeyboardInterrupt
+  isError: false
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  python: assert startup_sql_pid == os.getpid()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: >-
+    SELECT count(*) AS withheld FROM information_schema.tables WHERE
+    table_name = 'withheld_cell'
+result:
+  content:
+    - type: text
+      text: |
+        withheld
+        --------
+        0
+  isError: false
+---
+send:
+  sql: SELECT answer FROM startup_catalog
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false

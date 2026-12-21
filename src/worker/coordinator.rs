@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::io;
+use std::sync::OnceLock;
 
 #[cfg(all(test, unix))]
 use super::activity::CommandReadiness;
@@ -9,6 +10,14 @@ use super::r_integration::Integration;
 use super::{activity, bootstrap, core, interrupt};
 use crate::cell::{Cell, Language};
 use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+
+// The runner owns this directory for the worker's lifetime. Runtime startup
+// hooks and cells can change TMPDIR before a managed SQL connection opens.
+static MANAGED_TEMPDIR: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn managed_tempdir() -> Option<&'static str> {
+    MANAGED_TEMPDIR.get().map(String::as_str)
+}
 
 struct Coordinator {
     writer: crate::sideband::Writer,
@@ -40,7 +49,6 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
             r_settings: Default::default(),
             automatic_python_resolution: false,
             python: None,
-            pending_python: None,
         },
     );
     interrupt::normalize_signal()?;
@@ -61,17 +69,15 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
         startup_path.as_deref(),
     )?;
     let startup = crate::settings::startup::Startup::from_file(startup_path.as_deref())?;
-    let temporary =
-        if std::env::var(crate::settings::MANAGED_TEMPDIR_ENVIRONMENT).as_deref() == Ok("1") {
-            Some(
-                std::env::var_os("TMPDIR")
-                    .ok_or("managed worker launch did not supply temporary storage")?,
-            )
-        } else {
-            None
-        };
+    if std::env::var(crate::settings::MANAGED_TEMPDIR_ENVIRONMENT).as_deref() == Ok("1") {
+        let temporary = std::env::var("TMPDIR")
+            .map_err(|_| "managed worker launch did not supply a UTF-8 temporary directory")?;
+        MANAGED_TEMPDIR
+            .set(temporary)
+            .map_err(|_| "managed worker temporary directory already configured")?;
+    }
     crate::python::configure_native_worker_environment(
-        temporary.as_deref().map(std::path::Path::new),
+        managed_tempdir().map(std::path::Path::new),
     )?;
     core::initialize(reader, writer.clone())?;
     let r = Integration::new(r_installation, selection.r_settings.clone())?;
@@ -110,12 +116,10 @@ impl Coordinator {
         // serialized interpreter thread and never enters a user evaluation.
         let languages = crate::cell::Languages::from_environment()?;
         core::set_bootstrapping(true);
-        let startup_complete = self.initialize_startup();
-        // Native R startup owns process-wide environment changes, so it remains
-        // eager when available. Python and the default SQL connection initialize
-        // through their first cell or bridge/helper use; configured startup above
-        // still runs exactly once before any user cell.
-        if startup_complete && languages.enables(Language::R) && super::r_available() {
+        // Configured startup runs exactly once. Native R startup mutates
+        // process-wide state, so finish it here. Python and the managed SQL
+        // connection start through their first cell, hook or bridge consumer.
+        if self.initialize_startup() && languages.enables(Language::R) && super::r_available() {
             super::ensure_r().map_err(io::Error::other)?;
         }
         self.r.finish_graphics().map_err(io::Error::other)?;
@@ -185,9 +189,12 @@ impl Coordinator {
         }
 
         match message {
+            ServerMessage::PriorityReady => super::priority::consume_r_wakeup(),
+            ServerMessage::EvaluatePriority { .. } => {
+                unreachable!("priority commands are handled by ingress")
+            }
             ServerMessage::Evaluate { language, source } => {
                 self.r.check_interrupts();
-                self.writer.send(&WorkerMessage::CellStarted)?;
                 let result = evaluate_cell(
                     Cell { language, source },
                     &self.r,
@@ -201,6 +208,9 @@ impl Coordinator {
                 }
                 if let Some(message) = take_worker_failure().or_else(|| result.err()) {
                     return Err(io::Error::other(message).into());
+                }
+                if let Some(error) = core::take_execution_error() {
+                    self.writer.send(&WorkerMessage::ExecutionError { error })?;
                 }
                 self.writer.send(&WorkerMessage::Completed)?;
             }
@@ -276,6 +286,11 @@ fn evaluate_cell(
     if let Some(message) = take_worker_failure() {
         return Err(message);
     }
+    core::begin_cell(cell.language);
+    // Publish entry only after the idle event drain and foreground ownership.
+    // The controller can now admit reentrant R work without it starting idle
+    // ahead of this cell and consuming an interrupt addressed to the cell.
+    core::send_worker_message(&WorkerMessage::CellStarted)?;
     let nul_error = match cell.language {
         Language::R if cell.source.contains('\0') => Some("Error: R source cannot contain NUL\n"),
         Language::Sql if cell.source.contains('\0') => {
@@ -284,12 +299,15 @@ fn evaluate_cell(
         _ => None,
     };
     let result = if let Some(message) = nul_error {
+        core::record_execution_error(crate::worker_protocol::ExecutionError::new(
+            "SyntaxError",
+            message,
+        ));
         emit_output(ConsoleChannel::Diagnostic, message.as_bytes());
         Ok(())
     } else {
         // Runtime startup belongs to this cell too. A late R startup begins
         // graphics when it installs its runtime, before loading packages.
-        core::begin_cell(cell.language);
         // Python can enter R and create plots too. SQL retains its exclusion.
         let graphics = !matches!(cell.language, Language::Sql);
         if graphics {
@@ -300,12 +318,12 @@ fn evaluate_cell(
             Language::Python => python.evaluate(&cell.source),
             Language::Sql => sql.evaluate(&cell.source),
         };
-        core::finish_cell();
         if graphics {
             r.finish_graphics()?;
         }
         result
     };
+    core::finish_cell();
     finish_console_stdin_operation()?;
     if result.is_ok() && !core::is_shutting_down() {
         if let Some(message) = take_worker_failure() {

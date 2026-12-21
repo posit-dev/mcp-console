@@ -26,7 +26,10 @@ from support.requirements import (
     requires,
 )
 from support.r import install_r_startup, r_test_environment
-from support.resolvers import bare_runtime_environment
+from support.resolvers import (
+    bare_runtime_environment,
+    environment_without_r_preparation,
+)
 from support.python import isolated_python
 from support.python_startup import site_hook_calls_r
 from support.linux_sandbox import retain_system_bwrap
@@ -38,7 +41,10 @@ from boundaries.client_server.python.test_without_r import (
 
 def selected_python(directory: Path, python: Path) -> dict[str, str]:
     retain_system_bwrap(directory)
-    environment = bare_runtime_environment(os.environ.copy(), directory / "r-library")
+    # Some callers use directory itself as a PATH with no R executable.
+    runtime = directory / "runtime"
+    runtime.mkdir()
+    environment = environment_without_r_preparation(runtime)
     environment["RETICULATE_PYTHON"] = str(python)
     return environment
 
@@ -405,7 +411,6 @@ def interrupted_initialization(
         (site / f"{hook}.py").write_text(source)
         if hook != "sitecustomize":
             (site / "console-startup.pth").write_text(f"import {hook}\n")
-        environment = selected_python(root, python)
         if r_first:
             # Select Python from an R startup package, after R has initialized.
             # The controller has no explicit Python hint. The first Python
@@ -425,6 +430,7 @@ def interrupted_initialization(
                 startup_state <- 41L
                     """),
             )
+            # Only the interactive R startup restores the reticulate library.
             environment = bare_runtime_environment(r_environment, library)
             if os.name == "nt":
                 environment["PATH"] = os.pathsep.join(
@@ -432,6 +438,8 @@ def interrupted_initialization(
                     for entry in environment["PATH"].split(os.pathsep)
                     if not (Path(entry) / "python.exe").exists()
                 )
+        else:
+            environment = selected_python(root, python)
         if language == "sql":
             commands = root / "no-r-commands"
             commands.mkdir()

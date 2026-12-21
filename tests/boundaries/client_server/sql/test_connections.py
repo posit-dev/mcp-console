@@ -19,10 +19,10 @@ from support.assertions import last_tool_text, wait_for_evaluation_output
 from support.checkpoints import FifoCheckpoint, wait_for_worker_file
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
-from support.normalization import code
+from support.normalization import code, normalize_recording
 from support.r import r_duckdb_snapshot_environment, r_test_environment
 from support.native import SHARED_LIBRARY_FLAG, build_interposer
-from support.records import Transcript
+from support.records import McpTranscript, Transcript, TranscriptWithCompanions
 from support.suites import run_this_suite
 
 
@@ -77,6 +77,117 @@ def test_prepares_builtin_extensions_without_downloads(
 
 @requires(R, SQL)
 @executions(RUNTIME)
+def test_getters_follow_selection_during_bridge_attachment(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            session="python",
+            # fmt: r
+            r=code("""
+                setHook("reticulate.onPyInit", function() {
+                  reticulate::py_run_string("_console.sql_connection(native)")
+                })
+                """),
+        )
+        client.expect(
+            session="python",
+            # fmt: python
+            python=code("""
+                import sqlite3
+
+                native = sqlite3.connect(":memory:")
+                assert _console.sql_connection() is native
+                """),
+        )
+        # Separate native interpreter selection from the later attachment
+        # callback, which needs a Python connection to be selected already.
+        client.expect(session="r", python="import sqlite3")
+        client.expect(
+            session="r",
+            # fmt: r
+            r=code("""
+                managed <- .console$sql_connection()
+                options(reticulate.python.beforeInitialized = function() {
+                  options(reticulate.python.beforeInitialized = NULL)
+                  message <- tryCatch(.console$sql_connection(), error = conditionMessage)
+                  stopifnot(identical(
+                    message,
+                    "Cannot access Python SQL during reticulate's beforeInitialized callback"
+                  ))
+                })
+                setHook(
+                  "reticulate.onPyInit",
+                  function() reticulate::py_run_string("_console.sql_connection(r.managed)"),
+                  action = "prepend"
+                )
+                """),
+        )
+        client.expect(
+            session="r",
+            python='_console.sql_connection(sqlite3.connect(":memory:"))',
+        )
+        client.expect(
+            session="r", r="stopifnot(identical(.console$sql_connection(), managed))"
+        )
+        client.expect(
+            session="python", python="assert _console.sql_connection() is native"
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
+def test_failed_attachment_blocks_nested_sql_access(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(python="borrowed = None")
+        client.expect(None, sql="SELECT 42 AS answer")
+        client.expect(
+            # fmt: r
+            r=code("""
+                managed <- .console$sql_connection()
+                options(reticulate.python.afterInitialized = function() {
+                  reticulate::py_run_string("borrowed = _console.sql_connection()")
+                  handle <<- reticulate::py_eval("borrowed", convert = FALSE)
+                  stop("failed after nested access")
+                })
+                first <- tryCatch(reticulate::py_config(), error = conditionMessage)
+                stopifnot(identical(first, "failed after nested access"))
+                """),
+        )
+        client.expect(
+            "Error: R/Python attachment is incomplete; restart required\n",
+            # fmt: python
+            python=code("""
+                assert borrowed is not None
+                try:
+                    _console.sql_connection(borrowed)
+                except RuntimeError as error:
+                    assert str(error) == "Python bridge failed during R evaluation"
+                else:
+                    raise AssertionError("used an incomplete bridge")
+                """),
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                failure <- tryCatch(.console$sql_connection(handle), error = conditionMessage)
+                stopifnot(
+                  identical(failure, "R/Python attachment is incomplete; restart required"),
+                  identical(.console$sql_connection(), managed),
+                  .console$sql_last_result()$answer == 42
+                )
+                """),
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
 def test_gets_selects_and_resets_the_active_native_connection(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -110,6 +221,7 @@ def test_gets_selects_and_resets_the_active_native_connection(
             stopifnot(DBI::dbGetQuery(sqlite, "SELECT value FROM chosen")$value == 11)
             closed <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
             invisible(DBI::dbDisconnect(closed))
+            quoted <- quote(invisible(NULL))
             message <- tryCatch(.console$sql_connection(closed), error = conditionMessage)
             stopifnot(identical(.console$sql_connection(), sqlite))
             writeLines(message)
@@ -123,32 +235,69 @@ def test_gets_selects_and_resets_the_active_native_connection(
         python = code("""
             import builtins
             import sqlite3
+            import sys
 
             assert "_console" not in globals()
             assert "sql_connection" not in vars(builtins)
             assert "console_sql_connection" not in vars(builtins)
+            R = marker = object()
+
+
+            def observe_binding(frame, event, arg):
+                assert globals().get("R") is marker
+
+
+            sys.settrace(observe_binding)
             try:
-                _console.sql_connection()
-            except RuntimeError as error:
-                print(error)
-            selected = sqlite3.connect(":memory:")
+                borrowed_r = _console.sql_connection()
+            finally:
+                sys.settrace(None)
+            assert R is marker
+            assert r["function(connection) identical(connection, sqlite)"](borrowed_r)
+            assert (
+                r[
+                    "function(connection) DBI::dbGetQuery(connection, 'SELECT value FROM chosen')$value"
+                ](borrowed_r)
+                == 11
+            )
+            assert _console.sql_connection(borrowed_r) is None
+            print("borrowed R connection retains identity and supports R calls")
+
+
+            class PyCapsule(sqlite3.Connection):
+                pass
+
+
+            selected = sqlite3.connect(":memory:", factory=PyCapsule)
             assert _console.sql_connection(connection=selected) is None
             assert _console.sql_connection() is selected
             _ = selected.execute("CREATE TABLE chosen AS SELECT 23 AS value")
             """)
-        client.send(python=python)
-        assert last_tool_text(client) == (
-            "The active SQL connection belongs to R; use .console$sql_connection() in R\n"
+        client.expect(
+            "borrowed R connection retains identity and supports R calls\n",
+            python=python,
         )
         # fmt: r
         r = code(r"""
-            writeLines(tryCatch(.console$sql_connection(), error = conditionMessage))
+            borrowed_python <- .console$sql_connection()
+            stopifnot(inherits(borrowed_python, "python.builtin.object"))
+            rows <- borrowed_python$execute("SELECT value FROM chosen")$fetchone()
+            stopifnot(identical(reticulate::py_to_r(rows), list(23L)))
+            stopifnot(is.null(.console$sql_connection(borrowed_python)))
             stopifnot(DBI::dbIsValid(sqlite))
+            writeLines("borrowed Python connection supports native methods")
             """)
         client.send(r=r)
         assert last_tool_text(client) == (
-            "The active SQL connection belongs to Python; use _console.sql_connection() in Python\n"
+            "borrowed Python connection supports native methods\n"
         )
+        client.expect(python="assert _console.sql_connection() is selected")
+        client.expect(python="_console.sql_connection(borrowed_r)")
+        client.expect(r="stopifnot(identical(.console$sql_connection(), sqlite))")
+        client.expect(None, sql="SELECT value FROM chosen")
+        client.expect(r="stopifnot(.console$sql_last_result()$value == 11L)")
+        client.expect(r=".console$sql_connection(borrowed_python)")
+        client.expect(python="assert _console.sql_connection() is selected")
         client.send(sql="SELECT value FROM chosen")
         assert "23" in last_tool_text(client)
         # fmt: python
@@ -158,12 +307,20 @@ def test_gets_selects_and_resets_the_active_native_connection(
             except TypeError as error:
                 print(error)
             assert _console.sql_connection() is selected
-            _ = _console.sql_last_result()
+            for invalid in (r.closed, r.quoted):
+                try:
+                    _console.sql_connection(invalid)
+                except RuntimeError as error:
+                    assert "valid DBIConnection" in str(error)
+                else:
+                    raise AssertionError("selected an invalid R connection through Python")
+            assert _console.sql_connection() is selected
+            assert _console.sql_last_result()["rows"] == [(23,)]
             selected.close()
             """)
-        client.send(python=python)
-        assert last_tool_text(client) == (
-            "`connection` must provide a callable cursor() method or be None\n"
+        client.expect(
+            "`connection` must provide a callable cursor() method or be None\n",
+            python=python,
         )
         client.send(sql="SELECT value FROM chosen")
         assert last_tool_text(client) == "Error: Cannot operate on a closed database.\n"
@@ -175,14 +332,13 @@ def test_gets_selects_and_resets_the_active_native_connection(
             _console.sql_connection(selected)
             assert _console.sql_connection(None) is None
             assert selected.execute("SELECT value FROM still_open").fetchone() == (7,)
-            try:
-                _console.sql_connection()
-            except RuntimeError as error:
-                print(error)
+            restored = _console.sql_connection()
+            assert r["function(connection) identical(connection, managed)"](restored)
+            print("Python reset restores the same managed R connection")
             """)
         client.send(python=python)
         assert last_tool_text(client) == (
-            "The active SQL connection belongs to R; use .console$sql_connection() in R\n"
+            "Python reset restores the same managed R connection\n"
         )
         # fmt: r
         r = code(r"""
@@ -996,7 +1152,7 @@ def test_interrupts_selected_python_dbapi_connection(
             )
             release.release()
             release = None
-            client.send()
+            client.send(session="default")
             assert "KeyboardInterrupt" in last_tool_text(client)
 
             client.send(sql="ANSWER")
@@ -1157,7 +1313,7 @@ def test_interrupts_python_dbapi_provider_probe(
             )
             release.release()
             release = None
-            client.send(timeout_ms=30_000)
+            client.send(session="default", timeout_ms=30_000)
             assert "KeyboardInterrupt" in last_tool_text(client)
 
             client.send(sql="ANSWER")
@@ -1304,7 +1460,8 @@ def display_width(text: str) -> int:
 @executions(DIRECT, SANDBOXED)
 def test_interrupts_managed_sql_initialization_without_losing_worker(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r, behavior in (
         (False, "interrupt"),
         (True, "interrupt"),
@@ -1314,7 +1471,7 @@ def test_interrupts_managed_sql_initialization_without_losing_worker(
         with startup_sql_client(binary, execution, with_r, behavior) as (
             client,
             _,
-            _,
+            release,
         ):
             wait_for_evaluation_output(
                 client,
@@ -1365,18 +1522,24 @@ def test_interrupts_managed_sql_initialization_without_losing_worker(
                 None,
                 sql="SELECT count(*) AS withheld FROM information_schema.tables WHERE table_name = 'withheld_cell'",
             )
-            assert "0" in last_tool_text(client), client.transcript[-1]
+            assert last_tool_text(client).split()[-1] == "0", client.transcript[-1]
             client.expect(None, sql="SELECT answer FROM startup_catalog")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [{"sql_initialization_interrupt_withholds_cell_and_retains_worker": True}]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-{behavior}.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("python-interrupt.yaml").transcript, transcripts
+    )
 
 
 @requires(R, POSIX, SQL)
 @executions(DIRECT, SANDBOXED)
 def test_managed_sql_initialization_failure_preserves_runtime(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r, behavior in (
         (True, "error"),
         (True, "setup-error-disconnect-error"),
@@ -1384,7 +1547,11 @@ def test_managed_sql_initialization_failure_preserves_runtime(
         (False, "import-error"),
         (False, "system-exit"),
     ):
-        with startup_sql_client(binary, execution, with_r, behavior) as (client, _, _):
+        with startup_sql_client(binary, execution, with_r, behavior) as (
+            client,
+            _,
+            release,
+        ):
             client.expect(None, sql="SELECT 42 AS answer")
             result = client.transcript[-1]["result"]
             assert result.get("isError") is not True, result
@@ -1425,8 +1592,13 @@ def test_managed_sql_initialization_failure_preserves_runtime(
                 client.expect(python="_console.sql_connection(None)")
             client.expect(None, sql="SELECT 42 AS answer")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [{"sql_initialization_failure_preserves_runtime_and_later_sql": True}]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-{behavior}.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("r-error.yaml").transcript, transcripts
+    )
 
 
 @requires(R, POSIX, SQL)
@@ -1553,6 +1725,13 @@ def startup_sql_client(
                 else execution.serve()
             )
             with McpClient(binary, args, environment, root) as client:
+                provider = "R" if with_r else "Python"
+                client.transcript.append(
+                    {
+                        "scenario": f"First use of the {provider} managed SQL connection.",
+                        "fixture": f"The {provider} startup hook intercepts DuckDB connection setup ({behavior}).",
+                    }
+                )
                 client.initialize_and_list_tools()
                 yield client, started, release
         finally:
@@ -1565,7 +1744,8 @@ def startup_sql_client(
 @executions(DIRECT, SANDBOXED)
 def test_creates_managed_connection_on_first_use(
     binary: Path, execution: Execution
-) -> Transcript:
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
     for with_r in (True, False):
         with startup_sql_client(binary, execution, with_r, "observe") as (
             client,
@@ -1580,6 +1760,10 @@ def test_creates_managed_connection_on_first_use(
                 "ordinary interpreter initialization opened a managed SQL connection"
             )
             client.send(sql="SELECT answer FROM startup_catalog", timeout_ms=0)
+            assert (
+                without_elapsed(last_tool_text(client))
+                == "\n[running; poll with an empty send]"
+            )
             started.wait("first SQL cell opens the managed connection")
             client.request("ping")
             release.release()
@@ -1591,14 +1775,13 @@ def test_creates_managed_connection_on_first_use(
             )
             client.expect(None, sql="SELECT answer FROM startup_catalog")
             assert "42" in last_tool_text(client), client.transcript[-1]
-            client.finish()
-    return [
-        {
-            "r_and_python_managed_connections_wait_for_first_use": True,
-            "startup_catalog_retained": True,
-            "ping_available_during_initialization": True,
-        }
-    ]
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}-observe.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), release.path.parent)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("r-observe.yaml").transcript, transcripts
+    )
 
 
 if __name__ == "__main__":

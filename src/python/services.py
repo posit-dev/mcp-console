@@ -1,4 +1,4 @@
-"""Main-thread console hooks; other contexts retain their original streams."""
+"""Managed console hooks; other contexts retain their original streams."""
 
 from __future__ import annotations
 
@@ -16,7 +16,9 @@ _input = builtins.input
 
 
 def _managed() -> bool:
-    return os.getpid() == _pid and threading.get_ident() == _thread
+    return os.getpid() == _pid and (
+        threading.get_ident() == _thread or bool(priority_active())
+    )
 
 
 class _Output:
@@ -45,14 +47,38 @@ class _Output:
 
 
 def _console_input(prompt: object = "") -> str:
+    if priority_active():
+        raise RuntimeError("stdin is unavailable during priority execution")
     if not _managed():
         return _input(prompt)
     return readline(str(prompt))
 
 
+def eval_priority(source: str, filename: str) -> None:
+    import _mcp_console
+
+    _mcp_console.eval_cell(source, filename, finalize=False, propagate_exit=False)
+
+
 def resolve_import(module: str, distribution: str) -> str:
     return resolve_import_request(
         json.dumps({"module": module, "distribution": distribution})
+    )
+
+
+def report_execution_error(
+    error: BaseException, message: str, traceback: list[str] | None = None
+) -> None:
+    # Reuse TracebackException's captured message. Calling str(error) again can
+    # execute user code and replace the exception while reporting it.
+    execution_error(
+        json.dumps(
+            {
+                "ename": type(error).__name__,
+                "evalue": message,
+                "traceback": [] if traceback is None else traceback,
+            }
+        )
     )
 
 
@@ -73,17 +99,17 @@ def install_services() -> None:
 
 install_services()
 
+# Attachment retains the real proxy even when a workspace variable hides r.
+_r_proxy = None
+
 
 class _LazyR:
     @staticmethod
     def _bridge() -> Any:
         attach_r()
-        import __main__
-
-        bridge = __main__.__dict__.get("r", builtins.r)
-        if isinstance(bridge, _LazyR):
+        if _r_proxy is None:
             raise RuntimeError("reticulate did not install Python-side R access")
-        return bridge
+        return _r_proxy
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._bridge(), name)
@@ -107,3 +133,13 @@ import site as _site
 
 def initialize_site() -> None:
     _site.main()
+
+
+r_capsule_type = None
+_r_sql_connection = None
+
+
+def r_sql_connection(*args: object) -> object:
+    # Use the private callback even if the workspace shadows r.
+    attach_r()
+    return _r_sql_connection(*args)
