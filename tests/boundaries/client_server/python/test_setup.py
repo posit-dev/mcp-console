@@ -699,6 +699,37 @@ def test_cancels_native_inspection_and_retries(
 
 
 @executions(DIRECT, SANDBOXED)
+def test_retries_discovery_after_correcting_python_hint(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with deferred_selection_client(binary, execution.serve()) as client:
+        client.expect(
+            # fmt: r
+            r=code("""
+                retained <- 41L
+                Sys.unsetenv("RETICULATE_PYTHON")
+                Sys.setenv(RETICULATE_PYTHON_ENV = "./missing-venv")
+                """),
+        )
+        client.expect(
+            "Error: Python specified in RETICULATE_PYTHON_ENV (./missing-venv) does not exist\n",
+            python="never_run = True",
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(retained == 41L, !reticulate::py_available(initialize = FALSE))
+                Sys.unsetenv("RETICULATE_PYTHON_ENV")
+                Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_PYTHON"))
+                """),
+        )
+        client.expect(
+            "42\n", python='assert "never_run" not in globals(); r.retained + 1'
+        )
+        return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
 def test_retries_failed_native_inspection(
     binary: Path, execution: Execution
 ) -> Transcript:

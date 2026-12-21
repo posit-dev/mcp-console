@@ -8,16 +8,9 @@ base::local(
     initializing <- FALSE
     incomplete_attachment <- FALSE
 
-    # Callbacks, declarations and inspection can fail before CPython starts.
-    # Keep their R conditions and leave bridge errors and interrupts alone.
-    selection_error <- function(error) {
-      class(error) <- c(class(error), "console_python_selection_error")
-      stop(error)
-    }
-
     inspection_error <- function(error) {
       class(error) <- c("console_python_inspection_error", class(error))
-      selection_error(error)
+      stop(error)
     }
 
     same_python_selection <- function(requested, running) {
@@ -140,7 +133,7 @@ base::local(
           was_initializing <- initializing
           initializing <<- TRUE
           on.exit(initializing <<- was_initializing, add = TRUE)
-          tryCatch(callback(), error = selection_error)
+          callback()
           # A callback can replace itself. Preserve the resulting option,
           # but suppress it for this selection's later reticulate attachment.
           selection_callback <<- getOption(
@@ -159,7 +152,7 @@ base::local(
       # callbacks, through the host. A profile's RETICULATE_PYTHON cannot select
       # another environment for an already prepared session.
       if (!is.na(state$managed)) {
-        tryCatch(state$requirements_adapter$resolve(), error = selection_error)
+        state$requirements_adapter$resolve()
       }
       captured <- tryCatch(
         .Call("mcp_console_captured_python"),
@@ -265,7 +258,13 @@ base::local(
       on.exit(if (pending) cancel_selection(), add = TRUE)
       config <- tryCatch(
         select_python(run_before_initialized = TRUE, optional = optional),
-        console_python_selection_error = function(error) {
+        error = function(error) {
+          # Any pre-start selection failure can be corrected in the same R
+          # session. Keep interrupts and errors attaching to a live Python
+          # on their existing paths.
+          if (!pending || !is.null(.Call("mcp_console_running_python"))) {
+            stop(error)
+          }
           message("Error: ", conditionMessage(error))
           NULL
         }
