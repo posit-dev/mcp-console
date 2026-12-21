@@ -2,6 +2,19 @@
 !same-as MCP initialization for this execution mode
 ---
 send:
+  python: >
+    import os
+
+
+    assert os.environ["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] ==
+    os.path.abspath("unused")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
   session: default
 result:
   content:

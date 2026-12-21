@@ -90,6 +90,9 @@ def test_managed_r_defaults(binary: Path, execution: Execution) -> Transcript:
             current_directory=workspace,
         ) as client:
             client.initialize_and_list_tools()
+            client.expect(
+                r='Sys.setenv(MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY = file.path(getwd(), "unused"))'
+            )
             assert_semantic_defaults(client, workspace, r_backed=True)
             return client.finish()
 
@@ -101,9 +104,20 @@ def test_managed_python_defaults(binary: Path, execution: Execution) -> Transcri
         workspace = Path(directory)
         expose_uv(workspace)
         extensions = workspace / "extensions"
+        (workspace / "sitecustomize.py").write_text(
+            # fmt: python
+            code("""
+                import os
+                import sys
+
+                if "_mcp_console_services" in sys.modules:
+                    os.environ["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] = os.path.abspath("unused")
+                """)
+        )
         env = dict(
             environment(workspace),
             MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY=str(extensions),
+            RETICULATE_PYTHONPATH=str(workspace),
         )
         assert not extensions.exists()
         with sql_client(
@@ -113,6 +127,14 @@ def test_managed_python_defaults(binary: Path, execution: Execution) -> Transcri
             current_directory=workspace,
             arguments=("-c", "cache=host"),
         ) as client:
+            client.expect(
+                # fmt: python
+                python=code("""
+                    import os
+
+                    assert os.environ["MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"] == os.path.abspath("unused")
+                    """),
+            )
             assert_semantic_defaults(client, workspace, r_backed=False)
             assert list(extensions.glob("v*/**/sqlite_scanner.duckdb_extension"))
             for builtin in ("icu", "json"):

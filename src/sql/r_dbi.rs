@@ -4,6 +4,14 @@ const SQL_BRIDGE_SOURCE: &str = include_str!("bridge.R");
 
 #[allow(clippy::result_large_err)]
 #[harp::register]
+pub extern "C-unwind" fn mcp_console_duckdb_extension_directory() -> harp::Result<libr::SEXP> {
+    let directory =
+        super::duckdb_extension_directory().map_err(|error| harp::anyhow!("{error}"))?;
+    Ok(harp::object::RObject::from(directory).sexp)
+}
+
+#[allow(clippy::result_large_err)]
+#[harp::register]
 pub extern "C-unwind" fn mcp_console_managed_duckdb_directory() -> harp::Result<libr::SEXP> {
     use harp::object::RObject;
     let directory = super::managed_duckdb_directory().map_err(|error| harp::anyhow!("{error}"))?;

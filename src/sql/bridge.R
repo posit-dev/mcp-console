@@ -27,8 +27,8 @@ base::local(
     )
 
     open_connection <- function(config = list()) {
-      config$extension_directory <- Sys.getenv(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
+      config$extension_directory <- .Call(
+        "mcp_console_duckdb_extension_directory"
       )
       storage <- .Call("mcp_console_managed_duckdb_directory")
       if (is.null(storage)) {

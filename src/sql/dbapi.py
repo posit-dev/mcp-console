@@ -388,17 +388,13 @@ def take_managed_restore_request():
 import os as _os
 
 _native_enabled = False
-_native_extension_directory = None
 _managed_connection = None
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_extension_directory
+    global _native_enabled
 
     _native_enabled = True
-    _native_extension_directory = _os.environ.get(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
-    )
 
 
 def _ensure_managed_connection():
@@ -415,7 +411,7 @@ def _ensure_managed_connection():
             )
             raise RuntimeError(message) from error
         config = {
-            "extension_directory": _native_extension_directory,
+            "extension_directory": _services.duckdb_extension_directory(),
             "python_enable_replacements": "false",
         }
         # Only the sandbox's managed mode owns DuckDB temporary storage.

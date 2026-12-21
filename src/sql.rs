@@ -1,6 +1,16 @@
 mod py_dbapi;
 mod r_dbi;
 
+static EXTENSION_DIRECTORY: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+
+pub(crate) fn duckdb_extension_directory() -> Result<&'static str, String> {
+    EXTENSION_DIRECTORY
+        .get()
+        .expect("SQL bridge created before managed connection setup")
+        .to_str()
+        .ok_or_else(|| "DuckDB extension directory is not UTF-8".into())
+}
+
 pub(crate) fn managed_duckdb_directory() -> Result<Option<String>, String> {
     let Some(parent) = crate::worker::managed_tempdir() else {
         return Ok(None);
@@ -59,6 +69,14 @@ impl Bridge {
     }
 
     pub(crate) fn new() -> Self {
+        // Both providers must open the resolver's cache even if a profile,
+        // site hook or earlier cell changes the environment before first use.
+        EXTENSION_DIRECTORY
+            .set(
+                std::env::var_os(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY)
+                    .unwrap_or_default(),
+            )
+            .expect("one SQL bridge per worker");
         Self {
             startup_failure: None,
         }
