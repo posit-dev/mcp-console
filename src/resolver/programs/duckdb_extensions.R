@@ -26,15 +26,19 @@ base::local({
       changed = as.numeric(information$ctime)
     )
   }
+  directory_identity <- function(directory, ...) {
+    # A renamed link can hide a required file without changing its target.
+    # Keep names relative because find.package() can resolve the library
+    # link differently once the package is loaded.
+    entries <- list.files(directory, recursive = TRUE, ...)
+    list(
+      entries = entries,
+      files = file_identity(file.path(directory, entries))
+    )
+  }
   preparation_identity <- function() {
     packages <- lapply(c("DBI", "duckdb", "jsonlite"), function(package) {
-      file_identity(list.files(
-        find.package(package),
-        full.names = TRUE,
-        recursive = TRUE,
-        all.files = TRUE,
-        no.. = TRUE
-      ))
+      directory_identity(find.package(package), all.files = TRUE, no.. = TRUE)
     })
     as.character(jsonlite::toJSON(
       list(
@@ -45,17 +49,16 @@ base::local({
         ),
         packages = packages,
         extensions = sort(extensions),
-        cache = normalizePath(
+        cache = extension_directory,
+        resolved_cache = normalizePath(
           extension_directory,
           winslash = "/",
           mustWork = FALSE
         ),
-        artifacts = file_identity(list.files(
+        artifacts = directory_identity(
           extension_directory,
-          pattern = "[.]duckdb_extension([.]info)?$",
-          full.names = TRUE,
-          recursive = TRUE
-        ))
+          pattern = "[.]duckdb_extension([.]info)?$"
+        )
       ),
       auto_unbox = TRUE,
       digits = NA

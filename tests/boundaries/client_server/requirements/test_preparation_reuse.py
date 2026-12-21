@@ -407,17 +407,28 @@ def test_reuses_r_duckdb_preparation_and_rebuilds_changed_cache(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         env, cache, record, loader = _r_duckdb_fixture(root)
+        relocated = root / "relocated"
         transcripts = {}
         for scenario, expected in (
             ("initial", 1),
             ("reused", 1),
             ("removed", 2),
             ("package_changed", 3),
+            ("linked", 4),
+            ("link_renamed", 5),
         ):
             if scenario == "removed":
                 next(cache.rglob("sqlite_scanner.duckdb_extension")).unlink()
             if scenario == "package_changed":
                 loader.write_text(loader.read_text() + "\n# changed fixture engine\n")
+            if scenario == "linked":
+                version = next(cache.glob("v*"))
+                version.rename(relocated)
+                version.symlink_to(relocated, target_is_directory=True)
+            if scenario == "link_renamed":
+                # The files still resolve to the same targets, but DuckDB no
+                # longer has its expected version directory.
+                next(cache.glob("v*")).rename(cache / "other")
             transcripts[scenario] = preparation_session(
                 binary,
                 env,
@@ -429,4 +440,5 @@ def test_reuses_r_duckdb_preparation_and_rebuilds_changed_cache(
             )
             prepared = record.read_text().splitlines()
             assert prepared == ["prepared"] * expected, (scenario, prepared, expected)
+        assert list(cache.glob("v*/*/sqlite_scanner.duckdb_extension"))
         return preparation_evidence(transcripts)
