@@ -73,6 +73,9 @@ Their SHA-256 hashes were:
 - Baseline: `ed1bcbef021d3163a4b5f9570d219b0bae226e53ac5c6ce97a47fce8053f8907`.
 - Candidate: `a0dbe461eb03e98c1595de3070125b368d7d57bed209bbb84af33a3767c99018`.
 
+> **Reproduction note, December 21, 2026.** Run the command below from the [October checkout](https://github.com/posit-dev/mcp-console/tree/f4561e0f5bf89a9334202731889027a8495fb594) with its [matching harness](https://github.com/posit-dev/mcp-console/blob/f4561e0f5bf89a9334202731889027a8495fb594/benchmarks/startup.py) and test helpers.
+> Combining this harness with [current helpers](../../benchmarks/README.md) can write into the installed R library.
+
 Build each revision separately with the repository workflow, then run [the benchmark harness](../../benchmarks/startup.py):
 
 ```sh
