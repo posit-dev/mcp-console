@@ -165,6 +165,7 @@ Hiding R alone still allows an R-owned SQL connection.
 
 Disabling R overrides the R package's default choice of the calling installation.
 Clear any configured R executable, nonempty R package list, or R startup source.
+If you set `languages`, include Python or SQL so at least one visible language can run without R.
 To keep R and use its installed packages, set `r.resolution: disabled` instead.
 
 ## Control R startup files {#native-r-startup}

@@ -152,8 +152,7 @@ impl ClientConfiguration {
         // Only a public R-only session with R available can skip Python preparation.
         let skip_python = r_settings.enabled
             && !python_requested
-            && visibility
-                .is_some_and(|languages| languages.r && !languages.python && !languages.sql);
+            && visibility.is_some_and(crate::cell::Languages::is_r_only);
         let mut languages = crate::cell::Languages::from_environment()?;
         if skip_python {
             languages.r = true;

@@ -404,13 +404,13 @@ ConsoleConfig <- S7::new_class(
     config
   },
   validator = function(self) {
-    if (
-      !is.null(self@r) &&
-        identical(self@r@enabled, FALSE) &&
-        !is.null(self@startup) &&
-        identical(self@startup@language, "r")
-    ) {
-      return("R startup source requires r.enabled = TRUE")
+    if (!is.null(self@r) && identical(self@r@enabled, FALSE)) {
+      if (!is.null(self@startup) && identical(self@startup@language, "r")) {
+        return("R startup source requires r.enabled = TRUE")
+      }
+      if (setequal(self@languages, "r")) {
+        return('languages = "r" requires r.enabled = TRUE')
+      }
     }
     if (
       identical(self@sandbox, FALSE) &&

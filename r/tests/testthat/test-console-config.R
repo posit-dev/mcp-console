@@ -34,6 +34,10 @@ test_that("disabled R omits the calling installation and rejects R startup", {
     ),
     "R startup source requires r.enabled = TRUE"
   )
+  expect_error(
+    ConsoleConfig(r = list(enabled = FALSE), languages = "r"),
+    'languages = "r" requires r.enabled = TRUE'
+  )
 })
 
 test_that("file settings can disable the calling R default", {

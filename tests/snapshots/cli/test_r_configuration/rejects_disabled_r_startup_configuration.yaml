@@ -12,3 +12,7 @@ stderr: >
 setting: 'startup={language: r, code: "1 + 1"}'
 stderr: |
   configuration with CLI overrides: R startup source requires r.enabled=true
+---
+setting: languages=[r]
+stderr: |
+  configuration with CLI overrides: languages=[r] requires r.enabled=true

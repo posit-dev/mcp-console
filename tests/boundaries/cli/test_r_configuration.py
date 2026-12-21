@@ -188,6 +188,7 @@ def test_rejects_disabled_r_startup_configuration(binary: Path) -> Transcript:
                 'startup={language: r, code: "1 + 1"}',
                 "R startup source requires r.enabled=true",
             ),
+            ("languages=[r]", "languages=[r] requires r.enabled=true"),
         ):
             result = resolve(
                 binary,

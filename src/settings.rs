@@ -439,6 +439,9 @@ fn capture(
                     crate::cell::Language::Sql => languages.sql = true,
                 }
             }
+            if languages.is_r_only() && project.r.as_ref().is_some_and(|r| !r.enabled) {
+                return Err(format!("{name}: languages=[r] requires r.enabled=true"));
+            }
             Ok(languages)
         })
         .transpose()?;

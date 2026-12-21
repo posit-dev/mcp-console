@@ -25,6 +25,10 @@ pub(crate) struct Languages {
 }
 
 impl Languages {
+    pub(crate) fn is_r_only(self) -> bool {
+        self.r && !self.python && !self.sql
+    }
+
     pub(crate) fn fields(self) -> Vec<&'static str> {
         [Language::R, Language::Python, Language::Sql]
             .into_iter()
