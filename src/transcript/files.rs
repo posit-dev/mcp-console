@@ -11,8 +11,93 @@ use std::sync::{Arc, Mutex};
 use super::queue::WRITER_WAIT;
 use super::{create_private_directory, create_private_file};
 
-#[derive(Default)]
+pub(super) struct RecordingPaths {
+    pub(super) working_directory: PathBuf,
+    pub(super) run_id: String,
+    // Report ordinary path errors only if a request activates recording.
+    pub(super) destination: Result<Destination, String>,
+}
+
+pub(super) struct Destination {
+    pub(super) directory: PathBuf,
+    pub(super) public: PathBuf,
+}
+
+impl RecordingPaths {
+    /// Decide before serving requests. Only the writer can publish, so a lookup
+    /// that outlives the receiver cannot create files or hold up shutdown.
+    fn at_launch(
+        working_directory: PathBuf,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<Self, String> {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (sender, receiver) = channel();
+        std::thread::Builder::new()
+            .name("recording directory".into())
+            .spawn(move || {
+                // Fixed process-ID width keeps bounded output previews stable.
+                let run_id = format!(
+                    "{}-{:010}",
+                    started_at.format("%Y%m%dT%H%M%S%.9fZ"),
+                    std::process::id()
+                );
+                let destination = Destination::choose(&working_directory, &run_id);
+                let _ = sender.send(Self {
+                    working_directory,
+                    run_id,
+                    destination,
+                });
+            })
+            .map_err(|e| format!("failed to start recording directory lookup: {e}"))?;
+        receiver
+            .recv_timeout(WRITER_WAIT)
+            .map_err(|error| match error {
+                RecvTimeoutError::Timeout => format!(
+                    "recording directory lookup timed out after {} seconds",
+                    WRITER_WAIT.as_secs()
+                ),
+                RecvTimeoutError::Disconnected => "recording directory lookup failed".to_string(),
+            })
+    }
+}
+
+impl Destination {
+    fn choose(working_directory: &Path, run_id: &str) -> Result<Self, String> {
+        let project = working_directory.join(".agents/console");
+        let in_project = match std::fs::metadata(&project) {
+            Ok(metadata) => metadata.is_dir(),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                false
+            }
+            Err(e) => return Err(format!("cannot inspect {}: {e}", project.display())),
+        };
+        let console = if in_project {
+            project
+        } else {
+            crate::console_paths::home_console_directory()?.ok_or("HOME is not set")?
+        };
+        let directory = console.join("sessions").join(run_id);
+        let public = if in_project {
+            PathBuf::from(".agents/console/sessions").join(run_id)
+        } else {
+            directory.clone()
+        };
+        if public.to_str().is_none() {
+            return Err("recording path must be UTF-8".into());
+        }
+        Ok(Self { directory, public })
+    }
+}
+
 pub(super) struct CaptureStorage {
+    // The launch decision is immutable. Only the writer sets public_directory,
+    // once the temporary recording has moved into place.
+    pub(super) paths: Result<Arc<RecordingPaths>, String>,
     files: Mutex<Option<CaptureFiles>>,
     pub(super) public_directory: Arc<Mutex<PathBuf>>,
     /// Creations whose producer stopped waiting and which have not returned.
@@ -33,6 +118,18 @@ pub(super) struct CaptureFile {
 }
 
 impl CaptureStorage {
+    pub(super) fn new(
+        working_directory: PathBuf,
+        started_at: chrono::DateTime<chrono::Utc>,
+    ) -> Self {
+        Self {
+            paths: RecordingPaths::at_launch(working_directory, started_at).map(Arc::new),
+            files: Mutex::new(None),
+            public_directory: Arc::default(),
+            abandoned_creates: AtomicUsize::new(0),
+        }
+    }
+
     fn with_files<T>(
         &self,
         operation: impl FnOnce(&mut CaptureFiles) -> Result<T, String>,
