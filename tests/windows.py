@@ -2186,16 +2186,17 @@ class WindowsConsole(unittest.TestCase):
         self.assertEqual(len(session.bundle_notices), 13)
         bundles = [bundle_path(text) for text in session.bundle_notices]
         recording = bundles[0].parent.parent
-        self.assertEqual(
-            recording.parent,
-            Path(session.directory.name).resolve() / ".agents/console/sessions",
-        )
         # Publishing the final report follows all preceding source updates.
         wait_for_path(
             bundles[-1] / "session.md",
             "last replacement report",
             timeout=session.timeout,
         )
+        # The launch directory can use an 8.3 spelling of the temp directory.
+        (actual,) = (
+            Path(session.directory.name) / ".agents/console/sessions"
+        ).iterdir()
+        self.assertTrue(recording.samefile(actual), (recording, actual))
         source_documents = [
             recording / f"sessions/session-{session_id:03}/session.qmd"
             for session_id in range(1, 14)

@@ -369,6 +369,8 @@ test_that("console_tools work when registered with an ellmer chat", {
               # native enforcement, covered by the sandbox acceptance cases.
               console_tools(config = ConsoleConfig(sandbox = FALSE))
             ))
+            # Finish cold dependency preparation before the mock's single turn.
+            expect_true(inspect_requirements(chat$get_tools()$send)$prepared)
             text <- NULL
             chat$on_tool_result(function(result) text <<- result_text(result))
 

@@ -90,7 +90,7 @@ def test_concurrent_sessions_keep_source_and_output_owners(
                 f"{session} output: {session} answer\n"
             )
             bundle = recording / f"sessions/session-{cell['owner']['session_id']:03}"
-            assert bundle_path(notice) == bundle.resolve()
+            assert bundle_path(notice).samefile(bundle), notice
             document = (bundle / "session.qmd").read_text()
             assert source in document, document
             other = "beta" if session == "alpha" else "alpha"

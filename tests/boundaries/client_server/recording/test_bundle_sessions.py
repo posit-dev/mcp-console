@@ -160,7 +160,7 @@ def test_named_bundles_keep_pending_notes_and_rejected_results(
         for worker, notice in zip(workers[1:], client.bundle_notices, strict=True):
             session = worker["session"]
             bundle = recording / f"sessions/session-{worker['session_id']:03}"
-            assert bundle_path(notice) == bundle.resolve()
+            assert bundle_path(notice).samefile(bundle), notice
             report = (bundle / "session.md").read_text()
             assert (error in report) is (session == "alpha"), report
             for filename in ("session.qmd", "session.md"):

@@ -292,7 +292,9 @@ def test_python_bundle_without_r_and_replacement(
             (recording,) = (root / ".agents/console/sessions").iterdir()
             for id, label in ((1, "original"), (2, "replacement")):
                 bundle = recording / f"sessions/session-{id:03}"
-                assert bundle_path(client.bundle_notices[id - 1]) == bundle.resolve()
+                assert bundle_path(client.bundle_notices[id - 1]).samefile(bundle), (
+                    bundle
+                )
                 qmd = (bundle / "session.qmd").read_text()
                 report = (bundle / "session.md").read_text()
                 assert f"print('{label}')" in qmd and f"print('{label}')" in report
