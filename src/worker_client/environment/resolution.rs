@@ -1,5 +1,5 @@
 use super::super::lifecycle::WorkerGeneration;
-use super::super::{Client, RResolver};
+use super::super::{Client, RResolver, ResolverOwner};
 use super::requirements::RequirementDelta;
 use super::state::{Environment, PythonEnvironment};
 
@@ -72,10 +72,15 @@ impl Client {
         RequirementDelta::calculate(environment, requirements).map_err(Operation)
     }
 
-    pub(super) fn resolution<'a>(&'a self, generation: &'a WorkerGeneration) -> Resolution<'a> {
+    pub(super) fn resolution<'a>(
+        &'a self,
+        generation: &'a WorkerGeneration,
+        owner: ResolverOwner,
+    ) -> Resolution<'a> {
         Resolution {
             client: self,
             generation,
+            owner,
         }
     }
 }
@@ -83,6 +88,7 @@ impl Client {
 pub(super) struct Resolution<'a> {
     client: &'a Client,
     generation: &'a WorkerGeneration,
+    owner: ResolverOwner,
 }
 
 impl Resolution<'_> {
@@ -100,7 +106,7 @@ impl Resolution<'_> {
         let result = run(&|current| {
             handle.replace(Some(current.clone()));
             self.client
-                .register_resolver_stop_handle(self.generation, current)
+                .register_resolver_stop_handle(self.generation, self.owner, current)
         });
         let handle = handle.into_inner();
         self.client

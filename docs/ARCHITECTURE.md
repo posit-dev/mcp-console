@@ -47,6 +47,11 @@ An ordinary control evaluation uses the same admission and preparation boundarie
 MCP cannot claim that result, and pre-existing MCP output stays with MCP.
 Inspection and subscriptions copy bounded views without consuming output, acknowledging delivery, or blocking producers.
 
+A dedicated control connection can expose [application tools to Python](INTEGRATOR_CONTROL.md#call-application-tools-from-python).
+The [server](../src/worker_client/tools.rs) owns registration lifetimes and routes calls to the application, which authorizes and executes them.
+The [worker](../src/worker/tools.rs) owns local lookup and wakes Python callers through the sideband.
+The control socket stays in the server.
+
 Immediate execution has a separate result owner.
 R runs on its owning thread at an event boundary; Python runs on a background thread.
 Neither path takes the ordinary cell's managed output.
@@ -139,6 +144,12 @@ Interrupt selection retains its original resolver, startup, or worker target thr
 The resolver materializes environments under the separate [preparation policy](PACKAGE_CONFIGURATION.md).
 It publishes results only after process and I/O cleanup.
 The server owns accepted declarations; materialization alone does not accept one.
+
+When a worker requests a dependency, its dispatcher starts the resolution in a scoped task.
+The calling interpreter thread waits for the reply while the dispatcher continues to process output, tool calls and lifecycle events.
+Completion returns to that connection's event queue.
+Only the dispatcher can send the reply and retain a candidate.
+Retirement joins outstanding resolution work before a replacement can use the session.
 
 A live candidate becomes accepted only after the worker validates and activates it and the server receives the matching current-generation receipt.
 Accepted activation survives a later import or cell error.

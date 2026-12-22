@@ -1,0 +1,47 @@
+---
+request:
+  id: "1"
+  op: add_tool
+  name: read
+  description: Read.
+response:
+  id: "1"
+  result:
+    added: read
+---
+event: tool_call
+call_id: c1
+evaluation_id: 2
+name: read
+args: []
+kwargs: {}
+---
+request:
+  id: "3"
+  op: remove_tool
+  name: read
+response:
+  id: "3"
+  result:
+    removed: read
+---
+request:
+  id: "4"
+  op: add_tool
+  name: read
+  description: New read.
+response:
+  id: "4"
+  result:
+    added: read
+---
+event: tool_result
+call_id: c1
+value: pear
+---
+event: tool_call
+call_id: c2
+evaluation_id: 3
+name: read
+args: []
+kwargs: {}

@@ -53,6 +53,22 @@ mod markdown;
 mod output;
 pub(crate) use output::{CellOutput, OutputRecord};
 
+/// Validated integrator lines can contain opaque JSON that a Value would
+/// round or reject. Both representations produce the same journal schema.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ProtocolMessage {
+    Value(Value),
+    #[cfg(unix)]
+    Raw(Box<serde_json::value::RawValue>),
+}
+
+impl From<Value> for ProtocolMessage {
+    fn from(message: Value) -> Self {
+        Self::Value(message)
+    }
+}
+
 /// Retained process diagnostics have no worker interval or raw text file.
 pub(crate) struct ProcessOutput {
     pub public_directory: Arc<Mutex<PathBuf>>,
@@ -323,8 +339,11 @@ impl Transcript {
     pub(crate) fn activate(&self) {
         self.queue_event(QueuedEvent::Activate);
     }
-    pub(crate) fn protocol(&self, direction: &'static str, message: Value) {
-        self.queue_event(QueuedEvent::Event(Event::Protocol { direction, message }));
+    pub(crate) fn protocol(&self, direction: &'static str, message: impl Into<ProtocolMessage>) {
+        self.queue_event(QueuedEvent::Event(Event::Protocol {
+            direction,
+            message: message.into(),
+        }));
     }
 
     pub(crate) fn delivery(&self, request_id: &Value, call_id: Option<u64>, delivered: bool) {

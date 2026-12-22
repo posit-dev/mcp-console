@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use super::super::lifecycle::WorkerGeneration;
-use super::super::{Client, RResolver};
+use super::super::{Client, RResolver, ResolverOwner};
 use super::resolution::EnvironmentResolutionFailure;
 use super::{Declaration, Environment, PythonEnvironment, RequirementDelta};
 use crate::resolver::{ManagedPython, ManagedR};
@@ -40,7 +40,7 @@ impl Client {
         environment: &Environment,
         delta: RequirementDelta,
     ) -> Result<Environment, EnvironmentResolutionFailure> {
-        let resolution = self.resolution(generation);
+        let resolution = self.resolution(generation, ResolverOwner::Preparation);
         let Some(resolver) = environment.pending_packages() else {
             return resolution.prepare_environment(environment, delta);
         };

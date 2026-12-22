@@ -6,7 +6,7 @@ kind: stderr_closed
 kind: fatal
 message: >-
   worker sideband read failed: unknown variant `broken`, expected one of
-  `priority`, `cell_started`, `ready`, `runtime_initialized`,
+  `tools`, `priority`, `cell_started`, `ready`, `runtime_initialized`,
   `r_initialization`, `console_output`, `console_diagnostic`, `image`,
   `input_requested`, `input_received`, `input_cancelled`, `r_prepared`,
   `r_preparation_failed`, `resolve_r`, `r_activated`,

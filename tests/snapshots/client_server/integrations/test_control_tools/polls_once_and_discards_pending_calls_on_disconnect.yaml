@@ -1,0 +1,60 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: data = tools.read(); len(data)
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send: {}
+result:
+  content:
+    - type: text
+      text: |
+        4
+  isError: false
+---
+send:
+  python: |
+    try:
+        tools.read()
+    except _console.ToolError as error:
+        print(error.code, data, "read" in dir(tools))
+result:
+  content:
+    - type: text
+      text: |
+        disconnected pear False
+  isError: false
+---
+send:
+  python: tools = 'mine'
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: tools
+result:
+  content:
+    - type: text
+      text: |
+        'mine'
+  isError: false

@@ -1,0 +1,46 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: tools.read.__doc__
+result:
+  content:
+    - type: text
+      text: |
+        'Read.'
+  isError: false
+---
+send:
+  python: |
+    for argument in (b"bytes", [{1: "key"}], float("nan"), "x" * 1048576):
+        try:
+            tools.read(argument)
+        except (TypeError, ValueError) as error:
+            print(type(error).__name__)
+        except _console.ToolError as error:
+            print(error.code)
+result:
+  content:
+    - type: text
+      text: |
+        TypeError
+        TypeError
+        ValueError
+        message_too_large
+  isError: false
+---
+send:
+  python: |
+    for path in ("malformed", "array", "large"):
+        try:
+            tools.read(path)
+        except _console.ToolError as error:
+            print(error.code)
+result:
+  content:
+    - type: text
+      text: |
+        invalid_result
+        invalid_result
+        message_too_large
+  isError: false

@@ -32,6 +32,7 @@ impl WorkerGeneration {
 
 /// Owns admission and process cancellation for one session.
 pub(super) struct LifecycleControl {
+    pub(super) tools: super::tools::Registry,
     session: super::SessionSlot,
     pub(super) state: LifecycleState,
     pub(super) generation: WorkerGeneration,
@@ -173,6 +174,7 @@ impl LifecycleControl {
     pub(super) fn new(session: super::SessionSlot) -> Self {
         Self {
             session,
+            tools: Default::default(),
             state: LifecycleState::Ready,
             generation: WorkerGeneration::new(),
             controlled_send: None,
@@ -215,6 +217,7 @@ impl LifecycleControl {
             disposition,
         });
         self.state = LifecycleState::Restarting { deadline };
+        self.tools.retire();
         self.generation = WorkerGeneration::new();
         self.processes.resolver = None;
         self.startup = None;
@@ -277,7 +280,7 @@ impl LifecycleControl {
             .processes
             .resolver
             .as_ref()
-            .and_then(|resolver| resolver.phase_observation().phase())
+            .and_then(|resolver| resolver.handle.phase_observation().phase())
             .is_some()
         {
             return Some("preparing");
@@ -418,10 +421,24 @@ impl RestartFailure {
     }
 }
 
+// Replacement preparation can run while the current worker is still
+// evaluating a cell. Only a nested request interrupts that cell's tools.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolverOwner {
+    Preparation,
+    Worker,
+}
+
+#[derive(Clone)]
+pub(super) struct ActiveResolver {
+    owner: ResolverOwner,
+    pub(super) handle: crate::resolver::ResolverStopHandle,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ProcessStopHandles {
     worker: Option<platform::WorkerShutdownHandle>,
-    pub(super) resolver: Option<crate::resolver::ResolverStopHandle>,
+    pub(super) resolver: Option<ActiveResolver>,
 }
 
 impl ProcessStopHandles {
@@ -443,7 +460,7 @@ impl ProcessStopHandles {
             worker.request_shutdown(deadline, deadline);
         }
         if let Some(resolver) = self.resolver.as_ref()
-            && let Err(error) = resolver.stop()
+            && let Err(error) = resolver.handle.stop()
         {
             errors.push(error);
         }
@@ -451,8 +468,8 @@ impl ProcessStopHandles {
     }
 
     fn finish_shutdown(&self, mut errors: Vec<String>) -> Result<(), String> {
-        // The barrier lets the ordered consumer apply failures and finish a
-        // cancelled resolver callback before relay retirement is enforced.
+        // The dispatcher scope joins any cancelled resolver work before
+        // the worker's retirement can be confirmed.
         if let Some(worker) = &self.worker
             && let Err(error) = worker.finish_shutdown()
         {
@@ -495,7 +512,7 @@ impl Drop for WorkerStartupAdmission {
                 .processes
                 .resolver
                 .as_ref()
-                .is_some_and(|resolver| !resolver.cleanup_confirmed())
+                .is_some_and(|resolver| !resolver.handle.cleanup_confirmed())
         {
             lifecycle.session.retain_preparation();
         }
@@ -700,9 +717,17 @@ impl Client {
         {
             let _ = evaluation.admission.interrupt(|| Ok(()))?;
         }
-        if let Some(resolver) = lifecycle.processes.resolver.clone() {
+        if let Some(resolver) = &lifecycle.processes.resolver {
+            if resolver.owner == ResolverOwner::Worker
+                && let Some(evaluation) = &evaluation
+                && evaluation.has_entered_cell()?
+            {
+                // The resolver owns SIGINT. Queue cancellation under the
+                // same selection locks, before a later cell can be dispatched.
+                lifecycle.tools.interrupt_resolver_calls()?;
+            }
             return Ok(SelectedInterruptTarget::Resolver {
-                resolver,
+                resolver: resolver.handle.clone(),
                 startup,
                 worker: lifecycle.processes.worker.clone(),
                 evaluation,
@@ -1626,6 +1651,7 @@ impl Client {
     pub(crate) fn register_resolver_stop_handle(
         &self,
         expected: &WorkerGeneration,
+        owner: ResolverOwner,
         handle: crate::resolver::ResolverStopHandle,
     ) -> Result<(), String> {
         let message = {
@@ -1640,8 +1666,18 @@ impl Client {
                 {
                     if lifecycle.startup_interrupted() {
                         "worker startup interrupted"
+                    } else if lifecycle
+                        .processes
+                        .worker
+                        .as_ref()
+                        .is_some_and(platform::WorkerShutdownHandle::retirement_started)
+                    {
+                        // Automatic recovery keeps this generation. A task
+                        // registering after the stop handles were collected
+                        // must cancel itself before the dispatcher can join.
+                        "worker is retiring"
                     } else {
-                        lifecycle.processes.resolver = Some(handle.clone());
+                        lifecycle.processes.resolver = Some(ActiveResolver { owner, handle });
                         return Ok(());
                     }
                 }
@@ -1675,7 +1711,7 @@ impl Client {
                 .processes
                 .resolver
                 .as_ref()
-                .is_some_and(|resolver| !resolver.cleanup_confirmed())
+                .is_some_and(|resolver| !resolver.handle.cleanup_confirmed())
             {
                 lifecycle.session.retain_preparation();
             }

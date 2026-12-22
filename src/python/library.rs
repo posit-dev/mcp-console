@@ -491,6 +491,10 @@ pub(super) fn services_installed() -> Result<bool, String> {
         .services)
 }
 
+pub(crate) fn install_tool_namespace() -> Result<bool, String> {
+    api()?.with_gil(|api| api.call_bool(c"_mcp_console_services", c"install_tools"))
+}
+
 pub(super) fn install_services() -> Result<(), String> {
     let (api, installed) = {
         let slot = PYTHON_LIBRARY
@@ -541,7 +545,7 @@ pub(super) fn configure_import_resolution(
     })
 }
 
-pub(super) fn runtime_configured() -> Result<bool, String> {
+pub(crate) fn runtime_configured() -> Result<bool, String> {
     let slot = PYTHON_LIBRARY
         .lock()
         .map_err(|_| "Python shared library state is unavailable")?;
@@ -859,14 +863,14 @@ pub(super) fn take_sql_restore_request() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"take_managed_restore_request"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"take_managed_restore_request"))
 }
 
 pub(super) fn has_selected_sql_connection() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"has_selected_connection"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"has_selected_connection"))
 }
 
 fn installed_sql_api() -> Result<Option<PythonApi>, String> {
@@ -1260,14 +1264,14 @@ impl PythonApi {
         }
     }
 
-    fn call_sql_bool(&self, name: &CStr) -> Result<bool, String> {
+    fn call_bool(&self, module: &CStr, name: &CStr) -> Result<bool, String> {
         // SAFETY: The GIL is held for the private Python call and reference release.
         unsafe {
-            let function = self.function(c"_mcp_console_sql", name)?;
+            let function = self.function(module, name)?;
             let result = (self.call_no_args)(function);
             if result.is_null() {
                 self.display_pending_exception();
-                return Err(python_function_error(c"_mcp_console_sql", name));
+                return Err(python_function_error(module, name));
             }
             let requested = (self.long_as_long)(result);
             (self.dec_ref)(result);
@@ -1275,7 +1279,7 @@ impl PythonApi {
                 0 => Ok(false),
                 1 => Ok(true),
                 _ => Err(format!(
-                    "Python SQL `{}` returned an invalid boolean",
+                    "Python function `{}` returned an invalid boolean",
                     name.to_string_lossy()
                 )),
             }

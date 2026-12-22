@@ -5,8 +5,8 @@ use super::super::lifecycle::{
     RequirementChangeState, WorkerGeneration,
 };
 use super::super::{
-    Client, EnvironmentPreparationAdmissionFailure, PreparationOutcome, Response, SessionKind,
-    WorkerState,
+    Client, EnvironmentPreparationAdmissionFailure, PreparationOutcome, ResolverOwner, Response,
+    SessionKind, WorkerState,
 };
 use super::requirements::{RequirementDelta, Requirements, push_duckdb_r_target};
 use super::resolution::EnvironmentResolutionFailure;
@@ -213,11 +213,9 @@ impl Client {
             if duckdb_changed && environment.started_with_installed_r {
                 return Err("DuckDB extension preparation requires a managed R environment; restart with compatible requirements".into());
             }
+            let resolution = self.resolution(generation, ResolverOwner::Preparation);
             let managed_r = if r_changed {
-                match self
-                    .resolution(generation)
-                    .resolve_managed_r(&environment.r_resolver, r_requirements)
-                {
+                match resolution.resolve_managed_r(&environment.r_resolver, r_requirements) {
                     Ok(managed_r) => Some(managed_r),
                     Err(failure) => {
                         return self
@@ -229,14 +227,11 @@ impl Client {
             };
             if self.0.python_only && duckdb_changed && python_candidate.is_none() {
                 let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self
-                    .resolution(generation)
-                    .resolve_python_duckdb_extensions_for_environment(
-                        &environment,
-                        &extensions,
-                        &[],
-                    )
-                {
+                if let Err(failure) = resolution.resolve_python_duckdb_extensions_for_environment(
+                    &environment,
+                    &extensions,
+                    &[],
+                ) {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             } else if !self.0.python_only
@@ -251,11 +246,9 @@ impl Client {
                     push_duckdb_r_target(&mut targets, managed_r.clone());
                 }
                 let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolution(generation).resolve_duckdb_extensions(
-                    &targets,
-                    &duckdb_extensions,
-                    &[],
-                ) {
+                if let Err(failure) =
+                    resolution.resolve_duckdb_extensions(&targets, &duckdb_extensions, &[])
+                {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
             }

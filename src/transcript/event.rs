@@ -28,7 +28,7 @@ pub(super) enum Event<'a> {
     RecordingEnded,
     Protocol {
         direction: &'a str,
-        message: Value,
+        message: super::ProtocolMessage,
     },
     Delivery {
         request_id: Value,

@@ -1,0 +1,134 @@
+---
+request:
+  id: "1"
+  op: add_tool
+  name: read
+  description: Read.
+response:
+  id: "1"
+  error:
+    code: name_conflict
+    message: Python already defines tools
+---
+request:
+  id: "2"
+  op: add_tool
+  name: read
+  description: Read a file.
+  metadata:
+    kind:
+      - text
+      - ~
+response:
+  id: "2"
+  result:
+    added: read
+---
+request:
+  id: "3"
+  op: add_tool
+  name: exact-name
+  description: Hyphen.
+response:
+  id: "3"
+  result:
+    added: exact-name
+---
+request:
+  id: "4"
+  op: add_tool
+  name: __class__
+  description: Collision.
+response:
+  id: "4"
+  result:
+    added: __class__
+---
+request:
+  id: "5"
+  op: add_tool
+  name: read
+  description: Duplicate.
+response:
+  id: "5"
+  error:
+    code: tool_exists
+    message: Tool read already exists
+---
+request:
+  id: "6"
+  op: remove_tool
+  name: read
+  description: Unexpected.
+response:
+  id: ~
+  error:
+    code: invalid_request
+    message: >-
+      unknown field `description`, there are no fields at line 1 column 78
+---
+request:
+  id: "7"
+  op: update_tool
+  name: read
+  description: Read UTF-8 text.
+response:
+  id: "7"
+  result:
+    updated: read
+---
+event: tool_call
+call_id: c1
+evaluation_id: 5
+name: read
+args:
+  - first
+kwargs:
+  encoding: ~
+---
+request:
+  id: "9"
+  op: remove_tool
+  name: read
+response:
+  id: "9"
+  result:
+    removed: read
+---
+request:
+  id: "10"
+  op: remove_tool
+  name: read
+response:
+  id: "10"
+  error:
+    code: unknown_tool
+    message: No tool named read
+---
+event: tool_result
+call_id: c1
+value: original
+---
+request:
+  id: "12"
+  op: add_tool
+  name: read
+  description: Replacement.
+response:
+  id: "12"
+  result:
+    added: read
+---
+event: tool_call
+call_id: c2
+evaluation_id: 7
+name: read
+args: []
+kwargs:
+  path: private
+---
+event: tool_result
+call_id: c2
+error:
+  code: denied
+  message: Read was not approved
