@@ -352,6 +352,11 @@ impl Reports {
                                 };
                                 if part.omission_at.is_some() {
                                     section.append(b"_Output omitted here. Totals apply to the combined response in the connection transcript._\n\n")?;
+                                    if part.start == part.end
+                                        && matches!(block, RecordedContent::Text(_))
+                                    {
+                                        continue;
+                                    }
                                 }
                                 match block {
                                     RecordedContent::Text(text) => section.fence(

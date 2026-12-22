@@ -2,6 +2,7 @@
 
 use super::{Content, utf8_prefix_length};
 use crate::transcript::Owner;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Rendered execution preview, including state and omission notices.
@@ -47,6 +48,9 @@ pub(super) struct Preview {
     omitted_image_bytes: u64,
     attributed_omitted_images: u64,
     omitted_image_owner: Option<crate::transcript::Owner>,
+    /// Only the combined reply needs the identities lost when merging
+    /// sessions. The copies retained for recovery never acquire this set.
+    aggregate_omissions: Option<BTreeSet<Owner>>,
     recorded_omitted_images: u64,
     omitted_artifacts: Location,
     omitted_controls: u64,
@@ -322,34 +326,18 @@ impl Preview {
         self.parts.push(Part::Image(content));
     }
 
-    /// Restore a compacted image interval at its gap before combining
-    /// sessions. Aggregation shares one marker and otherwise loses the
-    /// individual owners. Progress and terminal notices follow the gap.
-    pub(super) fn restore_image_source(&mut self) {
-        if let Some(owner) = self.omitted_image_owner
-            && !self
-                .parts
-                .iter()
-                .any(|part| matches!(part, Part::Source(source) if source.image_omitted))
-            && let Some(gap) = self
-                .parts
-                .iter()
-                .position(|part| matches!(part, Part::ImageGap))
-        {
-            self.parts.insert(
-                gap + 1,
-                Part::Source(Source {
-                    owner: Some(owner),
-                    image_omitted: true,
-                    ..Source::default()
-                }),
-            );
-        }
+    pub(super) fn begin_aggregate(&mut self) {
+        self.aggregate_omissions.get_or_insert_default();
     }
 
     pub(super) fn source(&mut self, mut source: Source) {
         // Attribute image omissions before empty image-only receipts retire.
         source.image_omitted |= self.omitted_images != self.attributed_omitted_images;
+        if source.image_omitted
+            && let Some(omissions) = &mut self.aggregate_omissions
+        {
+            omissions.extend(source.owner);
+        }
         self.attribute_image_omissions(
             self.omitted_images - self.attributed_omitted_images,
             source.owner,
@@ -398,6 +386,9 @@ impl Preview {
                 Part::Notice(control) => self.control(control),
                 Part::Information(text) => self.information(text),
                 Part::ImageGap => {
+                    if let Some(omissions) = &mut self.aggregate_omissions {
+                        omissions.extend(other.omitted_image_owner);
+                    }
                     self.attribute_image_omissions(
                         other.attributed_omitted_images,
                         other.omitted_image_owner,
@@ -588,6 +579,9 @@ impl Preview {
             if let Part::Summary(summary) = part {
                 if summary.gap.bytes != 0 {
                     first.get_or_insert(index);
+                    if let Some(omissions) = &mut self.aggregate_omissions {
+                        omissions.extend(summary.owner);
+                    }
                 }
                 combined.extend(std::mem::take(summary));
             }
@@ -602,7 +596,10 @@ impl Preview {
     /// Reserve notices first, then divide ordinary text between its head and tail.
     pub(super) fn render_recorded(&mut self) -> (Vec<Content>, Vec<crate::transcript::ResultPart>) {
         self.bound();
-        let projection = self.project(ProjectionMode::Record);
+        let mut projection = self.project(ProjectionMode::Record);
+        if let Some(omissions) = self.aggregate_omissions.take() {
+            projection.record_compacted_intervals(omissions);
+        }
         (
             projection.content.expect("rendered projection"),
             projection.parts,
@@ -662,6 +659,7 @@ impl Preview {
             content: (!matches!(mode, ProjectionMode::Measure)).then(Vec::new),
             text_bytes: 0,
             parts: Vec::new(),
+            after_shared_marker: None,
         };
         if self.omitted_controls != 0 {
             let notice = format!(
@@ -767,7 +765,12 @@ impl Preview {
                     }
                     Part::ImageGap => {
                         if image_marker && (!at_gap || gap_owner != source.owner) {
-                            projection.omission(&mut marker, marker_owner, source.owner);
+                            // A compacted image can precede an unrelated receipt.
+                            projection.omission(
+                                &mut marker,
+                                marker_owner,
+                                self.omitted_image_owner,
+                            );
                             at_gap = true;
                             gap_owner = source.owner;
                         }
@@ -808,6 +811,7 @@ struct Projection {
     content: Option<Vec<Content>>,
     text_bytes: usize,
     parts: Vec<crate::transcript::ResultPart>,
+    after_shared_marker: Option<usize>,
 }
 
 impl Projection {
@@ -815,6 +819,35 @@ impl Projection {
         let text = marker.take();
         let omission_at = if owner.is_none() { at } else { None };
         self.text(text.as_deref().unwrap_or("\n[…]\n"), owner, omission_at);
+        if text.is_some() && owner.is_none() && self.content.is_some() {
+            self.after_shared_marker = Some(self.parts.len());
+        }
+    }
+
+    /// The wire carries one combined total. A fully omitted interval has
+    /// no remaining preview bytes to carry its own gap, so record its
+    /// position at the shared marker without duplicating any output.
+    fn record_compacted_intervals(&mut self, mut missing: BTreeSet<Owner>) {
+        let Some(index) = self.after_shared_marker else {
+            return;
+        };
+        for owner in self.parts.iter().filter_map(|part| part.omission_at) {
+            missing.remove(&owner);
+        }
+        let block = self.parts[index - 1].block;
+        let at = self.parts[index - 1].end;
+        self.parts.splice(
+            index..index,
+            missing
+                .into_iter()
+                .map(|owner| crate::transcript::ResultPart {
+                    block,
+                    start: at,
+                    end: at,
+                    owner: None,
+                    omission_at: Some(owner),
+                }),
+        );
     }
 
     fn text(&mut self, text: &str, owner: Option<Owner>, omission_at: Option<Owner>) {
@@ -831,7 +864,8 @@ impl Projection {
                 content.push(Content::Text(text.to_owned()));
                 (content.len() - 1, 0)
             };
-            if let Some(previous) = self.parts.last_mut()
+            if self.after_shared_marker != Some(self.parts.len())
+                && let Some(previous) = self.parts.last_mut()
                 && previous.block == block
                 && previous.end == start
                 && previous.owner == owner

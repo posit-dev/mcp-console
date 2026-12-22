@@ -204,7 +204,7 @@ impl Response {
                 .preview
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
-        response.preview.restore_image_source();
+        self.preview.begin_aggregate();
         self.extend(response);
         // End any unowned status before the next session's first receipt.
         self.preview.source(preview::Source::default());

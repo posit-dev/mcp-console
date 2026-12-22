@@ -62,7 +62,7 @@ pub(crate) struct ProcessOutput {
     pub retained_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct Owner {
     pub session_id: u64,
     pub cell_id: Option<u64>,
@@ -70,7 +70,7 @@ pub(crate) struct Owner {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) omit_from_projections: bool,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Interval {
     Startup,
@@ -132,7 +132,8 @@ pub(crate) struct ResultPart {
     pub end: usize,
     pub owner: Option<Owner>,
     /// A shared omission marker has no single owner. Its position still
-    /// identifies a gap in an individual interval's preview.
+    /// identifies a gap in an individual interval's preview. Zero-width
+    /// text ranges mark additional intervals folded into that same marker.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omission_at: Option<Owner>,
 }

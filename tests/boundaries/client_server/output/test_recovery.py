@@ -342,6 +342,7 @@ def recovery_client(
     *,
     recording_directory: Path | None = None,
     block_replacement: bool = False,
+    startup_output: bool = False,
     file_limit: int | None = None,
 ) -> Iterator[tuple[McpClient, AllocationProfile, FifoCheckpoint, FifoCheckpoint]]:
     worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
@@ -362,6 +363,7 @@ def recovery_client(
                     "MCP_CONSOLE_TEST_RESULT_REACHED": str(reached.path),
                     "MCP_CONSOLE_TEST_RESULT_RELEASE": str(release.path),
                     "MCP_CONSOLE_TEST_PREVIEW_DIRECTORY": str(root),
+                    "ZOD_RECORDING_STARTUP": "1" if startup_output else "0",
                     "TMPDIR": str(root),
                     **(
                         {"MCP_CONSOLE_TEST_FILE_LIMIT": str(file_limit)}
@@ -509,7 +511,12 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
 
 @requires(NATIVE_FIXTURES)
 def test_aggregate_image_only_omissions_reach_both_reports(binary: Path) -> Transcript:
-    with recovery_client(binary) as (client, profile, reached, release):
+    with recovery_client(binary, startup_output=True) as (
+        client,
+        profile,
+        reached,
+        release,
+    ):
         for name in ("alpha", "beta"):
             pending = client.start_send(r="preview rejected image", session=name)
             cancel_result(client, pending, reached, release)
@@ -520,7 +527,9 @@ def test_aggregate_image_only_omissions_reach_both_reports(binary: Path) -> Tran
         assert retries == [alpha, beta]
         for notice in (default, alpha, beta):
             report = (bundle_path(notice) / "session.md").read_text()
-            assert report.count("_Output omitted here.") == (
+            startup, cell = report.split("## Cell 001")
+            assert "startup text" in startup and "omitted here" not in startup, report
+            assert cell.count("_Output omitted here.") == (
                 0 if notice == default else 1
             ), report
         return client.finish()
@@ -729,8 +738,15 @@ def test_cancelled_aggregate_poll_keeps_a_file_failure_notice(
 
 @requires(NATIVE_FIXTURES)
 def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
-    with recovery_client(binary) as (client, profile, reached, release):
-        for number, session in enumerate(("alpha", "beta")):
+    with recovery_client(binary, startup_output=True) as (
+        client,
+        profile,
+        reached,
+        release,
+    ):
+        # The two middle cells lose all text when the poll combines previews.
+        names = ("alpha", "beta", "alpha-2", "alpha-3")
+        for number, session in enumerate(names):
             pending = client.start_send(
                 r=f"preview recovery cell {number}", session=session
             )
@@ -753,7 +769,7 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
             if event["event"] == "cell_output"
         }
         owners = set()
-        for number in range(2):
+        for number in range(len(names)):
             summary = summaries[calls[f"preview recovery cell {number}"]]
             raw = f"cell {number} head\n" + "x" * 32768 + f"\ncell {number} tail\n"
             assert (session_directory(client) / summary["path"]).read_text() == raw
@@ -764,18 +780,24 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
             report = (
                 session_directory(client) / f"sessions/session-{worker:03}/session.md"
             ).read_text()
+            startup, cell = report.split("## Cell 001")
+            assert "startup text" in startup, report
             # Both the cancelled individual reply and the combined poll
             # omitted text. The combined count covers more than one session.
             assert (
-                report.count(
+                cell.count(
                     "_Output omitted here. Totals apply to the combined response"
                 )
                 == 1
             ), report
-            assert report.count("[output omitted:") == (2 if number == 0 else 1), report
-            assert report.count("[…]") == number, report
-            assert f"cell {1 - number} " not in report, report
-        assert len(owners) == 2, summaries
+            assert cell.count("[output omitted:") == (2 if number == 0 else 1), report
+            assert cell.count("[…]") == (1 if number == 1 else 0), report
+            assert all(
+                f"cell {other} " not in report
+                for other in range(len(names))
+                if other != number
+            ), report
+        assert len(owners) == len(names), summaries
         normalize_preview_paths(client)
         compact_previews(client, "x")
         return client.finish()

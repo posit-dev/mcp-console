@@ -201,6 +201,9 @@ The journal includes the marked blocks and offsets output references past them.
 An aggregate poll has no single worker for unowned errors or status text.
 Those stay in the connection transcript.
 When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
+An aggregate poll keeps the affected interval identities until it assembles the combined result.
+If compaction removes an interval's entire preview, a zero-width text range at the shared marker records the gap.
+These identities stay out of the per-session delivery copies so cancellations cannot accumulate a history of omitted intervals.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.

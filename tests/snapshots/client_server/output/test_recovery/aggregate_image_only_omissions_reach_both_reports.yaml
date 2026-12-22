@@ -7,6 +7,7 @@ result:
   content:
     - type: text
       text: |
+        startup text
         zod: ready
   isError: false
 ---
@@ -17,6 +18,7 @@ result:
   content:
     - type: text
       text: |
+        startup text
 
         [output omitted: 1 image (4 encoded bytes); 1 image not retained]
   isError: false
@@ -38,6 +40,7 @@ result:
   content:
     - type: text
       text: |
+        startup text
 
         [output omitted: 1 image (4 encoded bytes); 1 image not retained]
   isError: false
@@ -59,10 +62,12 @@ result:
     - type: text
       text: |-
         [session: "alpha"; status: idle]
+        startup text
 
         [output omitted: 2 images (8 encoded bytes); 2 images not retained]
 
         [session: "beta"; status: idle]
+        startup text
         [session: "default"; status: idle]
 
         [idle]
