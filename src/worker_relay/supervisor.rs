@@ -70,11 +70,7 @@ pub(super) fn run(mut command: Command) -> Result<(), String> {
                 .expect("worker stdin writer should be running")
                 .sender();
             let result = supervise_worker(
-                &mut worker.child,
-                worker
-                    .exit_watcher
-                    .as_mut()
-                    .expect("worker exit observer should be running"),
+                &mut worker,
                 &control_receiver,
                 &events,
                 &stopping,
@@ -87,7 +83,7 @@ pub(super) fn run(mut command: Command) -> Result<(), String> {
         Err(error) => {
             failures.report(error.clone());
             stopping.store(true, Ordering::SeqCst);
-            let result = force_stop_worker(&mut worker.child, worker.exit_watcher.as_mut(), error);
+            let result = force_stop_worker(&mut worker, error);
             worker.retired = true;
             result
         }
@@ -123,67 +119,50 @@ pub(super) fn run(mut command: Command) -> Result<(), String> {
 }
 
 fn supervise_worker(
-    child: &mut Child,
-    exit: &mut ChildExitWaiter,
+    worker: &mut WorkerLifecycle,
     controls: &mpsc::Receiver<Control>,
     events: &EventSender,
     stopping: &AtomicBool,
     sideband: &mpsc::Sender<SidebandWrite>,
     stdin: &mpsc::Sender<StdinWrite>,
 ) -> (Option<ExitStatus>, Option<String>) {
-    let mut retirement = Retirement::default();
-    loop {
+    let retirement = &mut worker.retirement;
+    let reason = loop {
         let control = match retirement.remaining() {
             Some(remaining) if remaining.is_zero() => {
-                return force_stop_worker(child, Some(exit), String::new());
+                break String::new();
             }
             Some(remaining) => match controls.recv_timeout(remaining) {
                 Ok(control) => control,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    return force_stop_worker(child, Some(exit), String::new());
+                    break String::new();
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return force_stop_worker(
-                        child,
-                        Some(exit),
-                        "relay control channel stopped".to_string(),
-                    );
+                    break "relay control channel stopped".to_string();
                 }
             },
             None => match controls.recv() {
                 Ok(control) => control,
                 Err(_) => {
-                    return force_stop_worker(
-                        child,
-                        Some(exit),
-                        "relay control channel stopped".to_string(),
-                    );
+                    break "relay control channel stopped".to_string();
                 }
             },
         };
         match control {
             Control::Worker(message) if retirement.accepts_commands() => {
                 if sideband.send(SidebandWrite::Message(message)).is_err() {
-                    return force_stop_worker(
-                        child,
-                        Some(exit),
-                        "worker sideband writer stopped".to_string(),
-                    );
+                    break "worker sideband writer stopped".to_string();
                 }
             }
             Control::Stdin { data } if retirement.accepts_commands() => {
                 if stdin.send(StdinWrite::Write(data.into_bytes())).is_err() {
-                    return force_stop_worker(
-                        child,
-                        Some(exit),
-                        "worker stdin writer stopped".to_string(),
-                    );
+                    break "worker stdin writer stopped".to_string();
                 }
             }
             Control::Interrupt { request_id } if retirement.accepts_commands() => {
-                let error = interrupt_worker(child).err();
+                let error = interrupt_worker(&mut worker.child).err();
                 if !events.send_supervisor(RelayEvent::InterruptResult { request_id, error }) {
-                    return force_stop_worker(child, Some(exit), String::new());
+                    break String::new();
                 }
             }
             Control::Shutdown { deadline } | Control::ControllerEof { deadline } => {
@@ -192,7 +171,7 @@ fn supervise_worker(
                 }
                 if matches!(control, Control::Shutdown { .. }) {
                     if !retirement.accept_shutdown(events, || deadline) {
-                        return force_stop_worker(child, Some(exit), String::new());
+                        break String::new();
                     }
                 } else {
                     // EOF keeps the deadline computed by the command reader
@@ -205,7 +184,7 @@ fn supervise_worker(
             }
             Control::Stop { message } => {
                 stopping.store(true, Ordering::SeqCst);
-                return force_stop_worker(child, Some(exit), message);
+                break message;
             }
             Control::SidebandEof => {
                 stopping.store(true, Ordering::SeqCst);
@@ -215,30 +194,25 @@ fn supervise_worker(
             }
             Control::WorkerExited(result) => {
                 stopping.store(true, Ordering::SeqCst);
-                return match result {
-                    Ok(()) => finish_exited_worker(child, exit),
-                    Err(error) => force_stop_worker(child, Some(exit), error),
+                if let Err(error) = result {
+                    break error;
+                }
+                let exit = worker.exit_watcher.as_mut().expect("worker exit observer");
+                if let Err(error) = exit.finish() {
+                    break error;
+                }
+                return match worker.child.wait() {
+                    Ok(status) => (Some(status), None),
+                    Err(error) => (
+                        None,
+                        Some(format!("failed to reap the direct worker: {error}")),
+                    ),
                 };
             }
             Control::Worker(_) | Control::Stdin { .. } | Control::Interrupt { .. } => {}
         }
-    }
-}
-
-fn finish_exited_worker(
-    child: &mut Child,
-    exit: &mut ChildExitWaiter,
-) -> (Option<ExitStatus>, Option<String>) {
-    if let Err(error) = exit.finish() {
-        return force_stop_worker(child, Some(exit), error);
-    }
-    match child.wait() {
-        Ok(status) => (Some(status), None),
-        Err(error) => (
-            None,
-            Some(format!("failed to reap the direct worker: {error}")),
-        ),
-    }
+    };
+    force_stop_worker(worker, reason)
 }
 
 /// Sends SIGINT to the worker's interpreter thread.
@@ -271,10 +245,10 @@ fn interrupt_worker(child: &mut Child) -> Result<(), String> {
 }
 
 fn force_stop_worker(
-    child: &mut Child,
-    exit: Option<&mut ChildExitWaiter>,
+    worker: &mut WorkerLifecycle,
     prior_error: String,
 ) -> (Option<ExitStatus>, Option<String>) {
+    let child = &mut worker.child;
     let mut errors = Vec::new();
     if !prior_error.is_empty() {
         errors.push(prior_error);
@@ -291,13 +265,28 @@ fn force_stop_worker(
             true
         }
     };
-    if should_kill_direct_worker
-        && let Err(error) = child.kill()
-        && error.raw_os_error() != Some(libc::ESRCH)
-    {
-        errors.push(format!("failed to stop the direct worker: {error}"));
+    // A successful signal can race a normal exit. Do not classify a partial
+    // sideband EOF until the pinned child's status settles that race.
+    let mut interrupted = worker
+        .retirement
+        .frame_interrupted
+        .lock()
+        .expect("worker termination result");
+    if should_kill_direct_worker {
+        let writer_open = match &worker.sideband_reader {
+            ReaderState::Running(reader) => reader.writer_open().unwrap_or_else(|error| {
+                errors.push(format!("failed to check worker sideband: {error}"));
+                false
+            }),
+            ReaderState::Unstarted(_) | ReaderState::Retired => false,
+        };
+        match child.kill() {
+            Ok(()) => *interrupted = writer_open,
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => errors.push(format!("failed to stop the direct worker: {error}")),
+        }
     }
-    if let Some(exit) = exit
+    if let Some(exit) = worker.exit_watcher.as_mut()
         && let Err(error) = exit.finish()
         && !errors.contains(&error)
     {
@@ -309,6 +298,7 @@ fn force_stop_worker(
             errors.push(format!("failed to reap the direct worker: {error}"));
         }
     }
+    *interrupted &= status.is_some_and(|status| status.signal() == Some(libc::SIGKILL));
     let error = (!errors.is_empty()).then(|| errors.join("; "));
     (status, error)
 }
@@ -346,6 +336,7 @@ impl<Raw, Task> ReaderState<Raw, Task> {
 
 struct WorkerLifecycle {
     child: Child,
+    retirement: Retirement,
     retired: bool,
     drain_deadline: Arc<OnceLock<Instant>>,
     raw_stdin: Option<ChildStdin>,
@@ -374,6 +365,7 @@ impl WorkerLifecycle {
             .expect("piped worker stderr should be available");
         Self {
             child,
+            retirement: Retirement::default(),
             retired: false,
             drain_deadline: Arc::new(OnceLock::new()),
             raw_stdin: Some(raw_stdin),
@@ -437,6 +429,7 @@ impl WorkerLifecycle {
                 events.clone(),
                 failures.clone(),
                 controls.clone(),
+                self.retirement.frame_interrupted.clone(),
                 self.drain_deadline.clone(),
             )
         })
@@ -505,11 +498,7 @@ impl WorkerLifecycle {
 impl Drop for WorkerLifecycle {
     fn drop(&mut self) {
         if !self.retired {
-            let _ = force_stop_worker(
-                &mut self.child,
-                self.exit_watcher.as_mut(),
-                "relay failed while starting worker I/O".to_string(),
-            );
+            let _ = force_stop_worker(self, "relay failed while starting worker I/O".to_string());
         }
     }
 }

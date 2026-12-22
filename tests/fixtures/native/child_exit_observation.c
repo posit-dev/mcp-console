@@ -152,6 +152,10 @@ static int observe_kill(pid_t pid, int signal) {
     bool gate_signal = getenv("MCP_CONSOLE_TEST_INTERRUPT_RACE") != NULL &&
         (signal == SIGINT || signal == SIGSTOP) &&
         (pid == atomic_load(&observed_pid) || -pid == atomic_load(&observed_pid));
+    if (signal == SIGKILL && pid == atomic_load(&observed_pid) &&
+        getenv("MCP_CONSOLE_TEST_EXIT_BEFORE_KILL") != NULL) {
+        gate_signal = true;
+    }
     if (gate_signal && !atomic_exchange(&signal_gated, true)) {
         // Hold the first control signal after any owner-side liveness probe.
         // The test confirms the child's independent exit before releasing it.
