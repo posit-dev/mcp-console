@@ -53,6 +53,8 @@ struct EvaluationState {
     input_request: Option<InputRequest>,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
+    /// The worker interval at attachment, then at entry, survives retirement.
+    output_owner: Option<crate::transcript::Owner>,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
     waiting: bool,
@@ -173,6 +175,7 @@ impl Evaluation {
                 controlled_completion,
                 input_request: None,
                 cell_entered: false,
+                output_owner: None,
                 execution_error: None,
                 waiting: false,
                 retired: false,
@@ -456,9 +459,10 @@ impl Evaluation {
             .state
             .lock()
             .map_err(|_| "worker evaluation state lock poisoned".to_string())?;
-        let additional = self
+        let (additional, owner) = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
+        state.output_owner = owner;
         state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
             prelude.extend_stream(additional);
@@ -477,7 +481,7 @@ impl Evaluation {
         if state.cell_entered {
             return Err("worker sent a duplicate cell start".into());
         }
-        let idle = self.output.begin_cell_output(
+        let (idle, owner) = self.output.begin_cell_output(
             state.entry_gap,
             &self.transcript,
             self.call_id,
@@ -489,6 +493,7 @@ impl Evaluation {
             None => state.idle_prelude = Some(idle),
         }
         state.cell_entered = true;
+        state.output_owner = owner;
         Ok(())
     }
 
@@ -778,7 +783,8 @@ impl Evaluation {
         state.input_request = None;
         state.completion_cut = None;
         self.finish_cell_output();
-        self.output.push_failure(failure);
+        self.output
+            .push_evaluation_failure(failure, state.output_owner.take());
         state.phase = EvaluationPhase::ReplacementStarting;
         self.changed.notify_one();
     }
@@ -811,7 +817,8 @@ impl Evaluation {
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
         {
-            self.output.push_failure(failure);
+            self.output
+                .push_evaluation_failure(failure, state.output_owner.take());
         }
         state.phase = EvaluationPhase::Complete(completion);
         state.completion_cut = Some(self.finish_cell_output());

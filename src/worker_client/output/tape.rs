@@ -315,6 +315,26 @@ impl OutputTape {
         self.change().push_failure(failure);
     }
 
+    /// A failed evaluation can outlive its worker's last output interval.
+    /// Keep its diagnostics separate from any intervening process output.
+    pub(in crate::worker_client) fn push_evaluation_failure(
+        &self,
+        failure: SendFailure,
+        owner: Option<crate::transcript::Owner>,
+    ) {
+        let mut state = self.change();
+        if owner.is_some() && owner != state.owner {
+            state.seal(true);
+            state.push_failure(failure);
+            state.current.response.preview.source(Source {
+                owner,
+                ..Source::default()
+            });
+        } else {
+            state.push_failure(failure);
+        }
+    }
+
     pub(in crate::worker_client) fn cut(&self) -> OutputCut {
         self.change().seal(false)
     }
@@ -381,14 +401,14 @@ impl OutputTape {
         &self,
         boundary: impl FnOnce(),
     ) -> Response {
-        self.adopt_prelude_before(true, boundary)
+        self.adopt_prelude_before(true, boundary).0
     }
 
     pub(in crate::worker_client) fn adopt_prelude_before(
         &self,
         capture: bool,
         boundary: impl FnOnce(),
-    ) -> Response {
+    ) -> (Response, Option<crate::transcript::Owner>) {
         let mut state = self.change();
         let cut = state.seal(true);
         let response = if capture {
@@ -397,7 +417,7 @@ impl OutputTape {
             Response::default()
         };
         boundary();
-        response
+        (response, state.owner)
     }
 
     /// Begins raw cell capture at the worker's ordered cell entry.
@@ -411,7 +431,7 @@ impl OutputTape {
         transcript: &crate::transcript::Transcript,
         call_id: Option<u64>,
         omit_from_projections: bool,
-    ) -> Result<Response, String> {
+    ) -> Result<(Response, Option<crate::transcript::Owner>), String> {
         let mut state = self.change();
         if state.cell_active {
             return Err("worker sent a duplicate cell start".into());
@@ -441,7 +461,7 @@ impl OutputTape {
             Err(error) => state.recording_notice(Some(format!("cell output file was not created: {error}; text omitted from inline responses will be permanently discarded"))),
         }
         state.owner = transcript.owner();
-        Ok(idle)
+        Ok((idle, state.owner))
     }
 
     pub(in crate::worker_client) fn finish_cell_output(
