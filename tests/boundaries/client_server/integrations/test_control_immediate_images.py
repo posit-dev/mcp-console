@@ -112,6 +112,8 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                 (qmd,) = (recording / "sessions").glob("session-*/session.qmd")
                 source_document = qmd.read_text()
                 report = qmd.with_suffix(".md").read_text()
+                assert "Unexecuted submission" not in report, report
+                assert report.count("## Submission\n") == 1, report
                 assert "Image not retained" not in markdown, markdown
                 for call, artifact, image, record in zip(
                     calls, artifacts, images, (True, False)

@@ -238,8 +238,26 @@ def test_relay_loss_finalizes_post_cell_before_replacement(binary: Path) -> Tran
 
 @requires(NATIVE_FIXTURES, POSIX)
 def test_cell_entry_during_retirement_retains_ownership(binary: Path) -> Transcript:
+    return late_cell_entry(binary, early_reply=False)
+
+
+@requires(NATIVE_FIXTURES, POSIX)
+def test_late_cell_entry_after_running_reply(binary: Path) -> Transcript:
+    return late_cell_entry(binary, early_reply=True)
+
+
+def late_cell_entry(binary: Path, *, early_reply: bool) -> Transcript:
     with capture_relay(binary, "late_entry") as (client, root, gates):
-        active = client.start_send(r="enter after retirement", timeout_ms=60000)
+        active = client.start_send(
+            r="enter after retirement", timeout_ms=0 if early_reply else 60000
+        )
+        if early_reply:
+            client.receive(active)
+            assert tool_text(active["result"]).endswith(
+                "[running; poll with an empty send]"
+            )
+            assert not client.bundle_notices
+        gates["acquire"].release()
         gates["evaluating"].wait("evaluation command received", client=client)
         restart = client.start_send(control="restart", timeout_ms=60000)
         gates["shutdown"].wait("shutdown command received", client=client)
@@ -248,13 +266,23 @@ def test_cell_entry_during_retirement_retains_ownership(binary: Path) -> Transcr
         )
         gates["release"].release()
         await_event(client, root, "worker_ended")
+        gates["acquire"].release()
         gates["kill-release-1"].release()
-        client.receive_many([active, restart])
+        if early_reply:
+            client.receive(restart)
+        else:
+            client.receive_many([active, restart])
         assert "entered during retirement\n" in "".join(
             entry["result"]["content"][0]["text"] for entry in (active, restart)
         ), (active, restart)
         transcript = client.finish()
         retained = recording(root)
+        report = (retained / "sessions/session-001/session.md").read_text()
+        assert (
+            report.index("## Cell 001")
+            < report.index("enter after retirement")
+            < report.index("entered during retirement")
+        ), report
         assert (
             retained / "capture/sessions/001/cell-001.txt"
         ).read_text() == "entered during retirement\n"
@@ -268,11 +296,11 @@ def test_cell_entry_during_retirement_retains_ownership(binary: Path) -> Transcr
             "cell_ended",
         ], boundaries
         assert boundaries[-1]["completion_confirmed"] is True, boundaries
-        assert [
-            event["call_id"]
-            for event in events(retained)
-            if event["event"] == "source_finished"
-        ] == [1]
+        (settled,) = [
+            event for event in events(retained) if event["event"] == "source_finished"
+        ]
+        assert settled["call_id"] == boundaries[0]["call_id"] == 1
+        assert settled["sequence"] < boundaries[0]["sequence"]
         return normalize_recording(transcript, root)
 
 

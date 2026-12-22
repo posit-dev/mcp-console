@@ -28,7 +28,8 @@ impl SectionId {
             Self::Startup => "Startup output".into(),
             Self::Cell(id) => format!("Cell {id:03}"),
             Self::Post(id) => format!("Between cells (after {id:03})"),
-            Self::Submission(_) => "Unexecuted submission".into(),
+            // Immediate evaluations can execute without a numbered cell.
+            Self::Submission(_) => "Submission".into(),
             Self::Notices(_) => "Response notices".into(),
             Self::Note(_) => "Journal note".into(),
         }
@@ -231,12 +232,13 @@ impl Reports {
             }
             Event::CellStarted { call_id, owner } => {
                 let key = (owner.session_id, SectionId::owner(*owner));
-                if let Some(pending) = self.pending.get_mut(call_id)
-                    && let Some(previous) = pending.target.replace(key)
-                    && let Some(section) = self.remove_section(previous.0, previous.1)
-                {
-                    // Keep the submission position. Later notes can arrive
-                    // while this cell is still waiting for a worker.
+                if let Some(pending) = self.pending.get_mut(call_id) {
+                    pending.target = Some(key);
+                }
+                // Retirement can settle both admission and the initial reply
+                // before cell entry. The worker's submission still owns the
+                // source, its position among notes and any earlier preview.
+                if let Some(section) = self.remove_section(key.0, SectionId::Submission(*call_id)) {
                     self.insert_section(key.0, key.1, section);
                 }
                 self.section(key.0, key.1, sequence);

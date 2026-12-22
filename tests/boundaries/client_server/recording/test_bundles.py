@@ -202,7 +202,7 @@ def test_report_publication_writes_only_changed_content(
             assert report.count("_Execution ended; completion confirmed._") == 25, (
                 report
             )
-            assert "Unexecuted submission" not in report, report
+            assert "## Submission\n" not in report, report
             written = struct.unpack_from("=Q", counts)[0]
             assert 0 < written < len(report.encode()) * 4, (
                 written,
