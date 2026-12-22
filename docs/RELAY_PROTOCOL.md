@@ -75,10 +75,13 @@ Public interrupt grace and follow-up cells belong to [send ordering](API.md#oper
 Retirement cancels local I/O before joining tasks and drains available output within bounds.
 It cannot wait indefinitely for descendants holding streams or a blocked consumer.
 The relay forwards complete frames even if it has to kill the worker.
-Just before killing the worker, the relay checks for a closed pipe and leaves all bytes for the reader.
-If a partial frame reaches EOF during the kill, the reader waits for the termination result.
-It discards the unfinished tail only if the pipe was still open and the forced stop took effect.
-Ordinary partial EOF, malformed complete frames, and I/O failures remain errors.
+Malformed complete frames and I/O failures remain errors.
+
+Just before requesting termination, the relay checks the pipe without consuming any bytes.
+At EOF the reader discards an unfinished frame only if the pipe was open at that check and the forced stop took effect.
+The frame remains an error if the pipe was already closed or the worker exited on its own.
+The built-in worker keeps its writer open from readiness until exit.
+If a test worker closes its writer between the check and a successful kill, the relay cannot distinguish that close from an interrupted write.
 
 No bytes follow their stream closure, and no event follows the final child exit/signal event.
 Clean output EOF requires expected stream closures and the worker outcome.

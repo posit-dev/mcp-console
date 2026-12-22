@@ -21,7 +21,8 @@ pub(super) fn expected_sideband_eof(
 pub(super) struct Retirement {
     deadline: Option<Instant>,
     // Only a partial EOF needs the result. Hold this lock from the pipe
-    // check until the native owner knows whether it killed a live writer.
+    // check until the native owner knows whether the kill took effect.
+    // A close after that check can look identical to one caused by the kill.
     pub(super) frame_interrupted: Arc<Mutex<bool>>,
 }
 
