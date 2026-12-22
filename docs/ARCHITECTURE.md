@@ -190,6 +190,7 @@ Logical names, generation IDs, and recording worker numbers have different purpo
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 An evaluation captures its output interval when the source gets a worker and updates it at cell entry.
 Failure diagnostics keep that interval even if the worker retires before Console assembles the response.
+An early validation error carries the submission's call ID and worker through polling and delivery recovery.
 A source admission is not evidence that the worker entered the cell.
 
 Console chooses one run ID and a project or home destination at launch.

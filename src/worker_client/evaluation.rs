@@ -512,7 +512,7 @@ impl Evaluation {
         Ok(())
     }
 
-    pub(super) fn associate_waiting_session(&self) {
+    pub(super) fn associate_waiting_session(&self) -> Option<crate::transcript::Owner> {
         // Restart retires the evaluation under this lock before changing
         // workers. Keep it held while selecting the pending source's owner.
         let mut state = self.state.lock().expect("evaluation state");
@@ -522,10 +522,16 @@ impl Evaluation {
             // Startup may fail before the operation can attach to the tape.
             state.output_owner = Some(owner);
         }
+        state.output_owner
     }
 
     pub(super) fn associate_session(&self) {
         self.transcript.associate_current_call(self.call_id);
+    }
+
+    pub(super) fn reject_initial_cell(&self, error: String) {
+        let owner = self.associate_waiting_session();
+        self.output.recover_validation(error, self.call_id, owner);
     }
 
     /// Queues text and briefly defers any outstanding input report for its receipt.
@@ -815,7 +821,8 @@ impl Evaluation {
             self.admission.finish(super::admission::CellOutcome::Failed);
         }
         if let Some(error) = validation {
-            Response::tool_error(error).recover_to(self.output.clone());
+            self.output
+                .recover_validation(error, self.call_id, state.output_owner);
         }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())

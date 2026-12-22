@@ -244,6 +244,12 @@ impl Preview {
         self.control(Control::new(text));
     }
 
+    pub(super) fn validation_error(&mut self, message: String, submission: Option<(u64, Owner)>) {
+        let mut control = Control::new(message);
+        control.submission = submission;
+        self.control(control);
+    }
+
     fn control(&mut self, mut control: Control) {
         // A sealed interval can begin with a notice before it is composed with
         // earlier output. Apply its line boundary at that composition point too.
@@ -666,7 +672,7 @@ impl Preview {
                 "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
                 self.omitted_controls, self.omitted_control_bytes,
             );
-            projection.text(&notice, None, None);
+            projection.text(&notice, None, None, None);
         }
         // Recompute after each trim. Sizing and delivery use exactly the same
         // combined notice, without retaining a list of omitted source paths.
@@ -721,11 +727,12 @@ impl Preview {
             for part in parts {
                 match part {
                     Part::Text(text) | Part::Information(text) => {
-                        projection.text(text, source.owner, None);
+                        projection.text(text, source.owner, None, None);
                         at_gap = false;
                     }
                     Part::Notice(control) => {
-                        projection.text(&control.render(), source.owner, None);
+                        let (call_id, owner) = control.submission.unzip();
+                        projection.text(&control.render(), owner.or(source.owner), None, call_id);
                         at_gap = false;
                     }
                     Part::Gap(_) => {
@@ -759,6 +766,7 @@ impl Preview {
                                 end: 0,
                                 owner,
                                 omission_at: None,
+                                submission_call_id: None,
                             });
                             content.push(image.as_ref().clone());
                         }
@@ -818,7 +826,12 @@ impl Projection {
     fn omission(&mut self, marker: &mut Option<String>, owner: Option<Owner>, at: Option<Owner>) {
         let text = marker.take();
         let omission_at = if owner.is_none() { at } else { None };
-        self.text(text.as_deref().unwrap_or("\n[…]\n"), owner, omission_at);
+        self.text(
+            text.as_deref().unwrap_or("\n[…]\n"),
+            owner,
+            omission_at,
+            None,
+        );
         if text.is_some() && owner.is_none() && self.content.is_some() {
             self.after_shared_marker = Some(self.parts.len());
         }
@@ -834,23 +847,20 @@ impl Projection {
         for owner in self.parts.iter().filter_map(|part| part.omission_at) {
             missing.remove(&owner);
         }
-        let block = self.parts[index - 1].block;
-        let at = self.parts[index - 1].end;
+        let marker = self.parts[index - 1].clone();
         self.parts.splice(
             index..index,
-            missing
-                .into_iter()
-                .map(|owner| crate::transcript::ResultPart {
-                    block,
-                    start: at,
-                    end: at,
-                    owner: None,
-                    omission_at: Some(owner),
-                }),
+            missing.into_iter().map(|owner| marker.gap_after(owner)),
         );
     }
 
-    fn text(&mut self, text: &str, owner: Option<Owner>, omission_at: Option<Owner>) {
+    fn text(
+        &mut self,
+        text: &str,
+        owner: Option<Owner>,
+        omission_at: Option<Owner>,
+        submission_call_id: Option<u64>,
+    ) {
         self.text_bytes += text.len();
         if let Some(content) = &mut self.content {
             if text.is_empty() {
@@ -870,6 +880,7 @@ impl Projection {
                 && previous.end == start
                 && previous.owner == owner
                 && previous.omission_at == omission_at
+                && previous.submission_call_id == submission_call_id
             {
                 previous.end += text.len();
             } else {
@@ -879,6 +890,7 @@ impl Projection {
                     end: start + text.len(),
                     owner,
                     omission_at,
+                    submission_call_id,
                 });
             }
         }
@@ -897,6 +909,7 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
 /// accounting when an unclaimed response is composed and bounded again.
 #[derive(Clone, Default)]
 pub(super) struct Control {
+    submission: Option<(u64, Owner)>,
     head: String,
     tail: String,
     omitted: u64,

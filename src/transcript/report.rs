@@ -334,7 +334,13 @@ impl Reports {
                                     continue;
                                 }
                                 let key = owner
-                                    .map(|owner| (owner.session_id, SectionId::owner(owner)))
+                                    .map(|owner| {
+                                        let section = part
+                                            .submission_call_id
+                                            .map(SectionId::Submission)
+                                            .unwrap_or_else(|| SectionId::owner(owner));
+                                        (owner.session_id, section)
+                                    })
                                     .or(target);
                                 let section = if let Some((session, id)) = key {
                                     changed.push(session);

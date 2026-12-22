@@ -287,8 +287,7 @@ impl Client {
             let validation = readiness
                 .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
             if let Err(error) = validation {
-                evaluation.associate_waiting_session();
-                Response::tool_error(error).recover_to(self.0.output.clone());
+                evaluation.reject_initial_cell(error);
                 // Completion admits the next cell; release startup ownership first.
                 drop(startup);
                 evaluation.complete_cell(Ok(()));

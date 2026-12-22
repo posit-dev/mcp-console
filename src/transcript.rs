@@ -131,11 +131,28 @@ pub(crate) struct ResultPart {
     pub start: usize,
     pub end: usize,
     pub owner: Option<Owner>,
+    /// Validation can reject a submission before cell entry. Its diagnostic
+    /// keeps the original call even if it first appears in a later poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_call_id: Option<u64>,
     /// A shared omission marker has no single owner. Its position still
     /// identifies a gap in an individual interval's preview. Zero-width
-    /// text ranges mark additional intervals folded into that same marker.
+    /// ranges mark an omission after the preceding text or image.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omission_at: Option<Owner>,
+}
+
+impl ResultPart {
+    pub(crate) fn gap_after(&self, owner: Owner) -> Self {
+        Self {
+            block: self.block,
+            start: self.end,
+            end: self.end,
+            owner: None,
+            submission_call_id: None,
+            omission_at: Some(owner),
+        }
+    }
 }
 
 #[derive(Clone)]

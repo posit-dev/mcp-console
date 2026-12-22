@@ -483,6 +483,20 @@ impl OutputTape {
         response
     }
 
+    /// A later poll can collect a rejection after its original call settled.
+    /// Seal its attribution before composing it with other response regions.
+    pub(in crate::worker_client) fn recover_validation(
+        &self,
+        error: String,
+        call_id: Option<u64>,
+        owner: Option<crate::transcript::Owner>,
+    ) {
+        let mut response = Response::default();
+        response.mark_error();
+        response.preview.validation_error(error, call_id.zip(owner));
+        self.recover(response);
+    }
+
     pub(in crate::worker_client) fn recover(&self, response: Response) {
         let mut state = self.change();
         // Cancelled MCP controls can settle while an integrator still owns the
