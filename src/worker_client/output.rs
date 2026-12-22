@@ -204,9 +204,10 @@ impl Response {
                 .preview
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
-        let boundary = response.preview.session_boundary();
+        response.preview.restore_image_source();
         self.extend(response);
-        self.preview.source(boundary);
+        // End any unowned status before the next session's first receipt.
+        self.preview.source(preview::Source::default());
         delivery
     }
 

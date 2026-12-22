@@ -322,18 +322,28 @@ impl Preview {
         self.parts.push(Part::Image(content));
     }
 
-    /// End an aggregate session's range before the next session's first
-    /// receipt. A status alone is unowned. For an image-only omission the
-    /// file receipt is gone, but the image accounting still knows its owner.
-    pub(super) fn session_boundary(&self) -> Source {
-        if matches!(self.parts.as_slice(), [Part::ImageGap]) {
-            Source {
-                owner: self.omitted_image_owner,
-                image_omitted: true,
-                ..Source::default()
-            }
-        } else {
-            Source::default()
+    /// Restore a compacted image interval at its gap before combining
+    /// sessions. Aggregation shares one marker and otherwise loses the
+    /// individual owners. Progress and terminal notices follow the gap.
+    pub(super) fn restore_image_source(&mut self) {
+        if let Some(owner) = self.omitted_image_owner
+            && !self
+                .parts
+                .iter()
+                .any(|part| matches!(part, Part::Source(source) if source.image_omitted))
+            && let Some(gap) = self
+                .parts
+                .iter()
+                .position(|part| matches!(part, Part::ImageGap))
+        {
+            self.parts.insert(
+                gap + 1,
+                Part::Source(Source {
+                    owner: Some(owner),
+                    image_omitted: true,
+                    ..Source::default()
+                }),
+            );
         }
     }
 

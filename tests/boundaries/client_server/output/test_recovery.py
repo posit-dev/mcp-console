@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server._harness import expose_idle_sideband_output
-from support.progress import elapsed_progress, phase_progress, without_elapsed
+from support.progress import RUNNING, elapsed_progress, phase_progress, without_elapsed
 from support.allocations import AllocationProfile
 from support.assertions import last_tool_text
 from support.checkpoints import (
@@ -23,6 +23,7 @@ from support.checkpoints import (
 from support.bundles import bundle_path
 from support.client import McpClient
 from support.execution import DIRECT
+from support.normalization import normalize_recording
 from support.previews import (
     assert_preview,
     compact_previews,
@@ -523,6 +524,45 @@ def test_aggregate_image_only_omissions_reach_both_reports(binary: Path) -> Tran
                 0 if notice == default else 1
             ), report
         return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_aggregate_running_image_omissions_reach_both_reports(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, _):
+        profile.pause_results(False)
+        root = reached.path.parent
+        names = ("alpha", "beta")
+        with (
+            closing(FifoCheckpoint.create(root / "preview-release")) as emit,
+            closing(FifoCheckpoint.create(root / "preview-processed")) as processed,
+            closing(FifoCheckpoint.create(root / "preview-complete")) as complete,
+        ):
+            try:
+                for name in names:
+                    client.expect("zod: ready\n", session=name, r="echo ready")
+                    client.send(session=name, r="hold rejected image", timeout_ms=0)
+                    assert without_elapsed(last_tool_text(client)) == RUNNING
+                    emit.release()
+                    processed.wait("image reached the output tape", client=client)
+                combined = client.send(timeout_ms=0)
+                text = combined["content"][0]["text"]
+                assert text.count("[output omitted: 2 images") == 1, combined
+                for name in names:
+                    assert f'[session: "{name}"; status: running]' in text, combined
+                default, alpha, beta = client.bundle_notices
+                for notice in (default, alpha, beta):
+                    report = (bundle_path(notice) / "session.md").read_text()
+                    assert report.count("_Output omitted here.") == (
+                        0 if notice == default else 1
+                    ), report
+            finally:
+                for _ in names:
+                    complete.release()
+            for name in names:
+                client.expect(session=name)
+        return normalize_recording(client.finish(), root)
 
 
 @requires(NATIVE_FIXTURES)
