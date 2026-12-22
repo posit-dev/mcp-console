@@ -6,12 +6,47 @@
 <script>
   window.define = window.backupDefine;
   window.backupDefine = undefined;
-  document.addEventListener("DOMContentLoaded", function () {
-    window.QuartoPreview.init({
-      origin: null,
-      search: null,
-      inputFile: null,
-      isPresentation: false
+  (function () {
+    // Catch a render that finished before the server registered this page.
+    async function checkRevision() {
+      const current = await fetch(location.href);
+      if (current.ok && !(await current.text()).includes("PAGE_REVISION")) {
+        location.reload();
+      }
+    }
+
+    // Quarto injects its per-server preview options into the home page,
+    // but serves relocated pages as static files. Keep the connection here
+    // so edits reload the current clean URL.
+    const home = document.createElement("iframe");
+    home.hidden = true;
+    home.src = "/";
+    home.addEventListener("load", function () {
+      const token = home.contentWindow.QuartoPreview.getOptions?.().token;
+      home.remove();
+
+      // Quarto creates its socket synchronously in init but doesn't expose
+      // it. Attach the open listener during that call and leave the handshake,
+      // render progress and reloads to Quarto.
+      const NativeWebSocket = window.WebSocket;
+      try {
+        window.WebSocket = class extends NativeWebSocket {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener("open", checkRevision, { once: true });
+          }
+        };
+        window.QuartoPreview.init({
+          origin: null,
+          search: null,
+          inputFile: null,
+          isPresentation: false,
+          token
+        });
+      } finally {
+        window.WebSocket = NativeWebSocket;
+      }
     });
-  });
+    document.body.append(home);
+  })();
 </script>

@@ -1,5 +1,6 @@
 beautifulsoup4
 great-docs==0.17.0
 pandocfilters
+# The preview check in tests/website.py also needs Google Chrome installed.
+playwright
 py-yaml12>=0.2.0
-websockets>=15
