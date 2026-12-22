@@ -118,6 +118,16 @@ def send_rejected_image(context: WorkerContext) -> None:
     send(context.writer, {"kind": "image", "data": "AAAA", "mime_type": "m" * 65537})
 
 
+def preview_gaps_around_image(context: WorkerContext, source: str) -> None:
+    send_rejected_image(context)
+    send_output(context.writer, "a" * 9216)
+    send(context.writer, {"kind": "image", "data": PNG_1X1, "mime_type": "image/png"})
+    send_output(context.writer, "b" * 1024)
+    send_rejected_image(context)
+    send_output(context.writer, "c" * 9216)
+    send(context.writer, {"kind": "completed"})
+
+
 def preview_rejected_image(context: WorkerContext, source: str) -> None:
     if source.startswith("hold "):
         directory = Path(os.environ["MCP_CONSOLE_TEST_PREVIEW_DIRECTORY"])

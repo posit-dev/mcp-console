@@ -124,33 +124,69 @@ pub(crate) struct CallImages {
     owner: CallImageOwner,
     budget: queue::ImageBudget,
 }
+
+/// An unowned interval is ambiguous after composition. Only call-specific
+/// content (including immediate evaluations) follows the collecting call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultOrigin {
+    Connection,
+    Call,
+    Interval(Owner),
+    /// Validation can fail before cell entry and be collected by a later poll.
+    Submission {
+        owner: Owner,
+        call_id: u64,
+    },
+    /// An immediate call has a preview but no foreground output interval.
+    OmissionAt(Option<Owner>),
+}
+
+impl ResultOrigin {
+    pub(crate) fn owner(self) -> Option<Owner> {
+        match self {
+            Self::Interval(owner) | Self::Submission { owner, .. } => Some(owner),
+            Self::Connection | Self::Call | Self::OmissionAt(_) => None,
+        }
+    }
+}
+
+// Preserve the journal's nullable interval owner. A combined omission
+// belongs to no single interval, even when it marks a gap in one.
+impl Serialize for ResultOrigin {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let mut fields = serializer.serialize_map(None)?;
+        fields.serialize_entry("owner", &self.owner())?;
+        match self {
+            Self::Connection => fields.serialize_entry("connection_only", &true)?,
+            Self::Submission { call_id, .. } => {
+                fields.serialize_entry("submission_call_id", call_id)?
+            }
+            Self::OmissionAt(Some(owner)) => fields.serialize_entry("omission_at", owner)?,
+            Self::OmissionAt(None) => fields.serialize_entry("omission_at", "call")?,
+            Self::Call | Self::Interval(_) => {}
+        }
+        fields.end()
+    }
+}
+
 /// Byte ranges in the actual assembled text blocks, or one image block.
 #[derive(Clone, Serialize)]
 pub(crate) struct ResultPart {
     pub block: usize,
     pub start: usize,
     pub end: usize,
-    pub owner: Option<Owner>,
-    /// Validation can reject a submission before cell entry. Its diagnostic
-    /// keeps the original call even if it first appears in a later poll.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub submission_call_id: Option<u64>,
-    /// A shared omission marker has no single owner. Its position still
-    /// identifies a gap in an individual interval's preview. Zero-width
-    /// ranges mark an omission after the preceding text or image.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub omission_at: Option<Owner>,
+    #[serde(flatten)]
+    pub origin: ResultOrigin,
 }
 
 impl ResultPart {
-    pub(crate) fn gap_after(&self, owner: Owner) -> Self {
+    pub(crate) fn gap_after(&self, owner: Option<Owner>) -> Self {
         Self {
             block: self.block,
             start: self.end,
             end: self.end,
-            owner: None,
-            submission_call_id: None,
-            omission_at: Some(owner),
+            origin: ResultOrigin::OmissionAt(owner),
         }
     }
 }

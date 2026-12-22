@@ -1091,7 +1091,9 @@ def composed_image_omission_ownership(
             )
             cancel_result(client, pending, reached, release)
         profile.pause_results(False)
-        result = client.send(control="interrupt")
+        # A new submission collecting two earlier omissions owns neither.
+        collect = {"r": "echo newest"} if count == 3 else {}
+        result = client.send(control="interrupt", **collect)
         assert not result["isError"], result
         assert sum(block["type"] == "image" for block in result["content"]) == 1
         expected = (
@@ -1107,6 +1109,14 @@ def composed_image_omission_ownership(
                     0
                 ]
                 assert section.count("_Output omitted here.") == 2, section
+            newest = report.split("## Cell 005")[1]
+            assert "zod: newest" in newest and newest.count("[done]") == 1, newest
+            assert (
+                "[output omitted:" not in newest
+                and "_Output omitted here." not in newest
+            )
+            reply = result["content"][-1]["text"]
+            assert reply.count("[done]") == 4 and "[output omitted: 2 images" in reply
         client.finish()
     return [{"omitted_images": count - 1, "owner": expected}]
 

@@ -1,3 +1,4 @@
+use crate::transcript::ResultOrigin;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -664,7 +665,7 @@ impl ResponseDelivery {
         // aggregate poll was dropped during the writer wait, its copies
         // still need the original gaps for their first result.
         if let Some(response) = self.unclaimed.as_mut() {
-            response.preview.retire_compacted_intervals();
+            response.preview.prepare_recovery();
         }
         self.return_unclaimed();
     }

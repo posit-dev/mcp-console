@@ -131,7 +131,9 @@ Raw images have a separate budget per startup, cell, or post-cell interval, and 
 An image is saved whole only if it fits the remaining raw budget.
 The response preview has its own limits: images omitted from a preview can still be saved, and images that exceed the raw budget can still appear in a response.
 Console retains emitted text and images, not arbitrary files written by submitted code.
-Output observed before worker acquisition or after worker termination is retained in process-output events rather than assigned to a worker session.
+The journal retains output observed before worker acquisition or after worker termination in process-output events.
+The connection transcript shows any returned process output.
+Worker reports exclude it even when the next cell collects it.
 Omission notices for that output reference the capture journal.
 
 ## Capture events and completion

@@ -199,10 +199,12 @@ A standalone note without a worker retains its logical name and acquisition boun
 The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
 Notice claims share response delivery and cancellation with output claims but recover independently.
 The journal includes the marked blocks and offsets output references past them.
-An aggregate poll has no single worker for unowned errors or status text.
-Those stay in the connection transcript.
+Result ranges distinguish call status from process output and from diagnostics with their own worker or submission.
+The journal marks process output and replayed status from earlier calls as `connection_only`.
+These ranges and unowned aggregate errors stay in the connection transcript.
 When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
-Console records an omitted image's position between retained fragments even when the combined preview shows the total elsewhere.
+Console records each gap between retained fragments, including gaps on both sides of a retained image.
+An immediate evaluation has no foreground interval, so its gaps use `"omission_at": "call"`.
 If compaction removes an interval's entire preview, a zero-width range at the shared marker records the gap.
 The assembled result keeps those positions.
 Recovery retains the combined totals and gaps in surviving output without accumulating a history of fully omitted intervals.

@@ -1,7 +1,7 @@
 //! Incremental report projection. Result text is spooled by observed interval,
 //! so later polls join their cells without retaining response history in memory.
 use super::event::{Envelope, Event, Outcome, RecordedContent};
-use super::{Interval, Owner};
+use super::{Interval, Owner, ResultOrigin};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::sync::{Arc, Mutex};
@@ -309,8 +309,7 @@ impl Reports {
                             {
                                 continue;
                             }
-                            // The output tape owns ranges, including images. Status text
-                            // without an owner belongs to the source submission, if any.
+                            // Direct replies outside the tape can have no ranges.
                             let ranges: Vec<_> =
                                 parts.iter().filter(|part| part.block == index).collect();
                             if ranges.is_empty()
@@ -329,19 +328,23 @@ impl Reports {
                                 }
                             }
                             for part in ranges {
-                                let owner = part.owner.or(part.omission_at);
-                                if owner.is_some_and(|owner| owner.omit_from_projections) {
-                                    continue;
-                                }
-                                let key = owner
-                                    .map(|owner| {
-                                        let section = part
-                                            .submission_call_id
-                                            .map(SectionId::Submission)
-                                            .unwrap_or_else(|| SectionId::owner(owner));
-                                        (owner.session_id, section)
-                                    })
-                                    .or(target);
+                                let key = match part.origin {
+                                    ResultOrigin::Connection => continue,
+                                    ResultOrigin::Call | ResultOrigin::OmissionAt(None) => target,
+                                    ResultOrigin::Interval(owner)
+                                    | ResultOrigin::OmissionAt(Some(owner)) => {
+                                        if owner.omit_from_projections {
+                                            continue;
+                                        }
+                                        Some((owner.session_id, SectionId::owner(owner)))
+                                    }
+                                    ResultOrigin::Submission { owner, call_id } => {
+                                        if owner.omit_from_projections {
+                                            continue;
+                                        }
+                                        Some((owner.session_id, SectionId::Submission(call_id)))
+                                    }
+                                };
                                 let section = if let Some((session, id)) = key {
                                     changed.push(session);
                                     self.section(session, id, sequence)
@@ -356,9 +359,9 @@ impl Reports {
                                 } else {
                                     continue;
                                 };
-                                if part.omission_at.is_some() {
+                                if matches!(part.origin, ResultOrigin::OmissionAt(_)) {
                                     section.append(b"_Output omitted here. Totals apply to the combined response in the connection transcript._\n\n")?;
-                                    if part.start == part.end && part.owner.is_none() {
+                                    if part.start == part.end {
                                         continue;
                                     }
                                 }

@@ -13,6 +13,7 @@ from support.client import McpClient
 from support.bundles import bundle_path
 from support.previews import live_recording_events
 from support.checkpoints import release_fixture_checkpoint, wait_for_checkpoint
+from support.evidence import compact_text
 from support.normalization import normalize_recording
 from boundaries.client_server._harness import wait_for_marker
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
@@ -109,6 +110,35 @@ def test_poll_marks_omitted_images_in_startup_and_cell(
             == 1
         ), report
         return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_report_marks_trimmed_output_on_both_sides_of_an_image(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with McpClient(
+            binary, execution.serve("--worker", str(worker)), current_directory=root
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(r="preview gaps around image")
+            front, image, tail = result["content"]
+            assert not result["isError"] and image["type"] == "image"
+            assert "2 images" in front["text"] and "c" * 64 in tail["text"]
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        before, after = report.split("![Recorded image]")
+        assert before.index("a" * 64) < before.index("[…]")
+        assert after.index("_Output omitted here.") < after.index("c" * 64)
+        transcript = normalize_recording(transcript, root)
+        for block in transcript[-1]["result"]["content"]:
+            if block["type"] == "text":
+                block["text"] = compact_text(block["text"], "a", "c")
+        return transcript
 
 
 @requires(POSIX)

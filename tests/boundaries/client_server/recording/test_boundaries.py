@@ -361,6 +361,12 @@ def test_process_output_omission_references_retained_journal(
             if event["event"] == "process_output"
         )
         assert raw == b"process head\n" + b"p" * 32768 + b"\nprocess tail\n", len(raw)
+        run = recording(root)
+        connection = (run / "transcript.md").read_text()
+        report = (run / "sessions/session-001/session.md").read_text()
+        assert "silent cell" in report, report
+        for fragment in ("process head", "[output omitted:", "process tail"):
+            assert fragment in connection and fragment not in report, fragment
         return normalize_recording(transcript, root)
 
 

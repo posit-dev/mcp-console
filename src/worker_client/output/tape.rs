@@ -493,7 +493,12 @@ impl OutputTape {
     ) {
         let mut response = Response::default();
         response.mark_error();
-        response.preview.validation_error(error, call_id.zip(owner));
+        response.preview.notice_at(
+            error,
+            call_id
+                .zip(owner)
+                .map(|(call_id, owner)| ResultOrigin::Submission { call_id, owner }),
+        );
         self.recover(response);
     }
 
