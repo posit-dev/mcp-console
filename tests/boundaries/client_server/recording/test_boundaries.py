@@ -283,6 +283,11 @@ def late_cell_entry(binary: Path, *, early_reply: bool) -> Transcript:
             < report.index("enter after retirement")
             < report.index("entered during retirement")
         ), report
+        assert "[active evaluation stopped by session restart request]" in report, (
+            report
+        )
+        assert "[worker stopped: in-memory state lost]" in report, report
+        assert "[starting new worker]" not in report, report
         assert (
             retained / "capture/sessions/001/cell-001.txt"
         ).read_text() == "entered during retirement\n"
@@ -319,8 +324,20 @@ def test_worker_exit_finalizes_and_clears_interval_owner(binary: Path) -> Transc
         event = await_event(client, root, "process_output")
         assert base64.b64decode(event["data"]) == b"after worker exit\n", event
         gates["drained"].release()
+        failure = client.send()
+        assert failure["isError"], failure
+        diagnostics = (
+            "[worker sideband read failed: worker sideband closed]\n"
+            "[worker exited with status 0]\n"
+            "[worker stopped: in-memory state lost]"
+        )
+        assert failure["content"][0]["text"] == f"after worker exit\n{diagnostics}"
         transcript = client.finish()
         assert post.read_text() == "post-cell text\n"
+        report = (recording(root) / "sessions/session-001/session.md").read_text()
+        assert "after worker exit" not in report, report
+        assert report.count(diagnostics) == 1, report
+        assert report.index("## Between cells (after 001)") < report.index(diagnostics)
         wire = [
             json.loads(line)
             for line in (root / "relay-wire.jsonl").read_text().splitlines()

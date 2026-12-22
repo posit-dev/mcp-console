@@ -1034,7 +1034,7 @@ impl Client {
         if let Err(error) = self.ensure_restarting() {
             return Err(RestartFailure::with_response(error, response));
         }
-        response.push_notice_line(super::output::WORKER_STARTING_NOTICE);
+        response.push_connection_notice_line(super::output::WORKER_STARTING_NOTICE);
 
         let completion_generation = generation.clone();
         if let Err(mut failure) = self.start_worker(
@@ -1075,6 +1075,9 @@ impl Client {
         mut evaluation: Option<EvaluationReservation>,
         retired_worker: bool,
     ) -> Result<Response, Box<RestartFailure>> {
+        // Capture this boundary before delivery can return a response or a
+        // following worker can contribute another receipt to the same reply.
+        let origin = self.0.output.worker_origin();
         let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
             || (self.0.output.take(), Response::default()),
             |evaluation| evaluation.take_output(&self.0.output),
@@ -1088,7 +1091,7 @@ impl Client {
             let mut response = post_completion_output;
             let mut sideband = old_output;
             if evaluation.unfinished() {
-                sideband.push_notice(evaluation.stopped_notice());
+                sideband.push_notice_at(evaluation.stopped_notice(), origin);
                 sideband.mark_error();
             }
             let delivery = if let Some(delivery) = evaluation.take_pending_delivery() {
@@ -1114,7 +1117,7 @@ impl Client {
             // post-cell intervals ahead of the restart's own notices.
             response.extend_logical_region(self.0.output.take());
             if retired_worker {
-                response.push_notice(super::output::WORKER_STOPPED_NOTICE);
+                response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
             }
             return Ok(response);
         }
@@ -1137,9 +1140,9 @@ impl Client {
             } else if evaluation.waiting {
                 let mut send_output = old_output;
                 if unfinished {
-                    send_output.push_notice(evaluation.stopped_notice());
+                    send_output.push_notice_at(evaluation.stopped_notice(), origin);
                     if retired_worker {
-                        send_output.push_notice(super::output::WORKER_STOPPED_NOTICE);
+                        send_output.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
                         waiting_response_includes_stopped = true;
                     }
                     send_output.mark_error();
@@ -1178,10 +1181,10 @@ impl Client {
         response.extend_logical_region(output_after_delivery);
         response.extend_logical_region(post_completion_output);
         if let Some(notice) = interrupted_notice {
-            response.push_notice(notice);
+            response.push_notice_at(notice, origin);
         }
         if retired_worker && !reclaimed_worker_stopped {
-            response.push_notice(super::output::WORKER_STOPPED_NOTICE);
+            response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
         }
         match settlement_error {
             Some(error) => Err(RestartFailure::with_response(error, response)),

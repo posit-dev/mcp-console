@@ -839,7 +839,14 @@ def test_keeps_recording_after_cell_output_failure(
             1,
             3,
         ], events
-        return client.finish()
+        transcript = client.finish()
+        report = (session / "sessions/session-001/session.md").read_text()
+        assert (
+            report.index("## Cell 002")
+            < report.index(failure)
+            < report.index("## Cell 003")
+        )
+        return transcript
 
 
 @executions(DIRECT, SANDBOXED)

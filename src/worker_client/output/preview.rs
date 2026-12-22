@@ -162,14 +162,19 @@ impl Preview {
             let mut failures: Vec<_> = failures.iter().collect();
             for part in std::mem::take(&mut preview.parts) {
                 if let Part::Source(Source {
-                    file: Some(file), ..
+                    file: Some(file),
+                    owner,
+                    ..
                 }) = &part
                     && let Some(index) = failures
                         .iter()
                         .position(|(failed, _)| failed.same_file(file))
                 {
                     let (_, notice) = failures.swap_remove(index);
-                    preview.notice(format!("[{notice}]\n"));
+                    preview.notice_at(
+                        format!("[{notice}]\n"),
+                        owner.map_or(ResultOrigin::Connection, ResultOrigin::Interval),
+                    );
                 }
                 preview.parts.push(part);
             }
@@ -250,11 +255,21 @@ impl Preview {
     }
 
     pub(super) fn notice(&mut self, text: String) {
-        self.notice_at(text, None);
+        self.notice_at(text, ResultOrigin::Call);
     }
 
-    pub(super) fn notice_at(&mut self, message: String, origin: Option<ResultOrigin>) {
-        self.control(Control::new(message, origin));
+    pub(super) fn notice_at(&mut self, message: String, origin: ResultOrigin) {
+        self.control(Control::new(message, Some(origin)));
+    }
+
+    /// A poll heading is part of the interval it introduces. The enclosing
+    /// session section always ends with a receipt, even for an empty poll.
+    pub(super) fn session_heading(&mut self, name: &str, status: &str) {
+        let name = serde_json::json!(name);
+        self.control(Control::new(
+            format!("[session: {name}; status: {status}]\n"),
+            None,
+        ));
     }
 
     fn control(&mut self, mut control: Control) {
@@ -398,14 +413,11 @@ impl Preview {
         self.compacted_omissions.clear();
         // Call-specific status has already been projected for that call.
         // Keep it on the wire without letting a later receipt adopt it.
-        let mut owner = None;
-        for part in self.parts.iter_mut().rev() {
-            match part {
-                Part::Source(source) => owner = source.owner,
-                Part::Notice(control) if owner.is_none() && control.origin.is_none() => {
-                    control.origin = Some(ResultOrigin::Connection);
-                }
-                _ => {}
+        for part in &mut self.parts {
+            if let Part::Notice(control) = part
+                && control.origin == Some(ResultOrigin::Call)
+            {
+                control.origin = Some(ResultOrigin::Connection);
             }
         }
     }
@@ -933,6 +945,8 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
 /// accounting when an unclaimed response is composed and bounded again.
 #[derive(Clone, Default)]
 pub(super) struct Control {
+    // Only a session heading belongs to its enclosing receipt. Independent
+    // notices keep the origin assigned by their producer through composition.
     origin: Option<ResultOrigin>,
     head: String,
     tail: String,

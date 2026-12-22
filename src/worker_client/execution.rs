@@ -441,9 +441,7 @@ impl Client {
     ) -> Result<(), SendFailure> {
         let replacing = matches!(&*worker, WorkerState::Stopped);
         if !matches!(&*worker, WorkerState::Running(_)) {
-            if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.worker_starting();
-            }
+            self.0.output.worker_starting();
             #[cfg(any(unix, windows))]
             if let Some(preparation) = &*self
                 .0

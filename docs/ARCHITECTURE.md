@@ -190,6 +190,9 @@ Logical names, generation IDs, and recording worker numbers have different purpo
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 An evaluation captures its output interval when the source gets a worker and updates it at cell entry.
 Failure diagnostics keep that interval even if the worker retires before Console assembles the response.
+The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
+Later relay output belongs to the connection.
+Each control notice carries its origin through composition and delivery recovery.
 For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
 An early validation error carries the submission's call ID and worker through polling and delivery recovery.
 A source admission is not evidence that the worker entered the cell.

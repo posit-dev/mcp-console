@@ -212,10 +212,7 @@ impl Response {
                 execution_error: response.execution_error.clone(),
             }),
         });
-        self.push_notice_line(format!(
-            "session: {}; status: {status}",
-            serde_json::json!(name)
-        ));
+        self.preview.session_heading(name, status);
         if let Some(phase) = phase {
             response.preview.bound();
             response
@@ -223,7 +220,8 @@ impl Response {
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
         self.extend(response);
-        // End any unowned status before the next session's first receipt.
+        // A section with only a heading and status has no output interval.
+        // Close it here so a following session can never own its heading.
         self.preview.source(preview::Source::default());
         delivery
     }
@@ -455,9 +453,12 @@ impl Response {
         self.with_builder(|builder| builder.notice(message));
     }
 
-    /// Adds a server notice and ends its line for any output appended later.
-    pub(super) fn push_notice_line(&mut self, message: impl Into<String>) {
-        self.with_builder(|builder| builder.notice_line(message));
+    pub(super) fn push_notice_at(&mut self, message: impl Into<String>, origin: ResultOrigin) {
+        self.with_builder(|builder| builder.control_at(render_notice(message), origin));
+    }
+
+    pub(super) fn push_connection_notice_line(&mut self, message: impl Into<String>) {
+        self.with_builder(|builder| builder.notice_line(message, ResultOrigin::Connection));
     }
 
     pub(super) fn evaluation_progress(
@@ -563,24 +564,20 @@ impl ResponseBuilder {
 
     pub(super) fn append_cell_after_idle_prelude(&mut self, mut cell: Response) {
         if !self.response.is_empty() && !cell.is_empty() {
-            self.notice_line("output produced while idle");
+            self.notice_line("output produced while idle", ResultOrigin::Call);
         }
         self.append_response(&mut cell);
     }
 
     pub(super) fn notice(&mut self, message: impl Into<String>) {
-        self.control_text(render_notice(message));
+        self.control_at(render_notice(message), ResultOrigin::Call);
     }
 
-    pub(super) fn notice_line(&mut self, message: impl Into<String>) {
-        self.control_text(format!("{}\n", render_notice(message)));
+    fn notice_line(&mut self, message: impl Into<String>, origin: ResultOrigin) {
+        self.control_at(format!("{}\n", render_notice(message)), origin);
     }
 
-    fn control_text(&mut self, text: String) {
-        self.control_at(text, None);
-    }
-
-    fn control_at(&mut self, text: String, origin: Option<ResultOrigin>) {
+    fn control_at(&mut self, text: String, origin: ResultOrigin) {
         let prefix = if self.line_open() { "\n" } else { "" };
         self.response
             .preview
@@ -589,17 +586,18 @@ impl ResponseBuilder {
 
     fn send_failure(&mut self, failure: SendFailure) {
         self.mark_error();
-        self.control_at(render_notice(failure.message), failure.origin);
+        let origin = failure.origin.unwrap_or(ResultOrigin::Call);
+        self.control_at(render_notice(failure.message), origin);
         if let Some(outcome) = failure.worker_outcome {
-            self.control_at(render_notice(outcome.diagnostic()), failure.origin);
+            self.control_at(render_notice(outcome.diagnostic()), origin);
         }
         if failure.worker_stopped {
-            self.control_at(render_notice(WORKER_STOPPED_NOTICE), failure.origin);
+            self.control_at(render_notice(WORKER_STOPPED_NOTICE), origin);
         }
     }
 
     pub(super) fn tool_error(&mut self, message: impl Into<String>) {
-        self.control_text(message.into());
+        self.control_at(message.into(), ResultOrigin::Call);
         self.mark_error();
     }
 

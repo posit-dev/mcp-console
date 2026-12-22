@@ -393,6 +393,8 @@ def test_cell_intervals_and_empty_cells(
             ).read_text()
             assert "shutdown text\n```" in original_report, original_report
             assert "shutdown text" not in replacement_report, replacement_report
+            stopped = "[worker stopped: in-memory state lost]"
+            assert stopped in original_report and stopped not in replacement_report
             assert "## Startup output" in replacement_report, replacement_report
             assert "rejected source" in original_report, original_report
             assert "rejected source" not in replacement_report, replacement_report
