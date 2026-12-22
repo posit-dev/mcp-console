@@ -5,15 +5,35 @@ request:
   language: python
   execution: immediate
   record: true
-  code: _ = plt.plot([1, 2]); plt.show()
+  code: |
+    print("p" * 9000)
+    _ = plt.plot([1, 2])
+    plt.show()
+    print("p" * 9000)
 response:
   id: "1"
   result:
     resultType: complete
     content:
+      - type: text
+        text:
+          text_bytes: 4111
+          concat:
+            - repeat: p
+              count: 4032
+            - |
+
+              [output omitted: 9938 UTF-8 bytes; no retained log; omitted text unavailable]
       - type: image
         data: <PNG byte-identical to captured immediate plot>
         mimeType: image/png
+      - type: text
+        text:
+          text_bytes: 4032
+          concat:
+            - repeat: p
+              count: 4031
+            - "\n"
     isError: false
     execution_error: ~
 ---
@@ -23,14 +43,34 @@ request:
   language: python
   execution: immediate
   record: false
-  code: _ = plt.plot([2, 1]); plt.show()
+  code: |
+    print("q" * 9000)
+    _ = plt.plot([2, 1])
+    plt.show()
+    print("q" * 9000)
 response:
   id: "2"
   result:
     resultType: complete
     content:
+      - type: text
+        text:
+          text_bytes: 4111
+          concat:
+            - repeat: q
+              count: 4032
+            - |
+
+              [output omitted: 9938 UTF-8 bytes; no retained log; omitted text unavailable]
       - type: image
         data: <PNG byte-identical to captured immediate plot>
         mimeType: image/png
+      - type: text
+        text:
+          text_bytes: 4032
+          concat:
+            - repeat: q
+              count: 4031
+            - "\n"
     isError: false
     execution_error: ~

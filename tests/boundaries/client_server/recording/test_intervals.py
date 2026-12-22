@@ -10,8 +10,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
+from support.bundles import bundle_path
 from support.previews import live_recording_events
 from support.checkpoints import release_fixture_checkpoint, wait_for_checkpoint
+from support.evidence import compact_text
 from support.normalization import normalize_recording
 from boundaries.client_server._harness import wait_for_marker
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
@@ -65,6 +67,78 @@ def test_prompt_only_fragments_keep_cell_ownership(
             {"session_id": 1, "cell_id": cell, "interval": "cell"} for cell in (1, 2)
         ], prompts
         return normalize_recording(transcript, workspace)
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_poll_marks_omitted_images_in_startup_and_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        control, release = root / "startup", root / "release"
+        control.write_text("block")
+        with McpClient(
+            binary,
+            execution.serve("--worker", str(worker)),
+            os.environ
+            | {
+                "TMPDIR": directory,
+                "ZOD_STARTUP_CONTROL": str(control),
+                "ZOD_STARTUP_RELEASE": str(release),
+                "ZOD_RECORDING_STARTUP": "rejected image",
+            },
+            current_directory=root,
+        ) as client:
+            client.initialize_and_list_tools()
+            try:
+                client.send(r="preview rejected image", timeout_ms=0)
+                wait_for_marker(root, "zod-replacement-waiting-ready", client)
+            finally:
+                release.touch()
+            poll = client.send()
+            assert poll["content"][0]["text"].count("[output omitted: 2 images") == 1
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        startup, cell = report.split("## Cell 001")
+        assert "## Startup output" in startup, report
+        assert (
+            startup.count("_Output omitted here.")
+            == cell.count("_Output omitted here.")
+            == 1
+        ), report
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_report_marks_trimmed_output_on_both_sides_of_an_image(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with McpClient(
+            binary, execution.serve("--worker", str(worker)), current_directory=root
+        ) as client:
+            client.initialize_and_list_tools()
+            result = client.send(r="preview gaps around image")
+            front, image, tail = result["content"]
+            assert not result["isError"] and image["type"] == "image"
+            assert "2 images" in front["text"] and "c" * 64 in tail["text"]
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        before, after = report.split("![Recorded image]")
+        assert before.index("a" * 64) < before.index("[…]")
+        assert after.index("_Output omitted here.") < after.index("c" * 64)
+        transcript = normalize_recording(transcript, root)
+        for block in transcript[-1]["result"]["content"]:
+            if block["type"] == "text":
+                block["text"] = compact_text(block["text"], "a", "c")
+        return transcript
 
 
 @requires(POSIX)
@@ -175,6 +249,10 @@ def test_raw_image_limit_preserves_inline_output_and_resets_at_cell_boundary(
         capture = events(recording)
         assert capture[-1]["event"] == "recording_ended"
         assert "_Image not retained._" in (recording / "transcript.md").read_text()
+        assert (
+            "[Recorded image unavailable: capture did not retain this image.]"
+            in (recording / "sessions/session-001/session.md").read_text()
+        )
         assert len([e for e in capture if e["event"] == "image_omitted"]) == 1
         assert (
             len(
@@ -307,10 +385,28 @@ def test_cell_intervals_and_empty_cells(
                 for part in restart["parts"]
                 if part["owner"] is not None
             } == {1, 2}, restart
-            for name in ("transcript.md", "sessions/session-002.qmd"):
+            original_report = (
+                active_recording / "sessions/session-001/session.md"
+            ).read_text()
+            replacement_report = (
+                active_recording / "sessions/session-002/session.md"
+            ).read_text()
+            assert "shutdown text\n```" in original_report, original_report
+            assert "shutdown text" not in replacement_report, replacement_report
+            stopped = "[worker stopped: in-memory state lost]"
+            assert stopped in original_report and stopped not in replacement_report
+            assert "## Startup output" in replacement_report, replacement_report
+            assert "rejected source" in original_report, original_report
+            assert "rejected source" not in replacement_report, replacement_report
+            for name in (
+                "transcript.md",
+                "sessions/session-002/session.qmd",
+                "sessions/session-002/session.md",
+                "sessions/session-001/session.md",
+            ):
                 assert (active_recording / name).stat().st_mode & 0o200
             assert (
-                active_recording / "sessions/session-001.qmd"
+                active_recording / "sessions/session-001/session.qmd"
             ).stat().st_mode & 0o200
             transcript = client.finish()
         (recording,) = (workspace / ".agents/console/sessions").iterdir()
@@ -344,7 +440,10 @@ def test_cell_intervals_and_empty_cells(
         assert (capture / "cell-002.txt").read_bytes() == b""
         assert not (capture / "cell-003.txt").exists()
         assert (recording / "capture/sessions/002/cell-001.txt").read_bytes() == b""
-        assert "rejected source" in (recording / "sessions/session-001.qmd").read_text()
+        assert (
+            "rejected source"
+            in (recording / "sessions/session-001/session.qmd").read_text()
+        )
         assert all(e["sequence"] == i + 1 for i, e in enumerate(events(recording)))
         for path in recording.rglob("*"):
             if path.is_file():
@@ -411,7 +510,12 @@ def test_sessions_without_cells_keep_shutdown_in_startup(
             2,
         ]
         assert not any(e["event"] == "cell_started" for e in capture)
-        assert not list((recording / "sessions").glob("*.qmd"))
+        assert not client.bundle_notices
+        assert not list((recording / "sessions").glob("session-*"))
+        assert sorted(recording.rglob("*.png")) == [
+            recording / f"capture/sessions/{worker:03}/startup-001.png"
+            for worker in (1, 2)
+        ]
         assert sorted(
             p.relative_to(recording).as_posix() for p in recording.rglob("*.txt")
         ) == ["capture/sessions/001/startup.txt", "capture/sessions/002/startup.txt"]
@@ -443,7 +547,7 @@ def test_projection_failure_preserves_capture_and_finalizes_files(
             client.initialize_and_list_tools()
             client.expect("zod: first\n", r="echo first")
             (recording,) = (workspace / ".agents/console/sessions").iterdir()
-            qmd = recording / "sessions/session-001.qmd"
+            qmd = recording / "sessions/session-001/session.qmd"
             qmd.unlink()
             qmd.mkdir()
             client.expect("zod: second\n", r="echo second")

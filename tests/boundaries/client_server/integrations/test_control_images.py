@@ -208,8 +208,15 @@ def test_previews_images_without_consuming_or_reaccounting(
                 markdown = (recording / "transcript.md").read_text()
                 assert public_artifact["path"] in markdown, markdown
                 assert hidden_artifact["path"] not in markdown, markdown
-                (qmd,) = (recording / "sessions").glob("*.qmd")
+                (qmd,) = (recording / "sessions").glob("session-*/session.qmd")
                 assert hidden_source not in qmd.read_text(), qmd.read_text()
+                report = qmd.with_suffix(".md").read_text()
+                assert (
+                    hidden_source not in report and "image-000002.png" not in report
+                ), report
+                (portable,) = (qmd.parent / "images").iterdir()
+                assert portable.read_bytes() == public_image
+                assert f"](<images/{portable.name}>)" in report, report
                 journal = (recording / "capture/events.jsonl").read_text()
                 assert public_encoded not in journal and hidden_encoded not in journal
                 assert "still recorded" in journal, journal

@@ -54,6 +54,10 @@ Keep them available while the chat is using them.
 `console_tools()` discovers every advertised tool without requiring a particular name.
 For dependent calls through `chat$chat_async()`, select `tool_mode = "sequential"`.
 
+The first reply for a [session bundle](API.md#session-bundle-paths) includes a separate text object with planned source and report paths on the Console host.
+The files may still be in progress.
+When a requirements inspection includes this notice, the complete JSON declaration follows it in a separate text object.
+
 `console_tools()` uses Console on `PATH` or launches the latest published release through `reticulate::uv_run_tool()`.
 If the executable rejects an option such as `deny_if_exists`, [check which version the R package uses](../r/README.md#select-console).
 

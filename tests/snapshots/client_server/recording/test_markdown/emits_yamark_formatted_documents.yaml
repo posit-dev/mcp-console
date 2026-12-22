@@ -69,4 +69,5 @@ result:
 ---
 generated documents:
   transcript.md: Yamark formatted
-  sessions/session-001.qmd: Yamark formatted
+  sessions/session-001/session.qmd: Yamark formatted
+  sessions/session-001/session.md: Yamark formatted

@@ -30,6 +30,7 @@ from support.assertions import last_result_text, last_tool_text
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
+from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient, stop_client
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.r import r_test_environment, reference_plots, startup_r_package
@@ -128,7 +129,7 @@ def test_materializes_records_only_for_console_use(
         assert len(sessions) == 1, sessions
         assert not (workspace / ".mcp-console").exists(), workspace
         assert (sessions[0] / "transcript.md").is_file(), sessions
-        assert (sessions[0] / "sessions/session-001.qmd").is_file(), sessions
+        assert (sessions[0] / "sessions/session-001/session.qmd").is_file(), sessions
         assert (sessions[0] / "capture/sessions/001").is_dir(), sessions
         assert (cell_output_path(sessions[0], 1)).read_text() == "zod: echo\n"
         events = live_recording_events(sessions[0])
@@ -207,9 +208,19 @@ def test_selects_existing_project_or_home_recording_directory(
             ) as client:
                 client.initialize_and_list_tools()
                 assert not (home / ".agents").exists()
+                if case == "console home":
+                    # A new project directory cannot divert a planned recording.
+                    project_console.mkdir(parents=True)
                 client.send(r="preview huge line")
                 recording_root = project_console if in_project else console_home
                 (session,) = (recording_root / "sessions").iterdir()
+                (notice,) = client.bundle_notices
+                planned = bundle_path(notice)
+                assert (
+                    planned
+                    == (session.resolve() if in_project else session)
+                    / "sessions/session-001"
+                ), (case, planned, session)
                 log = session / "capture/sessions/001/cell-001.txt"
                 assert log.is_file(), log
                 public_path = (
@@ -249,24 +260,19 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         home = Path(os.fsdecode(os.fsencode(temporary) + b"/home-\xff"))
         workspace = root / "workspace"
         workspace.mkdir()
-        project_console = workspace / ".agents/console"
-        project_console.mkdir(parents=True)
-        (project_console / "config.yaml").write_text("{}\n", encoding="utf-8")
         environment = os.environ | {"HOME": str(home)}
         environment.pop("MCP_CONSOLE_HOME", None)
         with McpClient(
             binary,
-            ("serve", "--no-sandbox", "--worker", str(zod)),
+            ("serve", "--no-config", "--no-sandbox", "--worker", str(zod)),
             environment=environment,
             current_directory=workspace,
             record_in_project=False,
             use_home_configuration=True,
         ) as client:
             client.initialize_and_list_tools()
-            # Configuration was captured at launch; recording is selected on send.
-            (project_console / "config.yaml").unlink()
-            project_console.rmdir()
             client.send(r="echo echo")
+            assert not client.bundle_notices
             assert client.transcript[-1]["result"] == {
                 "content": [{"type": "text", "text": "zod: echo\n"}],
                 "isError": False,
@@ -357,7 +363,7 @@ def test_updates_quarto_without_rereading_journal(
             client.recording_receipts = False
 
             client.send(python="echo second")
-            projection = session / "sessions/session-001.qmd"
+            projection = session / "sessions/session-001/session.qmd"
             wait_for_checkpoint(
                 lambda: (
                     projection
@@ -419,7 +425,7 @@ def test_records_tool_calls_and_images(
             requirements={"r": ["praise"]},
         )
         session = next((workspace / ".agents/console" / "sessions").iterdir())
-        quarto_path = session / "sessions/session-001.qmd"
+        quarto_path = session / "sessions/session-001/session.qmd"
         initial_quarto = quarto_path.read_text(encoding="utf-8")
         # Retain the old inode while checking atomic replacement. An unlinked
         # inode can otherwise be reused immediately on Linux filesystems.
@@ -541,8 +547,15 @@ def test_records_tool_calls_and_images(
             "discarded_bytes": 0,
             "retention_limit_bytes": CELL_OUTPUT_RETENTION_LIMIT,
         }, events[3]
+        notice = events[4]["result"]["content"][0]
+        assert notice == {
+            "type": "text",
+            "text": client.bundle_notices[0],
+            "_meta": {"mcp-console/session-bundle": True},
+        }, notice
         assert events[4]["result"] == {
             "content": [
+                notice,
                 {"type": "text", "text": "before image\n"},
                 {
                     "type": "image",
@@ -596,7 +609,7 @@ def test_records_tool_calls_and_images(
             event.get("request", {}).get("name") != "missing" for event in events
         ), events
 
-        image_path = session / events[4]["result"]["content"][1]["path"]
+        image_path = session / events[4]["result"]["content"][2]["path"]
         output_path = session / events[3]["path"]
         image_bytes = image_path.read_bytes()
         assert image_bytes == base64.b64decode(PNG_1X1), image_path
@@ -612,6 +625,8 @@ def test_records_tool_calls_and_images(
                 session / "capture/sessions",
                 session / "capture/sessions/001",
                 session / "sessions",
+                quarto_path.parent,
+                quarto_path.parent / "images",
             )
         }
         assert set(directory_modes.values()) == {0o700}, directory_modes
@@ -621,6 +636,8 @@ def test_records_tool_calls_and_images(
                 session / "capture" / "events.jsonl",
                 markdown_path,
                 quarto_path,
+                quarto_path.with_suffix(".md"),
+                quarto_path.parent / "images/image-000001.png",
                 image_path,
                 output_path,
             )
@@ -629,6 +646,7 @@ def test_records_tool_calls_and_images(
         assert output_path.stat().st_mode & 0o777 == 0o400
         assert set(file_modes.values()) == {0o400}, file_modes
 
+        notice["text"] = normalize_bundle_locations(notice["text"])
         for event in events:
             assert event["at"].endswith("Z"), event
             datetime.fromisoformat(event["at"])
@@ -671,7 +689,9 @@ def test_records_tool_calls_and_images(
                             "files": [
                                 "capture/events.jsonl",
                                 "transcript.md",
-                                "sessions/session-001.qmd",
+                                "sessions/session-001/session.qmd",
+                                "sessions/session-001/session.md",
+                                "sessions/session-001/images/image-000001.png",
                                 "capture/sessions/001/cell-001-001.png",
                                 "capture/sessions/001/cell-001.txt",
                             ],
@@ -819,7 +839,14 @@ def test_keeps_recording_after_cell_output_failure(
             1,
             3,
         ], events
-        return client.finish()
+        transcript = client.finish()
+        report = (session / "sessions/session-001/session.md").read_text()
+        assert (
+            report.index("## Cell 002")
+            < report.index(failure)
+            < report.index("## Cell 003")
+        )
+        return transcript
 
 
 @executions(DIRECT, SANDBOXED)
@@ -868,7 +895,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
                 client=client,
             )
 
-        source = "sessions/session-001.qmd"
+        source = "sessions/session-001/session.qmd"
         wait_for_link(source)
         quarto = session / source
         before_release = live_recording_events(session)
@@ -1173,7 +1200,7 @@ def test_records_early_calls_before_discovery(binary: Path) -> Transcript:
             markdown = (session / "transcript.md").read_text()
             assert markdown.index("## Call 1:") < markdown.index("## Call 2:"), markdown
             assert "## Runtime discovery" not in markdown, markdown
-            quarto = (session / "sessions/session-001.qmd").read_text()
+            quarto = (session / "sessions/session-001/session.qmd").read_text()
             assert "environment: unknown" not in quarto, quarto
             assert "eval: false" not in quarto, quarto
             return [{"early_call_and_result_precede_discovery": True}]
@@ -1320,7 +1347,8 @@ def test_records_early_calls_when_discovery_fails(binary: Path) -> Transcript:
                 if event["event"] == "process_output"
             )
             assert not any(event["event"] == "worker_started" for event in events)
-            assert not list((session / "sessions").glob("*.qmd"))
+            assert not client.bundle_notices
+            assert not list((session / "sessions").glob("session-*/session.*"))
             assert (
                 "stop('failed discovery ran the cell')"
                 in (session / "transcript.md").read_text()
@@ -1471,7 +1499,7 @@ def test_preserves_early_requirements_in_published_quarto(binary: Path) -> Trans
                 assert last_tool_text(client).endswith("[1] 42\n")
                 transcript = client.finish()
             (recording,) = (root / ".agents/console/sessions").iterdir()
-            quarto = (recording / "sessions/session-001.qmd").read_text()
+            quarto = (recording / "sessions/session-001/session.qmd").read_text()
             assert "    - praise\n" in quarto, quarto
             assert "```{r}\n#| error: true\n42L\n```" in quarto, quarto
             assert "eval: false" not in quarto, quarto

@@ -287,8 +287,7 @@ impl Client {
             let validation = readiness
                 .and_then(|()| self.validate_initial_cell(cell.language, requirements.as_ref()));
             if let Err(error) = validation {
-                evaluation.associate_waiting_session();
-                Response::tool_error(error).recover_to(self.0.output.clone());
+                evaluation.reject_initial_cell(error);
                 // Completion admits the next cell; release startup ownership first.
                 drop(startup);
                 evaluation.complete_cell(Ok(()));
@@ -421,7 +420,7 @@ impl Client {
         )
         .map_err(|mut failure| {
             if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.startup_failed(&failure.message);
+                failure.record_startup_failure(recording);
             }
             if let Err(clear_error) = self.clear_worker_stop_handle(generation) {
                 failure.message.push_str(&format!(
@@ -442,9 +441,7 @@ impl Client {
     ) -> Result<(), SendFailure> {
         let replacing = matches!(&*worker, WorkerState::Stopped);
         if !matches!(&*worker, WorkerState::Running(_)) {
-            if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.worker_starting();
-            }
+            self.0.output.worker_starting();
             #[cfg(any(unix, windows))]
             if let Some(preparation) = &*self
                 .0

@@ -1,0 +1,11 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: print('after control')
+result:
+  content:
+    - type: text
+      text: |
+        after control
+  isError: false

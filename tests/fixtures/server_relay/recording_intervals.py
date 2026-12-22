@@ -18,6 +18,8 @@ def notify(name: str) -> None:
 
 
 mode = os.environ["CAPTURE_SCENARIO"]
+if mode == "late_entry":
+    gate("acquire")
 lost_owner = mode in {"lost_startup_owner", "lost_post_owner"}
 if lost_owner:
     marker = Path(os.environ["CAPTURE_GATES"]) / "relay-launched"

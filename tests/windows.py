@@ -26,9 +26,10 @@ import unittest
 import zipfile
 
 from windows_gate import Gate
-from support.checkpoints import wait_for_path
+from support.checkpoints import wait_for_path, wait_for_checkpoint
 from support.installation import native_console
 from support.normalization import code
+from support.bundles import bundle_path, extract_bundle_notices
 from support.r import r_duckdb_snapshot_environment, r_test_environment
 from support.windows_mxc import requires_mxc
 from windows_distribution import NATIVE_SUFFIXES, inspect_artifacts
@@ -102,6 +103,7 @@ class Session:
             )
         (Path(self.directory.name) / ".agents/console").mkdir(parents=True)
         self.errors = tempfile.TemporaryFile()
+        self.bundle_notices = []
         command = [str(binary or BINARY), "serve"]
         if not sandbox:
             command.append("--no-sandbox")
@@ -212,7 +214,12 @@ class Session:
                 )
             if response.get("id") == self.sequence:
                 assert "error" not in response, response
-                return response["result"]
+                result = response["result"]
+                if method == "tools/call" and params.get("name") == "send":
+                    self.bundle_notices.extend(
+                        extract_bundle_notices(result["content"])
+                    )
+                return result
 
     def initialize(self):
         self.server_info = self.request(
@@ -2176,21 +2183,35 @@ class WindowsConsole(unittest.TestCase):
                 result = session.send(control="restart", r="42", timeout_ms=10000)
                 self.assertFalse(result.get("isError"), result)
                 self.assertIn("42", json.dumps(result))
-        (recording,) = (
+        self.assertEqual(len(session.bundle_notices), 13)
+        bundles = [bundle_path(text) for text in session.bundle_notices]
+        recording = bundles[0].parent.parent
+        # Publishing the final report follows all preceding source updates.
+        wait_for_path(
+            bundles[-1] / "session.md",
+            "last replacement report",
+            timeout=session.timeout,
+        )
+        # The launch directory can use an 8.3 spelling of the temp directory.
+        (actual,) = (
             Path(session.directory.name) / ".agents/console/sessions"
         ).iterdir()
+        self.assertTrue(recording.samefile(actual), (recording, actual))
         source_documents = [
-            recording / f"sessions/session-{session_id:03}.qmd"
+            recording / f"sessions/session-{session_id:03}/session.qmd"
             for session_id in range(1, 14)
         ]
+        self.assertEqual([path.parent for path in source_documents], bundles)
         self.assertEqual(
-            sorted((recording / "sessions").glob("*.qmd")), source_documents
+            sorted((recording / "sessions").glob("session-*/session.qmd")),
+            source_documents,
         )
         self.assertFalse((recording / "transcript.qmd").exists())
         for path in (
             recording / "capture/events.jsonl",
             recording / "transcript.md",
             *source_documents,
+            *(bundle / "session.md" for bundle in bundles),
         ):
             self.assertTrue(path.stat().st_mode & 0o222, path)
         for path in source_documents:
@@ -2218,6 +2239,8 @@ class WindowsConsole(unittest.TestCase):
                 "42\n",
             )
 
+        for bundle in bundles:
+            self.assertIn("42\n```", (bundle / "session.md").read_text())
         for path in recording.rglob("*"):
             if path.is_file():
                 self.assertFalse(path.stat().st_mode & 0o222, path)
@@ -2675,6 +2698,92 @@ class WindowsConsole(unittest.TestCase):
         self.assertIn("exited", json.dumps(result))
         result = session.send(r="42L")
         self.assertIn("42", json.dumps(result))
+
+    def test_bundle_junction_cannot_redirect_host_writes(self):
+        session = self.session()
+        session.expect("ready", python="print('ready')")
+        (notice,) = session.bundle_notices
+        first = bundle_path(notice)
+        wait_for_path(first / "session.md", "first report", timeout=session.timeout)
+        # Active Windows report handles pin their directory names. A junction
+        # can still be planted for a replacement before its first source.
+        session.send(control="restart")
+        bundle = first.parent / "session-002"
+        self.assertFalse(bundle.exists())
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary)
+            subprocess.run(
+                ["cmd.exe", "/d", "/c", "mklink", "/J", str(bundle), str(target)],
+                check=True,
+                capture_output=True,
+            )
+            try:
+                session.expect("still running", python="print('still running')")
+                session.process.stdin.close()
+                self.assertEqual(session.process.wait(timeout=15), 0)
+                self.assertEqual(list(target.iterdir()), [])
+                session.errors.seek(0)
+                self.assertIn(
+                    b"transcript projections disabled:", session.errors.read()
+                )
+            finally:
+                bundle.rmdir()
+
+    def test_shutdown_discards_unpublished_capture(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            hooks = root / "hooks"
+            hooks.mkdir()
+            (hooks / "sitecustomize.py").write_text(
+                # fmt: python
+                code("""
+                    import sys
+                    from pathlib import Path
+
+                    if "_mcp_console_services" in sys.modules:
+                        print("unpublished startup output", flush=True)
+                        Path("startup-ready").touch()
+                    """)
+            )
+            session = Session(
+                {
+                    **os.environ,
+                    "RETICULATE_PYTHON": sys.executable,
+                    "RETICULATE_PYTHONPATH": str(hooks),
+                    "TMP": str(scratch),
+                    "TEMP": str(scratch),
+                    "TMPDIR": str(scratch),
+                }
+            )
+            try:
+                session.initialize()
+                wait_for_path(
+                    Path(session.directory.name) / "startup-ready",
+                    "worker startup without send",
+                    timeout=session.timeout,
+                )
+                capture = wait_for_checkpoint(
+                    lambda: next(
+                        (
+                            path
+                            for path in scratch.iterdir()
+                            if (path / "capture/events.jsonl").is_file()
+                        ),
+                        None,
+                    ),
+                    "unpublished capture observed",
+                    root=scratch,
+                    recursive=True,
+                    timeout=session.timeout,
+                )
+                self.assertFalse(
+                    (Path(session.directory.name) / ".agents/console/sessions").exists()
+                )
+            finally:
+                session.close()
+            self.assertFalse(capture.exists())
 
     def test_eof_retires_running_worker(self):
         session = self.session()

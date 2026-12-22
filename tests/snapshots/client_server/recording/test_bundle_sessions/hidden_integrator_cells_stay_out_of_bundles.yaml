@@ -1,0 +1,21 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |-
+
+        [idle]
+  isError: false
+---
+send:
+  python: print('visible')
+result:
+  content:
+    - type: text
+      text: |
+        visible
+  isError: false

@@ -13,7 +13,7 @@ from .dispatch import dispatch
 from .preparation import prepare_r
 from .probes import configure_blocked_sideband, stall_sideband_reader
 from .protocol import open_sideband, send, send_output
-from .output import PNG_1X1
+from .output import PNG_1X1, send_rejected_image
 from .startup import configure_startup
 from .state import LoopAction, WorkerContext
 
@@ -49,6 +49,8 @@ def main() -> None:
     if os.environ.get("ZOD_RECORDING_STARTUP") == "1":
         send_output(context.writer, "startup text\n")
         context.recording_startup_pending = False
+    elif os.environ.get("ZOD_RECORDING_STARTUP") == "rejected image":
+        send_rejected_image(context)
     if startup_callback:
         send(
             context.writer,

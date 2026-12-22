@@ -947,13 +947,25 @@ class ReleaseScriptTests(ReleaseFixture):
                     }
                     if os.environ.get("FAKE_MCP_EVALUATION_HANG"):
                         signal.pause()
+                    content = [{"type": "text", "text": output}]
+                    if language == "python" and (
+                        position := os.environ.get("FAKE_MCP_BUNDLE_NOTICE")
+                    ):
+                        content.insert(
+                            int(position),
+                            {
+                                "type": "text",
+                                "text": "session bundle location\\n",
+                                "_meta": {"mcp-console/session-bundle": True},
+                            },
+                        )
                     print(
                         json.dumps(
                             {
                                 "jsonrpc": "2.0",
                                 "id": evaluation["id"],
                                 "result": {
-                                    "content": [{"type": "text", "text": output}],
+                                    "content": content,
                                     "isError": False,
                                 },
                             }
@@ -2181,6 +2193,29 @@ class ReleaseScriptTests(ReleaseFixture):
                 text=True,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_smoke_wheel_accepts_a_bundle_notice_only_as_a_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            environment, wheel, cargo_bin = self.smoke_environment(directory)
+            for position in (0, 1):
+                environment["FAKE_MCP_BUNDLE_NOTICE"] = str(position)
+                result = self.run_script(
+                    "smoke-wheel",
+                    str(wheel),
+                    str(cargo_bin),
+                    "--target",
+                    "aarch64-apple-darwin",
+                    cwd=directory,
+                    env=environment,
+                )
+                if position == 0:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(
+                        "unexpected python evaluation response", result.stderr
+                    )
 
     def test_smoke_wheel_evaluates_peers_and_bounds_response_waits(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:

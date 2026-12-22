@@ -41,6 +41,14 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 #[derive(Clone)]
 struct PollAll(bool);
 
+pub(crate) fn polls_all_sessions(request: &CallToolRequestParams) -> bool {
+    request.arguments.as_ref().is_none_or(|arguments| {
+        arguments
+            .iter()
+            .all(|(key, value)| key == "timeout_ms" || (key == "note" && value.is_null()))
+    })
+}
+
 #[derive(Clone)]
 struct ConsoleServer {
     startup: startup::Startup,
@@ -68,7 +76,6 @@ impl ConsoleServer {
         tool_settings: crate::settings::Tool,
         session_settings: crate::settings::Sessions,
     ) -> Result<Self, String> {
-        let recording_directory = std::env::current_dir();
         let (languages, language_setting) = match visibility {
             Some(languages) => (languages, "languages"),
             None => (Languages::from_environment()?, LANGUAGES_ENV),
@@ -94,12 +101,7 @@ impl ConsoleServer {
         );
         let runtime = Arc::new(startup::Runtime {
             worker: crate::worker_client::Client::pending(session_pool.default_slot()),
-            transcript: crate::transcript::Transcript::pending(
-                recording_directory
-                    .as_ref()
-                    .cloned()
-                    .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-            ),
+            transcript: crate::transcript::Transcript::pending(std::env::current_dir()),
         });
         let prelaunch = worker.is_none();
         let uses_client_profile = sandbox
@@ -155,20 +157,7 @@ impl ConsoleServer {
                         started,
                     )?
                 };
-                let transcript = crate::transcript::Transcript::configured(
-                    recording_directory
-                        .as_ref()
-                        .cloned()
-                        .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-                    configuration.dynamic_resolution(),
-                    configuration.python_preparation(),
-                    !configuration.python_only(),
-                    configuration.startup_declaration(),
-                );
-                Ok(startup::PreparedRuntime {
-                    configuration,
-                    transcript,
-                })
+                Ok(configuration)
             },
         );
         if !uses_client_profile {
@@ -615,11 +604,7 @@ impl ServerHandler for ConsoleServer {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("default");
         let transcript = self.startup.runtime().transcript.for_session(session);
-        let poll_all = request.arguments.as_ref().is_none_or(|arguments| {
-            arguments
-                .iter()
-                .all(|(key, value)| key == "timeout_ms" || (key == "note" && value.is_null()))
-        });
+        let poll_all = polls_all_sessions(&request);
         let selected = self.sessions.get(session);
         context.extensions.insert(PollAll(poll_all));
         let admitted = tokio::select! {
@@ -741,7 +726,9 @@ impl ServerHandler for ConsoleServer {
         {
             result.meta.get_or_insert_default().extend(metadata);
         }
-        transcript.finish(call, &result);
+        if let Some(notices) = transcript.finish_send(call, &mut result, poll_all) {
+            delivery.register_notices(notices);
+        }
         operation.complete();
         recording.response(result)
     }

@@ -25,6 +25,15 @@ result:
   content:
     - type: text
       text: |
+        Planned session bundle on the Console host: "<recording>/sessions/session-001"
+        Source: "<recording>/sessions/session-001/session.qmd"
+        Report: "<recording>/sessions/session-001/session.md"
+        Session: "default"
+        Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
+      _meta:
+        mcp-console/session-bundle: true
+    - type: text
+      text: |
         before image
     - type: image
       data: <PNG byte-identical to live Rscript page 1>

@@ -118,6 +118,8 @@ pub(super) enum Event<'a> {
     },
     ToolCall {
         call_id: u64,
+        #[serde(skip_serializing_if = "default_session")]
+        session: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         note_target: Option<super::NoteTarget>,
         request_id: &'a RequestId,
@@ -134,6 +136,10 @@ pub(super) enum Event<'a> {
         path: &'a str,
         mime_type: &'a str,
         bytes: usize,
+        // Borrow the queued bytes for projection only. The journal names
+        // the raw artifact and never stores the payload.
+        #[serde(skip)]
+        data: &'a [u8],
     },
     CellOutput {
         owner: super::Owner,

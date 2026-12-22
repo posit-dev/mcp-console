@@ -140,7 +140,9 @@ Declarations are not package inventories or lockfiles.
 Control receipts do not collect pending MCP output or shared preparation diagnostics.
 
 `recording` returns absolute `directory`, `markdown`, and `qmd` paths plus a `worker_id`.
-QMD is null until the selected worker has recorded source or notes; unavailable Markdown produces `projection_unavailable`.
+The `qmd` path points to the selected worker's `session.qmd` beside its `session.md` report and is null until that worker has recorded source or notes.
+Unavailable projections produce `projection_unavailable`.
+This request waits for the recording writer and leaves [bundle notices](API.md#session-bundle-paths) for the MCP client.
 Like other control requests, it activates recording.
 Its `worker_id` is the recording's global identity, distinct from the per-name typed-output identity used by other operations.
 
@@ -437,7 +439,8 @@ Subscription snapshots are not individually journaled; output inspection records
 [Recording limits and failure rules](RECORDING_REFERENCE.md) still apply.
 
 `record` defaults to true.
-`record: false` omits an evaluation's call, result, and associated output from Markdown and QMD, while preserving journal/raw capture.
+`record: false` omits an evaluation's call, result, and associated output from the transcript and session bundle, including image links and portable image copies.
+Journal events and raw capture remain available.
 Inspection does not add entries to those human-readable documents.
 This setting does not hide objects from later code or add data isolation.
 

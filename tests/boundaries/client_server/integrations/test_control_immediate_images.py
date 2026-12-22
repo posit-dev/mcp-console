@@ -12,9 +12,10 @@ from boundaries.client_server.integrations.test_control import ControlClient
 from support.assertions import assert_result_content
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
+from support.evidence import compact_text
 from support.execution import RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code, normalize_recording
-from support.previews import recording_events
+from support.previews import assert_preview, recording_events
 from support.records import TranscriptWithCompanions
 from support.requirements import POSIX, requires
 from support.suites import run_this_suite
@@ -61,16 +62,28 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                 entered.wait(client=client)
                 with ControlClient(endpoint) as control:
                     images = []
-                    for record, values in ((True, [1, 2]), (False, [2, 1])):
+                    for record, values, unit in (
+                        (True, [1, 2], "p"),
+                        (False, [2, 1], "q"),
+                    ):
                         result = control.request(
                             op="evaluate",
                             language="python",
                             execution="immediate",
                             record=record,
-                            code=f"_ = plt.plot({values!r}); plt.show()",
+                            # fmt: python
+                            code=code(f"""
+                                print("{unit}" * 9000)
+                                _ = plt.plot({values!r})
+                                plt.show()
+                                print("{unit}" * 9000)
+                                """),
                         )
                         assert result["result"]["execution_error"] is None, result
-                        (image,) = result["result"]["content"]
+                        head, image, tail = result["result"]["content"]
+                        assert_preview(
+                            head["text"] + tail["text"], (unit * 9000 + "\n") * 2
+                        )
                         assert image["type"] == "image", result
                         images.append(base64.b64decode(image["data"], validate=True))
                     release.release()
@@ -109,8 +122,16 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                     and e["call_id"] == ordinary["call_id"]
                 ]
                 markdown = (recording / "transcript.md").read_text()
-                (qmd,) = (recording / "sessions").glob("*.qmd")
+                (qmd,) = (recording / "sessions").glob("session-*/session.qmd")
                 source_document = qmd.read_text()
+                report = qmd.with_suffix(".md").read_text()
+                assert "Unexecuted submission" not in report, report
+                assert report.count("## Submission\n") == 1, report
+                submission = report.split("## Submission\n")[1]
+                before, after = submission.split("![Recorded image]")
+                assert before.index("p" * 64) < before.index("[output omitted:")
+                assert after.index("_Output omitted here.") < after.index("p" * 64)
+                assert "q" * 64 not in report and "q" * 64 not in markdown
                 assert "Image not retained" not in markdown, markdown
                 for call, artifact, image, record in zip(
                     calls, artifacts, images, (True, False)
@@ -125,6 +146,10 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                     assert artifact["owner"] == expected_owner, artifact
                     assert (recording / artifact["path"]).read_bytes() == image
                     assert (artifact["path"] in markdown) is record, markdown
+                    link = f"images/image-{artifact['artifact_id']:06}.png"
+                    assert (link in report) is record
+                    assert (qmd.parent / link).is_file() is record
+                    assert (call["request"]["arguments"]["python"] in report) is record
                     assert (
                         call["request"]["arguments"]["python"] in source_document
                     ) is record
@@ -139,7 +164,7 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                         if e["event"] == "tool_result"
                         and e["call_id"] == call["call_id"]
                     ]
-                    (block,) = result["result"]["content"]
+                    _, block, _ = result["result"]["content"]
                     assert block["path"] == artifact["path"], result
                     assert block.get("retained", True), result
                     assert all(part["owner"] is None for part in result["parts"]), (
@@ -151,9 +176,10 @@ def test_retains_immediate_images_without_claiming_foreground_recording(
                     recording / artifacts[-1]["path"]
                 ).read_bytes() == ordinary_bytes
                 for entry in control.transcript:
-                    entry["response"]["result"]["content"][0]["data"] = (
-                        "<PNG byte-identical to captured immediate plot>"
-                    )
+                    head, image, tail = entry["response"]["result"]["content"]
+                    image["data"] = "<PNG byte-identical to captured immediate plot>"
+                    for part in (head, tail):
+                        part["text"] = compact_text(part["text"], "p", "q")
                 return TranscriptWithCompanions(
                     transcript, {"control.yaml": control.transcript}
                 )

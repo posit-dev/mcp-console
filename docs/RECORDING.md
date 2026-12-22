@@ -8,11 +8,19 @@ Review them before sharing.
 
 ## Read the recording {#location-and-files}
 
-Ask the agent for the recording's path, then open `transcript.md` in that directory.
-It shows calls and results across all worker sessions, including recorded images and links to retained output.
-Links labeled “Session NNN source (QMD)” open source documents in `sessions/session-NNN.qmd`.
-Each contains the notes, code, and environment metadata for one worker lifetime; a restart begins a new document.
-Recorded results and images remain in `transcript.md` and the capture files.
+Ask the agent for the session paths it received from Console.
+The first reply for a recorded session bundle gives the planned locations of `session.qmd` and `session.md` on the Console host.
+The files may still be in progress and can be missing or incomplete if recording fails.
+The paths grant no additional filesystem access.
+
+Open `session.md` to see notes, code, result previews, and images without running the code again.
+To share a session, copy its whole `sessions/session-NNN/` directory, including `images/` if present.
+The image links are relative to the report.
+For a complete copy, wait for the Console process to exit normally and check the files before sharing.
+Each named worker and each replacement has its own directory.
+
+Open `transcript.md` at the root of the recording to follow calls and results across sessions.
+It links to each session's source and report and to retained output.
 See the [recording reference](RECORDING_REFERENCE.md) for file layout, retention, and application-controlled omissions.
 
 The recording documents what happened; it does not save the live Python objects, R objects, or in-memory database for a later session.
@@ -38,7 +46,7 @@ It can also stand alone between cells:
 }
 ```
 
-Notes appear as prose in `transcript.md` and the associated session QMD, before code submitted in the same call.
+Notes appear in the transcript, report, and session QMD before code submitted in the same call.
 A note-only call returns without waiting for a running cell or collecting its output.
 You can use these annotations to retrace an investigation or draft a narrative when reviewing the recording.
 
@@ -49,7 +57,7 @@ When a response leaves out text, a notice points to the existing log file and sa
 The agent can read that file with its client's file-reading tools, without running the code again.
 
 The agent can also read the log while the code is still running.
-Console updates the log before sending each response.
+Check the [recording warnings](RECORDING_REFERENCE.md#recording-failures) if the writer falls behind.
 Reading it does not remove output from later responses.
 
 Logs contain the text that R, Python, or SQL displayed.
@@ -61,14 +69,14 @@ Reference: [Retrieve the last SQL result](RUNTIME_REFERENCE.md#retrieve-the-last
 
 ## Turn the code into a report {#render-a-reviewed-copy}
 
-Each `sessions/session-NNN.qmd` is a starting point for a report, **not a replay or checkpoint**.
+Use `sessions/session-NNN/session.qmd` as a starting point for an executable report.
 It includes failed evaluations and rejected source, and omits interactive input, polling, controls, output, and images.
 Review the recording to decide which code belongs in the report.
 
 Completed files are read-only; copy a document before editing:
 
 ```sh
-cp sessions/session-001.qmd report.qmd
+cp sessions/session-001/session.qmd report.qmd
 ```
 
 Review the code, inputs, package declarations, and evaluation settings in `report.qmd`.

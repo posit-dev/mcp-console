@@ -53,6 +53,8 @@ struct EvaluationState {
     input_request: Option<InputRequest>,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
+    /// The interval at source association, then at entry, survives retirement.
+    output_owner: Option<crate::transcript::Owner>,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
     waiting: bool,
@@ -153,7 +155,7 @@ impl Evaluation {
         Self {
             id: next_id(),
             origin: Origin::Mcp,
-            omit_from_projections: transcript.take_projection_omission(call_id),
+            omit_from_projections: transcript.projection_omitted(call_id),
             admission: super::admission::CellAdmission::new(
                 generation,
                 transcript.clone(),
@@ -173,6 +175,7 @@ impl Evaluation {
                 controlled_completion,
                 input_request: None,
                 cell_entered: false,
+                output_owner: None,
                 execution_error: None,
                 waiting: false,
                 retired: false,
@@ -456,9 +459,10 @@ impl Evaluation {
             .state
             .lock()
             .map_err(|_| "worker evaluation state lock poisoned".to_string())?;
-        let additional = self
+        let (additional, owner) = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
+        state.output_owner = state.output_owner.or(owner);
         state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
             prelude.extend_stream(additional);
@@ -477,7 +481,7 @@ impl Evaluation {
         if state.cell_entered {
             return Err("worker sent a duplicate cell start".into());
         }
-        let idle = self.output.begin_cell_output(
+        let (idle, owner) = self.output.begin_cell_output(
             state.entry_gap,
             &self.transcript,
             self.call_id,
@@ -489,6 +493,7 @@ impl Evaluation {
             None => state.idle_prelude = Some(idle),
         }
         state.cell_entered = true;
+        state.output_owner = owner;
         Ok(())
     }
 
@@ -507,17 +512,26 @@ impl Evaluation {
         Ok(())
     }
 
-    pub(super) fn associate_waiting_session(&self) {
+    pub(super) fn associate_waiting_session(&self) -> Option<crate::transcript::Owner> {
         // Restart retires the evaluation under this lock before changing
         // workers. Keep it held while selecting the pending source's owner.
-        let state = self.state.lock().expect("evaluation state");
-        if !state.retired {
-            self.transcript.associate_waiting_call(self.call_id);
+        let mut state = self.state.lock().expect("evaluation state");
+        if !state.retired
+            && let Some(owner) = self.transcript.associate_current_call(self.call_id)
+        {
+            // Startup may fail before the operation can attach to the tape.
+            state.output_owner = Some(owner);
         }
+        state.output_owner
     }
 
     pub(super) fn associate_session(&self) {
         self.transcript.associate_current_call(self.call_id);
+    }
+
+    pub(super) fn reject_initial_cell(&self, error: String) {
+        let owner = self.associate_waiting_session();
+        self.output.recover_validation(error, self.call_id, owner);
     }
 
     /// Queues text and briefly defers any outstanding input report for its receipt.
@@ -778,7 +792,8 @@ impl Evaluation {
         state.input_request = None;
         state.completion_cut = None;
         self.finish_cell_output();
-        self.output.push_failure(failure);
+        self.output
+            .push_failure(failure.for_evaluation(state.output_owner.take()));
         state.phase = EvaluationPhase::ReplacementStarting;
         self.changed.notify_one();
     }
@@ -806,12 +821,14 @@ impl Evaluation {
             self.admission.finish(super::admission::CellOutcome::Failed);
         }
         if let Some(error) = validation {
-            Response::tool_error(error).recover_to(self.output.clone());
+            self.output
+                .recover_validation(error, self.call_id, state.output_owner);
         }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
         {
-            self.output.push_failure(failure);
+            self.output
+                .push_failure(failure.for_evaluation(state.output_owner.take()));
         }
         state.phase = EvaluationPhase::Complete(completion);
         state.completion_cut = Some(self.finish_cell_output());

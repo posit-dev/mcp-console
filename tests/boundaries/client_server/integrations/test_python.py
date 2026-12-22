@@ -17,6 +17,12 @@ sys.path.insert(0, str(ROOT / "python"))
 
 import mcp_console
 from mcp_console import AsyncMCPConsole, MCPConsole
+from support.bundles import (
+    evaluation_output,
+    extract_bundle_notices,
+    normalize_bundle_locations,
+    split_bundle_notice,
+)
 from support.client import server_identity
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.r import r_test_environment, reference_plots
@@ -201,7 +207,10 @@ def test_clients_record_notes_with_and_without_code(binary: Path) -> Transcript:
             output = console.send(**arguments)
             output = await output if inspect.isawaitable(output) else output
             outputs.append(output.text)
-        assert outputs == ["42\n", "[done]"], outputs
+        assert [evaluation_output(output) for output in outputs] == [
+            "42\n",
+            "[done]",
+        ], outputs
         return outputs
 
     async def run() -> Transcript:
@@ -252,7 +261,7 @@ def test_clients_record_notes_with_and_without_code(binary: Path) -> Transcript:
                 )
         return transcript
 
-    return asyncio.run(run())
+    return normalize_bundle_locations(asyncio.run(run()))
 
 
 def test_clients_preserve_session_selection_and_omission(binary: Path) -> Transcript:
@@ -381,7 +390,9 @@ def test_clients_and_adapters_preserve_hidden_timeout(binary: Path) -> Transcrip
             output = invoke()
             outputs.append(await output if inspect.isawaitable(output) else output)
         outputs = [adapter_text(output) for output in outputs]
-        assert outputs == ["42\n"] * 6, outputs
+        assert [evaluation_output(output) for output in outputs] == ["42\n"] * 6, (
+            outputs
+        )
         try:
             output = console.send(**arguments, timeout_ms=60_000)
             if inspect.isawaitable(output):
@@ -432,7 +443,7 @@ def test_clients_and_adapters_preserve_hidden_timeout(binary: Path) -> Transcrip
                 synchronous = await exercise(console)
             return [asynchronous, synchronous]
 
-    return asyncio.run(run())
+    return normalize_bundle_locations(asyncio.run(run()))
 
 
 @requires(POSIX)
@@ -536,7 +547,7 @@ def test_sync_and_async_clients_receive_bounded_previews(
             output = await output
         assert output.result_type == "complete", output
         assert output.is_error is False, output
-        assert_preview(output.text, emitted)
+        assert_preview(evaluation_output(output.text), emitted)
         idle = console.send(session="default")
         if inspect.isawaitable(idle):
             idle = await idle
@@ -579,11 +590,21 @@ def test_sync_and_async_clients_receive_bounded_previews(
                     for entry in transcript
                     if entry["input"]["method"] == "tools/call"
                 )
-                assert output["content"] == [{"type": "text", "text": result.text}]
+                notice, preview = split_bundle_notice(result.text)
+                assert notice and output["content"] == [
+                    {
+                        "type": "text",
+                        "text": notice,
+                        "_meta": {"mcp-console/session-bundle": True},
+                    },
+                    {"type": "text", "text": preview},
+                ]
+                assert result.content[0].meta == output["content"][0]["_meta"]
                 assert result.meta == output["_meta"]
                 # Check the original byte budget and complete raw log before
                 # normalizing only the fixture-owned recording path.
-                output["content"][0]["text"] = result.text.replace(
+                output["content"][0]["text"] = normalize_bundle_locations(notice)
+                output["content"][1]["text"] = preview.replace(
                     session.name, "<run ID>"
                 ).replace(os.sep, "/")
                 assert transcript[0]["input"]["method"] == "server/discover"
@@ -654,7 +675,7 @@ def test_initialization_keeps_one_lifecycle_while_startup_is_pending(
         ]
         with MCPConsole(**settings) as console:
             result = console.send(r="echo initialized")
-            assert result.text == "zod: initialized\n", result
+            assert evaluation_output(result.text) == "zod: initialized\n", result
         requests = [json.loads(line) for line in capture.read_text().splitlines()]
         methods = [request["method"] for request in requests]
         assert methods == [
@@ -668,7 +689,7 @@ def test_initialization_keeps_one_lifecycle_while_startup_is_pending(
             {
                 "startup_kept_one_lifecycle": True,
                 "requests": methods,
-                "output": result.text,
+                "output": normalize_bundle_locations(result.text),
             }
         ]
 
@@ -775,8 +796,9 @@ def test_callable_tools_follow_connected_server_fields(
             output = invoke()
             outputs.append(await output if inspect.isawaitable(output) else output)
         texts = [adapter_text(output) for output in outputs]
-        assert all(text == texts[0] for text in texts), outputs
-        return texts[0]
+        notice, first = split_bundle_notice(texts[0])
+        assert notice and all(text == first for text in texts[1:]), outputs
+        return normalize_bundle_locations(texts[0])
 
     async def exercise():
         transcript = []
@@ -895,8 +917,10 @@ def test_callable_preserves_mixed_language_state(
             while chunks[-1].endswith(running):
                 chunks.append(console.send(session="default").text)
             synchronous.append({language: collected(chunks)})
-    assert synchronous == transcript
-    return transcript
+    assert normalize_bundle_locations(synchronous) == normalize_bundle_locations(
+        transcript
+    )
+    return normalize_bundle_locations(transcript)
 
 
 @requires(POSIX)
@@ -928,7 +952,7 @@ def test_errors_close_and_reconnect(binary: Path, execution: Execution) -> Trans
             )
         return transcript
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -972,7 +996,7 @@ def test_responses_preserves_schema_text_and_images(
                 outputs.append(result)
             return outputs
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1002,7 +1026,7 @@ def test_openai_agents_callable_preserves_optional_arguments(
             output = await tool.on_invoke_tool(context, arguments)
             return [{"output": output}]
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1029,7 +1053,7 @@ def test_native_openai_agents_server(binary: Path, execution: Execution) -> Tran
             ] == server_identity(binary), recorded
             return [{"result": recorded}]
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1054,7 +1078,7 @@ def test_anthropic_callable_and_native_tools(
             images = await tool.call({"r": "emit image"})
         return [{"callable": text}, {"native": to_jsonable_python(images)}]
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1070,14 +1094,20 @@ def test_native_openai_agents_waits_for_console_output(
         ) as server:
             # Finish startup and one cell before measuring the adapter's wait.
             ready = await server.call_tool("send", {"r": "complete silently"})
-            while ready.content[0].text.endswith(
-                "\n[running; poll with an empty send]"
-            ):
+            notices = []
+            while True:
+                assert not ready.is_error
+                blocks = ready.model_dump(
+                    mode="json", by_alias=True, exclude_none=True
+                )["content"]
+                notices.extend(extract_bundle_notices(blocks))
+                if not blocks[-1]["text"].endswith(
+                    "\n[running; poll with an empty send]"
+                ):
+                    break
                 ready = await server.call_tool("send", {"session": "default"})
-            assert not ready.is_error
-            assert ready.model_dump(mode="json", exclude_none=True)["content"] == [
-                {"type": "text", "text": "[done]"}
-            ]
+            assert len(notices) == 1, notices
+            assert blocks == [{"type": "text", "text": "[done]"}]
             # The fixture stays blocked beyond the SDK's five-second default.
             started = time.monotonic()
             result = await server.call_tool("send", {"r": "stall", "timeout_ms": 6_000})
@@ -1118,7 +1148,7 @@ def test_chatlas_registers_on_existing_chat(
         finally:
             await chat.cleanup_mcp_tools()
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1139,7 +1169,7 @@ def test_chatlas_callable_registers_concrete_schema(
                 {"output": adapter_text(await tool.func(r="echo callable chatlas"))}
             ]
 
-    return asyncio.run(exercise())
+    return normalize_bundle_locations(asyncio.run(exercise()))
 
 
 @requires(POSIX)
@@ -1204,7 +1234,7 @@ def test_sync_callable_and_framework_tools(
         transcript.append({"reconnected": console.send(r="echo reconnected").text})
         # Closing must also clean up an active worker and the MCP transport.
         assert "running" in console.send(r="stall", timeout_ms=0).text
-    return transcript
+    return normalize_bundle_locations(transcript)
 
 
 @requires(POSIX)
@@ -1235,7 +1265,7 @@ def test_sync_responses_preserves_text_and_images(
             TypeAdapter(FunctionCallOutput).validate_python(result)
             outputs.append(result)
         assert tool.call({"r": "echo direct"}) == "zod: direct\n"
-        return outputs
+        return normalize_bundle_locations(outputs)
 
 
 @requires(R)
@@ -1290,8 +1320,9 @@ def test_callable_tools_preserve_image_results(
         # ContentText produced an invalid Anthropic tool_result payload —
         # posit-dev/chatlas#494).
         kinds = [type(item) for item in result.value]
-        assert kinds == [str, ContentImageInline, str], kinds
-        text, image, after = result.value
+        assert kinds == [str, str, ContentImageInline, str], kinds
+        notice, text, image, after = result.value
+        assert split_bundle_notice(notice) == (notice, "")
         assert (text, after) == ("before image\n", "after image\n")
         assert image.image_content_type == "image/png"
         assert image.data == expected_image
@@ -1494,7 +1525,7 @@ def test_callable_tools_preserve_image_results(
                 ]
                 assert len(image_calls) == 4, image_calls
                 for image_call in [*image_calls, error_call]:
-                    image = image_call["result"]["content"][1]
+                    image = image_call["result"]["content"][-2]
                     assert image == {
                         "type": "image",
                         "mimeType": "image/png",
@@ -1513,7 +1544,7 @@ def test_callable_tools_preserve_image_results(
                             "are compared with a live Rscript reference. The proxy records MCP "
                             "exchanges; adapter results are checked in Python.",
                         },
-                        *transcript,
+                        *normalize_bundle_locations(transcript),
                     ]
                 )
         sync_transcript, async_transcript = transcripts
@@ -1541,6 +1572,9 @@ def test_chatlas_tool_returns_tool_result_for_text(
             result = tool.func(**arguments)
             return await result if inspect.isawaitable(result) else result
 
+        first = await invoke({"r": "echo first"})
+        notice, text = split_bundle_notice(first.value)
+        assert notice and text == "\nzod: first\n", first
         result = await invoke({"r": "echo text"})
         assert isinstance(result, ContentToolResult), type(result)
         assert result.error is None

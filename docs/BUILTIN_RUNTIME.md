@@ -131,7 +131,8 @@ Reference: [Retrieve the last SQL result](RUNTIME_REFERENCE.md#retrieve-the-last
 ## Review and reuse the work
 
 [Recordings](RECORDING.md) retain the code, output, and plots so you can see what the agent did and inspect its results.
-Ask the agent for the recording's location.
+Ask the agent for the session paths on the Console host.
+Open `session.md` for recorded previews or copy the session directory with its images.
 The recorded Quarto document provides a starting point for a report; review its code, inputs, and package requirements before rendering it.
 
 Continue with [Packages and environments](REQUIREMENTS.md) to learn how the agent gets the libraries it uses.

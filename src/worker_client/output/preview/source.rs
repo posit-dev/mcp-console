@@ -1,4 +1,5 @@
 use super::Gap;
+use crate::transcript::ResultOrigin;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -37,6 +38,27 @@ pub(in crate::worker_client::output) struct Source {
     pub(in crate::worker_client::output) raw_bytes: u64,
     pub(in crate::worker_client::output) retained_bytes: u64,
     pub(in crate::worker_client::output) discarded_bytes: u64,
+}
+
+impl Source {
+    /// Process output uses a journal receipt. Immediate evaluations have
+    /// neither a process receipt nor a foreground interval.
+    pub(super) fn origin(&self) -> ResultOrigin {
+        match self.owner {
+            Some(owner) => ResultOrigin::Interval(owner),
+            None if self.journal.is_some() => ResultOrigin::Connection,
+            None => ResultOrigin::Call,
+        }
+    }
+}
+
+/// Shared totals stay in the connection transcript. A subsequent call
+/// collecting them does not acquire any of the contributing output.
+pub(super) fn include_origin(combined: &mut Option<ResultOrigin>, next: ResultOrigin) {
+    *combined = Some(match *combined {
+        Some(previous) if previous != next => ResultOrigin::Connection,
+        _ => next,
+    });
 }
 
 /// A single file, or its directory when several retained files contribute.
@@ -162,8 +184,7 @@ fn recording_root(path: &Path) -> &Path {
 #[derive(Clone, Default)]
 pub(in crate::worker_client::output) struct Summary {
     pub(super) gap: Gap,
-    pub(super) owner: Option<crate::transcript::Owner>,
-    has_source: bool,
+    pub(super) origin: Option<ResultOrigin>,
     logs: Location,
     // Keep the uncommon process-output location off the inline Part size;
     // every retained control and text fragment shares that enum's allocation.
@@ -190,12 +211,7 @@ impl Summary {
     }
 
     pub(super) fn source(&mut self, source: &Source) {
-        if !self.has_source {
-            self.owner = source.owner;
-            self.has_source = true;
-        } else if self.owner != source.owner {
-            self.owner = None;
-        }
+        include_origin(&mut self.origin, source.origin());
         if let Some(file) = &source.file {
             if source.retained_bytes != 0 {
                 self.logs.public_directory = Some(file.public_directory.clone());
@@ -216,13 +232,8 @@ impl Summary {
     }
 
     pub(super) fn extend(&mut self, other: Self) {
-        if other.has_source {
-            if !self.has_source {
-                self.owner = other.owner;
-                self.has_source = true;
-            } else if self.owner != other.owner {
-                self.owner = None;
-            }
+        if let Some(origin) = other.origin {
+            include_origin(&mut self.origin, origin);
         }
         self.gap.bytes += other.gap.bytes;
         self.gap.notices += other.gap.notices;

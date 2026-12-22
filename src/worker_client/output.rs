@@ -1,3 +1,4 @@
+use crate::transcript::{Owner, ResultOrigin};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -125,6 +126,7 @@ pub(super) struct SendFailure {
     pub(super) worker_stopped: bool,
     preceded_restart: bool,
     worker_outcome: Option<super::WorkerProcessOutcome>,
+    origin: Option<ResultOrigin>,
 }
 
 impl From<String> for SendFailure {
@@ -134,11 +136,27 @@ impl From<String> for SendFailure {
             worker_stopped: false,
             preceded_restart: false,
             worker_outcome: None,
+            origin: None,
         }
     }
 }
 
 impl SendFailure {
+    /// Startup can fail after retirement or before acquiring any worker.
+    /// In neither case can the response collector select the worker.
+    pub(super) fn record_startup_failure(&mut self, recording: &crate::transcript::Transcript) {
+        self.origin = Some(
+            recording
+                .startup_failed(&self.message)
+                .map_or(ResultOrigin::Connection, ResultOrigin::Interval),
+        );
+    }
+
+    pub(super) fn for_evaluation(mut self, owner: Option<Owner>) -> Self {
+        self.origin = self.origin.or_else(|| owner.map(ResultOrigin::Interval));
+        self
+    }
+
     pub(super) fn worker_stopped(mut self) -> Self {
         self.worker_stopped = true;
         self
@@ -194,10 +212,7 @@ impl Response {
                 execution_error: response.execution_error.clone(),
             }),
         });
-        self.push_notice_line(format!(
-            "session: {}; status: {status}",
-            serde_json::json!(name)
-        ));
+        self.preview.session_heading(name, status);
         if let Some(phase) = phase {
             response.preview.bound();
             response
@@ -205,6 +220,9 @@ impl Response {
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
         self.extend(response);
+        // A section with only a heading and status has no output interval.
+        // Close it here so a following session can never own its heading.
+        self.preview.source(preview::Source::default());
         delivery
     }
 
@@ -435,9 +453,12 @@ impl Response {
         self.with_builder(|builder| builder.notice(message));
     }
 
-    /// Adds a server notice and ends its line for any output appended later.
-    pub(super) fn push_notice_line(&mut self, message: impl Into<String>) {
-        self.with_builder(|builder| builder.notice_line(message));
+    pub(super) fn push_notice_at(&mut self, message: impl Into<String>, origin: ResultOrigin) {
+        self.with_builder(|builder| builder.control_at(render_notice(message), origin));
+    }
+
+    pub(super) fn push_connection_notice_line(&mut self, message: impl Into<String>) {
+        self.with_builder(|builder| builder.notice_line(message, ResultOrigin::Connection));
     }
 
     pub(super) fn evaluation_progress(
@@ -543,41 +564,40 @@ impl ResponseBuilder {
 
     pub(super) fn append_cell_after_idle_prelude(&mut self, mut cell: Response) {
         if !self.response.is_empty() && !cell.is_empty() {
-            self.notice_line("output produced while idle");
+            self.notice_line("output produced while idle", ResultOrigin::Call);
         }
         self.append_response(&mut cell);
     }
 
     pub(super) fn notice(&mut self, message: impl Into<String>) {
-        self.control_text(render_notice(message));
+        self.control_at(render_notice(message), ResultOrigin::Call);
     }
 
-    pub(super) fn notice_line(&mut self, message: impl Into<String>) {
-        self.control_text(format!("{}\n", render_notice(message)));
+    fn notice_line(&mut self, message: impl Into<String>, origin: ResultOrigin) {
+        self.control_at(format!("{}\n", render_notice(message)), origin);
     }
 
-    fn control_text(&mut self, text: String) {
+    fn control_at(&mut self, text: String, origin: ResultOrigin) {
         let prefix = if self.line_open() { "\n" } else { "" };
-        self.response.preview.notice(format!("{prefix}{text}"));
-    }
-
-    pub(super) fn server_failure(&mut self, message: impl Into<String>) {
-        self.notice(message);
-        self.mark_error();
+        self.response
+            .preview
+            .notice_at(format!("{prefix}{text}"), origin);
     }
 
     fn send_failure(&mut self, failure: SendFailure) {
-        self.server_failure(failure.message);
+        self.mark_error();
+        let origin = failure.origin.unwrap_or(ResultOrigin::Call);
+        self.control_at(render_notice(failure.message), origin);
         if let Some(outcome) = failure.worker_outcome {
-            self.notice(outcome.diagnostic());
+            self.control_at(render_notice(outcome.diagnostic()), origin);
         }
         if failure.worker_stopped {
-            self.notice(WORKER_STOPPED_NOTICE);
+            self.control_at(render_notice(WORKER_STOPPED_NOTICE), origin);
         }
     }
 
     pub(super) fn tool_error(&mut self, message: impl Into<String>) {
-        self.control_text(message.into());
+        self.control_at(message.into(), ResultOrigin::Call);
         self.mark_error();
     }
 
@@ -658,6 +678,12 @@ impl ResponseDelivery {
     }
 
     pub(crate) fn unclaimed(mut self) {
+        // Only registered deliveries reached response assembly. If the
+        // aggregate poll was dropped during the writer wait, its copies
+        // still need the original gaps for their first result.
+        if let Some(response) = self.unclaimed.as_mut() {
+            response.preview.prepare_recovery();
+        }
         self.return_unclaimed();
     }
 
@@ -760,7 +786,7 @@ fn project_terminal(output: Response, terminal: TerminalState) -> Response {
 
 pub(super) fn direct_failure(message: impl Into<String>) -> Response {
     let mut builder = ResponseBuilder::new();
-    builder.server_failure(message);
+    builder.send_failure(SendFailure::from(message.into()));
     builder.finish()
 }
 

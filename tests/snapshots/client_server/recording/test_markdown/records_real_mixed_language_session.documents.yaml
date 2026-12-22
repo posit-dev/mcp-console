@@ -153,13 +153,21 @@ md: |+
 
   Worker process <PID>.
 
-  [Session 002 source (QMD)](<sessions/session-002.qmd>)
+  [Session 002 source (QMD)](<sessions/session-002/session.qmd>) · [Report (Markdown)](<sessions/session-002/session.md>)
 
   ## Image 1 for call 4
 
   [Image 1 from call 4](<capture/sessions/002/cell-001-001.png>)
 
   ## Result for call 4
+
+  ```text
+  Planned session bundle on the Console host: "<recording>/sessions/session-002"
+  Source: "<recording>/sessions/session-002/session.qmd"
+  Report: "<recording>/sessions/session-002/session.md"
+  Session: "default"
+  Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
+  ```
 
   ![Image 1](<capture/sessions/002/cell-001-001.png>)
 
@@ -197,7 +205,7 @@ qmd: |+
   ---
   # Source recorded by MCP Console; review before executing.
   title: MCP Console session
-  # From a working copy, run `ir render session-002.qmd` in a prepared environment.
+  # From a working copy, run `ir render session.qmd` in a prepared environment.
   # IR rendering requires R on the render host, including for Python-only documents.
   ir:
     isolated: true
@@ -254,4 +262,61 @@ qmd: |+
   FROM measurements
   ORDER BY label
   ```
+
+session.md: |+
+  # MCP Console session 002
+
+  Recorded source and assembled response previews.
+  A transport write does not confirm that the client or model read a response.
+  Omission notices are preserved; supplementary raw logs remain in Console capture and are not expanded here.
+  This live report may change while the recording is active.
+
+  ## Cell 001
+
+  ```r
+  options(
+    console.plot.width_in = 4,
+    console.plot.height_in = 3,
+    console.plot.dpi = 100
+  )
+  measurements <- data.frame(
+    label = c("a", "b"),
+    value = c(2L, 5L)
+  )
+  plot(measurements$value, type = "b")
+  ```
+
+  ![Recorded image](<images/image-000001.png>)
+
+  _Execution ended; completion confirmed._
+
+  ## Cell 002
+
+  ```python
+  int(r.measurements["value"].sum())
+  ```
+
+  ```text
+  7
+  ```
+
+  _Execution ended; completion confirmed._
+
+  ## Cell 003
+
+  ```sql
+  SELECT label, value * 10 AS scaled
+  FROM measurements
+  ORDER BY label
+  ```
+
+  ```text
+  # A tibble: 2 × 2
+    label     scaled
+    <string> <int32>
+  1 "a"           20
+  2 "b"           50
+  ```
+
+  _Execution ended; completion confirmed._
 

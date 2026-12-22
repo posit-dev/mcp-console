@@ -365,8 +365,18 @@ def smoke_mcp(
             require(
                 evaluation.get("id") == identifier, "unexpected evaluation response ID"
             )
+            result = evaluation.get("result", {})
+            content = result.get("content", [])
+            # The first evaluation can announce the worker's planned bundle.
+            if (
+                language == "python"
+                and content
+                and content[0].get("type") == "text"
+                and content[0].get("_meta") == {"mcp-console/session-bundle": True}
+            ):
+                result = {**result, "content": content[1:]}
             require(
-                evaluation.get("result")
+                result
                 == {
                     "content": [{"type": "text", "text": output}],
                     "isError": False,

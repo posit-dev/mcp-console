@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "python"))
 
 from mcp_console import AsyncMCPConsole, MCPConsole
+from support.bundles import normalize_bundle_locations, split_bundle_notice
 from support.execution import RUNTIME, Execution, executions
 from support.normalization import code
 from support.r import r_test_environment, reference_plots
@@ -195,22 +196,30 @@ def test_clients_return_images_and_keep_error_results(
         assert isinstance(result, ConsoleResult), type(result)
         assert isinstance(result, CallToolResult)
         assert not hasattr(result, "raw")
+        notice = result.content[0]
+        assert notice.meta == {"mcp-console/session-bundle": True}
+        assert split_bundle_notice(notice.text) == (notice.text, "")
         assert [type(item) for item in result.content] == [
+            TextContent,
             TextContent,
             ImageContent,
             TextContent,
         ]
-        assert result.images == [result.content[1]]
+        assert result.images == [result.content[2]]
         assert result.images[0].mime_type == "image/png"
         assert result.images[0].data == expected_image
-        assert result.text == "before image\nafter image\n"
-        assert str(result) == "before image\n[image/png output]\nafter image\n"
+        assert result.text == notice.text + "before image\nafter image\n"
+        assert (
+            str(result)
+            == notice.text + "before image\n[image/png output]\nafter image\n"
+        )
         assert result.is_error is False
         assert result.structured_content is None
         with capture_output() as displayed:
             display(result)
         assert displayed.stdout == displayed.stderr == ""
         assert [output.data for output in displayed.outputs] == [
+            {"text/plain": notice.text},
             {"text/plain": "before image\n"},
             {"image/png": expected_image, "text/plain": "[image/png output]"},
             {"text/plain": "after image\n"},
@@ -318,7 +327,7 @@ def test_clients_return_images_and_keep_error_results(
                             "scenario": f"Rich results through {client_type.__name__}: an image, text, a raw call, an invalid call, then an image-bearing worker exit.",
                             "fixture": "The built-in R runtime produces PNG bytes compared with a live Rscript reference. The proxy records MCP exchanges; Python asserts result preservation and notebook display without model API calls.",
                         },
-                        *transcript,
+                        *normalize_bundle_locations(transcript),
                     ]
                 )
         sync_transcript, async_transcript = transcripts

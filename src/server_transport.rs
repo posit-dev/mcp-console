@@ -99,17 +99,25 @@ struct ResponseDeliveryCallState {
 /// One aggregate poll can claim output from several independent sessions.
 /// They all share the MCP response's delivery outcome.
 #[derive(Default)]
-struct ResponseDeliveryGroup(Vec<ResponseDelivery>);
+struct ResponseDeliveryGroup {
+    output: Vec<ResponseDelivery>,
+    notices: Option<crate::transcript::BundleDelivery>,
+}
 
 impl ResponseDeliveryGroup {
     fn delivered(self) {
-        for delivery in self.0 {
+        if let Some(notices) = self.notices {
+            notices.delivered();
+        }
+        for delivery in self.output {
             delivery.delivered();
         }
     }
 
     fn unclaimed(self) {
-        for delivery in self.0 {
+        // Make the locations available before releasing output to a waiter.
+        drop(self.notices);
+        for delivery in self.output {
             delivery.unclaimed();
         }
     }
@@ -689,6 +697,15 @@ impl ResponseDeliveryCall {
         })))
     }
 
+    /// The notice follows the same cancellation and write outcome as the
+    /// reply, even for a standalone note with no output claim.
+    pub(crate) fn register_notices(&self, notices: crate::transcript::BundleDelivery) {
+        let mut state = self.lock();
+        if state.active {
+            state.delivery.get_or_insert_default().notices = Some(notices);
+        }
+    }
+
     fn register(&self, delivery: ResponseDelivery) -> Result<(), ResponseDelivery> {
         let mut state = self.lock();
         if !state.active {
@@ -701,7 +718,7 @@ impl ResponseDeliveryCall {
         state
             .delivery
             .get_or_insert_with(Default::default)
-            .0
+            .output
             .push(delivery);
         Ok(())
     }

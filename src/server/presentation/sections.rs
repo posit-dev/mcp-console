@@ -34,9 +34,9 @@ pub(super) const POLLING_DEFAULT_TIMEOUT: &str = "\
     Default: `requirements.action=\"add\"`.";
 
 pub(super) const OUTPUT: &str = "\
-    Text results, including notices, have an 8 KiB limit, retaining \
-    the beginning and latest tail; images have separate limits. \
-    Response notices report state and omitted-output locations.";
+    Execution previews, including status and omission notices, keep the head and tail within 8 KiB. \
+    Images have separate limits. \
+    A separate notice gives planned session bundle paths on the Console host.";
 
 pub(super) const CUSTOM_CAPABILITIES: &str = "\
     Language fields describe the configured interface; \

@@ -199,13 +199,46 @@ A journaled result proves response assembly; a successful local write still does
 One connection-wide journal records protocol traffic, calls, results, and actual worker lifetimes.
 Logical names, generation IDs, and recording worker numbers have different purposes.
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
+An evaluation captures its output interval when the source gets a worker and updates it at cell entry.
+Failure diagnostics keep that interval even if the worker retires before Console assembles the response.
+The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
+Later relay output belongs to the connection.
+Each control notice carries its origin through composition and delivery recovery.
+For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
+An early validation error carries the submission's call ID and worker through polling and delivery recovery.
 A source admission is not evidence that the worker entered the cell.
+
+Console chooses one run ID and a project or home destination at launch.
+The queue assigns a bundle to an acquired worker when visible source or a note first belongs to it.
+A standalone note without a worker retains its logical name and acquisition boundary.
+The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
+Notice claims share response delivery and cancellation with output claims but recover independently.
+The journal includes the marked blocks and offsets output references past them.
+Result ranges distinguish call status from process output and from diagnostics with their own worker or submission.
+The journal marks process output and replayed status from earlier calls as `connection_only`.
+These ranges and unowned aggregate errors stay in the connection transcript.
+When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
+Console records each gap between retained fragments, including gaps on both sides of a retained image.
+An immediate evaluation has no foreground interval, so its gaps use `"omission_at": "call"`.
+If compaction removes an interval's entire preview, a zero-width range at the shared marker records the gap.
+The assembled result keeps those positions.
+Recovery retains the combined totals and gaps in surviving output without accumulating a history of fully omitted intervals.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.
 Four waits on the writer remain, each bounded at 5 seconds: creating an output file, pacing a producer of output text or images behind a large backlog, pacing request intake behind queued request operations, and assembling a reply whose omission notice names retained files.
 Output pacing blocks the producer's thread, which can hold the session's output state, and intake pacing delays every later request, including cancellation, so both continue only while the writer makes progress.
-Markdown and QMD are projections; neither is an interpreter checkpoint.
+The writer derives the connection transcript and the per-worker QMD and Markdown report from the same events.
+None of these documents is an interpreter checkpoint.
+It copies eligible image bytes into the bundle before publishing relative links.
+Until the first recorded source or note, an anonymous file holds the worker's retained startup images under the same interval limits.
+This avoids reopening raw paths that submitted code could replace.
+The writer releases the file when it publishes the bundle or the worker retires without one.
+Bundle writes and final permission changes use a pinned recording directory.
+An anonymous spool holds preview text by output interval so a late result can update an earlier section.
+The writer keeps a handle for the last report, rewrites only the affected suffix, and rebuilds a different worker's report from the spool when switching sessions.
+It replaces QMDs atomically.
+Live report updates can be visible in progress.
 Reported capture failures disable recording without stopping computation; projection failures can leave the journal and raw files usable.
 The [recording reference](RECORDING_REFERENCE.md#recording-failures) owns retention limits, file layout, and the visible effects of a slow writer.
 

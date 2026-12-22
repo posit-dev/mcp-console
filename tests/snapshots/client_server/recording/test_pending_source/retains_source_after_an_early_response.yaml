@@ -62,3 +62,26 @@ result:
       text: |
         zod: delayed source
   isError: false
+---
+send:
+  session: failed
+  r: echo never ran
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: failed
+result:
+  content:
+    - type: text
+      text: |-
+        [worker sideband read failed: worker sideband closed]
+        [worker exited with status 86]
+  isError: true

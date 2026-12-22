@@ -30,6 +30,7 @@ from support.requirements import (
 )
 from support.assertions import last_result_text
 from support.allocations import AllocationProfile
+from support.bundles import bundle_path
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint, wait_for_path
 from support.client import McpClient
 from support.discovery import discovery_environment
@@ -297,15 +298,26 @@ def test_invalid_early_cell_does_not_poison_default_startup(
                     phase_progress(last_result_text(client)) == "dependency preparation"
                 )
                 release.release()
-                failure = client.send(session="default")
+                failure = client.send()
                 assert failure["isError"]
+                rejection = last_result_text(client)
                 assert (
-                    last_result_text(client)
-                    == "R cells are unavailable in Python sessions without R"
+                    rejection == "R cells are unavailable in Python sessions without R"
                 )
                 client.send(python="answer = 42; answer")
                 assert last_result_text(client) == "42\n", client.transcript[-1]
-                return client.finish()[3:]
+                (notice,) = client.bundle_notices
+                report = (bundle_path(notice) / "session.md").read_text()
+                submission, cell = report.split("## Cell 001")
+                assert submission.count(rejection) == 1 and rejection not in cell, (
+                    report
+                )
+                assert (
+                    submission.index("stop('must not execute')")
+                    < submission.index(RUNNING)
+                    < submission.index(rejection)
+                ), report
+                return client.finish()
             finally:
                 release.release()
 

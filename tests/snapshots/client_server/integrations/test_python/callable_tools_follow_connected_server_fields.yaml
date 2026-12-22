@@ -1,5 +1,10 @@
 ---
 bare: |
+  Planned session bundle on the Console host: "<recording>/sessions/session-001"
+  Source: "<recording>/sessions/session-001/session.qmd"
+  Report: "<recording>/sessions/session-001/session.md"
+  Session: "default"
+  Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
   [1] 2
 fields:
   - control
@@ -13,6 +18,11 @@ fields:
   - timeout_ms
 ---
 custom: |
+  Planned session bundle on the Console host: "<recording>/sessions/session-001"
+  Source: "<recording>/sessions/session-001/session.qmd"
+  Report: "<recording>/sessions/session-001/session.md"
+  Session: "default"
+  Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
   zod: configured
 fields:
   - control
