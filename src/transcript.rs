@@ -131,6 +131,10 @@ pub(crate) struct ResultPart {
     pub start: usize,
     pub end: usize,
     pub owner: Option<Owner>,
+    /// A shared omission marker has no single owner. Its position still
+    /// identifies a gap in an individual interval's preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omission_at: Option<Owner>,
 }
 
 #[derive(Clone)]

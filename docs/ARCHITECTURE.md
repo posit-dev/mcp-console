@@ -196,6 +196,9 @@ A standalone note without a worker retains its logical name and acquisition boun
 The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
 Notice claims share response delivery and cancellation with output claims but recover independently.
 The journal includes the marked blocks and offsets output references past them.
+An aggregate poll has no single worker for unowned errors or status text.
+Those stay in the connection transcript.
+When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.

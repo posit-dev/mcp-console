@@ -63,6 +63,8 @@ The paths grant no permission to read the host filesystem.
 
 `session.md` groups response previews by the worker and interval that produced the output, even when a later poll collected it.
 It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
+When one omission notice covers several intervals, the report marks the gaps and the connection transcript gives the combined totals.
+Submissions without a numbered cell include immediate evaluations and rejected code.
 A returned image that could not be retained gets a placeholder.
 Console neither runs user code to build the report nor expands the full logs into it.
 The report describes assembled responses.

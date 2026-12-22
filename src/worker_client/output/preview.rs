@@ -1,6 +1,7 @@
 //! Bounded ordered text projection, independent of raw-file retention.
 
 use super::{Content, utf8_prefix_length};
+use crate::transcript::Owner;
 use std::sync::Arc;
 
 /// Rendered execution preview, including state and omission notices.
@@ -321,8 +322,24 @@ impl Preview {
         self.parts.push(Part::Image(content));
     }
 
+    /// End an aggregate session's range before the next session's first
+    /// receipt. A status alone is unowned. For an image-only omission the
+    /// file receipt is gone, but the image accounting still knows its owner.
+    pub(super) fn session_boundary(&self) -> Source {
+        if matches!(self.parts.as_slice(), [Part::ImageGap]) {
+            Source {
+                owner: self.omitted_image_owner,
+                image_omitted: true,
+                ..Source::default()
+            }
+        } else {
+            Source::default()
+        }
+    }
+
     pub(super) fn source(&mut self, mut source: Source) {
         // Attribute image omissions before empty image-only receipts retire.
+        source.image_omitted |= self.omitted_images != self.attributed_omitted_images;
         self.attribute_image_omissions(
             self.omitted_images - self.attributed_omitted_images,
             source.owner,
@@ -634,14 +651,14 @@ impl Preview {
         let mut projection = Projection {
             content: (!matches!(mode, ProjectionMode::Measure)).then(Vec::new),
             text_bytes: 0,
-            owner: None,
             parts: Vec::new(),
         };
         if self.omitted_controls != 0 {
-            projection.text(&format!(
-                    "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
-                    self.omitted_controls, self.omitted_control_bytes,
-                ));
+            let notice = format!(
+                "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
+                self.omitted_controls, self.omitted_control_bytes,
+            );
+            projection.text(&notice, None, None);
         }
         // Recompute after each trim. Sizing and delivery use exactly the same
         // combined notice, without retaining a list of omitted source paths.
@@ -680,8 +697,8 @@ impl Preview {
                 None => Source::default(),
                 _ => continue,
             };
-            projection.owner = source.owner;
             let parts = &self.parts[start..end];
+            let first_range = projection.parts.len();
             let omitted: u64 = parts
                 .iter()
                 .map(|part| {
@@ -696,18 +713,16 @@ impl Preview {
             for part in parts {
                 match part {
                     Part::Text(text) | Part::Information(text) => {
-                        projection.text(text);
+                        projection.text(text, source.owner, None);
                         at_gap = false;
                     }
                     Part::Notice(control) => {
-                        projection.text(&control.render());
+                        projection.text(&control.render(), source.owner, None);
                         at_gap = false;
                     }
                     Part::Gap(_) => {
                         if text_marker && (!at_gap || gap_owner != source.owner) {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                            projection.omission(&mut marker, marker_owner, source.owner);
                             at_gap = true;
                             gap_owner = source.owner;
                         }
@@ -715,9 +730,7 @@ impl Preview {
                     }
                     Part::Summary(summary) => {
                         if !at_gap || gap_owner != summary.owner {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                            projection.omission(&mut marker, marker_owner, summary.owner);
                             at_gap = true;
                             gap_owner = summary.owner;
                         }
@@ -730,28 +743,41 @@ impl Preview {
                                     artifact: Some(artifact),
                                     ..
                                 } => artifact.owner,
-                                _ => projection.owner,
+                                _ => source.owner,
                             };
                             projection.parts.push(crate::transcript::ResultPart {
                                 block: content.len(),
                                 start: 0,
                                 end: 0,
                                 owner,
+                                omission_at: None,
                             });
                             content.push(image.as_ref().clone());
                         }
                     }
                     Part::ImageGap => {
                         if image_marker && (!at_gap || gap_owner != source.owner) {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                            projection.omission(&mut marker, marker_owner, source.owner);
                             at_gap = true;
                             gap_owner = source.owner;
                         }
                         image_marker = false;
                     }
                     Part::Source(_) => unreachable!(),
+                }
+            }
+            // The wire carries a single image marker. Mark other affected
+            // intervals on their retained preview, without keeping a list of
+            // owners for discarded receipts or duplicating the combined count.
+            if source.image_omitted
+                && marker_owner.is_none()
+                && let Some(owner) = source.owner
+            {
+                let ranges = &mut projection.parts[first_range..];
+                if !ranges.iter().any(|part| part.omission_at == Some(owner))
+                    && let Some(part) = ranges.iter_mut().find(|part| part.owner == Some(owner))
+                {
+                    part.omission_at = Some(owner);
                 }
             }
             if account && let Some(file) = &source.file {
@@ -771,12 +797,17 @@ impl Preview {
 struct Projection {
     content: Option<Vec<Content>>,
     text_bytes: usize,
-    owner: Option<crate::transcript::Owner>,
     parts: Vec<crate::transcript::ResultPart>,
 }
 
 impl Projection {
-    fn text(&mut self, text: &str) {
+    fn omission(&mut self, marker: &mut Option<String>, owner: Option<Owner>, at: Option<Owner>) {
+        let text = marker.take();
+        let omission_at = if owner.is_none() { at } else { None };
+        self.text(text.as_deref().unwrap_or("\n[…]\n"), owner, omission_at);
+    }
+
+    fn text(&mut self, text: &str, owner: Option<Owner>, omission_at: Option<Owner>) {
         self.text_bytes += text.len();
         if let Some(content) = &mut self.content {
             if text.is_empty() {
@@ -793,7 +824,8 @@ impl Projection {
             if let Some(previous) = self.parts.last_mut()
                 && previous.block == block
                 && previous.end == start
-                && previous.owner == self.owner
+                && previous.owner == owner
+                && previous.omission_at == omission_at
             {
                 previous.end += text.len();
             } else {
@@ -801,7 +833,8 @@ impl Projection {
                     block,
                     start,
                     end: start + text.len(),
-                    owner: self.owner,
+                    owner,
+                    omission_at,
                 });
             }
         }

@@ -183,6 +183,9 @@ impl Writers {
                 note_target: Some(_),
                 ..
             } => source_changed,
+            // An aggregate error can come from any session. Keep unowned
+            // diagnostics in the connection transcript.
+            Event::ToolCall { request, .. } if crate::server::polls_all_sessions(request) => None,
             Event::ToolCall { session, .. } => self.documents.current.get(*session).copied(),
             _ => None,
         };

@@ -84,6 +84,13 @@ def test_empty_poll_preserves_completed_r_errors(
                         "content": [{"type": "text", "text": expected}],
                         "isError": False,
                     }, completed
+                    if stage == "two-sessions":
+                        (recording,) = (root / ".agents/console/sessions").iterdir()
+                        report = (
+                            recording / "sessions/session-001/session.md"
+                        ).read_text()
+                        assert report.count("Error: console-poll-mre\n") == 2, report
+                        assert 'session: "alpha"' not in report, report
             return client.finish()
 
 

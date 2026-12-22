@@ -204,7 +204,9 @@ impl Response {
                 .preview
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
+        let boundary = response.preview.session_boundary();
         self.extend(response);
+        self.preview.source(boundary);
         delivery
     }
 

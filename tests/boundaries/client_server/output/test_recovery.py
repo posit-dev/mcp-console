@@ -507,6 +507,49 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
 
 
 @requires(NATIVE_FIXTURES)
+def test_aggregate_image_only_omissions_reach_both_reports(binary: Path) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        for name in ("alpha", "beta"):
+            pending = client.start_send(r="preview rejected image", session=name)
+            cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        combined = client.send(timeout_ms=0)
+        assert combined["content"][0]["text"].count("[output omitted: 2 images") == 1
+        default, alpha, beta, *retries = client.bundle_notices
+        assert retries == [alpha, beta]
+        for notice in (default, alpha, beta):
+            report = (bundle_path(notice) / "session.md").read_text()
+            assert report.count("_Output omitted here.") == (
+                0 if notice == default else 1
+            ), report
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_recovered_named_failure_stays_out_of_default_report(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        pending = client.start_send(r="exit after output", session="alpha")
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        failed = pending["result"]["content"][0]["text"]
+        combined = client.send(timeout_ms=0)
+        assert combined["isError"] and failed in combined["content"][0]["text"], (
+            combined
+        )
+        default, alpha, retry = client.bundle_notices
+        assert retry == alpha
+        output, diagnostics = failed.split("\n", 1)
+        assert output == "zod output before exit" and "worker exited" in diagnostics
+        for notice, belongs in ((alpha, True), (default, False)):
+            report = (bundle_path(notice) / "session.md").read_text()
+            assert (output in report) is belongs, report
+            assert (diagnostics in report) is belongs, report
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
 def test_empty_poll_retains_stopped_session_output(
     binary: Path,
 ) -> Transcript:
@@ -676,7 +719,22 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
             assert (session_directory(client) / summary["path"]).read_text() == raw
             assert summary["retained_bytes"] == len(raw.encode()), summary
             assert summary["discarded_bytes"] == 0, summary
-            owners.add(summary["owner"]["session_id"])
+            worker = summary["owner"]["session_id"]
+            owners.add(worker)
+            report = (
+                session_directory(client) / f"sessions/session-{worker:03}/session.md"
+            ).read_text()
+            # Both the cancelled individual reply and the combined poll
+            # omitted text. The combined count covers more than one session.
+            assert (
+                report.count(
+                    "_Output omitted here. Totals apply to the combined response"
+                )
+                == 1
+            ), report
+            assert report.count("[output omitted:") == (2 if number == 0 else 1), report
+            assert report.count("[…]") == number, report
+            assert f"cell {1 - number} " not in report, report
         assert len(owners) == 2, summaries
         normalize_preview_paths(client)
         compact_previews(client, "x")
@@ -972,6 +1030,15 @@ def composed_image_omission_ownership(
             {"session_id": 1, "cell_id": 3, "interval": "cell"} if count == 2 else None
         )
         assert recorded_omission_owners(client) == [expected]
+        if count == 3:
+            # Both the last cancelled reply and its recovery share one
+            # omission total across the second and third image cells.
+            report = (bundle_path(client.bundle_notices[0]) / "session.md").read_text()
+            for cell in (3, 4):
+                section = report.split(f"## Cell {cell:03}", 1)[1].split("## Cell ", 1)[
+                    0
+                ]
+                assert section.count("_Output omitted here.") == 2, section
         client.finish()
     return [{"omitted_images": count - 1, "owner": expected}]
 

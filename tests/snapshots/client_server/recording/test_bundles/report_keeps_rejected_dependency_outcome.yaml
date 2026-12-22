@@ -19,3 +19,15 @@ result:
         at least one of `requirements.r`, `requirements.python`, or
         `requirements.duckdb` is required
   isError: true
+---
+send:
+  requirements:
+    action: get
+    r: []
+result:
+  content:
+    - type: text
+      text: >-
+        requirements.action=get/reset takes no package lists or constraint
+        fields
+  isError: true

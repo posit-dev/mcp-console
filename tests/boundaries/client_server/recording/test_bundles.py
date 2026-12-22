@@ -514,10 +514,13 @@ def test_report_keeps_rejected_dependency_outcome(
             client.initialize_and_list_tools()
             client.expect("ready\n", python="print('ready')")
             rejected = client.send(requirements={})
+            invalid = client.send(requirements={"action": "get", "r": []})
             assert rejected["isError"], rejected
+            assert invalid["isError"], invalid
             (recording,) = (root / ".agents/console/sessions").iterdir()
             report = (recording / "sessions/session-001/session.md").read_text()
-            assert rejected["content"][0]["text"] in report, (rejected, report)
+            for result in (rejected, invalid):
+                assert report.count(result["content"][0]["text"]) == 1, (result, report)
             return normalize_recording(client.finish(), root)
 
 

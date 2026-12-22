@@ -272,7 +272,23 @@ impl Reports {
                 outcome,
                 ..
             } => {
-                let target = self.pending.get(call_id).and_then(|p| p.target);
+                // Validation errors may bypass the output tape entirely.
+                // Use the addressed worker for errors without a submission
+                // whether or not the result has recorded output ranges.
+                let addressed = self.call_workers.remove(call_id);
+                let is_error = match outcome {
+                    Outcome::Error { .. } => true,
+                    Outcome::Result { result } => result.is_error == Some(true),
+                };
+                let target = self
+                    .pending
+                    .get(call_id)
+                    .and_then(|p| p.target)
+                    .or_else(|| {
+                        addressed
+                            .filter(|_| is_error)
+                            .map(|id| (id, SectionId::Notices(*call_id)))
+                    });
                 match outcome {
                     Outcome::Error { error } => {
                         if let Some((session, id)) = target {
@@ -313,20 +329,13 @@ impl Reports {
                                 }
                             }
                             for part in ranges {
-                                if part.owner.is_some_and(|owner| owner.omit_from_projections) {
+                                let owner = part.owner.or(part.omission_at);
+                                if owner.is_some_and(|owner| owner.omit_from_projections) {
                                     continue;
                                 }
-                                let key = part
-                                    .owner
+                                let key = owner
                                     .map(|owner| (owner.session_id, SectionId::owner(owner)))
-                                    .or(target)
-                                    .or_else(|| {
-                                        self.call_workers
-                                            .get(call_id)
-                                            .copied()
-                                            .filter(|_| result.is_error == Some(true))
-                                            .map(|id| (id, SectionId::Notices(*call_id)))
-                                    });
+                                    .or(target);
                                 let section = if let Some((session, id)) = key {
                                     changed.push(session);
                                     self.section(session, id, sequence)
@@ -341,6 +350,9 @@ impl Reports {
                                 } else {
                                     continue;
                                 };
+                                if part.omission_at.is_some() {
+                                    section.append(b"_Output omitted here. Totals apply to the combined response in the connection transcript._\n\n")?;
+                                }
                                 match block {
                                     RecordedContent::Text(text) => section.fence(
                                         "text",
@@ -380,7 +392,6 @@ impl Reports {
                         self.pending.remove(call_id);
                     }
                 }
-                self.call_workers.remove(call_id);
             }
             Event::RecordingStarted { .. }
             | Event::RecordingActivated

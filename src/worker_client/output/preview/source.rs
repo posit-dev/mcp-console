@@ -32,6 +32,7 @@ fn recording_location(path: &Path, session: &Path, directory: bool) -> String {
 #[derive(Clone, Default)]
 pub(in crate::worker_client::output) struct Source {
     pub(in crate::worker_client::output) owner: Option<crate::transcript::Owner>,
+    pub(in crate::worker_client::output) image_omitted: bool,
     pub(in crate::worker_client::output) file: Option<crate::transcript::OutputRecord>,
     pub(in crate::worker_client::output) journal: Option<Arc<Mutex<PathBuf>>>,
     pub(in crate::worker_client::output) raw_bytes: u64,
