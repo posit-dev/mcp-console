@@ -146,13 +146,24 @@ Launch/protocol failure cases retain whatever complete or partial exchange occur
 
 `client_server/server/test_tools::initializes_and_lists_tools` owns legacy initialization, modern discovery, and configured/direct/bare/runtime variants.
 Update it before affected cases.
+The [direct handshake](../snapshots/client_server/server/test_tools/initializes_and_lists_tools.direct.yaml) is the complete baseline.
+Other direct profiles record changes to visible languages, the title, opening paragraphs and whole parameter descriptions.
+Modern discovery records its protocol exchange once and borrows the instructions and tool from a named profile.
+Sandboxed variants pair a direct profile with permissions and optional capabilities recorded by one launch.
+Declare these pairs in the [discovery fixture](client_server/server/test_tools.py).
+
+The runner expands each variant using only the recorded exchanges.
+It checks the entire result, including field order, against the live probe before writing updates for that execution mode.
+If a difference cannot be represented, review the full mismatch before changing what the variant records.
+Use the [tool review commands](../../docs/TOOL_DESCRIPTIONS.md#comparing-the-advertised-definition) to inspect an exchange or compare all variants.
+
 The runner compares complete exchanges before replacing exact matches with `!same-as`; the tag records that comparison rather than loading another file.
 Different or incomplete exchanges stay in full.
 After a matching modern handshake, ordinary tool calls use `send:` and omit standard request/result metadata and `resultType: complete` only when both complete `_meta` maps match that handshake and the result type is exactly `complete`, after the existing Console version normalization.
 Missing, additional, or changed metadata or a missing or unexpected result type keeps the full exchange visible; a new handshake resets the comparison.
 Adapter entries containing only `result` omit their wrapper and standard fields when the complete metadata map and `resultType: complete` match the current handshake, or the first canonical discovery result when no handshake is recorded.
 Missing or unexpected fields keep the wrapped result visible.
-Canonical owners remain expanded, and tool payload metadata and ordinary YAML companions are untouched.
+Tool payload metadata and ordinary YAML companions are untouched.
 Fixture write-root normalization belongs in the [shared client](../support/client.py), after behavior assertions.
 
 ## Fixtures

@@ -223,6 +223,7 @@ class McpClientTests(unittest.TestCase):
                 "client.py",
                 "records.py",
                 "snapshots.py",
+                "tool_snapshots.py",
                 "bundles.py",
                 "progress.py",
                 "requirements.py",

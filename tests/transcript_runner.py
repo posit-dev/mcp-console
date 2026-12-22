@@ -311,6 +311,7 @@ class TranscriptRunnerFixture(unittest.TestCase):
             "cases.py",
             "records.py",
             "snapshots.py",
+            "tool_snapshots.py",
             "bundles.py",
             "progress.py",
             "requirements.py",
@@ -1406,40 +1407,26 @@ runner: different
             self.assertIn("selected.sql-python.yaml", differing.stderr)
             self.assertIn("::selected[direct] differs", differing.stderr)
 
-    def test_project_proxy_sessions_use_a_canonical_reference(self) -> None:
-        references = ROOT / "tests/snapshots/client_server/server/test_tools"
-        for reference in references.glob("initializes_and_lists_tools*.yaml"):
-            shutil.copy2(reference, self.snapshots / reference.name)
-        self.suite.write_text(
-            PUBLIC_SUITE
-            # fmt: python
-            + code("""
-                from yaml12 import read_yaml
+    def test_discovery_updates_require_the_complete_inherited_schema(self) -> None:
+        from yaml12 import read_yaml
 
-
-                def test_selected(binary):
-                    reference = (
-                        binary.parents[2]
-                        / "tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.yaml"
-                    )
-                    handshake = read_yaml(reference, multi=True)
-                    send = handshake[-1]["result"]["tools"][0]
-                    send["description"] = send["description"].replace(
-                        "cannot directly access the network",
-                        "can access the network subject to the launcher's proxy settings",
-                    )
-                    return [{"runner": "before"}] + handshake + [{"runner": "between"}] + handshake
-                """),
-            encoding="utf-8",
+        shutil.copy2(ROOT / "tests/fixtures/tool_discovery.py", self.suite)
+        selector = "client_server/server/test_tools::initializes_and_lists_tools"
+        self.suite.with_suffix(".json").write_text("{}")
+        updated = self.run_runner("--update", selector)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        sandbox = self.snapshots / "initializes_and_lists_tools.yaml"
+        self.assertEqual(
+            read_yaml(sandbox), {"profile": "default", "permissions": "Restricted."}
         )
-        result = self.run_runner(
-            "--update", "client_server/server/test_tools::selected"
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        snapshot = (self.snapshots / "selected.yaml").read_text()
-        self.assertEqual(snapshot.count("!same-as"), 2, snapshot)
-        self.assertEqual(snapshot.count("initializes_and_lists_tools.proxy.yaml"), 2)
-        self.assertNotIn("method: initialize", snapshot)
+        previous = sandbox.read_bytes()
+        self.suite.with_suffix(".json").write_text('{"additionalProperties": false}')
+        for flags in ((), ("--update",)):
+            result = self.run_runner(*flags, selector)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(sandbox.name, result.stderr)
+            self.assertIn("additionalProperties: false", result.stderr)
+            self.assertEqual(sandbox.read_bytes(), previous)
 
     def test_initialization_updates_only_available_execution_references(self) -> None:
         source = (
@@ -2152,6 +2139,41 @@ class TranscriptDiscoveryTests(TranscriptRunnerFixture):
     def write_compaction_inputs(self, data: dict) -> None:
         shutil.copy2(ROOT / "tests/fixtures/transcript_compaction.py", self.suite)
         self.suite.with_suffix(".json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_project_proxy_sessions_use_a_canonical_reference(self) -> None:
+        from yaml12 import parse_yaml
+
+        references = ROOT / "tests/snapshots/client_server/server/test_tools"
+        for reference in references.glob("initializes_and_lists_tools*.yaml"):
+            shutil.copy2(reference, self.snapshots / reference.name)
+        baseline = subprocess.check_output(
+            [sys.executable, ROOT / "scripts/review-diff", "--show-tool", "baseline"],
+            cwd=ROOT,
+            encoding="utf-8",
+        )
+        handshake = parse_yaml(baseline, multi=True)
+        send = handshake[-1]["result"]["tools"][0]
+        send["description"] = send["description"].replace(
+            "cannot directly access the network",
+            "can access the network subject to the launcher's proxy settings",
+        )
+        self.write_compaction_inputs(
+            {
+                "transcript": [{"runner": "before"}]
+                + handshake
+                + [{"runner": "between"}]
+                + handshake,
+                "record_companions": False,
+            }
+        )
+        result = self.run_runner(
+            "--update", "client_server/server/test_tools::selected"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        snapshot = (self.snapshots / "selected.yaml").read_text()
+        self.assertEqual(snapshot.count("!same-as"), 2, snapshot)
+        self.assertEqual(snapshot.count("initializes_and_lists_tools.proxy.yaml"), 2)
+        self.assertNotIn("method: initialize", snapshot)
 
     def test_send_shorthand_tracks_canonical_discovery_context(self) -> None:
         from yaml12 import Yaml, read_yaml
