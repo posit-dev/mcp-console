@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Measure tracked working-tree changes from the merge base with a PR parent."""
+"""Review tracked changes from the merge base, or print a full discovery snapshot."""
 
 import argparse
 import json
 import subprocess
+from pathlib import Path
+from typing import NoReturn
 
 
 def git(*arguments: str) -> str:
@@ -12,12 +14,31 @@ def git(*arguments: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", help="intended parent branch or commit; never inferred")
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("base", nargs="?", help="intended parent branch or commit")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--json", action="store_true")
+    mode.add_argument(
+        "--tools",
+        action="store_true",
+        help="group changes to the expanded discovery snapshots",
+    )
+    mode.add_argument(
+        "--show-tool",
+        metavar="VARIANT",
+        help="print a full discovery exchange from the working tree",
+    )
     options = parser.parse_args()
+    if options.show_tool:
+        if options.base:
+            parser.error("--show-tool reads the working tree and takes no base")
+        review_tools("--show-tool", options.show_tool)
+    if not options.base:
+        parser.error("a base branch or commit is required")
     base = git(
         "rev-parse", "--verify", "--end-of-options", f"{options.base}^{{commit}}"
     ).strip()
+    if options.tools:
+        review_tools(git("merge-base", base, "HEAD").strip())
     groups = {
         name: {"files": 0, "added": 0, "deleted": 0, "binary_files": 0}
         for name in ("production", "tooling", "tests", "documentation", "snapshots")
@@ -78,6 +99,12 @@ def main() -> None:
         print(
             f"{len(report['untracked'])} untracked file(s) excluded; stage intended additions before measuring."
         )
+
+
+def review_tools(*arguments: str) -> NoReturn:
+    # Only the tool views need the transcript runner's YAML dependency.
+    script = Path(__file__).with_name("review_tools.py")
+    raise SystemExit(subprocess.call(["uv", "run", "--script", script, *arguments]))
 
 
 if __name__ == "__main__":

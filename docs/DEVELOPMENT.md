@@ -190,6 +190,7 @@ git diff --merge-base BASE
 
 Use the intended parent for a stacked PR.
 Stage intended new files before measuring; line counts help review planning but do not establish semantic scope.
+For [tool descriptions and schemas](TOOL_DESCRIPTIONS.md#comparing-the-advertised-definition), use `scripts/review-diff BASE --tools` to group changes across discovery variants.
 
 ## Native sandbox policy experiments
 
