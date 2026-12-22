@@ -1,0 +1,26 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    with ThreadPoolExecutor(65) as pool:
+        first = pool.submit(tools.read, "first")
+        tools.read("start")
+        batch = [pool.submit(tools.read, "queued") for _ in range(64)]
+        busy = next(as_completed(batch))
+        assert busy.exception().code == "busy"
+        print("full", flush=True)
+        first.result()
+        assert "read" not in dir(tools)
+        print("removed", flush=True)
+        print(sum(f.result() for f in batch if f is not busy))
+result:
+  content:
+    - type: text
+      text: |
+        full
+        removed
+        63
+  isError: false

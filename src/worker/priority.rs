@@ -62,6 +62,12 @@ pub(super) fn ingress(mut reader: crate::sideband::Reader) -> io::Result<crate::
                     }
                 };
                 match message {
+                    ServerMessage::Tools { command } => {
+                        if let Err(error) = super::tools::receive(command) {
+                            *INGRESS_FAILURE.lock().expect("worker ingress failure") = Some(error);
+                            break;
+                        }
+                    }
                     ServerMessage::EvaluatePriority {
                         request_id,
                         execution: PriorityExecution::PythonThread,
@@ -110,6 +116,7 @@ pub(super) fn ingress(mut reader: crate::sideband::Reader) -> io::Result<crate::
                     }
                 }
             }
+            super::tools::shutdown();
         })?;
     Ok(coordinator)
 }

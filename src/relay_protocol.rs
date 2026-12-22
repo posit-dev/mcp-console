@@ -18,6 +18,9 @@ pub(crate) struct EncodedBytes(String);
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RelayCommand {
+    Tools {
+        command: crate::worker_protocol::ToolCommand,
+    },
     EvaluatePriority {
         request_id: u64,
         execution: crate::worker_protocol::PriorityExecution,
@@ -68,6 +71,9 @@ pub(crate) enum RelayCommand {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RelayEvent {
+    Tools {
+        event: crate::worker_protocol::ToolEvent,
+    },
     Priority {
         request_id: u64,
         event: crate::worker_protocol::PriorityEvent,
@@ -182,6 +188,7 @@ pub(crate) enum RelayEvent {
 impl From<WorkerMessage> for RelayEvent {
     fn from(message: WorkerMessage) -> Self {
         match message {
+            WorkerMessage::Tools { event } => Self::Tools { event },
             WorkerMessage::Priority { request_id, event } => Self::Priority { request_id, event },
             WorkerMessage::CellStarted => Self::CellStarted,
             WorkerMessage::Ready => Self::Ready,

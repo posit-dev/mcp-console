@@ -55,9 +55,9 @@ Send one UTF-8 JSON object per newline-terminated frame, up to 1 MiB including i
 Each request requires a string `id` and an `op`.
 Unknown fields, operations, and incorrect types are rejected.
 Oversized or unterminated frames close the connection.
-[server/control.rs](../src/server/control.rs) owns the schema.
+[server/control.rs](../src/server/control.rs) and [control/tools.rs](../src/server/control/tools.rs) own the schema.
 
-Wait for a response before sending another request on that connection.
+Wait for a response before sending another request on that connection, except on a dedicated [Python tool connection](#call-application-tools-from-python).
 Use another connection for inspection while an evaluation waits or runs.
 Responses carry the same `id` and either `result` or an `error` with `code` and `message`.
 Malformed requests use `id: null`.
@@ -87,6 +87,9 @@ Except for `sessions`, operations accept a `session` string, defaulting to `defa
 | `stdin`        | `evaluation_id`, `input`                                                                | Send input to the identified active evaluation.                             |
 | `interrupt`    | `evaluation_id`                                                                         | Interrupt that evaluation.                                                  |
 | `restart`      | None                                                                                    | Retire and replace the selected worker.                                     |
+| `add_tool`     | `name`, `description`, optional `metadata`                                              | Expose an application tool in Python and dedicate the connection.           |
+| `update_tool`  | `name`, `description`, optional `metadata`                                              | Replace the description and metadata.                                       |
+| `remove_tool`  | `name`                                                                                  | Withdraw a tool from Python.                                                |
 
 `language` is `r`, `python`, or `sql`; `code` is a string.
 Evaluation and preview results contain `resultType: "complete"`, `content`, and `isError`.
@@ -140,6 +143,149 @@ Control receipts do not collect pending MCP output or shared preparation diagnos
 QMD is null until the selected worker has recorded source or notes; unavailable Markdown produces `projection_unavailable`.
 Like other control requests, it activates recording.
 Its `worker_id` is the recording's global identity, distinct from the per-name typed-output identity used by other operations.
+
+## Call application tools from Python
+
+Use a session the application controls.
+Any code in that session can try to call a tool.
+The application discovers tools, validates arguments, checks permission for **each call**, and runs the tool.
+Console keeps the socket outside the worker sandbox.
+The MCP tool list and `send` arguments stay the same.
+
+### Register a tool
+
+Open a separate control connection.
+For an existing session named `deps`, send the first line and wait for the second.
+
+```jsonl
+{"id":"1","op":"add_tool","session":"deps","name":"read","description":"Read a text file. Pass path as a keyword argument."}
+{"id":"1","result":{"added":"read"}}
+```
+
+The first successful `add_tool` dedicates this connection to tool commands and results for one session.
+Only this connection can update, remove, or answer calls to its tools.
+Use another connection for other control operations.
+Registration does not start Python.
+If Python is running, Console installs `tools` before replying and rejects a conflict with an existing user variable.
+If a Python startup hook defines `tools` after registration, Console preserves the variable and reports a warning in the session output.
+To install the registered tools, move or delete that variable and send `update_tool` for one of them.
+
+Python can inspect `dir(tools)`, `help(tools.read)`, `tools.read.__doc__`, and `tools.read.metadata` locally.
+Descriptions are text.
+Metadata is an optional JSON value and defaults to `None`.
+Use `tools["exact-name"]` for names that are invalid Python identifiers or collide with attributes.
+
+### Answer calls while a cell runs
+
+Keep reading the socket while waiting for MCP responses.
+For example, submit this ordinary `send` request over MCP.
+
+```json
+{
+  "session": "deps",
+  "python": "items = tools.read(path='items.txt').splitlines()\nlen(items)"
+}
+```
+
+Console sends the first line on the control socket.
+After authorizing and running the call, the application writes the second line.
+
+```jsonl
+{"event":"tool_call","call_id":"c1","evaluation_id":17,"name":"read","args":[],"kwargs":{"path":"items.txt"}}
+{"event":"tool_result","call_id":"c1","value":"apple\npear\n"}
+```
+
+Python receives the complete string.
+The cell displays `2` and retains `items` for later cells.
+The display budget applies to what the cell outputs.
+A timeout observing the cell leaves the call running.
+Polling observes the same evaluation.
+
+A call blocks the calling thread and releases the GIL while it waits.
+Calls from different threads can overlap and finish in any order.
+Other Python threads can keep calling tools while an import waits for package resolution.
+A session can have up to 64 outstanding calls.
+Additional calls raise `_console.ToolError` with code `busy` until a slot opens.
+`args` preserves positional arguments and `kwargs` contains keyword arguments.
+Tool calls require an active ordinary cell.
+The thread running an immediate control evaluation cannot call tools directly.
+Other threads, including work submitted to a thread pool, use the active ordinary cell's `evaluation_id` regardless of who started them.
+Use that ID to correlate calls.
+It does not establish which code made the call.
+
+Echo the opaque `call_id`, unique on this connection, in exactly one `tool_result`.
+There is no acknowledgment.
+Console ignores late or duplicate answers.
+An invalid envelope, such as one with two `call_id` fields, gets an `invalid_request` error and leaves the calls pending.
+
+Pass JSON values, using string keys for objects, lists for arrays, and `None` for `null`.
+Python rejects unsupported types and nonfinite numbers.
+The application receives JSON numbers and decides how to represent them in its own runtime.
+The 1 MiB frame limit includes the envelope and newline.
+An oversized call fails with `message_too_large`.
+An oversized incoming frame closes the connection and fails outstanding calls with that code.
+
+For a denial or execution failure, replace `value` with `error`.
+
+```jsonl
+{"event":"tool_result","call_id":"c1","error":{"code":"denied","message":"Read was not approved"}}
+```
+
+Python raises `_console.ToolError` with `name`, `code`, and `message` attributes.
+On interrupt or cell completion, Console wakes blocked callers and discards calls still waiting to be sent.
+It finishes any frame in progress and sends a cancellation for each outstanding call it sent.
+An interrupted foreground call raises `KeyboardInterrupt`.
+Background callers receive `_console.ToolError` with code `cancelled`.
+
+```jsonl
+{"event":"tool_cancel","call_id":"c1"}
+```
+
+### Change the available tools
+
+Commands and results take effect in wire order.
+Calls can arrive between command replies.
+For example, suppose `find` is already registered and Python runs this cell.
+
+```python
+name = tools.find(query="list issues")
+tools[name](repo="demo")
+```
+
+To answer the `find` call with ID `c2`, the application can send these lines together.
+The next Python line can immediately call the newly registered tool.
+
+```jsonl
+{"id":"2","op":"add_tool","session":"deps","name":"list_issues","description":"List issues for a repository."}
+{"event":"tool_result","call_id":"c2","value":"list_issues"}
+```
+
+`add_tool` requires a new, nonempty name.
+`update_tool` replaces the description and metadata of an existing tool.
+Omitting metadata clears it.
+`remove_tool` withdraws the name.
+A rejected command leaves the catalog unchanged.
+
+```jsonl
+{"id":"3","op":"update_tool","session":"deps","name":"read","description":"Read UTF-8 text.","metadata":{"example":"tools.read(path='items.txt')"}}
+{"id":"3","result":{"updated":"read"}}
+{"id":"4","op":"remove_tool","session":"deps","name":"read"}
+{"id":"4","result":{"removed":"read"}}
+```
+
+Keep accepting calls for `read` until you receive the successful `removed` reply.
+Console sends no more `tool_call` events for that registration after the reply.
+You can still answer earlier calls by `call_id`, even if you register a new `read`.
+
+Aliases such as `alias = tools` see changes immediately.
+After removal, calling a saved function raises `_console.ToolError` with code `unknown_tool`, even if the application reuses the name.
+
+On disconnect, Console delivers complete results already received, withdraws that connection's tools and fails the remaining calls with `disconnected`.
+Data already returned to Python remains available.
+Worker replacement withdraws all tools in the session.
+If preparation for a replacement fails or is interrupted, the current worker keeps its tools and pending calls.
+Tool commands still queued for the old worker fail with `worker_changed`.
+Send fresh `add_tool` commands on the same connection to register tools for the new worker.
 
 ## Choose how to handle a busy worker
 
@@ -284,6 +430,9 @@ Ordinary `record: false` calls omit their observed interval/source from shared h
 
 Control calls/results enter the journal; ordinary evaluations also retain source, execution boundaries, raw output, and images.
 Immediate calls retain private request/result ownership.
+The journal records tool registration commands and replies.
+For callbacks, it records the tool name and identifiers on the call and the call ID on the result.
+Code and displayed output can still contain arguments or returned data.
 Subscription snapshots are not individually journaled; output inspection records an identity/omission receipt instead of duplicating its payload.
 [Recording limits and failure rules](RECORDING_REFERENCE.md) still apply.
 

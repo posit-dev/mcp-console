@@ -145,7 +145,11 @@ impl Startup {
                                 control.registration_closed = true;
                                 return Err(REGISTRATION_CLOSED.into());
                             }
-                            initialize_worker.register_resolver_stop_handle(&generation, resolver)
+                            initialize_worker.register_resolver_stop_handle(
+                                &generation,
+                                crate::worker_client::ResolverOwner::Preparation,
+                                resolver,
+                            )
                         },
                         diagnostics,
                     )?;
