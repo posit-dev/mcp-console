@@ -1,4 +1,4 @@
-use crate::transcript::ResultOrigin;
+use crate::transcript::{Owner, ResultOrigin};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -126,6 +126,7 @@ pub(super) struct SendFailure {
     pub(super) worker_stopped: bool,
     preceded_restart: bool,
     worker_outcome: Option<super::WorkerProcessOutcome>,
+    origin: Option<ResultOrigin>,
 }
 
 impl From<String> for SendFailure {
@@ -135,11 +136,27 @@ impl From<String> for SendFailure {
             worker_stopped: false,
             preceded_restart: false,
             worker_outcome: None,
+            origin: None,
         }
     }
 }
 
 impl SendFailure {
+    /// Startup can fail after retirement or before acquiring any worker.
+    /// In neither case can the response collector select the worker.
+    pub(super) fn record_startup_failure(&mut self, recording: &crate::transcript::Transcript) {
+        self.origin = Some(
+            recording
+                .startup_failed(&self.message)
+                .map_or(ResultOrigin::Connection, ResultOrigin::Interval),
+        );
+    }
+
+    pub(super) fn for_evaluation(mut self, owner: Option<Owner>) -> Self {
+        self.origin = self.origin.or_else(|| owner.map(ResultOrigin::Interval));
+        self
+    }
+
     pub(super) fn worker_stopped(mut self) -> Self {
         self.worker_stopped = true;
         self
@@ -560,22 +577,24 @@ impl ResponseBuilder {
     }
 
     fn control_text(&mut self, text: String) {
-        let prefix = if self.line_open() { "\n" } else { "" };
-        self.response.preview.notice(format!("{prefix}{text}"));
+        self.control_at(text, None);
     }
 
-    pub(super) fn server_failure(&mut self, message: impl Into<String>) {
-        self.notice(message);
-        self.mark_error();
+    fn control_at(&mut self, text: String, origin: Option<ResultOrigin>) {
+        let prefix = if self.line_open() { "\n" } else { "" };
+        self.response
+            .preview
+            .notice_at(format!("{prefix}{text}"), origin);
     }
 
     fn send_failure(&mut self, failure: SendFailure) {
-        self.server_failure(failure.message);
+        self.mark_error();
+        self.control_at(render_notice(failure.message), failure.origin);
         if let Some(outcome) = failure.worker_outcome {
-            self.notice(outcome.diagnostic());
+            self.control_at(render_notice(outcome.diagnostic()), failure.origin);
         }
         if failure.worker_stopped {
-            self.notice(WORKER_STOPPED_NOTICE);
+            self.control_at(render_notice(WORKER_STOPPED_NOTICE), failure.origin);
         }
     }
 
@@ -769,7 +788,7 @@ fn project_terminal(output: Response, terminal: TerminalState) -> Response {
 
 pub(super) fn direct_failure(message: impl Into<String>) -> Response {
     let mut builder = ResponseBuilder::new();
-    builder.server_failure(message);
+    builder.send_failure(SendFailure::from(message.into()));
     builder.finish()
 }
 

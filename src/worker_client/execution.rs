@@ -420,7 +420,7 @@ impl Client {
         )
         .map_err(|mut failure| {
             if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.startup_failed(&failure.message);
+                failure.record_startup_failure(recording);
             }
             if let Err(clear_error) = self.clear_worker_stop_handle(generation) {
                 failure.message.push_str(&format!(

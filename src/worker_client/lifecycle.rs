@@ -1045,7 +1045,7 @@ impl Client {
             || self.finish_restart(&completion_generation),
         ) {
             if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.startup_failed(&failure.message);
+                failure.record_startup_failure(recording);
             }
             if let Err(clear_error) = self.clear_restart_stop_handle() {
                 failure.message.push_str(&format!(

@@ -1130,12 +1130,7 @@ impl Transcript {
             events.next_session_id += 1;
             let session_id = events.next_session_id;
             let worker = events.workers.entry(self.4.clone()).or_default();
-            worker.owner = Some(Owner {
-                session_id,
-                cell_id: None,
-                interval: Interval::Startup,
-                omit_from_projections: false,
-            });
+            worker.owner = Some(Owner::startup(session_id));
             worker.images = ImageBudget::default();
             worker.starting_session = Some(session_id);
             worker.has_bundle = false;
@@ -1308,19 +1303,23 @@ impl Transcript {
             ))
         })
     }
-    pub(crate) fn startup_failed(&self, message: &str) {
+    /// The same acquisition owns the event and its response diagnostics,
+    /// even when the worker has already retired.
+    pub(crate) fn startup_failed(&self, message: &str) -> Option<Owner> {
         self.observe(|events| {
+            let session_id = events
+                .workers
+                .get_mut(&self.4)
+                .and_then(|worker| worker.starting_session.take());
             Some((
                 QueuedEvent::StartupFailed {
-                    session_id: events
-                        .workers
-                        .get_mut(&self.4)
-                        .and_then(|worker| worker.starting_session.take()),
+                    session_id,
                     message: message.to_owned(),
                 },
-                (),
+                session_id.map(Owner::startup),
             ))
-        });
+        })
+        .flatten()
     }
     pub(crate) fn requirements_selected(
         &self,

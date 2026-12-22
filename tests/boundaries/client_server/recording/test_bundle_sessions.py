@@ -18,7 +18,7 @@ from support.checkpoints import FifoCheckpoint
 from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient
 from support.control import ControlClient
-from support.execution import DIRECT, RUNTIME, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_recording
 from support.progress import RUNNING
@@ -174,6 +174,40 @@ def test_named_bundles_keep_pending_notes_and_rejected_results(
                 assert f"print('{session}')" in document, document
                 other = "beta" if session == "alpha" else "alpha"
                 assert f"print('{other}')" not in document, document
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_note_before_restart_keeps_failed_worker_diagnostics(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        control = root / "startup"
+        control.write_text("fail")
+        with McpClient(
+            binary,
+            execution.serve("--worker", str(worker)),
+            os.environ | {"ZOD_STARTUP_CONTROL": str(control)},
+            root,
+        ) as client:
+            client.initialize_and_list_tools()
+            note = "Investigate the startup failure."
+            client.expect(note=note)
+            assert not client.bundle_notices
+            failed = client.send(control="restart")
+            diagnostics = (
+                "[worker sideband read failed: worker sideband closed]\n"
+                "[worker exited with status 86]"
+            )
+            assert failed["isError"] and diagnostics in failed["content"][0]["text"]
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        assert report.count(note) == 1 and report.count(diagnostics) == 1, report
+        assert "## Startup output" in report and "## Cell" not in report, report
         return normalize_recording(transcript, root)
 
 

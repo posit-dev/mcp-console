@@ -315,26 +315,6 @@ impl OutputTape {
         self.change().push_failure(failure);
     }
 
-    /// A failed evaluation can outlive its worker's last output interval.
-    /// Keep its diagnostics separate from any intervening process output.
-    pub(in crate::worker_client) fn push_evaluation_failure(
-        &self,
-        failure: SendFailure,
-        owner: Option<crate::transcript::Owner>,
-    ) {
-        let mut state = self.change();
-        if owner.is_some() && owner != state.owner {
-            state.seal(true);
-            state.push_failure(failure);
-            state.current.response.preview.source(Source {
-                owner,
-                ..Source::default()
-            });
-        } else {
-            state.push_failure(failure);
-        }
-    }
-
     pub(in crate::worker_client) fn cut(&self) -> OutputCut {
         self.change().seal(false)
     }

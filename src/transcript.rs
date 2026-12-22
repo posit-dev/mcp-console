@@ -78,6 +78,15 @@ pub(crate) enum Interval {
     Post,
 }
 impl Owner {
+    fn startup(session_id: u64) -> Self {
+        Self {
+            session_id,
+            cell_id: None,
+            interval: Interval::Startup,
+            omit_from_projections: false,
+        }
+    }
+
     fn stem(self) -> String {
         match self.interval {
             Interval::Startup => "startup".into(),
