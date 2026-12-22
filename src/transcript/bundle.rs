@@ -2,10 +2,41 @@
 //! submitted code can modify the managed tree. Never reopen an ambient path.
 use cap_std::fs::{Dir, DirBuilder, OpenOptions};
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 
 pub(super) struct Root(pub(super) Dir);
+
+/// Startup images can precede the first note or source. Keep the original
+/// bytes in one anonymous file for that worker, under the raw image limits.
+/// Reopening the raw paths later could copy files replaced by submitted code.
+pub(super) struct PendingImages {
+    spool: File,
+    entries: Vec<(String, u64)>,
+}
+
+impl PendingImages {
+    pub(super) fn new() -> Result<Self, String> {
+        Ok(Self {
+            spool: tempfile::tempfile().map_err(|e| e.to_string())?,
+            entries: Vec::new(),
+        })
+    }
+
+    pub(super) fn append(&mut self, name: String, data: &[u8]) -> Result<(), String> {
+        self.spool.write_all(data).map_err(|e| e.to_string())?;
+        self.entries.push((name, data.len() as u64));
+        Ok(())
+    }
+
+    pub(super) fn publish(mut self, root: &Root, session: u64) -> Result<(), String> {
+        self.spool.rewind().map_err(|e| e.to_string())?;
+        for (name, length) in self.entries {
+            root.write_image(session, &name, &mut self.spool, length)?;
+        }
+        Ok(())
+    }
+}
 
 pub(super) fn session_path(id: u64) -> PathBuf {
     Path::new("sessions").join(format!("session-{id:03}"))
@@ -61,15 +92,22 @@ impl Root {
         self.directory(&session_path(session))
     }
 
-    pub(super) fn write_image(&self, session: u64, name: &str, data: &[u8]) -> Result<(), String> {
+    pub(super) fn write_image(
+        &self,
+        session: u64,
+        name: &str,
+        data: impl Read,
+        length: u64,
+    ) -> Result<(), String> {
         let images = session_path(session).join("images");
         let mut file = self
             .directory(&images)
             .and_then(|dir| create_file(&dir, name))
             .map_err(|e| format!("failed to create {}: {e}", images.join(name).display()))?;
-        file.write_all(data)
-            .and_then(|()| file.flush())
-            .map_err(|e| e.to_string())?;
+        if io::copy(&mut data.take(length), &mut file).map_err(|e| e.to_string())? != length {
+            return Err("incomplete image during bundle publication".into());
+        }
+        file.flush().map_err(|e| e.to_string())?;
         super::files::make_read_only(&file)
     }
 }

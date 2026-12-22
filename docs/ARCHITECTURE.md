@@ -220,6 +220,9 @@ Output pacing blocks the producer's thread, which can hold the session's output 
 The writer derives the connection transcript and the per-worker QMD and Markdown report from the same events.
 None of these documents is an interpreter checkpoint.
 It copies eligible image bytes into the bundle before publishing relative links.
+Until the first recorded source or note, an anonymous file holds the worker's retained startup images under the same interval limits.
+This avoids reopening raw paths that submitted code could replace.
+The writer releases the file when it publishes the bundle or the worker retires without one.
 Bundle writes and final permission changes use a pinned recording directory.
 An anonymous spool holds preview text by output interval so a late result can update an earlier section.
 The writer keeps a handle for the last report, rewrites only the affected suffix, and rebuilds a different worker's report from the spool when switching sessions.

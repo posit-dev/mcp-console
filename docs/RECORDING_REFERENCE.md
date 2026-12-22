@@ -49,6 +49,7 @@ Results describe response assembly; local transport delivery is recorded separat
 ### Session bundles
 
 A worker's first recorded source or note starts its bundle.
+If a worker produces images but never gets a recorded source or note, its retained images stay in raw capture only.
 The first `send` reply for that session once the worker is known includes the planned absolute host paths for the directory, source, and report.
 If a note arrives before acquisition, it waits for the selected session's next worker without starting one.
 An early reply can therefore precede the notice.

@@ -22,6 +22,7 @@ pub(super) struct Writers {
     markdown: ProjectionWriter,
     directory: PathBuf,
     bundles: std::sync::Arc<super::bundle::Root>,
+    pending_images: BTreeMap<u64, super::bundle::PendingImages>,
     documents: Documents,
     reports: super::report::Reports,
 }
@@ -104,6 +105,7 @@ impl Writers {
             markdown: ProjectionWriter::new(markdown, "Markdown transcript"),
             directory: directory.to_owned(),
             bundles: storage.bundles()?,
+            pending_images: BTreeMap::new(),
             reports: super::report::Reports::new()?,
             documents: Documents {
                 metadata: Metadata {
@@ -134,6 +136,10 @@ impl Writers {
         self.bundles = storage.bundles()?;
         Ok(())
     }
+    pub(super) fn discard_images(&mut self, session: u64) {
+        self.pending_images.remove(&session);
+    }
+
     pub(super) fn append(&mut self, event: &Envelope<'_>) -> Result<(), String> {
         // Capture remains complete. Only these derived documents honor the
         // integrator's choice, including output observed after its result.
@@ -161,7 +167,17 @@ impl Writers {
                     super::ImageOwner::Call(o) => o.session_id,
                 };
                 let name = super::bundle::image_name(*artifact_id, mime_type);
-                self.bundles.write_image(session, &name, data)?;
+                if self.documents.sessions[&session].published {
+                    self.bundles
+                        .write_image(session, &name, *data, data.len() as u64)?;
+                } else {
+                    use std::collections::btree_map::Entry;
+                    let images = match self.pending_images.entry(session) {
+                        Entry::Vacant(entry) => entry.insert(super::bundle::PendingImages::new()?),
+                        Entry::Occupied(entry) => entry.into_mut(),
+                    };
+                    images.append(name, data)?;
+                }
             }
             Event::CellOutput { owner, .. }
             | Event::SessionOutput { owner, .. }
@@ -202,6 +218,9 @@ impl Writers {
             if document.has_contents() {
                 let bundle_directory = self.bundles.session(id).map_err(|e| e.to_string())?;
                 let first = !document.published;
+                if let Some(images) = self.pending_images.remove(&id) {
+                    images.publish(&self.bundles, id)?;
+                }
                 if first || source_changed == Some(id) {
                     super::bundle::replace_source(
                         &bundle_directory,

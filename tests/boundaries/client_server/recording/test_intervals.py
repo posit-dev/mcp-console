@@ -511,7 +511,11 @@ def test_sessions_without_cells_keep_shutdown_in_startup(
         ]
         assert not any(e["event"] == "cell_started" for e in capture)
         assert not client.bundle_notices
-        assert not list((recording / "sessions").glob("session-*/session.*"))
+        assert not list((recording / "sessions").glob("session-*"))
+        assert sorted(recording.rglob("*.png")) == [
+            recording / f"capture/sessions/{worker:03}/startup-001.png"
+            for worker in (1, 2)
+        ]
         assert sorted(
             p.relative_to(recording).as_posix() for p in recording.rglob("*.txt")
         ) == ["capture/sessions/001/startup.txt", "capture/sessions/002/startup.txt"]
