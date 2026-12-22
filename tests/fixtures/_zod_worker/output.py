@@ -113,13 +113,22 @@ def emit_largest_retained_image(context: WorkerContext, source: str) -> None:
     send(context.writer, {"kind": "completed"})
 
 
+def send_rejected_image(context: WorkerContext) -> None:
+    # Exceed the metadata limit without allocating a large image payload.
+    send(context.writer, {"kind": "image", "data": "AAAA", "mime_type": "m" * 65537})
+
+
 def preview_rejected_image(context: WorkerContext, source: str) -> None:
-    if source == "hold rejected image":
+    if source.startswith("hold "):
         directory = Path(os.environ["MCP_CONSOLE_TEST_PREVIEW_DIRECTORY"])
         with (directory / "preview-release").open("rb", buffering=0) as gate:
             assert gate.read(1) == b"1"
-    send(context.writer, {"kind": "image", "data": "AAAA", "mime_type": "m" * 65537})
-    if source == "hold rejected image":
+    if source.endswith("in text"):
+        send_output(context.writer, "before image\n")
+    send_rejected_image(context)
+    if source.endswith("in text"):
+        send_output(context.writer, "after image\n")
+    if source.startswith("hold "):
         wait_for_server_to_process_sideband(context.reader, context.writer)
         with (directory / "preview-processed").open("wb", buffering=0) as gate:
             assert gate.write(b"1") == 1

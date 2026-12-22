@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.client import McpClient
+from support.bundles import bundle_path
 from support.previews import live_recording_events
 from support.checkpoints import release_fixture_checkpoint, wait_for_checkpoint
 from support.normalization import normalize_recording
@@ -65,6 +66,49 @@ def test_prompt_only_fragments_keep_cell_ownership(
             {"session_id": 1, "cell_id": cell, "interval": "cell"} for cell in (1, 2)
         ], prompts
         return normalize_recording(transcript, workspace)
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_poll_marks_omitted_images_in_startup_and_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        control, release = root / "startup", root / "release"
+        control.write_text("block")
+        with McpClient(
+            binary,
+            execution.serve("--worker", str(worker)),
+            os.environ
+            | {
+                "TMPDIR": directory,
+                "ZOD_STARTUP_CONTROL": str(control),
+                "ZOD_STARTUP_RELEASE": str(release),
+                "ZOD_RECORDING_STARTUP": "rejected image",
+            },
+            current_directory=root,
+        ) as client:
+            client.initialize_and_list_tools()
+            try:
+                client.send(r="preview rejected image", timeout_ms=0)
+                wait_for_marker(root, "zod-replacement-waiting-ready", client)
+            finally:
+                release.touch()
+            poll = client.send()
+            assert poll["content"][0]["text"].count("[output omitted: 2 images") == 1
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        startup, cell = report.split("## Cell 001")
+        assert "## Startup output" in startup, report
+        assert (
+            startup.count("_Output omitted here.")
+            == cell.count("_Output omitted here.")
+            == 1
+        ), report
+        return normalize_recording(transcript, root)
 
 
 @requires(POSIX)

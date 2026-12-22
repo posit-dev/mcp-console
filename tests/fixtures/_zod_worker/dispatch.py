@@ -18,6 +18,7 @@ EXACT_HANDLERS: dict[str, Callable[[WorkerContext, str], LoopAction | None]] = {
     "preview allocation image and text": output.preview_allocation_image,
     "preview rejected image": output.preview_rejected_image,
     "hold rejected image": output.preview_rejected_image,
+    "hold rejected image in text": output.preview_rejected_image,
     "preview recovery intervals": output.preview_recovery_intervals,
     "preview alternating bytes": output.preview_alternating_bytes,
     "preview same producer": output.preview_producer_suffix,

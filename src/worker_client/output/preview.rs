@@ -26,9 +26,18 @@ pub(super) enum Part {
     Information(String),
     // Ephemeral text projections share the retained image until MCP rendering.
     Image(Arc<Content>),
+    /// Only the first omitted image contributes a marker to the wire.
     ImageGap,
+    /// The actual position of an omission within a retained receipt.
+    ImageBoundary,
     Source(Source),
     Summary(Summary),
+}
+
+impl Part {
+    fn visible(&self) -> bool {
+        !matches!(self, Self::Source(_) | Self::ImageBoundary)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -48,9 +57,9 @@ pub(super) struct Preview {
     omitted_image_bytes: u64,
     attributed_omitted_images: u64,
     omitted_image_owner: Option<crate::transcript::Owner>,
-    /// Only the combined reply needs the identities lost when merging
-    /// sessions. The copies retained for recovery never acquire this set.
-    aggregate_omissions: Option<BTreeSet<Owner>>,
+    /// Owners with no remaining preview range. These positions matter
+    /// while assembling the reply, including before sessions are combined.
+    compacted_omissions: BTreeSet<Owner>,
     recorded_omitted_images: u64,
     omitted_artifacts: Location,
     omitted_controls: u64,
@@ -276,8 +285,17 @@ impl Preview {
                 remaining -= control.len();
             }
         }
-        self.parts
-            .retain(|part| !matches!(part, Part::Notice(control) if control.bytes() == 0));
+        // Removing earlier notices can leave adjacent image omissions.
+        let mut at_boundary = false;
+        self.parts.retain(|part| {
+            if matches!(part, Part::Notice(control) if control.bytes() == 0) {
+                return false;
+            }
+            let boundary = matches!(part, Part::ImageBoundary);
+            let keep = !boundary || !at_boundary;
+            at_boundary = boundary;
+            keep
+        });
     }
 
     pub(super) fn information(&mut self, text: String) {
@@ -304,6 +322,9 @@ impl Preview {
     pub(super) fn omit_image(&mut self, bytes: usize) {
         if self.omitted_images == 0 {
             self.parts.push(Part::ImageGap);
+        }
+        if !matches!(self.parts.last(), Some(Part::ImageBoundary)) {
+            self.parts.push(Part::ImageBoundary);
         }
         self.omitted_images = self.omitted_images.saturating_add(1);
         self.omitted_image_bytes = self.omitted_image_bytes.saturating_add(bytes as u64);
@@ -332,18 +353,7 @@ impl Preview {
         self.parts.push(Part::Image(content));
     }
 
-    pub(super) fn begin_aggregate(&mut self) {
-        self.aggregate_omissions.get_or_insert_default();
-    }
-
     pub(super) fn source(&mut self, mut source: Source) {
-        // Attribute image omissions before empty image-only receipts retire.
-        source.image_omitted |= self.omitted_images != self.attributed_omitted_images;
-        if source.image_omitted
-            && let Some(omissions) = &mut self.aggregate_omissions
-        {
-            omissions.extend(source.owner);
-        }
         self.attribute_image_omissions(
             self.omitted_images - self.attributed_omitted_images,
             source.owner,
@@ -362,9 +372,12 @@ impl Preview {
             if let Some(file) = source.file.take() {
                 file.publish();
             }
-            if !interval()
-                .any(|part| matches!(part, Part::Notice(_) | Part::Image(_) | Part::ImageGap))
-            {
+            if !interval().any(|part| {
+                matches!(
+                    part,
+                    Part::Notice(_) | Part::Image(_) | Part::ImageGap | Part::ImageBoundary
+                )
+            }) {
                 return;
             }
         }
@@ -384,17 +397,24 @@ impl Preview {
         self.attributed_omitted_images += count;
     }
 
+    /// Fully compacted intervals are already in the assembled result. A
+    /// retry keeps the combined total and all positions in retained output,
+    /// without accumulating a history of earlier cancelled submissions.
+    pub(super) fn retire_compacted_intervals(&mut self) {
+        self.compacted_omissions.clear();
+    }
+
     pub(super) fn extend(&mut self, other: Self) {
+        self.compacted_omissions.extend(other.compacted_omissions);
         for part in other.parts {
             match part {
                 Part::Text(text) => self.text(&text),
                 Part::Gap(gap) => self.omitted(gap),
                 Part::Notice(control) => self.control(control),
                 Part::Information(text) => self.information(text),
+                Part::ImageBoundary => self.parts.push(Part::ImageBoundary),
                 Part::ImageGap => {
-                    if let Some(omissions) = &mut self.aggregate_omissions {
-                        omissions.extend(other.omitted_image_owner);
-                    }
+                    self.compacted_omissions.extend(other.omitted_image_owner);
                     self.attribute_image_omissions(
                         other.attributed_omitted_images,
                         other.omitted_image_owner,
@@ -419,9 +439,7 @@ impl Preview {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.parts
-            .iter()
-            .all(|part| matches!(part, Part::Source(_)))
+        !self.parts.iter().any(Part::visible)
             && self.omitted_images == 0
             && self.omitted_controls == 0
     }
@@ -445,17 +463,12 @@ impl Preview {
     }
 
     pub(super) fn last_visible(&self) -> Option<&Part> {
-        self.parts
-            .iter()
-            .rev()
-            .find(|part| !matches!(part, Part::Source(_)))
+        self.parts.iter().rev().find(|part| part.visible())
     }
 
     pub(super) fn starts_with_text(&self) -> bool {
         matches!(
-            self.parts
-                .iter()
-                .find(|part| !matches!(part, Part::Source(_))),
+            self.parts.iter().find(|part| part.visible()),
             Some(Part::Text(_) | Part::Notice(_) | Part::Information(_) | Part::Gap(_))
         )
     }
@@ -528,6 +541,10 @@ impl Preview {
         }
         for part in parts {
             match (self.parts.last_mut(), part) {
+                // Once the text between images disappears, the text gap
+                // already marks the omission. Keep the head and tail bounded
+                // even for an arbitrarily long alternating stream.
+                (Some(Part::Gap(_) | Part::ImageBoundary), Part::ImageBoundary) => {}
                 (Some(Part::Gap(previous)), Part::Gap(gap)) => {
                     previous.bytes += gap.bytes;
                     previous.notices += gap.notices;
@@ -570,9 +587,12 @@ impl Preview {
                         gap.notices += omitted.notices;
                     }
                 }
+                if parts.iter().any(|part| matches!(part, Part::ImageBoundary)) {
+                    self.compacted_omissions.extend(source.owner);
+                }
                 let mut summary = Summary::new(source, gap);
                 for part in &mut self.parts[start..=end] {
-                    if matches!(part, Part::Gap(_) | Part::Source(_)) {
+                    if matches!(part, Part::Gap(_) | Part::Source(_) | Part::ImageBoundary) {
                         *part = Part::Summary(std::mem::take(&mut summary));
                     }
                 }
@@ -585,9 +605,7 @@ impl Preview {
             if let Part::Summary(summary) = part {
                 if summary.gap.bytes != 0 {
                     first.get_or_insert(index);
-                    if let Some(omissions) = &mut self.aggregate_omissions {
-                        omissions.extend(summary.owner);
-                    }
+                    self.compacted_omissions.extend(summary.owner);
                 }
                 combined.extend(std::mem::take(summary));
             }
@@ -603,9 +621,7 @@ impl Preview {
     pub(super) fn render_recorded(&mut self) -> (Vec<Content>, Vec<crate::transcript::ResultPart>) {
         self.bound();
         let mut projection = self.project(ProjectionMode::Record);
-        if let Some(omissions) = self.aggregate_omissions.take() {
-            projection.record_compacted_intervals(omissions);
-        }
+        projection.record_compacted_intervals(&self.compacted_omissions);
         (
             projection.content.expect("rendered projection"),
             projection.parts,
@@ -712,7 +728,6 @@ impl Preview {
                 _ => continue,
             };
             let parts = &self.parts[start..end];
-            let first_range = projection.parts.len();
             let omitted: u64 = parts
                 .iter()
                 .map(|part| {
@@ -773,32 +788,21 @@ impl Preview {
                     }
                     Part::ImageGap => {
                         if image_marker && (!at_gap || gap_owner != source.owner) {
-                            // A compacted image can precede an unrelated receipt.
-                            projection.omission(
-                                &mut marker,
-                                marker_owner,
-                                self.omitted_image_owner,
-                            );
+                            projection.omission(&mut marker, marker_owner, None);
                             at_gap = true;
                             gap_owner = source.owner;
                         }
                         image_marker = false;
                     }
+                    Part::ImageBoundary => {
+                        if account
+                            && (marker_owner.is_none() || !at_gap)
+                            && let Some(owner) = source.owner
+                        {
+                            projection.record_gap(owner);
+                        }
+                    }
                     Part::Source(_) => unreachable!(),
-                }
-            }
-            // The wire carries a single image marker. Mark other affected
-            // intervals on their retained preview, without keeping a list of
-            // owners for discarded receipts or duplicating the combined count.
-            if source.image_omitted
-                && marker_owner.is_none()
-                && let Some(owner) = source.owner
-            {
-                let ranges = &mut projection.parts[first_range..];
-                if !ranges.iter().any(|part| part.omission_at == Some(owner))
-                    && let Some(part) = ranges.iter_mut().find(|part| part.owner == Some(owner))
-                {
-                    part.omission_at = Some(owner);
                 }
             }
             if account && let Some(file) = &source.file {
@@ -837,13 +841,23 @@ impl Projection {
         }
     }
 
+    /// A zero-width range preserves the boundary even when the wire joins
+    /// text on either side of a missing image into one text block.
+    fn record_gap(&mut self, owner: Owner) {
+        let previous = self.parts.last().expect("omitted image follows its marker");
+        if previous.omission_at != Some(owner) {
+            self.parts.push(previous.gap_after(owner));
+        }
+    }
+
     /// The wire carries one combined total. A fully omitted interval has
     /// no remaining preview bytes to carry its own gap, so record its
     /// position at the shared marker without duplicating any output.
-    fn record_compacted_intervals(&mut self, mut missing: BTreeSet<Owner>) {
+    fn record_compacted_intervals(&mut self, compacted: &BTreeSet<Owner>) {
         let Some(index) = self.after_shared_marker else {
             return;
         };
+        let mut missing = compacted.clone();
         for owner in self.parts.iter().filter_map(|part| part.omission_at) {
             missing.remove(&owner);
         }

@@ -204,7 +204,6 @@ impl Response {
                 .preview
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
-        self.preview.begin_aggregate();
         self.extend(response);
         // End any unowned status before the next session's first receipt.
         self.preview.source(preview::Source::default());
@@ -661,6 +660,12 @@ impl ResponseDelivery {
     }
 
     pub(crate) fn unclaimed(mut self) {
+        // Only registered deliveries reached response assembly. If the
+        // aggregate poll was dropped during the writer wait, its copies
+        // still need the original gaps for their first result.
+        if let Some(response) = self.unclaimed.as_mut() {
+            response.preview.retire_compacted_intervals();
+        }
         self.return_unclaimed();
     }
 

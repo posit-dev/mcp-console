@@ -714,7 +714,6 @@ impl OutputTapeState {
         let source = match self.current_output() {
             Some(output) => Source {
                 owner: None,
-                image_omitted: false,
                 file: Some(output.record()),
                 journal: None,
                 raw_bytes,
@@ -782,7 +781,6 @@ impl OutputTapeState {
         let source = match output {
             Some(output) => Source {
                 owner: self.owner,
-                image_omitted: false,
                 file: Some(output.record().inspection_copy()),
                 journal: None,
                 raw_bytes: self.raw_bytes,

@@ -45,7 +45,7 @@ result:
 ---
 send:
   session: beta
-  r: hold rejected image
+  r: hold rejected image in text
   timeout_ms: 0
 result:
   content:
@@ -69,6 +69,8 @@ result:
         [elapsed: <elapsed>s since admission]
         [running; poll with an empty send]
         [session: "beta"; status: running]
+        before image
+        after image
 
         [elapsed: <elapsed>s since admission]
         [running; poll with an empty send]
