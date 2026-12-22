@@ -66,6 +66,7 @@ Linux can hand a process-directed signal to any accepting thread, so the relay n
 
 The first shutdown/EOF fixes the worker deadline.
 The relay closes stdin and requests shutdown concurrently, then terminates and reaps the direct child if needed.
+An expired worker deadline, including zero grace, forces termination without requesting graceful worker shutdown.
 Fatal transport failures retire immediately.
 Later observations cannot renew the deadline.
 Public interrupt grace and follow-up cells belong to [send ordering](API.md#operations).

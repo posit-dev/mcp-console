@@ -46,12 +46,18 @@ impl Client {
         let _operation = self.admit_operation()?;
         let generation = self.admit()?;
         let preparation = self.admit_preparation()?;
-        self.prepare_admitted(
+        let mut result = self.prepare_admitted(
             requirements,
             &generation,
             &preparation,
             PreparationIntent::Standalone,
-        )
+        )?;
+        // Retain the MCP output cut even if the caller disconnects before
+        // this blocking task returns. Integrator preparation recovers separately.
+        if let PrepareResult::WorkerStopped { response, .. } = &mut result {
+            response.recover_to(self.0.output.clone());
+        }
+        Ok(result)
     }
 
     pub(in crate::worker_client) fn prepare_admitted(
@@ -296,10 +302,34 @@ impl Client {
         if replace_default {
             // Resolve the complete candidate first: failed preparation must
             // preserve the prewarmed worker and committed declaration.
-            match self
-                .stop_failed_worker(&mut worker, generation)
-                .map_err(|failure| failure.message)?
+            #[cfg(any(unix, windows))]
+            let launch = match &*worker {
+                WorkerState::Running(running) => running.shutdown_handle(),
+                _ => unreachable!("prewarmed worker must be running"),
+            };
+            let retirement = self.stop_failed_worker(&mut worker, generation);
+            #[cfg(any(unix, windows))]
+            if matches!(*worker, WorkerState::Stopped)
+                && let Some(message) = launch.take_memory_failure()
             {
+                let failure = super::super::output::SendFailure::from(message.clone());
+                let failure = match retirement {
+                    Ok(FailedWorkerStop::Stopped(outcome)) => failure.worker_outcome(outcome),
+                    Err(error) => error.attach_to(failure),
+                    Ok(FailedWorkerStop::RestartOwnsWorker) => {
+                        // Restart joined our retirement and will collect this
+                        // launch's output before starting its replacement.
+                        self.0.output.push_failure(failure);
+                        return Err(preparation_cancelled(includes_r));
+                    }
+                };
+                self.0.output.push_failure(failure.worker_stopped());
+                return Ok(PrepareResult::WorkerStopped {
+                    response: self.0.output.take(),
+                    message,
+                });
+            }
+            match retirement.map_err(|failure| failure.message)? {
                 FailedWorkerStop::Stopped(_) => *worker = WorkerState::Initial,
                 FailedWorkerStop::RestartOwnsWorker => {
                     return Err(preparation_cancelled(includes_r));

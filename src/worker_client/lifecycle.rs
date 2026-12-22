@@ -366,6 +366,7 @@ struct RestartContext {
 
 /// Reserves lifecycle admission for one inline-control `send` call.
 pub(super) struct ControlledSendAdmission {
+    memory_retirements: std::sync::atomic::AtomicUsize,
     client: Client,
     token: Arc<()>,
     generation: WorkerGeneration,
@@ -373,6 +374,10 @@ pub(super) struct ControlledSendAdmission {
 }
 
 impl ControlledSendAdmission {
+    pub(super) fn memory_retirements(&self) -> usize {
+        self.memory_retirements.load(Ordering::Acquire)
+    }
+
     pub(super) fn generation(&self) -> WorkerGeneration {
         self.generation.clone()
     }
@@ -418,8 +423,16 @@ impl RestartFailure {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ResolverOwner {
+    #[default]
+    Preparation,
+    WorkerCallback,
+}
+
 #[derive(Clone, Default)]
 pub(super) struct ProcessStopHandles {
+    pub(super) resolver_owner: ResolverOwner,
     worker: Option<platform::WorkerShutdownHandle>,
     pub(super) resolver: Option<crate::resolver::ResolverStopHandle>,
 }
@@ -784,6 +797,16 @@ impl Client {
                 Ok(retirement)
             });
             let retired_worker = matches!(retirement, Ok(WorkerRetirement::Stopped { .. }));
+            #[cfg(any(unix, windows))]
+            if (retired_worker || retirement.is_err())
+                && let Some(message) = restart
+                    .processes
+                    .worker
+                    .as_ref()
+                    .and_then(|worker| worker.take_memory_failure())
+            {
+                self.0.output.push_failure(SendFailure::from(message));
+            }
             let outcome = match retirement {
                 Ok(WorkerRetirement::Stopped {
                     outcome,
@@ -821,6 +844,14 @@ impl Client {
                 response: self.retain_transition_result(transition, response),
                 generation: None,
             });
+        }
+        // Prior retirement has settled. Bind bundled input and code before
+        // the replacement can become ready and retire independently.
+        if let Some(control) = control {
+            control.memory_retirements.store(
+                self.0.memory_retirements.load(Ordering::Acquire),
+                Ordering::Release,
+            );
         }
         match self.replace_worker(
             &mut restart.evaluation,
@@ -1000,6 +1031,13 @@ impl Client {
             *worker = WorkerState::Stopped;
         }
         let retired_worker = matches!(retirement, WorkerRetirement::Stopped { .. });
+        // If restart acquired the idle worker first, it owns delivery too.
+        #[cfg(any(unix, windows))]
+        if retired_worker
+            && let Some(error) = retiring_worker.and_then(|handle| handle.take_memory_failure())
+        {
+            self.0.output.push_failure(SendFailure::from(error));
+        }
         if let WorkerRetirement::Stopped {
             outcome: Some(outcome),
             failed: true,
@@ -1247,6 +1285,9 @@ impl Client {
         let token = Arc::new(());
         lifecycle.controlled_send = Some(token.clone());
         Ok(ControlledSendAdmission {
+            memory_retirements: std::sync::atomic::AtomicUsize::new(
+                self.0.memory_retirements.load(Ordering::Acquire),
+            ),
             client: self.clone(),
             token,
             generation: lifecycle.generation.clone(),
@@ -1449,13 +1490,23 @@ impl Client {
                 "failed worker was not running".to_string(),
             ));
         }
-        let processes = lifecycle.processes.clone();
+        let mut processes = lifecycle.processes.clone();
         let deadline = Instant::now();
         // The failed-worker path retains its unconditional relay drainage
         // allowance. Reserve before releasing admission, then cancel the real
         // callback outside lifecycle before joining its dispatcher.
         if let Some(handle) = &processes.worker {
             handle.reserve_failed_shutdown(deadline);
+        }
+        #[cfg(any(unix, windows))]
+        let memory_failure = processes
+            .worker
+            .as_ref()
+            .and_then(|worker| worker.memory_failure());
+        #[cfg(any(unix, windows))]
+        if memory_failure.is_some() && processes.resolver_owner != ResolverOwner::WorkerCallback {
+            // A restart candidate can be resolving while the old worker is idle.
+            processes.resolver = None;
         }
         drop(lifecycle);
         let requested = processes.request_shutdown(deadline);
@@ -1500,6 +1551,7 @@ impl Client {
             }
         };
         lifecycle.processes.worker = None;
+        self.0.admission_changed.notify_waiters();
         if !requested.is_empty() {
             return Err(WorkerRetirementFailure::new(
                 requested.join("; additionally "),
@@ -1628,6 +1680,15 @@ impl Client {
         expected: &WorkerGeneration,
         handle: crate::resolver::ResolverStopHandle,
     ) -> Result<(), String> {
+        self.register_resolution(expected, handle, ResolverOwner::Preparation)
+    }
+
+    pub(super) fn register_resolution(
+        &self,
+        expected: &WorkerGeneration,
+        handle: crate::resolver::ResolverStopHandle,
+        owner: ResolverOwner,
+    ) -> Result<(), String> {
         let message = {
             let mut lifecycle = self
                 .0
@@ -1638,9 +1699,22 @@ impl Client {
                 LifecycleState::Ready | LifecycleState::Restarting { .. }
                     if lifecycle.generation.is(expected) =>
                 {
+                    #[cfg(any(unix, windows))]
+                    if owner == ResolverOwner::WorkerCallback
+                        && let Some(error) = lifecycle
+                            .processes
+                            .worker
+                            .as_ref()
+                            .and_then(|worker| worker.memory_failure())
+                    {
+                        drop(lifecycle);
+                        handle.stop()?;
+                        return Err(error);
+                    }
                     if lifecycle.startup_interrupted() {
                         "worker startup interrupted"
                     } else {
+                        lifecycle.processes.resolver_owner = owner;
                         lifecycle.processes.resolver = Some(handle.clone());
                         return Ok(());
                     }

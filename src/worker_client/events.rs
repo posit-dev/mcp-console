@@ -23,9 +23,14 @@ pub(super) enum WorkerEvent {
     TransportFailure(String),
     RetireOperation {
         error: String,
-        reached: mpsc::SyncSender<()>,
+        cause: RetirementCause,
     },
     RelayClosed,
+}
+
+pub(super) enum RetirementCause {
+    MemoryLimit,
+    Barrier(mpsc::SyncSender<()>),
 }
 
 pub(super) enum ReadyCommitOutcome {
@@ -376,17 +381,42 @@ fn dispatch_worker_events(
                     semantic_failure = true;
                 }
             }
-            WorkerEvent::RetireOperation { error, reached } => {
+            WorkerEvent::RetireOperation { error, cause } => {
                 callbacks.client.fail_priority(&commands, &error);
                 deferred.clear();
                 if let Some(startup) = startup.take() {
                     let _ = startup.send(Err(error.clone()));
                 }
                 interrupts.fail(error.clone());
-                operation.retire_operation(error);
                 candidates.clear();
                 retiring = true;
-                let _ = reached.send(());
+                match cause {
+                    RetirementCause::Barrier(reached) => {
+                        operation.retire_operation(error);
+                        let _ = reached.send(());
+                    }
+                    RetirementCause::MemoryLimit => {
+                        operation.retire_for_memory(error.clone());
+                        // The evaluator owns the worker lock during a cell. If it
+                        // retires this launch first, the idle task becomes a no-op.
+                        // Neither the dispatcher nor the monitor may join itself.
+                        let callbacks = callbacks.clone();
+                        let commands = commands.clone();
+                        thread::spawn(move || {
+                            let client = callbacks.client;
+                            let mut worker = client.0.worker.lock().expect("worker lock");
+                            if let super::WorkerState::Running(running) = &*worker
+                                && running.shutdown_handle().owns_commands(&commands)
+                            {
+                                client.retire_idle_failure(
+                                    &mut worker,
+                                    &callbacks.generation,
+                                    error,
+                                );
+                            }
+                        });
+                    }
+                }
                 if relay_closed {
                     break;
                 }

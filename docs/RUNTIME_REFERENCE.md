@@ -12,6 +12,21 @@ The [`send` reference](API.md) owns polling, input, controls, and session lifeti
 [Languages and startup](RUNTIME_CONFIGURATION.md) covers interpreter selection, and [Package settings](PACKAGE_CONFIGURATION.md) covers preparation.
 Language visibility changes tool fields, not the availability of a SQL provider.
 
+## Memory guard
+
+Console checks the worker process tree's resident memory every five seconds, including while the session is idle.
+If its combined resident memory exceeds 90% of total physical host RAM, Console forcibly stops the worker.
+The client receives a memory-limit banner with the observed usage and advice to use a smaller dataset or process data in chunks.
+An idle session retains this explanation until the next call.
+Live objects are lost, and replacement follows the ordinary worker cleanup and recovery rules.
+
+The limit uses total physical RAM, not the RAM currently free, and is enabled without configuration.
+Accounting includes the worker launcher and observable descendants; shared resident pages can be counted in more than one process.
+The guard does not reserve memory or enforce a container's lower memory limit.
+Allocations between checks, other applications, or descendants no longer observable in the process tree can still exhaust memory.
+Package preparation runs separately and is outside this guard.
+With the sandbox enabled, the native runner retains responsibility for descendant cleanup; `--no-sandbox` stops only the direct worker.
+
 ## R
 
 R cells run in persistent global state with native console behavior.

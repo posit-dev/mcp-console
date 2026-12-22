@@ -81,7 +81,7 @@ impl Client {
         }
 
         let managed = self
-            .resolution(&generation)
+            .callback_resolution(&generation)
             .resolve_managed_r(&environment.r_resolver, requirements)
             .map_err(RuntimeRResolutionFailure::from)?;
         if !environment.duckdb_extensions.is_empty() {
@@ -90,7 +90,7 @@ impl Client {
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>();
-            self.resolution(&generation)
+            self.callback_resolution(&generation)
                 .resolve_duckdb_extensions(std::slice::from_ref(&managed), &extensions, &[])
                 .map_err(RuntimeRResolutionFailure::from)?;
         }

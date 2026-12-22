@@ -217,13 +217,19 @@ impl Client {
             return Err(IntegratorError::Cancelled);
         }
         let _activation = self.activate_session()?;
-        let (generation, mut connection) = {
+        let (generation, mut connection, memory_retirements) = {
             let lifecycle = self
                 .0
                 .lifecycle
                 .lock()
                 .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
-            (lifecycle.generation.clone(), lifecycle.worker_connection())
+            (
+                lifecycle.generation.clone(),
+                lifecycle.worker_connection(),
+                self.0
+                    .memory_retirements
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
         };
         let deadline = wait.map(|wait| Instant::now() + wait);
         if let Some(deadline) = deadline {
@@ -315,6 +321,7 @@ impl Client {
                     None,
                     &mut None,
                     None,
+                    memory_retirements,
                     Origin::Integrator,
                     Some(observation.clone()),
                 );

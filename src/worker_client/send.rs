@@ -327,6 +327,10 @@ impl Client {
     }
 
     async fn send_inner(&self, request: SendRequest) -> Result<SendResponse, SendFailure> {
+        let memory_retirements = self
+            .0
+            .memory_retirements
+            .load(std::sync::atomic::Ordering::Acquire);
         let SendRequest {
             cell,
             stdin,
@@ -412,7 +416,9 @@ impl Client {
                         return Ok(SendResponse::Failed(failure));
                     }
                     if let Some(stdin) = stdin
-                        && let Err(failure) = self.write_idle_stdin(stdin, generation.clone()).await
+                        && let Err(failure) = self
+                            .write_idle_stdin(memory_retirements, stdin, generation.clone())
+                            .await
                     {
                         match self.generation_status(&generation)? {
                             lifecycle::GenerationStatus::CurrentReady => {
@@ -482,6 +488,34 @@ impl Client {
         })
     }
 
+    pub(super) fn retire_idle_failure(
+        &self,
+        worker: &mut WorkerState,
+        generation: &WorkerGeneration,
+        message: String,
+    ) {
+        let mut failure = SendFailure::from(message);
+        match self.stop_failed_worker(worker, generation) {
+            Ok(lifecycle::FailedWorkerStop::Stopped(outcome)) => {
+                failure = failure.worker_outcome(outcome).worker_stopped();
+            }
+            Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => {
+                // A restart which still has a running worker will collect
+                // its memory diagnostic when it joins that launch.
+                #[cfg(any(unix, windows))]
+                if let WorkerState::Running(running) = worker
+                    && running.shutdown_handle().memory_failure().is_some()
+                {
+                    return;
+                }
+            }
+            Err(stop_error) => {
+                failure = stop_error.attach_to(failure);
+            }
+        }
+        self.0.output.push_failure(failure);
+    }
+
     /// Drains through an idle-response cut while this call owns the generation,
     /// retaining delivery ownership even without an active evaluation.
     pub(super) fn take_idle_response(
@@ -515,17 +549,7 @@ impl Client {
             },
         };
         if let Some(message) = snapshot.failure {
-            let mut failure = SendFailure::from(message);
-            match self.stop_failed_worker(&mut worker, generation) {
-                Ok(lifecycle::FailedWorkerStop::Stopped(outcome)) => {
-                    failure = failure.worker_outcome(outcome).worker_stopped();
-                }
-                Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => {}
-                Err(stop_error) => {
-                    failure = stop_error.attach_to(failure);
-                }
-            }
-            self.0.output.push_failure(failure);
+            self.retire_idle_failure(&mut worker, generation, message);
             let mut output = self.0.output.take();
             output.recover_to(self.0.output.clone());
             return Ok(SendResponse::Failed(output));

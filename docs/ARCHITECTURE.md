@@ -24,6 +24,12 @@ The relay owns only the direct worker.
 It must not compete with the runner for native supervision, managed temporary storage, or descendant cleanup.
 Windows preparation uses the pinned MXC companion and per-operation Jobs for resolver retirement.
 
+The server samples the owned launcher's process tree outside the worker sandbox for the [memory guard](RUNTIME_REFERENCE.md#memory-guard).
+On macOS, it enumerates that tree with libproc and reads only resident memory, avoiding retained records for unrelated host processes.
+The sampler only requests retirement: it reserves an immediate worker deadline, retains the failure reason, and uses the existing generation shutdown owner.
+The relay force-stops its direct worker, and the native runner still owns descendant cleanup.
+Retirement cancels and joins the sampler before reaping the launcher, so a reused PID cannot become the next sample's root.
+
 ## Ownership
 
 | Owner             | Responsibility                                                                                                 |

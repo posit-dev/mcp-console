@@ -62,6 +62,9 @@ impl Client {
         control_prelude: &mut Option<Response>,
         initial_requirements: Option<Requirements>,
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), String> {
+        let memory_retirements = control
+            .map(ControlledSendAdmission::memory_retirements)
+            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
         self.start_evaluation_owned(
             cell,
             stdin,
@@ -71,6 +74,7 @@ impl Client {
             control,
             control_prelude,
             initial_requirements,
+            memory_retirements,
             evaluation::Origin::Mcp,
             None,
         )
@@ -88,6 +92,7 @@ impl Client {
         control: Option<&ControlledSendAdmission>,
         control_prelude: &mut Option<Response>,
         initial_requirements: Option<Requirements>,
+        memory_retirements: usize,
         origin: evaluation::Origin,
         observation: Option<super::integrator::IntegratorObservation>,
     ) -> Result<(Arc<Evaluation>, evaluation::WaitClaim), EvaluationStartError> {
@@ -151,6 +156,7 @@ impl Client {
                 evaluator,
                 generation,
                 startup,
+                memory_retirements,
                 initial_requirements,
                 readiness,
             );
@@ -210,8 +216,18 @@ impl Client {
         }
     }
 
+    fn ensure_memory_continuity(&self, admitted: usize) -> Result<(), SendFailure> {
+        if self.0.memory_retirements.load(Ordering::Acquire) != admitted {
+            return Err(SendFailure::from(
+                "worker stopped before execution; input and code were not sent".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) async fn write_idle_stdin(
         &self,
+        memory_retirements: usize,
         stdin: String,
         generation: WorkerGeneration,
     ) -> Result<(), SendFailure> {
@@ -222,7 +238,7 @@ impl Client {
         let client = self.clone();
         tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            client.write_idle_stdin_blocking(stdin, generation)
+            client.write_idle_stdin_for(stdin, generation, None, memory_retirements)
         })
         .await
         .map_err(|error| SendFailure::from(format!("worker stdin task failed: {error}")))?
@@ -242,7 +258,20 @@ impl Client {
         generation: WorkerGeneration,
         control: Option<&ControlledSendAdmission>,
     ) -> Result<(), SendFailure> {
-        self.with_worker(&generation, |worker| {
+        let memory_retirements = control
+            .map(ControlledSendAdmission::memory_retirements)
+            .unwrap_or_else(|| self.0.memory_retirements.load(Ordering::Acquire));
+        self.write_idle_stdin_for(stdin, generation, control, memory_retirements)
+    }
+
+    fn write_idle_stdin_for(
+        &self,
+        stdin: String,
+        generation: WorkerGeneration,
+        control: Option<&ControlledSendAdmission>,
+        memory_retirements: usize,
+    ) -> Result<(), SendFailure> {
+        self.with_worker(&generation, memory_retirements, |worker| {
             // Startup may block; accept stdin only after it settles, using the
             // same cancellation boundary as a retry's following cell.
             let _admission = match control {
@@ -263,12 +292,14 @@ impl Client {
         })?
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate_blocking(
         &self,
         cell: crate::cell::Cell,
         evaluation: Arc<Evaluation>,
         generation: WorkerGeneration,
         startup: Option<Arc<lifecycle::WorkerStartupAdmission>>,
+        memory_retirements: usize,
         initial_requirements: Arc<Mutex<Option<Requirements>>>,
         readiness: tokio::sync::watch::Receiver<Option<Result<(), String>>>,
     ) {
@@ -307,6 +338,7 @@ impl Client {
                 .lock()
                 .map_err(|_| SendFailure::from("worker lock poisoned".to_string()))?;
             self.ensure_generation(&generation)?;
+            self.ensure_memory_continuity(memory_retirements)?;
             // Only an established worker can publish idle output in the admission
             // gap. A new worker's startup output remains part of this call.
             let capture_idle_prelude = matches!(*worker, WorkerState::Running(_));
@@ -346,7 +378,14 @@ impl Client {
         self.0.unused_default.store(false, Ordering::Release);
         let result = running
             .evaluate(cell, evaluation.clone(), capture_idle_prelude)
-            .map_err(|message| evaluation.classify_failure(message));
+            .map_err(|message| {
+                #[cfg(any(unix, windows))]
+                let message = running
+                    .shutdown_handle()
+                    .memory_failure()
+                    .unwrap_or(message);
+                evaluation.classify_failure(message)
+            });
         let mut failure = match result {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
@@ -355,7 +394,18 @@ impl Client {
             Ok(lifecycle::FailedWorkerStop::Stopped(outcome)) => {
                 failure = failure.worker_outcome(outcome);
             }
-            Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => return Err(failure),
+            Ok(lifecycle::FailedWorkerStop::RestartOwnsWorker) => {
+                // Restart waits for this lock. If the evaluation retains the
+                // diagnostic across restart, it owns the only delivery.
+                #[cfg(any(unix, windows))]
+                if failure.should_survive_restart()
+                    && let WorkerState::Running(running) = worker
+                    && let Some(message) = running.shutdown_handle().take_memory_failure()
+                {
+                    failure.message = message;
+                }
+                return Err(failure);
+            }
             Err(stop_error) => {
                 return Err(stop_error.attach_to(failure));
             }
@@ -378,6 +428,7 @@ impl Client {
     fn with_worker<T>(
         &self,
         generation: &WorkerGeneration,
+        memory_retirements: usize,
         operation: impl FnOnce(&mut platform::Worker) -> Result<T, SendFailure>,
     ) -> Result<T, SendFailure> {
         self.ensure_generation(generation)
@@ -391,6 +442,7 @@ impl Client {
         self.ensure_generation(generation)
             .map_err(SendFailure::from)?;
 
+        self.ensure_memory_continuity(memory_retirements)?;
         self.start_ordinary_worker(&mut worker, generation)?;
         let WorkerState::Running(running) = &mut *worker else {
             unreachable!("worker should be running");

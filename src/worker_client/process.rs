@@ -11,8 +11,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::events::{
-    OperationResult, ReadyCommitOutcome, WorkerEvent, WorkerEventDispatcher, WorkerOperationState,
+    OperationResult, ReadyCommitOutcome, RetirementCause, WorkerEvent, WorkerEventDispatcher,
+    WorkerOperationState,
 };
+use super::memory::MemoryMonitor;
 use super::output::SendFailure;
 use super::transport::{
     self, OutputNotifier, PreparedTransport, RelayInput, RelayOutput, WriterAbort,
@@ -115,6 +117,7 @@ impl LauncherExit {
 }
 
 struct RelayTasks {
+    memory: Option<MemoryMonitor>,
     dispatcher: WorkerEventDispatcher,
     command_writer: RelayCommandThread,
     event_reader: thread::JoinHandle<()>,
@@ -124,6 +127,7 @@ struct RelayTasks {
 /// One operation for this launch, shared by lifecycle, startup and failure
 /// consumers. Reserving it never blocks on a callback, child or task join.
 struct GenerationRetirement {
+    memory_retirements: Arc<std::sync::atomic::AtomicUsize>,
     output: super::OutputTape,
     state: Mutex<RetirementState>,
     changed: Condvar,
@@ -131,6 +135,7 @@ struct GenerationRetirement {
 
 #[derive(Default)]
 struct RetirementState {
+    memory_failure: Option<String>,
     budgets: Option<(Instant, Instant)>,
     requesting: bool,
     requested: Option<(RelayRetirementAllowance, Result<(), String>)>,
@@ -365,6 +370,7 @@ impl WorkerRuntime {
                     "launcher stderr read failed: {error}"
                 )));
             })?;
+        let launcher_pid = child.child.id();
         let child = Arc::new(Mutex::new(child));
 
         let operation = WorkerOperationState::new(builtin);
@@ -382,7 +388,7 @@ impl WorkerRuntime {
             operation.clone(),
             commands.clone(),
             output.clone(),
-            callbacks,
+            callbacks.clone(),
             startup_sender,
             ready_commit_receiver,
             interrupts.clone(),
@@ -393,9 +399,11 @@ impl WorkerRuntime {
             child,
             commands: commands.clone(),
             retirement: Arc::new(GenerationRetirement {
+                memory_retirements: callbacks.client.0.memory_retirements.clone(),
                 output,
                 state: Mutex::new(RetirementState {
                     tasks: Some(Box::new(RelayTasks {
+                        memory: None,
                         dispatcher,
                         command_writer,
                         event_reader,
@@ -415,6 +423,21 @@ impl WorkerRuntime {
             ready_commit,
             relay,
         };
+
+        let shutdown = worker.shutdown_handle();
+        let memory = MemoryMonitor::start(launcher_pid, move |message| {
+            shutdown.stop_for_memory(message, &callbacks.client);
+        });
+        worker
+            .relay
+            .retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .tasks
+            .as_mut()
+            .expect("owned generation tasks")
+            .memory = Some(memory);
 
         if let Err(error) = on_started(worker.shutdown_handle()) {
             let error = worker.startup_failure(error);
@@ -882,6 +905,9 @@ impl Worker {
     }
 
     pub(super) fn write_stdin(&self, stdin: String) -> Result<(), String> {
+        if let Some(error) = self.shutdown_handle().memory_failure() {
+            return Err(error);
+        }
         self.stdin.send(stdin)
     }
 
@@ -937,9 +963,15 @@ impl Worker {
         self.ready_commit
             .finish(ReadyCommitOutcome::Failed(message.clone()));
         let retirement = self.shutdown_after_failure();
+        // The guard reserved shutdown before restart could own this
+        // launch. Its reason belongs to the retiring response in either case.
+        let failure = match self.shutdown_handle().take_memory_failure() {
+            Some(reason) => SendFailure::from(reason).preceded_restart(),
+            None => SendFailure::from(message),
+        };
         match retirement {
-            Ok(outcome) => SendFailure::from(message).worker_outcome(outcome),
-            Err(error) => error.attach_to(SendFailure::from(message)),
+            Ok(outcome) => failure.worker_outcome(outcome),
+            Err(error) => error.attach_to(failure),
         }
     }
 }
@@ -1116,7 +1148,10 @@ impl RelayCommandSender {
     fn retire_operation(&self, deadline: Instant, error: String) -> Result<(), String> {
         let (reached, wait) = mpsc::sync_channel(1);
         self.events
-            .send(WorkerEvent::RetireOperation { error, reached })
+            .send(WorkerEvent::RetireOperation {
+                error,
+                cause: RetirementCause::Barrier(reached),
+            })
             .map_err(|_| {
                 "worker event dispatcher stopped before ordered operation retirement".to_string()
             })?;
@@ -1323,6 +1358,67 @@ impl WorkerShutdownHandle {
         self.operation.is_bootstrapping()
     }
 
+    pub(super) fn take_memory_failure(&self) -> Option<String> {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .memory_failure
+            .take()
+    }
+
+    pub(super) fn memory_failure(&self) -> Option<String> {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .memory_failure
+            .clone()
+    }
+
+    fn stop_for_memory(&self, message: String, client: &super::Client) {
+        let deadline = Instant::now();
+        // Reserve immediate termination before failure wakes a replacement or
+        // restart. They must share this deadline and the existing cleanup owner.
+        {
+            let mut state = self
+                .retirement
+                .state
+                .lock()
+                .expect("generation retirement lock");
+            if state.budgets.is_some() {
+                return;
+            }
+            state.budgets = Some((deadline, relay_retirement_deadline(deadline)));
+            state.memory_failure = Some(message.clone());
+        }
+        // Startup has its own waiter; preserve the same reason in its ordered
+        // event stream before shutdown can produce transport/exit diagnostics.
+        let _ = self.commands.events.send(WorkerEvent::RetireOperation {
+            error: message,
+            cause: RetirementCause::MemoryLimit,
+        });
+        self.request_shutdown(deadline, relay_retirement_deadline(deadline));
+        // A synchronous resolution can occupy the dispatcher ahead of our
+        // event. Release only the resolver registered to this connection.
+        let resolver = {
+            let lifecycle = client.0.lifecycle.lock().expect("worker lifecycle lock");
+            lifecycle
+                .worker_connection()
+                .filter(|worker| {
+                    worker.is_same_connection(self)
+                        && lifecycle.processes.resolver_owner
+                            == super::lifecycle::ResolverOwner::WorkerCallback
+                })
+                .and_then(|_| lifecycle.processes.resolver.clone())
+        };
+        if let Some(resolver) = resolver
+            && let Err(error) = resolver.stop()
+        {
+            client.0.output.push_failure(SendFailure::from(error));
+        }
+    }
+
     pub(super) fn phase_observation(&self) -> Option<&'static str> {
         self.operation.phase_observation()
     }
@@ -1423,9 +1519,15 @@ impl WorkerShutdownHandle {
         }
         let (deadline, _) = state.budgets.expect("reserved retirement");
         let (allowance, requested) = state.requested.clone().expect("requested retirement");
-        let tasks = state.tasks.take().expect("owned generation tasks");
+        let mut tasks = state.tasks.take().expect("owned generation tasks");
         state.finishing = true;
         drop(state);
+        // Stop sampling before the launcher is reaped and its PID can be reused.
+        // The monitor only requests shutdown; it never joins its own owner.
+        let memory = tasks
+            .memory
+            .as_mut()
+            .map_or(Ok(()), MemoryMonitor::cancel_and_join);
         let retirement_deadline = relay_retirement_deadline(deadline);
         let barrier_deadline = if allowance == RelayRetirementAllowance::Always {
             retirement_deadline
@@ -1455,7 +1557,10 @@ impl WorkerShutdownHandle {
         let diagnostics = join_diagnostic_reader(tasks.diagnostic_reader);
         let outcome = tasks.dispatcher.join();
         let joined = combine_shutdown_results(
-            combine_shutdown_results(command_writer, event_reader),
+            combine_shutdown_results(
+                memory,
+                combine_shutdown_results(command_writer, event_reader),
+            ),
             diagnostics,
         );
         let io = match (joined, outcome) {
@@ -1479,6 +1584,13 @@ impl WorkerShutdownHandle {
             .state
             .lock()
             .expect("generation retirement lock");
+        // All launch paths, including failed startup, join this operation.
+        // Invalidate work admitted before the lost launch retired exactly once.
+        if state.memory_failure.is_some() {
+            self.retirement
+                .memory_retirements
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
         state.result = Some(result.clone());
         state.finishing = false;
         self.retirement.changed.notify_all();

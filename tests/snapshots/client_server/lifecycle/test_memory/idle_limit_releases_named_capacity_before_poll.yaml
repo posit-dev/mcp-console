@@ -1,0 +1,50 @@
+---
+scenario: The memory guard stops an idle worker before the next client call.
+fixture: >-
+  A custom worker executes Python. Native host observations report 1024 MiB of
+  RAM and host-controlled resident memory in one selected process. The failing
+  sample is 950 MiB. No large allocation is made. A second named session must
+  start before the error is collected.
+---
+!same-as custom MCP initialization for this execution mode
+---
+send:
+  session: alpha
+  python: |
+    import os
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    session_marker = "original session"
+    print(os.getpid())
+result:
+  content:
+    - type: text
+      text: |
+        <worker pid>
+  isError: false
+---
+send:
+  session: beta
+  python: print(42)
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  session: alpha
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [Session stopped by the memory guard: worker process tree used 950 MiB, exceeding 90% of host RAM (1024 MiB). Session objects were lost. Use a smaller dataset or process it in chunks before trying again.]
+        [worker terminated by signal 9]
+        [worker stopped: in-memory state lost]
+        [stopped]
+  isError: true

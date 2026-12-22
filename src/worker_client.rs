@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,9 @@ mod status;
 
 #[cfg(any(unix, windows))]
 mod events;
+
+#[cfg(any(unix, windows))]
+mod memory;
 
 #[cfg(any(unix, windows))]
 mod transport;
@@ -138,6 +141,8 @@ enum SessionKind {
 
 struct ClientInner {
     session_kind: SessionKind,
+    // Invalidates pending input and cells even if the lost worker registered after admission.
+    memory_retirements: Arc<AtomicUsize>,
     configuration: OnceLock<ClientConfiguration>,
     startup: Mutex<tokio::sync::watch::Sender<Option<Result<(), String>>>>,
     /// Identity of connection startup, including the interval before admission.
@@ -358,6 +363,7 @@ impl Client {
             startup: Mutex::new(startup),
             startup_generation,
             startup_observation_complete: AtomicBool::new(false),
+            memory_retirements: Arc::new(AtomicUsize::new(0)),
             operation: Mutex::new(SessionOperation::Idle),
             priority: Mutex::new(None),
             admission_changed: Arc::new(tokio::sync::Notify::new()),
