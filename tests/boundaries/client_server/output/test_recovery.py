@@ -432,11 +432,12 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
     binary: Path,
 ) -> Transcript:
     with recovery_client(binary) as (client, profile, reached, release):
-        for session in ("alpha", "beta"):
+        # Physical acquisition and alphabetical poll order differ.
+        for session in ("beta", "alpha"):
             pending = client.start_send(r=f"echo {session} output", session=session)
             cancel_result(client, pending, reached, release)
 
-        default, alpha, beta = client.bundle_notices
+        default, beta, alpha = client.bundle_notices
         # Each completed cell still owns its undelivered response. Cancelling
         # their shared poll must return both receipts to their original owners.
         pending = client.start_send(timeout_ms=0)
@@ -452,7 +453,9 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
             assert last_tool_text(client) == "\n[idle]"
         # The cancelled aggregate retried both notices. Successful targeted
         # replies retry only their own notice and retire it exactly once.
-        assert client.bundle_notices == [default, alpha, beta, alpha, beta, alpha, beta]
+        assert client.bundle_notices == [default, beta, alpha, beta, alpha, alpha, beta]
+        for name, notice in (("alpha", alpha), ("beta", beta)):
+            assert f'\nSession: "{name}"\n' in notice, notice
         capture = live_recording_events(session_directory(client))
         (aggregate_call,) = [
             event
@@ -473,7 +476,7 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
                     "text": text,
                     "_meta": {"mcp-console/session-bundle": True},
                 }
-                for text in (alpha, beta)
+                for text in (beta, alpha)
             ],
             {
                 "type": "text",

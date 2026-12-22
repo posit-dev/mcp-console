@@ -52,7 +52,7 @@ A worker's first recorded source or note starts its bundle.
 The first `send` reply for that session once the worker is known includes the planned absolute host paths for the directory, source, and report.
 If a note arrives before acquisition, it waits for the selected session's next worker without starting one.
 An early reply can therefore precede the notice.
-A poll across sessions can carry several notices.
+A poll across sessions can carry several notices, each with its session name.
 Console retires each notice after successful local delivery and retries it on a later applicable reply if delivery fails.
 Cancellation can race with bytes already visible to a client.
 

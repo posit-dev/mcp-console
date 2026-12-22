@@ -104,20 +104,21 @@ pub(super) fn replace_source(directory: &Dir, bytes: &[u8]) -> Result<(), String
 
 /// Advertise the planned host paths without consulting the writer or opening
 /// a file. JSON strings preserve native separators, quotes and line breaks.
-pub(super) fn notice(directory: &Path, id: u64) -> rmcp::model::ContentBlock {
-    let bundle = directory.join(session_path(id));
-    let encode = |path: &Path| {
-        serde_json::to_string(path)
+pub(super) fn notice(directory: &Path, id: u64, session: &str) -> rmcp::model::ContentBlock {
+    fn encode(value: impl serde::Serialize) -> String {
+        serde_json::to_string(&value)
             .expect("UTF-8 recording location")
             .replace('\u{85}', "\\u0085")
             .replace('\u{2028}', "\\u2028")
             .replace('\u{2029}', "\\u2029")
-    };
+    }
+    let bundle = directory.join(session_path(id));
     let text = format!(
-        "Planned session bundle on the Console host: {}\nSource: {}\nReport: {}\nFiles may still be in progress or unavailable if recording fails. These paths grant no filesystem access.\n",
+        "Planned session bundle on the Console host: {}\nSource: {}\nReport: {}\nSession: {}\nFiles may still be in progress or unavailable if recording fails. These paths grant no filesystem access.\n",
         encode(&bundle),
-        encode(&bundle.join("session.qmd")),
-        encode(&bundle.join("session.md")),
+        encode(bundle.join("session.qmd")),
+        encode(bundle.join("session.md")),
+        encode(session),
     );
     let mut meta = rmcp::model::MetaObject::new();
     meta.insert(super::BUNDLE_META.into(), serde_json::Value::Bool(true));

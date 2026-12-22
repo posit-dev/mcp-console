@@ -1071,8 +1071,8 @@ impl Transcript {
         result.content.splice(
             0..0,
             notices
-                .keys()
-                .map(|id| super::bundle::notice(directory, *id)),
+                .iter()
+                .map(|(id, session)| super::bundle::notice(directory, *id, session)),
         );
         Some(BundleDelivery {
             events: self.1.clone(),

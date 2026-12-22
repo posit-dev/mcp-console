@@ -11,13 +11,13 @@ result:
   isError: false
 ---
 send:
-  r: echo alpha output
-  session: alpha
+  r: echo beta output
+  session: beta
 result:
   content:
     - type: text
       text: |
-        zod: alpha output
+        zod: beta output
   isError: false
 id: <cancelled request 1>
 ---
@@ -31,13 +31,13 @@ input:
 result: {}
 ---
 send:
-  r: echo beta output
-  session: beta
+  r: echo alpha output
+  session: alpha
 result:
   content:
     - type: text
       text: |
-        zod: beta output
+        zod: alpha output
   isError: false
 id: <cancelled request 2>
 ---

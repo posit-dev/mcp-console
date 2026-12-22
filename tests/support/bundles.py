@@ -17,8 +17,8 @@ def split_bundle_notice(text: str) -> tuple[str, str]:
     """Validate flattened SDK discovery text before comparing evaluation output."""
     if not text.startswith(PREFIX):
         return "", text
-    lines = text.split("\n", 4)
-    assert len(lines) == 5, text
+    lines = text.split("\n", 5)
+    assert len(lines) == 6, text
     bundle = bundle_path(text)
     assert bundle.is_absolute() and bundle.parent.name == "sessions", text
     assert re.fullmatch(r"\d{8}T\d{6}\.\d{9}Z-\d{10}", bundle.parents[1].name), text
@@ -30,11 +30,13 @@ def split_bundle_notice(text: str) -> tuple[str, str]:
     assert (
         Path(json.loads(lines[2].removeprefix("Report: "))) == bundle / "session.md"
     ), text
+    assert lines[3].startswith("Session: "), text
+    assert isinstance(json.loads(lines[3].removeprefix("Session: ")), str), text
     assert (
-        lines[3]
+        lines[4]
         == "Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access."
     ), text
-    return "\n".join(lines[:4]) + "\n", lines[4]
+    return "\n".join(lines[:5]) + "\n", lines[5]
 
 
 def evaluation_output(text: str) -> str:
@@ -51,8 +53,7 @@ def normalize_bundle_locations(value: Any) -> Any:
             portable = f"<recording>/sessions/{bundle_path(notice).name}"
             return (
                 f'{PREFIX}"{portable}"\nSource: "{portable}/session.qmd"\nReport: "{portable}/session.md"\n'
-                + notice.splitlines()[3]
-                + "\n"
+                + notice.split("\n", 3)[3]
                 + remainder
             )
         return value

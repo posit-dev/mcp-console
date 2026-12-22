@@ -126,11 +126,12 @@ Requirements inspection is different: its complete declaration is available in M
 ### Session bundle paths
 
 The first `send` reply for a [recorded bundle](RECORDING_REFERENCE.md#session-bundles) prepends a text block marked with `"_meta": {"mcp-console/session-bundle": true}`.
-It gives the planned directory and the `session.qmd` and `session.md` paths on the Console host as JSON strings.
+It gives the logical session name and the planned directory, `session.qmd` and `session.md` paths on the Console host as JSON strings.
 These files can still be in progress or unavailable if recording fails.
 For example, a note-only call to a ready worker can return this block followed by `[done]`.
 If the worker is still unknown, the notice waits until a reply for that session after acquisition.
 An aggregate poll can include one block for each newly announced bundle.
+Match notices to sessions by name, since workers can start in a different order from the poll results.
 These blocks leave the preview budget and `structuredContent` unchanged.
 
 ## Output limits

@@ -165,6 +165,7 @@ md: |+
   Planned session bundle on the Console host: "<recording>/sessions/session-002"
   Source: "<recording>/sessions/session-002/session.qmd"
   Report: "<recording>/sessions/session-002/session.md"
+  Session: "default"
   Files may still be in progress or unavailable if recording fails. These paths grant no filesystem access.
   ```
 

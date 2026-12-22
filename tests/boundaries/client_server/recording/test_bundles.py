@@ -137,7 +137,8 @@ def test_bundle_notice_escapes_path_line_breaks(
             client.expect("ready\n", python="print('ready')")
             (notice,) = client.bundle_notices
             lines = notice.splitlines()
-            assert len(lines) == 4, notice
+            assert len(lines) == 5, notice
+            assert lines[3] == 'Session: "default"', notice
             bundle = Path(json.loads(lines[0].split(": ", 1)[1]))
             assert bundle.is_relative_to(root.resolve()), bundle
             assert (
