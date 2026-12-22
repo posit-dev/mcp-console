@@ -99,6 +99,7 @@ impl ConsoleServer {
                     .as_ref()
                     .cloned()
                     .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
+                sandbox.retention.recordings_days,
             ),
         });
         let prelaunch = worker.is_none();

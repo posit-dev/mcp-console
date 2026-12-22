@@ -1,8 +1,8 @@
 ---
 case: absent
 stderr: >
-  cannot read configuration environment 'TEST_CONFIG': environment
-  variable not found
+  cannot read configuration environment 'TEST_CONFIG': environment variable not
+  found
 ---
 case: empty
 stderr: |
@@ -14,24 +14,23 @@ stderr: |
 ---
 case: malformed
 stderr: >
-  configuration environment 'TEST_CONFIG': while parsing a node, did not
-  find expected node content at byte 10 line 2 column 1
+  configuration environment 'TEST_CONFIG': while parsing a node, did not find
+  expected node content at byte 10 line 2 column 1
 ---
 case: native policy
 stderr: >
   configuration environment 'TEST_CONFIG': filesystem: unknown field
   `filesystem`, expected one of `tool`, `sessions`, `startup`, `cache`,
-  `python`, `r`, `languages`, `inherit_environment`, `environment`,
+  `retention`, `python`, `r`, `languages`, `inherit_environment`, `environment`,
   `sandbox`, `resolver`; see docs/CONFIGURATION.md for the public format
 ---
 case: invalid sandbox
 stderr: >
-  configuration environment 'TEST_CONFIG': sandbox: profile: unknown
-  variant `unknown`, expected one of `read_only`, `workspace`,
-  `inherit_codex`; see docs/CONFIGURATION.md for the public format
+  configuration environment 'TEST_CONFIG': sandbox: profile: unknown variant
+  `unknown`, expected one of `read_only`, `workspace`, `inherit_codex`; see
+  docs/CONFIGURATION.md for the public format
 ---
 case: invalid environment
 stderr: >
-  configuration environment 'TEST_CONFIG': environment: MESSAGE:
-  environment values must be strings; see docs/CONFIGURATION.md for the
-  public format
+  configuration environment 'TEST_CONFIG': environment: MESSAGE: environment
+  values must be strings; see docs/CONFIGURATION.md for the public format

@@ -8,8 +8,8 @@ error: >
 override: startup.language=unknown
 error: >
   configuration from .agents/console/config.yaml with CLI overrides:
-  startup.language: unknown variant `unknown`, expected `r` or `python`;
-  see docs/CONFIGURATION.md for the public format
+  startup.language: unknown variant `unknown`, expected `r` or `python`; see
+  docs/CONFIGURATION.md for the public format
 ---
 override: startup.code=''
 error: >
@@ -25,8 +25,8 @@ error: >
 override: startup.code=null
 error: >
   configuration from .agents/console/config.yaml with CLI overrides:
-  startup.code: invalid type: null, expected a string; see
-  docs/CONFIGURATION.md for the public format
+  startup.code: invalid type: null, expected a string; see docs/CONFIGURATION.md
+  for the public format
 ---
 override: startup.extra=true
 error: >
@@ -37,10 +37,9 @@ error: >
 override: sql.provider=python
 error: >
   configuration from .agents/console/config.yaml with CLI overrides: sql:
-  unknown field `sql`, expected one of `tool`, `sessions`, `startup`,
-  `cache`, `python`, `r`, `languages`, `inherit_environment`,
-  `environment`, `sandbox`, `resolver`; see docs/CONFIGURATION.md for the
-  public format
+  unknown field `sql`, expected one of `tool`, `sessions`, `startup`, `cache`,
+  `retention`, `python`, `r`, `languages`, `inherit_environment`, `environment`,
+  `sandbox`, `resolver`; see docs/CONFIGURATION.md for the public format
 ---
 custom_worker_error: |
   startup requires the built-in worker and relay

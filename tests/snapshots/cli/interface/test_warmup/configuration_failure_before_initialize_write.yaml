@@ -8,7 +8,7 @@ stdout: |
   server exited with status 1
   Warmup found 2 failed checks.
 stderr: >
-  configuration with CLI overrides: unknown: unknown field `unknown`,
-  expected one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
-  `languages`, `inherit_environment`, `environment`, `sandbox`,
-  `resolver`; see docs/CONFIGURATION.md for the public format
+  configuration with CLI overrides: unknown: unknown field `unknown`, expected
+  one of `tool`, `sessions`, `startup`, `cache`, `retention`, `python`, `r`,
+  `languages`, `inherit_environment`, `environment`, `sandbox`, `resolver`; see
+  docs/CONFIGURATION.md for the public format

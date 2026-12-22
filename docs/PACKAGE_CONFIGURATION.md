@@ -115,6 +115,33 @@ Managed temporary storage can redirect worker plotting and general caches into p
 The resolver's persistent caches remain separate from that worker storage.
 The pinned native companion has its own build cache, which is not worker-writable.
 
+### Cache retention
+
+Console checks managed caches before preparing runtimes.
+By default, it removes the complete `dependencies` directory after 14 days since the last reset and recreates it for fresh preparation.
+Set [`retention.cache_days`](CONFIGURATION.md#environment-and-caches) to change that interval, or `null` to disable resets.
+The first launch with retention support starts the interval without removing an existing cache.
+
+Keep cache roots independent.
+Never put another cache or external environment inside a managed `dependencies` tree.
+External environments also need an interpreter outside that tree. A reset breaks links to managed interpreters.
+Console must be able to rename `dependencies` during a reset. If using a dedicated volume, mount it at the cache root.
+Active Console processes retain their cache even while idle.
+If another process is using it when a reset is due, cleanup waits for a later launch after those users have exited.
+Continuous overlapping sessions can therefore postpone cleanup beyond the configured interval.
+There is no background timer or disk-size quota.
+
+Cleanup applies only to Console's `dependencies` subtree, including managed interpreters and installed packages.
+For explicit resolver write grants, use the managed `dependencies` directory.
+Subdirectories may be absent after a reset.
+Console detaches expired storage before deleting it.
+Deletion can delay initialization on large caches.
+If deletion fails, Console reports the remaining `.expired-*` directory for manual cleanup and proceeds with a fresh cache.
+If Console exits during deletion, the detached directory may remain without a warning. After stopping Console, check its contents before removing it manually.
+The next preparation may need to download and install them again.
+Host caches, existing external Python environments, the companion's build cache, and other files beside `dependencies` are preserved.
+Before using automatic cleanup with a shared cache, stop older Console versions that do not participate in its lifetime locks.
+
 ## Host cache selection
 
 To reuse tool caches:
