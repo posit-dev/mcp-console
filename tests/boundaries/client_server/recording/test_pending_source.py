@@ -41,8 +41,11 @@ def test_retains_source_after_an_early_response(
         release = resources.enter_context(
             closing(FifoCheckpoint.create(workspace / "release"))
         )
+        startup = workspace / "startup"
+        startup.write_text("ready")
         environment = {
             **os.environ,
+            "ZOD_STARTUP_CONTROL": str(startup),
             "MCP_CONSOLE_TEST_REAL_BINARY": str(binary),
             "MCP_CONSOLE_TEST_RELAY_REACHED": str(reached.path),
             "MCP_CONSOLE_TEST_RELAY_RELEASE": str(release.path),
@@ -87,6 +90,34 @@ def test_retains_source_after_an_early_response(
                 < report.index(preview)
                 < report.index("zod: delayed source")
             ), report
+
+            startup.write_text("fail")
+            try:
+                client.send(session="failed", r="echo never ran", timeout_ms=0)
+                reached.wait("named session admitted before acquisition", client=client)
+                pending = last_result_text(client)
+                assert pending.endswith("[running; poll with an empty send]"), pending
+            finally:
+                release.release()
+            await_event(
+                client,
+                workspace,
+                "worker_ended",
+                lambda event: event["session_id"] == 2,
+            )
+            failure = client.send(session="failed")
+            diagnostics = last_result_text(client)
+            assert (
+                failure["isError"] and "[worker exited with status 86]" in diagnostics
+            )
+            _, failed = client.bundle_notices
+            report = (bundle_path(failed) / "session.md").read_text()
+            startup_output, submission = report.split("## Submission")
+            assert "echo never ran" in submission and pending in submission, report
+            assert startup_output.count(diagnostics) == 1 and "## Cell" not in report, (
+                report
+            )
+            assert diagnostics not in source.with_suffix(".md").read_text()
             return client.finish()
 
 

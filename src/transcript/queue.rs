@@ -1005,9 +1005,10 @@ impl Transcript {
 
     /// Taking the pending source makes association final, including when
     /// replacement readiness follows settlement of a failed call.
-    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) {
+    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) -> Option<Owner> {
         self.observe(|events| {
-            let session_id = events.workers.get(&self.4)?.owner?.session_id;
+            let owner = events.workers.get(&self.4)?.owner?;
+            let session_id = owner.session_id;
             let call_id = call_id?;
             let source = events.sources.remove(&call_id)?;
             if !source.omit_from_projections {
@@ -1018,9 +1019,12 @@ impl Transcript {
                     call_id,
                     session_id,
                 }),
-                (),
+                Owner {
+                    omit_from_projections: source.omit_from_projections,
+                    ..owner
+                },
             ))
-        });
+        })
     }
 
     /// Validation can reject source before admission. Keep it with the worker

@@ -53,7 +53,7 @@ struct EvaluationState {
     input_request: Option<InputRequest>,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
-    /// The worker interval at attachment, then at entry, survives retirement.
+    /// The interval at source association, then at entry, survives retirement.
     output_owner: Option<crate::transcript::Owner>,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
@@ -462,7 +462,7 @@ impl Evaluation {
         let (additional, owner) = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
-        state.output_owner = owner;
+        state.output_owner = state.output_owner.or(owner);
         state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
             prelude.extend_stream(additional);
@@ -515,9 +515,12 @@ impl Evaluation {
     pub(super) fn associate_waiting_session(&self) {
         // Restart retires the evaluation under this lock before changing
         // workers. Keep it held while selecting the pending source's owner.
-        let state = self.state.lock().expect("evaluation state");
-        if !state.retired {
-            self.associate_session();
+        let mut state = self.state.lock().expect("evaluation state");
+        if !state.retired
+            && let Some(owner) = self.transcript.associate_current_call(self.call_id)
+        {
+            // Startup may fail before the operation can attach to the tape.
+            state.output_owner = Some(owner);
         }
     }
 
