@@ -70,7 +70,7 @@ Its source language is fixed by the launch arguments.
 
 [`kernel/controller.rs`](../src/server/kernel/controller.rs) owns the private command and event schema.
 Commands originating from Jupyter messages carry request IDs.
-A Unix signal can request an interrupt without a reply.
+Unix signals and IOPub overflow can request an interrupt without a reply.
 Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
 The raw subscription observes the existing output tape before MCP preview budgets apply.
 The tape assigns the current request ID as it publishes each item and retains that ID between cells for background output.
@@ -78,6 +78,11 @@ Each publication holds its share of the live output budget from the tape through
 An exhausted budget reports one error without blocking the worker event dispatcher.
 Only an execution that still owns the failed publication can be interrupted.
 The adapter reads one event at a time alongside socket activity.
+Its XPUB socket reports backpressure instead of silently discarding messages at the per-subscriber high-water mark.
+While blocked, the adapter retains the first unsent publication and following protocol messages, limits further live output and pauses shell admission.
+Only this blocked state uses timed retries because XPUB can indicate writability while a matched subscriber is still full.
+Control, stdin and heartbeat remain available.
+After native retirement, pending publications share the socket linger budget.
 Interrupt selection captures the current preparation or execution target before asynchronous delivery.
 Control requests receive their own busy and idle messages.
 The adapter acknowledges an interrupt promptly and waits for the active cell to settle before publishing idle, since Kallichore can advance its queue on any idle message.

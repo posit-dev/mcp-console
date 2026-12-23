@@ -32,6 +32,9 @@ except ImportError as error:
     ) from error
 
 
+IOPUB_LIMIT = "Jupyter IOPub queue is full. Further live output was omitted."
+
+
 @dataclass
 class Execution:
     identities: list[bytes]
@@ -39,6 +42,7 @@ class Execution:
     count: int
     error: dict[str, Any] | None = None
     prompt: tuple[str, int] | None = None
+    iopub_limited: bool = False
 
     @property
     def id(self) -> str:
@@ -73,11 +77,14 @@ class Kernel:
             socket = self.context.socket(kind)
             if channel == "iopub":
                 socket.setsockopt(zmq.XPUB_VERBOSE, 1)
-                socket.setsockopt(zmq.SNDHWM, 100000)
+                socket.setsockopt(zmq.SNDHWM, 100_000)
+                socket.setsockopt(zmq.XPUB_NODROP, 1)
             socket.bind(f"tcp://{connection['ip']}:{connection[channel + '_port']}")
             self.sockets[channel] = socket
             self.poller.register(socket, zmq.POLLIN)
         self.queue: deque[tuple[list[bytes], dict[str, Any]]] = deque()
+        self.publications: deque[list[bytes]] = deque()
+        self.retry_at = 0.0
         self.controls: dict[str, tuple[list[bytes], dict[str, Any]]] = {}
         self.completed_interrupts: list[dict[str, Any]] = []
         self.input_commands: set[str] = set()
@@ -102,10 +109,29 @@ class Kernel:
         if channel == "iopub" and identities is None:
             topic = f"stream.{content['name']}" if kind == "stream" else kind
             identities = [topic.encode()]
-        await self.sockets[channel].send_multipart(
-            self.session.serialize(message, ident=identities)
-        )
+        frames = self.session.serialize(message, ident=identities)
+        if channel == "iopub":
+            self.publications.append(frames)
+            if len(self.publications) == 1:
+                await self.publish()
+        else:
+            await self.sockets[channel].send_multipart(frames)
         return message
+
+    async def publish(self) -> None:
+        # Keep the first blocked publication and the protocol messages that
+        # follow it in order. No more live data or new cells until they drain.
+        while self.publications:
+            try:
+                await self.sockets["iopub"].send_multipart(
+                    self.publications[0], flags=zmq.DONTWAIT
+                )
+            except zmq.Again:
+                # XPUB can report POLLOUT while a matched subscriber is full.
+                # Retry on a timer without blocking control, stdin or heartbeat.
+                self.retry_at = asyncio.get_running_loop().time() + 0.05
+                return
+            self.publications.popleft()
 
     async def receive(
         self, channel: str, flags: int = 0
@@ -274,6 +300,9 @@ class Kernel:
                 execution.prompt = (message["header"]["msg_id"], event["prompt_id"])
         elif kind == "complete":
             assert execution is self.active
+            assert event["status"] == ("error" if execution.error else "ok")
+            if execution.iopub_limited:
+                execution.error = self.diagnostic("OutputLimitExceeded", IOPUB_LIMIT)
             abort = execution.error is not None and execution.request["content"].get(
                 "stop_on_error", True
             )
@@ -283,15 +312,13 @@ class Kernel:
                 while self.sockets["shell"].getsockopt(zmq.EVENTS) & zmq.POLLIN:
                     if request := await self.receive("shell", flags=zmq.DONTWAIT):
                         self.queue.append(request)
-            if event["status"] == "error":
-                assert execution.error is not None
+            if execution.error is not None:
                 if not execution.silent:
                     await self.send(
                         "iopub", "error", execution.error, execution.request
                     )
                 reply = {"status": "error", **execution.error}
             else:
-                assert event["status"] == "ok" and execution.error is None
                 reply = {
                     "status": "ok",
                     "user_expressions": {
@@ -316,7 +343,19 @@ class Kernel:
             execution.error = {
                 key: event[key] for key in ("ename", "evalue", "traceback")
             }
-        elif not execution.silent:
+        elif not execution.silent and not execution.iopub_limited:
+            if self.publications:
+                execution.iopub_limited = True
+                if execution is self.active:
+                    self.signal_interrupt()
+                else:
+                    await self.send(
+                        "iopub",
+                        "stream",
+                        {"name": "stderr", "text": IOPUB_LIMIT + "\n"},
+                        execution.request,
+                    )
+                return
             if kind == "stream":
                 content = {"name": event["name"], "text": event["text"]}
                 message_type = "stream"
@@ -353,13 +392,15 @@ class Kernel:
         self.queue = retained
 
     @staticmethod
-    def error(name: str, value: str) -> dict[str, Any]:
+    def diagnostic(name: str, value: str) -> dict[str, Any]:
         return {
-            "status": "error",
             "ename": name,
             "evalue": value,
             "traceback": [f"{name}: {value}"],
         }
+
+    def error(self, name: str, value: str) -> dict[str, Any]:
+        return {"status": "error", **self.diagnostic(name, value)}
 
     def history_reply(self, content: dict[str, Any]) -> dict[str, Any]:
         kind = content["hist_access_type"]
@@ -393,6 +434,7 @@ class Kernel:
             self.completed_interrupts.clear()
         while (
             self.queue
+            and not self.publications
             and not self.controls
             and self.active is None
             and self.shutdown is None
@@ -523,10 +565,16 @@ class Kernel:
         try:
             while not self.stop.is_set():
                 done, _ = await asyncio.wait(
-                    (polling, reader, stopped), return_when=asyncio.FIRST_COMPLETED
+                    (polling, reader, stopped),
+                    return_when=asyncio.FIRST_COMPLETED,
+                    timeout=max(0, self.retry_at - loop.time())
+                    if self.publications
+                    else None,
                 )
                 if stopped in done:
                     break
+                if self.publications and loop.time() >= self.retry_at:
+                    await self.publish()
                 ready = dict(polling.result()) if polling in done else {}
                 if self.sockets["hb"] in ready:
                     await self.sockets["hb"].send_multipart(
@@ -580,10 +628,15 @@ class Kernel:
             while await self.backend.stdout.read(65536):
                 pass
             returncode = await self.backend.wait()
+            # Pending IOPub frames and socket linger share the same shutdown
+            # budget. A stalled subscriber cannot prevent process retirement.
+            deadline = loop.time() + 1
+            while self.publications and loop.time() < deadline:
+                await asyncio.sleep(max(0, self.retry_at - loop.time()))
+                await self.publish()
+            linger = max(0, int((deadline - loop.time()) * 1000))
             for socket in self.sockets.values():
-                # Bound transport drainage after native cleanup; linger=0 can
-                # discard the shutdown reply immediately after it was queued.
-                socket.close(linger=1000)
+                socket.close(linger=linger)
             self.context.term()
         return returncode
 

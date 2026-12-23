@@ -138,6 +138,14 @@ Native process streams cannot identify the writing thread.
 Console attributes output to the active request when it receives it, or to the previous request between cells.
 An overflow attributed to a completed request is reported on its stderr without interrupting a later request.
 Silent cells bypass this queue.
+
+Read IOPub alongside shell replies.
+If a connected subscriber stops reading, the separate IOPub queue can fill.
+Console holds the blocked message and subsequent status updates in order.
+If more live output arrives for the active cell, Console requests an interrupt and reports `OutputLimitExceeded`.
+A slow subscriber can delay the next cell for all frontends until it catches up or disconnects.
+Shutdown allows a bounded wait for delivery, so a queue that stays full through exit can lose pending messages.
+
 A structured execution error has a separate 1 MiB allowance for its name, value and traceback.
 Console marks truncated errors in the execution reply and the corresponding IOPub error.
 Recording retains its [own limits](RECORDING_REFERENCE.md).
@@ -161,6 +169,7 @@ The new session has no previous in-memory objects or live requirements declarati
 To shut down, send a standard Jupyter `shutdown_request` with `{"restart":false}` on the control channel.
 After the kernel exits, `DELETE /sessions/example` removes the stopped session from Kallichore.
 Both shutdown paths settle Console recordings before exit.
+Output from worker finalizers retains the last cell's request ID and silent policy.
 The kernel replies to the requesting client on the control channel and broadcasts the shutdown reply on IOPub for other connected clients.
 If native cleanup fails, the shutdown reply includes the diagnostic and the kernel exits with a nonzero status.
 

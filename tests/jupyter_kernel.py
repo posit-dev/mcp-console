@@ -540,6 +540,31 @@ def python_checks(kernel: Kernel) -> None:
             )
 
 
+def slow_subscriber_check(kernel: Kernel) -> None:
+    # Read shell replies while IOPub stays connected but undrained. Each
+    # cell fits the native output budget even if none of its writes drain.
+    # fmt: python
+    source = code("""
+        import sys
+
+        for i in range(16_000):
+            written = sys.stdout.write("x")
+        """)
+    for _ in range(8):
+        request = kernel.client.execute(source)
+        reply = kernel.reply(request)["content"]
+        if reply["status"] == "error":
+            break
+    assert reply.get("ename") == "OutputLimitExceeded" and "IOPub" in reply["evalue"], (
+        reply
+    )
+    assert kernel.control("interrupt_request", {}) == {"status": "ok"}
+    output = kernel.until_idle(request)
+    assert_error(reply, output, "OutputLimitExceeded")
+    reply, output = kernel.execute("written")
+    assert reply["status"] == "ok" and results(output) == ["1"], (reply, output)
+
+
 def interrupted_prompt_check(kernel: Kernel) -> None:
     with socket.socket() as gate:
         gate.bind(("127.0.0.1", 0))
@@ -966,6 +991,7 @@ def run(binary: Path, languages: list[str]) -> None:
                 assert_error(*replacement.execute(missing))
                 pending = None
                 if language == "python":
+                    slow_subscriber_check(replacement)
                     if os.name == "posix":
                         interrupted_prompt_check(replacement)
                         cancelled_reply_check(replacement)

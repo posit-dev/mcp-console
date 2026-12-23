@@ -30,7 +30,7 @@ enum Command {
         data: String,
     },
     Interrupt {
-        // A Unix signal has no Jupyter control request to acknowledge.
+        // Signals and IOPub overflow have no Jupyter request to acknowledge.
         id: Option<String>,
     },
     Shutdown {
