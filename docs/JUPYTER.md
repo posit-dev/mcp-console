@@ -169,6 +169,7 @@ For interactive input, use Kallichore's existing `/sessions/{id}/channels` inter
 Reply to `input_request` with `input_reply` on the stdin channel.
 Console encodes the reply's `value` as UTF-8 and appends one newline before writing it to its byte-oriented input stream.
 An empty reply therefore supplies a blank line.
+For Python `input()`, a reply containing only the end-of-transmission character (U+0004) raises `EOFError` for that read.
 There is no separate input endpoint.
 
 `silent: true` suppresses execution output and does not advance the execution count.

@@ -382,6 +382,12 @@ def python_checks(kernel: Kernel) -> None:
     reply, output = kernel.collect(request)
     assert reply["status"] == "ok" and "('café', '')\n" in text(output), (reply, output)
 
+    request = kernel.client.execute("input('eof> ')", allow_stdin=True)
+    prompt = kernel.client.get_stdin_msg(timeout=120)
+    assert prompt["parent_header"]["msg_id"] == request, prompt
+    kernel.client.input("\x04")
+    assert_error(*kernel.collect(request), "EOFError")
+
     reply, output = kernel.execute("input('forbidden> ')", allow_stdin=False)
     assert_error(reply, output, "StdinNotImplementedError")
     assert not kernel.client.stdin_channel.msg_ready()
@@ -783,7 +789,7 @@ def run(binary: Path, languages: list[str]) -> None:
                         if (event := json.loads(line)).get("message", {}).get("op")
                         == "input"
                     ]
-                    assert recorded_input == ["café\n", "\n"], recorded_input
+                    assert recorded_input == ["café\n", "\n", "\x04\n"], recorded_input
             finally:
                 kernel.close()
             replacement = Kernel(binary, language, root)

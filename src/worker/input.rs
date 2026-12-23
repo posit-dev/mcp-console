@@ -309,6 +309,11 @@ pub(crate) fn read_python_input(prompt: &str) -> Result<PythonInput, String> {
             if line.last() == Some(&b'\n') {
                 line.pop();
                 core::send_input_received()?;
+                // Jupyter clients encode EOF as a line containing only EOT.
+                // This ends one read without closing the worker's input pipe.
+                if line == b"\x04" && core::kernel_session() {
+                    return Ok(PythonInput::Eof);
+                }
                 return Ok(PythonInput::Line(line));
             }
         }

@@ -120,6 +120,10 @@ pub(super) fn cell_language() -> Option<Language> {
     OPERATION.lock().expect("operation lock").language
 }
 
+pub(super) fn kernel_session() -> bool {
+    OPERATION.lock().expect("operation lock").kernel.is_some()
+}
+
 pub(crate) fn text_results() -> bool {
     let operation = OPERATION.lock().expect("operation lock");
     operation.language.is_some() && operation.kernel.is_some()
