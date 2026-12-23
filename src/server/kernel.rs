@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 
-use super::startup::{Runtime, Startup};
+use super::startup::{Owner, Runtime, Startup};
 use crate::cell::{Language, Languages};
 use crate::worker_client::{BuiltinSettings, Client, ClientConfiguration, SessionPool};
 
@@ -88,22 +88,28 @@ pub(crate) fn run(
     let events = runtime.worker.kernel_events();
     // The first execution owns discovery and bootstrap, including managed input.
     let discovery = std::sync::OnceLock::new();
-    let startup = Startup::new(None, runtime, false, pool, move |started, diagnostics| {
-        ClientConfiguration::builtin(
-            sandbox.no_sandbox,
-            sandbox.policy.clone(),
-            BuiltinSettings {
-                python: settings.python.clone(),
-                r: settings.r.clone().unwrap_or_default(),
-                startup: settings.startup.clone(),
-                languages: settings.languages,
-            },
-            sandbox.resolver.clone(),
-            &discovery,
-            diagnostics,
-            started,
-        )
-    });
+    let startup = Startup::new(
+        Owner::Kernel,
+        runtime,
+        false,
+        pool,
+        move |started, diagnostics| {
+            ClientConfiguration::builtin(
+                sandbox.no_sandbox,
+                sandbox.policy.clone(),
+                BuiltinSettings {
+                    python: settings.python.clone(),
+                    r: settings.r.clone().unwrap_or_default(),
+                    startup: settings.startup.clone(),
+                    languages: settings.languages,
+                },
+                sandbox.resolver.clone(),
+                &discovery,
+                diagnostics,
+                started,
+            )
+        },
+    );
     let executor = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()?;

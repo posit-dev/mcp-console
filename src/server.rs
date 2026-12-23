@@ -106,7 +106,7 @@ impl ConsoleServer {
         let inherited_sandbox = Mutex::new(None);
         let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
-            Some(input_closed),
+            startup::Owner::Mcp(input_closed),
             runtime,
             prelaunch,
             session_pool,
