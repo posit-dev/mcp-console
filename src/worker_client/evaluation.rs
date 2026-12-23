@@ -51,7 +51,6 @@ struct EvaluationState {
     /// Whether successful cell completion must end with an explicit final marker.
     controlled_completion: bool,
     input_request: Option<InputRequest>,
-    prompt_id: u64,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
@@ -173,7 +172,6 @@ impl Evaluation {
                 completion_collected: false,
                 controlled_completion,
                 input_request: None,
-                prompt_id: 0,
                 cell_entered: false,
                 execution_error: None,
                 waiting: false,
@@ -534,13 +532,8 @@ impl Evaluation {
             .submit_stdin(stdin)
     }
 
-    /// Test the prompt under the same lock as submission. The worker can
-    /// cancel a read and request another before the adapter sees either event.
-    pub(super) fn submit_managed_input(
-        &self,
-        prompt_id: Option<u64>,
-        stdin: String,
-    ) -> Result<(), String> {
+    /// Input is accepted only while this admitted evaluation owns a prompt.
+    pub(super) fn submit_integrator_stdin(&self, stdin: String) -> Result<(), String> {
         let mut state = self
             .state
             .lock()
@@ -550,9 +543,6 @@ impl Evaluation {
             || state.input_request.is_none()
         {
             return Err("evaluation is not waiting for input".into());
-        }
-        if prompt_id.is_some_and(|id| id != state.prompt_id) {
-            return Err("the requested input prompt has ended".into());
         }
         state.submit_stdin(stdin)
     }
@@ -629,11 +619,15 @@ impl Evaluation {
         if state.input_request.is_some() {
             return Err("worker requested new input before receiving prior input".to_string());
         }
-        let rendered = serde_json::to_string(&prompt)
+        let prompt = serde_json::to_string(&prompt)
             .map_err(|error| format!("failed to render worker input prompt: {error}"))?;
         self.output
-            .push_notice_line(format!("input requested: {rendered}"));
-        self.begin_input(&mut state, prompt, INPUT_REQUEST_GRACE);
+            .push_notice_line(format!("input requested: {prompt}"));
+        state.input_request = Some(InputRequest {
+            prompt,
+            report_at: Instant::now() + INPUT_REQUEST_GRACE,
+        });
+        self.changed.notify_one();
         Ok(())
     }
 
@@ -650,22 +644,12 @@ impl Evaluation {
         } else {
             INPUT_REQUEST_GRACE
         };
-        self.begin_input(&mut state, prompt, grace);
-        Ok(())
-    }
-
-    fn begin_input(&self, state: &mut EvaluationState, prompt: String, grace: Duration) {
-        state.prompt_id += 1;
-        self.output
-            .kernel_event(|| super::KernelEvent::InputRequested {
-                prompt_id: state.prompt_id,
-                prompt: prompt.clone(),
-            });
         state.input_request = Some(InputRequest {
             prompt,
             report_at: Instant::now() + grace,
         });
         self.changed.notify_one();
+        Ok(())
     }
 
     pub(super) fn take_input_request(&self) -> Result<Option<String>, String> {
@@ -685,7 +669,6 @@ impl Evaluation {
             .input_request
             .take()
             .ok_or_else(|| "worker reported received input without requesting it".to_string())?;
-        self.output.kernel_event(|| super::KernelEvent::InputEnded);
         self.changed.notify_one();
         Ok(())
     }

@@ -686,12 +686,27 @@ fn handle_semantic_event(
                 })
             }
         }),
-        RelayEvent::InputRequested { prompt } => {
+        RelayEvent::InputRequested { prompt, prompt_id } => {
             let rendered = serde_json::to_string(&prompt)
                 .map_err(|error| format!("failed to render worker input prompt: {error}"))?;
-            operation.input_requested(prompt, rendered, output)
+            let request = prompt_id.map(|id| super::KernelEvent::InputRequested {
+                prompt: prompt.clone(),
+                reply: super::KernelPrompt {
+                    id,
+                    commands: commands.clone(),
+                },
+            });
+            operation.input_requested(prompt, rendered, output)?;
+            if let Some(event) = request {
+                output.kernel_event(|| event);
+            }
+            Ok(())
         }
-        RelayEvent::InputReceived | RelayEvent::InputCancelled => operation.input_received(),
+        RelayEvent::InputReceived | RelayEvent::InputCancelled => {
+            operation.input_received()?;
+            output.kernel_event(|| super::KernelEvent::InputEnded);
+            Ok(())
+        }
         RelayEvent::ResolveR { packages } => {
             use crate::worker_protocol::RResolutionFailureKind;
 

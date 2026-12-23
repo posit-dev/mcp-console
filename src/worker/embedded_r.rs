@@ -608,7 +608,14 @@ extern "C-unwind" fn r_read_console(
             .to_string_lossy()
             .into_owned()
     };
-    if let Err(error) = send_input_requested(&prompt) {
+    if core::kernel_session() {
+        return super::input::read_kernel_console(&prompt, buf, buflen, console_interrupt_pending)
+            .unwrap_or_else(|error| {
+                record_worker_failure(error);
+                console_eof(buf)
+            });
+    }
+    if let Err(error) = send_input_requested(&prompt, None) {
         record_worker_failure(error);
         return console_eof(buf);
     }

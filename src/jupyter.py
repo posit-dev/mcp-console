@@ -197,7 +197,7 @@ class Kernel:
                 "op": "input",
                 "execution_id": execution.id,
                 "prompt_id": prompt_id,
-                # Jupyter supplies a line. Console accepts exact UTF-8 bytes.
+                # Terminate this answer for the worker's line readers.
                 "data": request["content"]["value"] + "\n",
             }
         )

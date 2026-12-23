@@ -283,6 +283,12 @@ impl Coordinator {
                     }
                 }
             }
+            // A reply can arrive after interruption has ended the read.
+            ServerMessage::KernelInput { .. } => {
+                if !core::kernel_session() {
+                    return Err("unexpected kernel input".into());
+                }
+            }
             ServerMessage::Shutdown => return Ok(false),
             ServerMessage::RResolved { .. }
             | ServerMessage::RResolutionFailed { .. }

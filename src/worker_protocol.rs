@@ -49,6 +49,10 @@ pub(crate) enum ServerMessage {
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     PriorityReady,
+    KernelInput {
+        prompt_id: u64,
+        data: String,
+    },
     Evaluate {
         language: Language,
         source: String,
@@ -429,6 +433,8 @@ pub(crate) enum WorkerMessage {
     },
     InputRequested {
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<u64>,
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     InputReceived,

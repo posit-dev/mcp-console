@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::sync::OnceLock;
 
 use super::core;
+use crate::worker_protocol::ServerMessage;
 
 #[cfg(unix)]
 static INTERRUPT_WAKEUP: OnceLock<io::PipeReader> = OnceLock::new();
@@ -272,8 +273,115 @@ pub(super) fn finish_console_stdin_operation() -> Result<(), String> {
     let mut stdin = CONSOLE_STDIN
         .lock()
         .map_err(|_| "R worker console stdin lock poisoned".to_string())?;
-    stdin.finish_operation();
+    if core::kernel_session() {
+        stdin.pushback.clear();
+    } else {
+        stdin.finish_operation();
+    }
     Ok(())
+}
+
+enum KernelRead {
+    Answer(String),
+    Interrupted,
+    Shutdown,
+}
+
+/// A kernel reply belongs to one read, even after a signal has cancelled
+/// it. Never enqueue it on the generation-long stdin stream.
+fn kernel_read(prompt: &str, interrupted: impl Fn() -> bool) -> Result<KernelRead, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_PROMPT: AtomicU64 = AtomicU64::new(1);
+    let prompt_id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
+    core::send_input_requested(prompt, Some(prompt_id))?;
+    while !interrupted() {
+        let Some(message) = kernel_input_message()? else {
+            core::observe_stdin_shutdown()?;
+            if core::is_shutting_down() {
+                return Ok(KernelRead::Shutdown);
+            }
+            continue;
+        };
+        match message {
+            ServerMessage::KernelInput {
+                prompt_id: id,
+                data,
+            } if id == prompt_id => {
+                if interrupted() {
+                    break;
+                }
+                if !data.ends_with('\n') {
+                    return Err("kernel input is missing its line terminator".into());
+                }
+                core::send_input_received()?;
+                return Ok(KernelRead::Answer(data));
+            }
+            // The reply was already sent when an earlier read was cancelled.
+            ServerMessage::KernelInput { .. } => continue,
+            ServerMessage::Shutdown => {
+                core::mark_shutting_down();
+                return Ok(KernelRead::Shutdown);
+            }
+            _ => return Err("worker received an unexpected command during kernel input".into()),
+        }
+    }
+    core::send_input_cancelled()?;
+    Ok(KernelRead::Interrupted)
+}
+
+#[cfg(unix)]
+fn kernel_input_message() -> Result<Option<ServerMessage>, String> {
+    use super::activity::{CommandReadiness, next_command};
+    match next_command()? {
+        CommandReadiness::Ready(message) => Ok(Some(message)),
+        CommandReadiness::Waiting(fd) if super::interrupt::wait_for_activity(fd)? => {
+            core::receive_server_message().map(Some)
+        }
+        CommandReadiness::Waiting(_) => Ok(None),
+    }
+}
+
+#[cfg(windows)]
+fn kernel_input_message() -> Result<Option<ServerMessage>, String> {
+    let message = core::worker_reader()?
+        .receive_or_wake(super::interrupt::windows_wakeup(), false)
+        .map_err(|error| format!("worker sideband read failed: {error}"))?;
+    super::interrupt::finish_windows_publication().map_err(|error| error.to_string())?;
+    Ok(message)
+}
+
+/// R can make several console callbacks to consume one line. Keep the
+/// remaining chunks of that line private to this operation.
+pub(super) fn read_kernel_console(
+    prompt: &str,
+    buf: *mut c_uchar,
+    buflen: c_int,
+    interrupted: impl Fn() -> bool,
+) -> Result<c_int, String> {
+    let mut stdin = CONSOLE_STDIN.lock().expect("console stdin");
+    if stdin.pushback.is_empty() {
+        drop(stdin);
+        let mut data = match kernel_read(prompt, interrupted)? {
+            KernelRead::Answer(data) => data,
+            KernelRead::Interrupted => return Ok(-1),
+            KernelRead::Shutdown => return Ok(console_eof(buf)),
+        };
+        // R's console callback returns at most one line per answer.
+        if let Some(end) = data.find('\n') {
+            data.truncate(end + 1);
+        }
+        stdin = CONSOLE_STDIN.lock().expect("console stdin");
+        stdin.pushback.push_back(ConsoleStdinChunk {
+            bytes: data.into_bytes(),
+            offset: 0,
+        });
+    }
+    // SAFETY: the R callback supplies buflen writable bytes, including the NUL.
+    unsafe {
+        let length = stdin.copy_pushback(buf, buflen as usize - 1);
+        *buf.add(length) = 0;
+    }
+    Ok(1)
 }
 
 pub(crate) enum PythonInput {
@@ -288,7 +396,23 @@ pub(crate) fn read_python_input(prompt: &str) -> Result<PythonInput, String> {
         return Ok(PythonInput::Disabled);
     }
     (|| -> Result<PythonInput, String> {
-        core::send_input_requested(prompt)?;
+        if core::kernel_session() {
+            return Ok(match kernel_read(prompt, super::interrupt::pending)? {
+                KernelRead::Interrupted => PythonInput::Interrupted,
+                KernelRead::Shutdown => PythonInput::Eof,
+                KernelRead::Answer(mut data) => {
+                    // The adapter supplies the line terminator. An EOT ends
+                    // only this read, without closing the transport.
+                    data.pop();
+                    if data == "\x04" {
+                        PythonInput::Eof
+                    } else {
+                        PythonInput::Line(data.into_bytes())
+                    }
+                }
+            });
+        }
+        core::send_input_requested(prompt, None)?;
         let mut line = Vec::new();
         loop {
             let mut buffer = [0u8; 4096];
@@ -309,11 +433,6 @@ pub(crate) fn read_python_input(prompt: &str) -> Result<PythonInput, String> {
             if line.last() == Some(&b'\n') {
                 line.pop();
                 core::send_input_received()?;
-                // Jupyter clients encode EOF as a line containing only EOT.
-                // This ends one read without closing the worker's input pipe.
-                if line == b"\x04" && core::kernel_session() {
-                    return Ok(PythonInput::Eof);
-                }
                 return Ok(PythonInput::Line(line));
             }
         }

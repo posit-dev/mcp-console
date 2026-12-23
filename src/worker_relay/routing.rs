@@ -51,6 +51,9 @@ impl From<RelayCommand> for Operation {
             RelayCommand::PythonVersionResolutionFailed { message } => {
                 ServerMessage::PythonVersionResolutionFailed { message }
             }
+            RelayCommand::KernelInput { prompt_id, data } => {
+                ServerMessage::KernelInput { prompt_id, data }
+            }
             RelayCommand::Stdin { data } => return Self::Stdin { data },
             RelayCommand::Interrupt { request_id } => return Self::Interrupt { request_id },
             RelayCommand::Shutdown { grace_millis } => return Self::Shutdown { grace_millis },

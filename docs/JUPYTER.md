@@ -174,8 +174,10 @@ For interactive input, use Kallichore's existing `/sessions/{id}/channels` inter
 Reply to `input_request` with `input_reply` on the stdin channel using the requesting client's identity.
 When the reply includes a parent ID, it must match the prompt.
 A parentless reply applies to the current prompt, so a client that sends a delayed answer after receiving another prompt should include the parent ID.
-Console encodes the reply's `value` as UTF-8 and appends one newline before writing it to its byte-oriented input stream.
-An empty reply therefore supplies a blank line.
+Each reply answers one prompt.
+An empty reply supplies a blank line.
+Python receives the whole value and R reads the first line.
+If an interrupt cancels the read before the worker consumes the answer, Console discards it.
 For Python `input()`, a reply containing only the end-of-transmission character (U+0004) raises `EOFError` for that read.
 There is no separate input endpoint.
 

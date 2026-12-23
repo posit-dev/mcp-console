@@ -25,7 +25,7 @@ Each direction has one writer emitting complete UTF-8 JSON objects, each followe
 Unknown kinds/fields, wrong types, invalid UTF-8, malformed JSON, and partial-frame closure fail the boundary; nested objects are strict too.
 There is no general frame-size cap.
 
-Stdin is a generation-long byte stream.
+MCP and integrator requests use a generation-long stdin byte stream.
 Writes append exact UTF-8 bytes without newline or echo; payload end is not EOF and unread bytes can reach later reads.
 There is no general stdin-queue cap.
 [TODO](TODO.md#runtime-and-resource-limits) tracks these resource-policy questions.
@@ -88,6 +88,10 @@ A kernel worker rejects managed input before waiting when the initiating request
 An admitted managed read emits `input_requested` immediately before waiting and exactly one `input_received` or `input_cancelled` before resuming or unwinding.
 Only one can be outstanding, including while idle.
 Its termination precedes cell completion.
+For Jupyter only, the worker includes a unique per-worker `prompt_id` on `input_requested`.
+The controller returns the ID and one newline-terminated answer in a `kernel_input` command on the sideband.
+The worker discards replies to cancelled prompts, including during resolution or while idle.
+These answers never enter the stdin byte stream.
 Direct stdin readers emit no managed-input events.
 Preparation is noninteractive; requesting managed input during preparation fails the operation and worker.
 

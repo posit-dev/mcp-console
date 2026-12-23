@@ -27,6 +27,10 @@ pub(crate) enum RelayCommand {
         execution: crate::worker_protocol::PriorityExecution,
         source: String,
     },
+    KernelInput {
+        prompt_id: u64,
+        data: String,
+    },
     Evaluate {
         language: Language,
         source: String,
@@ -112,6 +116,8 @@ pub(crate) enum RelayEvent {
     },
     InputRequested {
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<u64>,
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     InputReceived,
@@ -210,7 +216,9 @@ impl From<WorkerMessage> for RelayEvent {
                 Self::ConsoleDiagnostic { data, traceback }
             }
             WorkerMessage::Image { data, mime_type } => Self::Image { data, mime_type },
-            WorkerMessage::InputRequested { prompt } => Self::InputRequested { prompt },
+            WorkerMessage::InputRequested { prompt, prompt_id } => {
+                Self::InputRequested { prompt, prompt_id }
+            }
             WorkerMessage::InputReceived => Self::InputReceived,
             WorkerMessage::InputCancelled => Self::InputCancelled,
             WorkerMessage::RPrepared { library } => Self::RPrepared { library },

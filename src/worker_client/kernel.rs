@@ -13,6 +13,22 @@ pub(crate) enum KernelOutput {
     Result { text: String },
 }
 
+/// The originating relay is the only worker that can consume this answer.
+pub(crate) struct KernelPrompt {
+    pub(crate) id: u64,
+    pub(super) commands: super::platform::RelayCommandSender,
+}
+
+impl KernelPrompt {
+    pub(crate) fn answer(self, data: String) -> Result<(), String> {
+        self.commands
+            .send(crate::relay_protocol::RelayCommand::KernelInput {
+                prompt_id: self.id,
+                data,
+            })
+    }
+}
+
 pub(crate) enum KernelEvent {
     Output {
         id: String,
@@ -24,8 +40,8 @@ pub(crate) enum KernelEvent {
         error: ExecutionError,
     },
     InputRequested {
-        prompt_id: u64,
         prompt: String,
+        reply: KernelPrompt,
     },
     InputEnded,
     ExecutionError(ExecutionError),

@@ -196,7 +196,7 @@ pub(crate) fn emit_output(channel: ConsoleChannel, bytes: &[u8]) {
     }
 }
 
-pub(crate) fn send_input_requested(prompt: &str) -> Result<(), String> {
+pub(super) fn send_input_requested(prompt: &str, prompt_id: Option<u64>) -> Result<(), String> {
     if super::priority::active() {
         return Err("stdin is unavailable during priority execution".into());
     }
@@ -205,6 +205,7 @@ pub(crate) fn send_input_requested(prompt: &str) -> Result<(), String> {
         .expect("R worker sideband writer should be initialized")
         .send(&WorkerMessage::InputRequested {
             prompt: prompt.to_string(),
+            prompt_id,
         })
         .map_err(|error| format!("R worker failed to report an input request: {error}"))
 }
@@ -279,6 +280,7 @@ fn resolve_python_candidate(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
@@ -342,6 +344,7 @@ pub(crate) fn resolve_r(
             "worker received a Python resolver response while resolving R".to_string(),
         )),
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady
@@ -375,6 +378,7 @@ pub(crate) fn resolve_python_version(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
@@ -405,6 +409,8 @@ fn receive_resolver_message() -> Result<ServerMessage, String> {
     loop {
         let message = receive_server_message()?;
         match message {
+            // An interrupted kernel read can leave a reply in flight.
+            ServerMessage::KernelInput { .. } if kernel_session() => continue,
             ServerMessage::Evaluate { .. }
             | ServerMessage::EvaluatePriority { .. }
             | ServerMessage::PriorityReady

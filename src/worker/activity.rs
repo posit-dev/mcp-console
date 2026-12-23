@@ -8,9 +8,7 @@ mod windows;
 #[cfg(unix)]
 pub(crate) use unix::observe_stdin_shutdown;
 #[cfg(unix)]
-pub(super) use unix::wait_for_message;
-#[cfg(all(test, unix))]
-pub(super) use unix::{CommandReadiness, next_command};
+pub(super) use unix::{CommandReadiness, next_command, wait_for_message};
 #[cfg(windows)]
 pub(crate) use windows::observe_stdin_shutdown;
 #[cfg(windows)]

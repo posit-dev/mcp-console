@@ -32,6 +32,8 @@ import zmq
 from jupyter_client import BlockingKernelClient
 from jupyter_client.connect import write_connection_file
 
+from support.checkpoints import wait_for_checkpoint
+
 
 class Kernel:
     def __init__(
@@ -585,6 +587,47 @@ def interrupted_prompt_check(kernel: Kernel) -> None:
         )
 
 
+def cancelled_reply_check(kernel: Kernel) -> None:
+    request = kernel.client.execute(
+        "import os\ninput(str(os.getpid()))", allow_stdin=True
+    )
+    prompt = kernel.client.get_stdin_msg(timeout=30)
+    assert prompt["parent_header"]["msg_id"] == request, prompt
+    worker = psutil.Process(int(prompt["content"]["prompt"]))
+    assert worker in psutil.Process(kernel.process.pid).children(recursive=True)
+    reply = kernel.client.session.msg("input_reply", {"value": "old"}, parent=prompt)
+    marker = reply["header"]["msg_id"].encode()
+    home = kernel.root / "console-home"
+
+    def journals() -> list[Path]:
+        return list(home.glob("sessions/*/capture/events.jsonl"))
+
+    # The controller must receive the answer before the interrupt, and the
+    # worker must see the interrupt before it can consume the answer.
+    worker.suspend()
+    try:
+        kernel.client.stdin_channel.send(reply)
+        wait_for_checkpoint(
+            lambda: next((p for p in journals() if marker in p.read_bytes()), None),
+            "input reply recorded",
+            root=home,
+            recursive=True,
+            watch_files=journals,
+        )
+        assert kernel.control("interrupt_request", {}) == {"status": "ok"}
+    finally:
+        worker.resume()
+    assert_error(*kernel.collect(request), "KeyboardInterrupt")
+    request = kernel.client.execute("input('next> ')", allow_stdin=True)
+    assert kernel.client.get_stdin_msg(timeout=30)["parent_header"]["msg_id"] == request
+    kernel.client.input("fresh")
+    response, output = kernel.collect(request)
+    assert response["status"] == "ok" and results(output) == ["'fresh'"], (
+        response,
+        output,
+    )
+
+
 def worker_exit_checks(kernel: Kernel) -> None:
     # fmt: python
     source = code("""
@@ -899,6 +942,7 @@ def run(binary: Path, languages: list[str]) -> None:
                 if language == "python":
                     if os.name == "posix":
                         interrupted_prompt_check(replacement)
+                        cancelled_reply_check(replacement)
                     worker_exit_checks(replacement)
                     pending = replacement.client.execute(
                         "input('shutdown> ')", allow_stdin=True

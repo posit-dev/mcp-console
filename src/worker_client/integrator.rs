@@ -185,15 +185,6 @@ impl Client {
         evaluation_id: u64,
         input: String,
     ) -> Result<(), IntegratorError> {
-        self.submit_managed_input(evaluation_id, None, input)
-    }
-
-    pub(crate) fn submit_managed_input(
-        &self,
-        evaluation_id: u64,
-        prompt_id: Option<u64>,
-        input: String,
-    ) -> Result<(), IntegratorError> {
         let active = self.operation()?;
         let lifecycle = self
             .0
@@ -209,7 +200,7 @@ impl Client {
         if evaluation.admission.outcome()?.is_some() {
             return Err(IntegratorError::StaleEvaluation);
         }
-        evaluation.submit_managed_input(prompt_id, input)?;
+        evaluation.submit_integrator_stdin(input)?;
         Ok(())
     }
 
