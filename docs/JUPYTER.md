@@ -129,6 +129,12 @@ Text appears in standard `stream` messages and images in `display_data` messages
 A language error such as `raise ValueError('example')` produces a structured Jupyter error and an error execution reply.
 The request stays active until the underlying operation finishes, even across Console observation timeouts.
 
+The controller can queue up to 16 MiB of live streams, images, and results, including message overhead.
+Long executions can stream more as the adapter drains the queue.
+If a single publication or the backlog exceeds this limit, Console requests an interrupt, omits further live output for the cell, and reports `OutputLimitExceeded`.
+Silent cells bypass this queue.
+Recording retains its [own limits](RECORDING_REFERENCE.md).
+
 Interrupt a running execution with `POST /sessions/example/interrupt`.
 The control channel targets the active preparation or execution.
 After interrupting a running cell, the next cell can use the surviving session.

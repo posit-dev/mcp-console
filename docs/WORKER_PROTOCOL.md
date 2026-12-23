@@ -37,7 +37,7 @@ The source enums define evaluation, preparation, resolver, input, output, and li
 An ordinary successful evaluation follows `evaluate`, `cell_started`, output events, then `completed`.
 A usable worker emits `execution_error` before completion for an ordinary language failure; diagnostic text alone is not such a failure.
 
-The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` flag on `evaluate`.
+The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` and `silent` flags on `evaluate`.
 The first request also supplies that policy at worker launch so it covers bootstrap.
 The worker marks the corresponding `console_output` frames with `result: true` for default Python expression values and SQL previews.
 Python marks its own traceback rendering with `traceback: true` on `console_diagnostic` so the recording retains the text while Jupyter renders the structured error once.

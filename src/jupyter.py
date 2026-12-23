@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 from collections import deque
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -75,12 +76,6 @@ class Kernel:
             socket.bind(f"tcp://{connection['ip']}:{connection[channel + '_port']}")
             self.sockets[channel] = socket
             self.poller.register(socket, zmq.POLLIN)
-        self.wake = self.context.socket(zmq.PAIR)
-        self.wake.bind("inproc://console-kernel-events")
-        self.notify = self.context.socket(zmq.PAIR)
-        self.notify.connect("inproc://console-kernel-events")
-        self.poller.register(self.wake, zmq.POLLIN)
-        self.events: deque[dict[str, Any]] = deque()
         self.queue: deque[tuple[list[bytes], dict[str, Any]]] = deque()
         self.controls: dict[str, tuple[list[bytes], dict[str, Any]]] = {}
         self.input_commands: set[str] = set()
@@ -93,7 +88,6 @@ class Kernel:
         self.count = 0
         self.history: list[list[Any]] = []
         self.stop = asyncio.Event()
-        self.closing = False
 
     async def send(
         self,
@@ -113,7 +107,12 @@ class Kernel:
     async def receive(
         self, channel: str, flags: int = 0
     ) -> tuple[list[bytes], dict[str, Any]] | None:
-        frames = await self.sockets[channel].recv_multipart(flags=flags)
+        try:
+            frames = await self.sockets[channel].recv_multipart(flags=flags)
+        except zmq.Again:
+            # A stop_on_error drain can consume a ready shell message before
+            # the outstanding poll returns.
+            return None
         try:
             identities, message = self.session.feed_identities(frames)
             return identities, self.session.deserialize(message)
@@ -131,39 +130,20 @@ class Kernel:
         )
         await self.backend.stdin.drain()
 
-    async def post_event(self, event: dict[str, Any]) -> None:
-        if self.closing:
-            return
-        self.events.append(event)
-        # Notifications coalesce; a queued wake already makes all events visible.
-        try:
-            await self.notify.send(b"", flags=zmq.DONTWAIT)
-        except zmq.Again:
-            pass
-
-    async def read_backend(self) -> None:
+    async def read_backend(self) -> AsyncIterator[dict[str, Any]]:
         assert self.backend.stdout is not None
         pending = bytearray()
-        try:
-            while chunk := await self.backend.stdout.read(65536):
-                if self.closing:
-                    continue
-                pending.extend(chunk)
-                while (end := pending.find(b"\n")) >= 0:
-                    line = bytes(pending[:end])
-                    del pending[: end + 1]
-                    await self.post_event(json.loads(line))
-            if pending and not self.closing:
-                raise ValueError(
-                    "kernel controller closed with an incomplete JSONL message"
-                )
-            await self.post_event(
-                {"event": "exited", "returncode": await self.backend.wait()}
+        while chunk := await self.backend.stdout.read(65536):
+            pending.extend(chunk)
+            while (end := pending.find(b"\n")) >= 0:
+                line = bytes(pending[:end])
+                del pending[: end + 1]
+                yield json.loads(line)
+        if pending:
+            raise ValueError(
+                "kernel controller closed with an incomplete JSONL message"
             )
-        # Report reader-task failures to the transport owner, which retires the
-        # native process before propagating the error.
-        except Exception as error:  # noqa: BLE001
-            await self.post_event({"event": "failed", "error": error})
+        yield {"event": "exited", "returncode": await self.backend.wait()}
 
     async def control(self, identities: list[bytes], request: dict[str, Any]) -> None:
         kind = request["header"]["msg_type"]
@@ -209,8 +189,6 @@ class Kernel:
             assert self.ready is None and event["language"] == self.options.language
             self.ready = event
             return
-        if kind == "failed":
-            raise event["error"]
         if kind == "exited":
             if self.shutdown_reply is None or self.shutdown is None:
                 raise RuntimeError(
@@ -422,6 +400,7 @@ class Kernel:
                         "op": "execute",
                         "code": content["code"],
                         "allow_stdin": content.get("allow_stdin", True),
+                        "silent": self.active.silent,
                     }
                 )
                 return
@@ -486,7 +465,11 @@ class Kernel:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
         )
-        reader = asyncio.create_task(self.read_backend())
+        # Keep one read in flight. A slow adapter must back up the native
+        # pipe rather than accumulate an independent queue of payloads.
+        events = self.read_backend()
+        reader = asyncio.create_task(anext(events))
+        polling = asyncio.ensure_future(self.poller.poll())
         stopped = asyncio.create_task(self.stop.wait())
         loop = asyncio.get_running_loop()
         previous_signal = signal.signal(
@@ -502,15 +485,12 @@ class Kernel:
             threading.Thread(target=watch_launcher, daemon=True).start()
         try:
             while not self.stop.is_set():
-                polling = asyncio.ensure_future(self.poller.poll())
                 done, _ = await asyncio.wait(
-                    (polling, stopped), return_when=asyncio.FIRST_COMPLETED
+                    (polling, reader, stopped), return_when=asyncio.FIRST_COMPLETED
                 )
                 if stopped in done:
-                    polling.cancel()
-                    await asyncio.gather(polling, return_exceptions=True)
                     break
-                ready = dict(await polling)
+                ready = dict(polling.result()) if polling in done else {}
                 if self.sockets["hb"] in ready:
                     await self.sockets["hb"].send_multipart(
                         await self.sockets["hb"].recv_multipart()
@@ -530,32 +510,35 @@ class Kernel:
                 if (
                     self.sockets["shell"] in ready
                     and self.shutdown is None
-                    and (request := await self.receive("shell"))
+                    and (request := await self.receive("shell", flags=zmq.DONTWAIT))
                 ):
                     self.queue.append(request)
                 if self.sockets["stdin"] in ready and (
                     request := await self.receive("stdin")
                 ):
                     await self.stdin(*request)
-                if self.wake in ready:
-                    await self.wake.recv()
-                    while self.events:
-                        await self.backend_event(self.events.popleft())
+                if reader in done:
+                    await self.backend_event(reader.result())
+                    if self.stop.is_set():
+                        break
+                    reader = asyncio.create_task(anext(events))
+                if polling in done:
+                    polling = asyncio.ensure_future(self.poller.poll())
                 await self.next_request()
         finally:
             signal.signal(signal.SIGTERM, previous_signal)
-            self.closing = True
             self.backend.stdin.close()
             # EOF asks the native owner to retire its processes and recordings.
             # Continue draining stdout while it does so, including on SIGTERM.
             reader.cancel()
-            await asyncio.gather(reader, return_exceptions=True)
+            polling.cancel()
+            stopped.cancel()
+            await asyncio.gather(reader, polling, stopped, return_exceptions=True)
+            await events.aclose()
             while await self.backend.stdout.read(65536):
                 pass
             await self.backend.wait()
-            stopped.cancel()
-            await asyncio.gather(stopped, return_exceptions=True)
-            for socket in [*self.sockets.values(), self.wake, self.notify]:
+            for socket in self.sockets.values():
                 # Bound transport drainage after native cleanup; linger=0 can
                 # discard the shutdown reply immediately after it was queued.
                 socket.close(linger=1000)

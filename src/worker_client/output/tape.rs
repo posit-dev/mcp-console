@@ -2,7 +2,7 @@
 
 use super::preview::Source;
 use super::*;
-use crate::worker_client::KernelEvent;
+use crate::worker_client::{KernelEvent, KernelOutput, kernel::KernelSubscription};
 use crate::worker_protocol::KernelRequest;
 use std::collections::VecDeque;
 
@@ -24,8 +24,7 @@ pub(in crate::worker_client) enum CellEntryGap {
 pub(super) struct OutputTapeState {
     history: super::events::History,
     // The process-owned kernel receives live publications before preview limits.
-    kernel: Option<tokio::sync::mpsc::UnboundedSender<KernelEvent>>,
-    kernel_request: Option<KernelRequest>,
+    kernel: Option<KernelSubscription>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     stream: Option<Stream>,
@@ -73,21 +72,25 @@ impl OutputTape {
         &self,
     ) -> tokio::sync::mpsc::UnboundedReceiver<KernelEvent> {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
-        self.lock().kernel = Some(sender);
+        self.lock().kernel = Some(KernelSubscription::new(sender));
         receiver
     }
 
     pub(in crate::worker_client) fn begin_kernel_request(&self, request: KernelRequest) {
-        self.lock().kernel_request = Some(request);
+        self.lock()
+            .kernel
+            .as_mut()
+            .expect("kernel subscription")
+            .begin(request);
     }
 
     pub(in crate::worker_client) fn kernel_request(&self) -> Option<KernelRequest> {
-        self.lock().kernel_request
+        self.lock().kernel.as_ref()?.request
     }
 
     pub(in crate::worker_client) fn kernel_event(&self, event: impl FnOnce() -> KernelEvent) {
-        if let Some(sender) = &self.lock().kernel {
-            let _ = sender.send(event());
+        if let Some(kernel) = &self.lock().kernel {
+            kernel.send(event());
         }
     }
 
@@ -313,8 +316,8 @@ impl OutputTape {
         // Raw capture has its own interval budget. Preview admission may drop
         // the payload while keeping its file receipt and omission accounting.
         let artifact = make_artifact(&data, &mime_type)?;
-        if let Some(sender) = &state.kernel {
-            let _ = sender.send(KernelEvent::Display {
+        if let Some(kernel) = &mut state.kernel {
+            kernel.publish(data.len() + mime_type.len(), || KernelOutput::Display {
                 data: data.clone(),
                 mime_type: mime_type.clone(),
             });
@@ -651,25 +654,23 @@ impl OutputTapeState {
         }
     }
 
-    fn kernel_text(&self, stream: Stream, text: &str) {
-        let Some(sender) = &self.kernel else {
+    fn kernel_text(&mut self, stream: Stream, text: &str) {
+        let Some(kernel) = &mut self.kernel else {
             return;
         };
-        let _ = sender.send(match stream {
+        let name = match stream {
             Stream::Traceback => return,
-            Stream::Result => KernelEvent::Result {
-                text: text.to_owned(),
-            },
-            Stream::Output | Stream::Stdout => KernelEvent::Stream {
-                name: "stdout",
-                text: text.to_owned(),
-            },
-            Stream::Diagnostic | Stream::Stderr | Stream::NativeDiagnostic(_) => {
-                KernelEvent::Stream {
-                    name: "stderr",
+            Stream::Result => {
+                return kernel.publish(text.len(), || KernelOutput::Result {
                     text: text.to_owned(),
-                }
+                });
             }
+            Stream::Output | Stream::Stdout => "stdout",
+            Stream::Diagnostic | Stream::Stderr | Stream::NativeDiagnostic(_) => "stderr",
+        };
+        kernel.publish(text.len(), || KernelOutput::Stream {
+            name,
+            text: text.to_owned(),
         });
     }
 

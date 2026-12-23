@@ -311,6 +311,12 @@ def python_checks(kernel: Kernel) -> None:
     assert reply["evalue"] == "fixture" and reply["traceback"], reply
     assert text(output) == "keep\n", output
 
+    # One write larger than the live queue is deterministic even with a
+    # fast reader. A silent request bypasses that queue.
+    oversized = "written = sys.stdout.write('x' * (17 * 1024 * 1024))"
+    assert kernel.execute(oversized, silent=True)[0]["status"] == "ok"
+    assert_error(*kernel.execute(oversized), "OutputLimitExceeded")
+
     # Keep the worker blocked while checking for a premature execution reply.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))

@@ -14,7 +14,7 @@ mod execution;
 #[cfg_attr(not(unix), allow(dead_code))]
 mod integrator;
 mod kernel;
-pub(crate) use kernel::KernelEvent;
+pub(crate) use kernel::{KernelEvent, KernelOutput};
 mod lifecycle;
 mod operation;
 mod output;

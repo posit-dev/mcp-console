@@ -6,13 +6,13 @@ use rmcp::model::{CallToolResponse, ContentBlock, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::cell::{Cell, Language, Languages};
 use crate::server::startup::{Runtime, Startup};
-use crate::worker_client::{IntegratorError, KernelEvent};
-use crate::worker_protocol::ExecutionError;
+use crate::worker_client::{IntegratorError, KernelEvent, KernelOutput};
+use crate::worker_protocol::{ExecutionError, KernelRequest};
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -21,6 +21,7 @@ enum Command {
         id: String,
         code: String,
         allow_stdin: bool,
+        silent: bool,
     },
     Input {
         id: String,
@@ -43,7 +44,20 @@ struct Execution {
     task: JoinHandle<Result<(), String>>,
 }
 
-type Output = mpsc::UnboundedSender<Value>;
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Frame {
+    Message(Value),
+    Output {
+        id: String,
+        #[serde(flatten)]
+        data: KernelOutput,
+        #[serde(skip)]
+        _permit: OwnedSemaphorePermit,
+    },
+}
+
+type Output = mpsc::UnboundedSender<Frame>;
 
 pub(super) async fn run(
     language: Language,
@@ -80,7 +94,7 @@ pub(super) async fn run(
             }
         })
         .map_err(|error| error.to_string())?;
-    let (output, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let (output, mut outgoing) = mpsc::unbounded_channel::<Frame>();
     let mut writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(frame) = outgoing.recv().await {
@@ -114,11 +128,11 @@ pub(super) async fn run(
                 None => break Ok(None),
                 Some(Err(error)) => break Err(error),
                 Some(Ok(Command::Shutdown { id })) => break Ok(Some(id)),
-                Some(Ok(Command::Execute { id, code, allow_stdin })) => {
+                Some(Ok(Command::Execute { id, code, allow_stdin, silent })) => {
                     if active.is_some() { break Err("only one controller execution may be active".into()); }
                     // Capture the admission before reading another command. Startup is
                     // lazy so all of its prompts and output belong to this request.
-                    match start(&startup, language, id.clone(), code, allow_stdin) {
+                    match start(&startup, language, id.clone(), code, KernelRequest { allow_stdin, silent }) {
                         Ok(execution) => active = Some(execution),
                         Err(message) => complete(&output, &id, Some(ExecutionError::new("ConsoleError", message))),
                     }
@@ -142,12 +156,12 @@ pub(super) async fn run(
                 }
             },
             event = events.recv() => if let Some(event) = event {
-                handle_event(event, &mut active, previous.as_deref(), &output);
+                handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
             },
             result = completed(&mut active) => {
                 // Native events are published before the completion receipt. Preserve their order.
                 while let Ok(event) = events.try_recv() {
-                    handle_event(event, &mut active, previous.as_deref(), &output);
+                    handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
                 }
                 let execution = active.take().expect("completed execution");
                 previous = Some(execution.id.clone());
@@ -165,10 +179,14 @@ pub(super) async fn run(
         let result = (&mut execution.task).await;
         while let Ok(event) = events.try_recv() {
             // Retirement may end input without publishing a cancellation event.
-            if let KernelEvent::ExecutionError(error) = event {
-                execution.error.get_or_insert(error);
-            } else {
-                publish(event, &execution.id, &output);
+            match event {
+                KernelEvent::ExecutionError(error) | KernelEvent::OutputLimit(error) => {
+                    execution.error.get_or_insert(error);
+                }
+                KernelEvent::Output { data, permit } => {
+                    publish(data, permit, &execution.id, &output)
+                }
+                KernelEvent::InputRequested { .. } | KernelEvent::InputEnded => {}
             }
         }
         finish(execution, result, &output);
@@ -210,7 +228,7 @@ async fn completed(
 }
 
 fn emit(output: &Output, frame: Value) {
-    let _ = output.send(frame);
+    let _ = output.send(Frame::Message(frame));
 }
 
 fn reply(output: &Output, id: String, result: Result<(), String>) {
@@ -282,49 +300,61 @@ fn handle_event(
     event: KernelEvent,
     active: &mut Option<Execution>,
     previous: Option<&str>,
+    runtime: &Runtime,
     output: &Output,
+    controls: &mut JoinSet<()>,
 ) {
-    let Some(execution) = active else {
-        if let Some(id) = previous {
-            publish(event, id, output);
+    match (event, active.as_mut()) {
+        (KernelEvent::Output { data, permit }, execution) => {
+            if let Some(id) = execution
+                .map(|execution| execution.id.as_str())
+                .or(previous)
+            {
+                publish(data, permit, id, output);
+            }
         }
-        return;
-    };
-    match event {
-        KernelEvent::InputRequested { prompt } => {
+        (KernelEvent::OutputLimit(error), Some(execution)) => {
+            execution.error.get_or_insert(error);
+            interrupt(runtime, execution.evaluation_id, controls, None);
+        }
+        (KernelEvent::OutputLimit(error), None) => {
+            // Background output has no pending execution reply.
+            if let Some(id) = previous {
+                emit(
+                    output,
+                    json!({"id":id,"event":"stream","name":"stderr","text":format!("{}\n", error.evalue)}),
+                );
+            }
+        }
+        (KernelEvent::InputRequested { prompt }, Some(execution)) => {
             execution.input = true;
             emit(
                 output,
                 json!({"id":execution.id,"event":"input","prompt":prompt}),
             );
         }
-        KernelEvent::InputEnded => {
+        (KernelEvent::InputEnded, Some(execution)) => {
             execution.input = false;
             emit(output, json!({"id":execution.id,"event":"input_ended"}));
         }
-        KernelEvent::ExecutionError(error) => {
+        (KernelEvent::ExecutionError(error), Some(execution)) => {
             execution.error.get_or_insert(error);
         }
-        event => publish(event, &execution.id, output),
+        (
+            KernelEvent::InputRequested { .. }
+            | KernelEvent::InputEnded
+            | KernelEvent::ExecutionError(_),
+            None,
+        ) => {}
     }
 }
 
-fn publish(event: KernelEvent, id: &str, output: &Output) {
-    emit(
-        output,
-        match event {
-            KernelEvent::Stream { name, text } => {
-                json!({"id":id,"event":"stream","name":name,"text":text})
-            }
-            KernelEvent::Display { data, mime_type } => {
-                json!({"id":id,"event":"display","data":data,"mime_type":mime_type})
-            }
-            KernelEvent::Result { text } => json!({"id":id,"event":"result","text":text}),
-            KernelEvent::InputRequested { .. }
-            | KernelEvent::InputEnded
-            | KernelEvent::ExecutionError(_) => return,
-        },
-    );
+fn publish(data: KernelOutput, permit: OwnedSemaphorePermit, id: &str, output: &Output) {
+    let _ = output.send(Frame::Output {
+        id: id.to_owned(),
+        data,
+        _permit: permit,
+    });
 }
 
 fn start(
@@ -332,7 +362,7 @@ fn start(
     language: Language,
     id: String,
     code: String,
-    allow_stdin: bool,
+    request: KernelRequest,
 ) -> Result<Execution, String> {
     startup.start()?;
     let runtime = startup.runtime();
@@ -349,7 +379,7 @@ fn start(
                 language,
                 source: code,
             },
-            crate::worker_protocol::KernelRequest { allow_stdin },
+            request,
             runtime.transcript.clone(),
             call.id(),
         )

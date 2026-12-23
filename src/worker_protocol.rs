@@ -32,6 +32,8 @@ pub(crate) enum RResolutionFailureKind {
 #[serde(deny_unknown_fields)]
 pub(crate) struct KernelRequest {
     pub(crate) allow_stdin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) silent: bool,
 }
 
 #[derive(Deserialize, Serialize)]

@@ -72,6 +72,9 @@ Its source language is fixed by the launch arguments.
 Execution, exact UTF-8 input, interrupt, and shutdown commands carry request IDs.
 Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
 The raw subscription observes the existing output tape before MCP preview budgets apply.
+Each publication holds its share of the live output budget from the tape through the controller's pipe flush.
+An exhausted budget reports one error and requests interruption without blocking the worker event dispatcher.
+The adapter reads one event at a time alongside socket activity.
 Interrupt selection captures the current preparation or execution target before asynchronous delivery.
 Input must match the active execution and an outstanding managed request.
 
