@@ -38,6 +38,7 @@ class Execution:
     request: dict[str, Any]
     count: int
     error: dict[str, Any] | None = None
+    prompt: tuple[str, int] | None = None
 
     @property
     def id(self) -> str:
@@ -82,7 +83,6 @@ class Kernel:
         self.input_commands: set[str] = set()
         self.active: Execution | None = None
         self.previous: Execution | None = None
-        self.input_request: tuple[str, list[bytes], str] | None = None
         self.shutdown: tuple[list[bytes], dict[str, Any]] | None = None
         self.shutdown_reply: dict[str, Any] | None = None
         self.ready: dict[str, Any] | None = None
@@ -168,29 +168,35 @@ class Kernel:
         if kind == "shutdown_request":
             self.shutdown = identities, request
             self.poller.unregister(self.sockets["shell"])
-            self.input_request = None
         # An interrupt acknowledges delivery. R may defer it until input ends.
         self.controls[request_id] = identities, request
         await self.command({"id": request_id, "op": kind.removesuffix("_request")})
 
     async def stdin(self, identities: list[bytes], request: dict[str, Any]) -> None:
-        if request["header"]["msg_type"] != "input_reply" or self.input_request is None:
+        execution = self.active
+        if (
+            request["header"]["msg_type"] != "input_reply"
+            or self.shutdown is not None
+            or execution is None
+            or execution.prompt is None
+        ):
             return
-        execution_id, expected_identities, input_id = self.input_request
+        input_id, prompt_id = execution.prompt
         parent = request["parent_header"].get("msg_id")
         # jupyter_client sends parentless replies; a supplied parent must match.
-        if identities != expected_identities or (
+        if identities != execution.identities or (
             parent is not None and parent != input_id
         ):
             return
-        self.input_request = None
+        execution.prompt = None
         request_id = request["header"]["msg_id"]
         self.input_commands.add(request_id)
         await self.command(
             {
                 "id": request_id,
                 "op": "input",
-                "execution_id": execution_id,
+                "execution_id": execution.id,
+                "prompt_id": prompt_id,
                 # Jupyter supplies a line. Console accepts exact UTF-8 bytes.
                 "data": request["content"]["value"] + "\n",
             }
@@ -251,14 +257,11 @@ class Kernel:
             "unknown execution event"
         )
         if kind == "input_ended":
-            if self.input_request and self.input_request[0] == execution.id:
-                self.input_request = None
+            execution.prompt = None
         elif kind == "input":
             assert execution.request["content"].get("allow_stdin", True)
             if self.shutdown is None:
-                assert self.input_request is None, (
-                    "managed input is already outstanding"
-                )
+                assert execution.prompt is None, "managed input is already outstanding"
                 message = await self.send(
                     "stdin",
                     "input_request",
@@ -266,11 +269,7 @@ class Kernel:
                     execution.request,
                     execution.identities,
                 )
-                self.input_request = (
-                    execution.id,
-                    execution.identities,
-                    message["header"]["msg_id"],
-                )
+                execution.prompt = (message["header"]["msg_id"], event["prompt_id"])
         elif kind == "complete":
             assert execution is self.active
             abort = execution.error is not None and execution.request["content"].get(
@@ -307,7 +306,6 @@ class Kernel:
                 "shell", "execute_reply", reply, execution.request, execution.identities
             )
             await self.status(execution.request, "idle")
-            self.input_request = None
             self.active, self.previous = None, execution
             if abort:
                 await self.abort_queued()

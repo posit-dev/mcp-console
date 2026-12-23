@@ -20,6 +20,7 @@ pub(crate) enum KernelEvent {
     },
     OutputLimit(ExecutionError),
     InputRequested {
+        prompt_id: u64,
         prompt: String,
     },
     InputEnded,

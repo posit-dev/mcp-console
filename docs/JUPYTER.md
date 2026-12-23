@@ -167,7 +167,9 @@ A managed read raises a language error immediately.
 If the cell handles that error, execution can continue.
 An unhandled read error fails the cell.
 For interactive input, use Kallichore's existing `/sessions/{id}/channels` interface and a standard Jupyter `execute_request` with `allow_stdin: true`.
-Reply to `input_request` with `input_reply` on the stdin channel.
+Reply to `input_request` with `input_reply` on the stdin channel using the requesting client's identity.
+When the reply includes a parent ID, it must match the prompt.
+A parentless reply applies to the current prompt, so a client that sends a delayed answer after receiving another prompt should include the parent ID.
 Console encodes the reply's `value` as UTF-8 and appends one newline before writing it to its byte-oriented input stream.
 An empty reply therefore supplies a blank line.
 For Python `input()`, a reply containing only the end-of-transmission character (U+0004) raises `EOFError` for that read.

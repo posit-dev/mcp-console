@@ -26,6 +26,7 @@ enum Command {
     Input {
         id: String,
         execution_id: String,
+        prompt_id: u64,
         data: String,
     },
     Interrupt {
@@ -39,7 +40,6 @@ enum Command {
 
 struct Execution {
     id: String,
-    input: bool,
     error: Option<ExecutionError>,
     evaluation_id: u64,
     task: JoinHandle<Result<(), String>>,
@@ -138,12 +138,11 @@ pub(super) async fn run(
                         Err(message) => complete(&output, &id, Some(ExecutionError::kernel_failure("ConsoleError", message))),
                     }
                 }
-                Some(Ok(Command::Input { id, execution_id, data })) => {
-                    let result = match active.as_mut().filter(|execution| execution.id == execution_id && execution.input) {
-                        Some(execution) => {
-                            execution.input = false;
-                            runtime.worker.integrator_stdin(execution.evaluation_id, data).map_err(control_error)
-                        }
+                Some(Ok(Command::Input { id, execution_id, prompt_id, data })) => {
+                    let result = match active.as_ref().filter(|execution| execution.id == execution_id) {
+                        Some(execution) => runtime.worker
+                            .submit_managed_input(execution.evaluation_id, Some(prompt_id), data)
+                            .map_err(control_error),
                         None => Err("input has no outstanding request in this execution".into()),
                     };
                     reply(&output, id, result);
@@ -327,15 +326,13 @@ fn handle_event(
                 );
             }
         }
-        (KernelEvent::InputRequested { prompt }, Some(execution)) => {
-            execution.input = true;
+        (KernelEvent::InputRequested { prompt_id, prompt }, Some(execution)) => {
             emit(
                 output,
-                json!({"id":execution.id,"event":"input","prompt":prompt}),
+                json!({"id":execution.id,"event":"input","prompt_id":prompt_id,"prompt":prompt}),
             );
         }
         (KernelEvent::InputEnded, Some(execution)) => {
-            execution.input = false;
             emit(output, json!({"id":execution.id,"event":"input_ended"}));
         }
         (KernelEvent::ExecutionError(error), Some(execution)) => {
@@ -409,7 +406,6 @@ fn start(
     });
     Ok(Execution {
         id,
-        input: false,
         error: None,
         evaluation_id,
         task,

@@ -79,7 +79,8 @@ The adapter reads one event at a time alongside socket activity.
 Interrupt selection captures the current preparation or execution target before asynchronous delivery.
 Control requests receive their own busy and idle messages.
 The adapter acknowledges an interrupt promptly and waits for the active cell to settle before publishing idle, since Kallichore can advance its queue on any idle message.
-Input must match the active execution and an outstanding managed request.
+Each managed input request carries a prompt number within its execution.
+The evaluation checks both identities while queuing input, so a delayed reply cannot answer a newer prompt that the adapter has yet to observe.
 
 Jupyter transport setup precedes preparation, which starts with the first execution's stdin policy.
 After a worker exits, the controller waits for confirmed retirement and the next cell before attempting replacement with that cell's input policy.

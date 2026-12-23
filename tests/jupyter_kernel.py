@@ -536,6 +536,53 @@ def python_checks(kernel: Kernel) -> None:
             )
 
 
+def interrupted_prompt_check(kernel: Kernel) -> None:
+    with socket.socket() as gate:
+        gate.bind(("127.0.0.1", 0))
+        gate.listen()
+        gate.settimeout(30)
+        request = kernel.client.execute(
+            # fmt: python
+            code(f"""
+                import os
+                import socket
+
+                try:
+                    answer = input(str(os.getpid()))
+                except KeyboardInterrupt:
+                    socket.create_connection({gate.getsockname()!r}).close()
+                    answer = input("retry> ")
+                answer
+                """),
+            allow_stdin=True,
+        )
+        first = kernel.client.get_stdin_msg(timeout=30)
+        assert first["parent_header"]["msg_id"] == request, first
+        worker = int(first["content"]["prompt"])
+        adapter = psutil.Process(kernel.process.pid)
+        assert worker in {child.pid for child in adapter.children(recursive=True)}
+        # Queue a reply while the adapter still knows only the first read.
+        adapter.suspend()
+        try:
+            os.kill(worker, signal.SIGINT)
+            gate.accept()[0].close()
+            kernel.client.stdin_channel.send(
+                kernel.client.session.msg(
+                    "input_reply", {"value": "stale"}, parent=first
+                )
+            )
+        finally:
+            adapter.resume()
+        second = kernel.client.get_stdin_msg(timeout=30)
+        assert second["parent_header"]["msg_id"] == request, second
+        kernel.client.input("fresh")
+        reply, output = kernel.collect(request)
+        assert reply["status"] == "ok" and results(output) == ["'fresh'"], (
+            reply,
+            output,
+        )
+
+
 def worker_exit_checks(kernel: Kernel) -> None:
     # fmt: python
     source = code("""
@@ -838,6 +885,8 @@ def run(binary: Path, languages: list[str]) -> None:
                 assert_error(*replacement.execute(missing))
                 pending = None
                 if language == "python":
+                    if os.name == "posix":
+                        interrupted_prompt_check(replacement)
                     worker_exit_checks(replacement)
                     pending = replacement.client.execute(
                         "input('shutdown> ')", allow_stdin=True
