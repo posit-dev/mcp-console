@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::cell::Language;
-use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+use crate::worker_protocol::{
+    ConsoleChannel, ExecutionError, KernelRequest, ServerMessage, WorkerMessage,
+};
 
 pub(crate) use super::activity::observe_stdin_shutdown;
 // Preserve the existing native probe entry point without exposing readiness
@@ -17,8 +19,17 @@ static WORKER_WRITER: OnceLock<crate::sideband::Writer> = OnceLock::new();
 static PENDING_SERVER_MESSAGES: Mutex<VecDeque<ServerMessage>> = Mutex::new(VecDeque::new());
 static WORKER_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 static WORKER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
-static CELL: Mutex<Option<(Language, bool)>> = Mutex::new(None);
-static EXECUTION_ERROR: Mutex<Option<crate::worker_protocol::ExecutionError>> = Mutex::new(None);
+
+struct Operation {
+    language: Option<Language>,
+    kernel: Option<KernelRequest>,
+}
+
+static OPERATION: Mutex<Operation> = Mutex::new(Operation {
+    language: None,
+    kernel: None,
+});
+static EXECUTION_ERROR: Mutex<Option<ExecutionError>> = Mutex::new(None);
 static BOOTSTRAPPING: AtomicBool = AtomicBool::new(false);
 static BOOTSTRAP_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -40,12 +51,48 @@ pub(super) fn bootstrap_interrupted() -> bool {
     BOOTSTRAP_INTERRUPTED.load(Ordering::Relaxed)
 }
 
-pub(super) fn begin_cell(language: Language, text_results: bool) {
-    *EXECUTION_ERROR.lock().expect("execution error lock") = None;
-    *CELL.lock().expect("cell lock poisoned") = Some((language, text_results));
+pub(super) fn configure_bootstrap(kernel: Option<KernelRequest>) {
+    OPERATION.lock().expect("operation lock").kernel = kernel;
 }
 
-pub(crate) fn record_execution_error(error: crate::worker_protocol::ExecutionError) {
+/// Reject a managed read before it publishes a prompt or blocks. An ordinary
+/// interrupt cannot end an R read inside suspendInterrupts().
+pub(super) fn reject_disabled_input() -> bool {
+    let operation = OPERATION.lock().expect("operation lock");
+    let Some(request) = operation.kernel else {
+        return false;
+    };
+    // No frontend owns a prompt between executions.
+    if operation.language.is_none() && !bootstrapping() {
+        return true;
+    }
+    if request.allow_stdin {
+        return false;
+    }
+    drop(operation);
+    // Withhold the initiating cell if its bootstrap requested input.
+    record_bootstrap_interrupt();
+    EXECUTION_ERROR
+        .lock()
+        .expect("execution error lock")
+        .get_or_insert_with(|| {
+            ExecutionError::new(
+                "StdinNotImplementedError",
+                "stdin is disabled for this execute request",
+            )
+        });
+    true
+}
+
+pub(super) fn begin_cell(language: Language, kernel: Option<KernelRequest>) {
+    *EXECUTION_ERROR.lock().expect("execution error lock") = None;
+    *OPERATION.lock().expect("operation lock") = Operation {
+        language: Some(language),
+        kernel,
+    };
+}
+
+pub(crate) fn record_execution_error(error: ExecutionError) {
     if super::priority::active() {
         if let Some(Err(message)) =
             super::priority::publish(crate::worker_protocol::PriorityEvent::ExecutionError {
@@ -64,24 +111,21 @@ pub(crate) fn record_execution_error(error: crate::worker_protocol::ExecutionErr
     }
 }
 
-pub(super) fn take_execution_error() -> Option<crate::worker_protocol::ExecutionError> {
+pub(super) fn take_execution_error() -> Option<ExecutionError> {
     EXECUTION_ERROR.lock().expect("execution error lock").take()
 }
 
 pub(super) fn finish_cell() {
-    *CELL.lock().expect("cell lock poisoned") = None;
+    OPERATION.lock().expect("operation lock").language = None;
 }
 
 pub(super) fn cell_language() -> Option<Language> {
-    CELL.lock()
-        .expect("cell lock poisoned")
-        .map(|(language, _)| language)
+    OPERATION.lock().expect("operation lock").language
 }
 
 pub(crate) fn text_results() -> bool {
-    CELL.lock()
-        .expect("cell lock poisoned")
-        .is_some_and(|(_, enabled)| enabled)
+    let operation = OPERATION.lock().expect("operation lock");
+    operation.language.is_some() && operation.kernel.is_some()
 }
 
 pub(crate) fn initialize(

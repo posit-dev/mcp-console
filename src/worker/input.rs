@@ -283,6 +283,9 @@ pub(crate) enum PythonInput {
 }
 
 pub(crate) fn read_python_input(prompt: &str) -> Result<PythonInput, String> {
+    if core::reject_disabled_input() {
+        return Err("stdin is disabled for this execute request".into());
+    }
     (|| -> Result<PythonInput, String> {
         core::send_input_requested(prompt)?;
         let mut line = Vec::new();

@@ -310,7 +310,7 @@ impl WorkerRuntime {
             python.configure_worker(&mut command);
         }
         if let Some(runtime) = local_runtime {
-            runtime.configure(&mut command)?;
+            runtime.configure(&mut command, output.kernel_request())?;
         }
         command.env_remove("MCP_CONSOLE_R_LIBRARY");
         if let Some(managed_r) = managed_r {
@@ -851,7 +851,7 @@ impl Worker {
             self.relay.commands.send(RelayCommand::Evaluate {
                 language,
                 source,
-                text_results: evaluation.text_results(),
+                kernel: evaluation.kernel_request(),
             })
         });
         let dispatched = match dispatched {

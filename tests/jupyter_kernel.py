@@ -455,6 +455,8 @@ def python_checks(kernel: Kernel) -> None:
 
 def suspended_read_check(kernel: Kernel) -> None:
     source = "suspendInterrupts(saved <- readline('value> '))"
+    assert_error(*kernel.execute(source, allow_stdin=False), "StdinNotImplementedError")
+    assert not kernel.client.stdin_channel.msg_ready()
     request = kernel.client.execute(source, allow_stdin=True)
     prompt = kernel.client.get_stdin_msg(timeout=30)
     assert prompt["parent_header"]["msg_id"] == request, prompt

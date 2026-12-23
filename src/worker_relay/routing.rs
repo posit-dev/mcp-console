@@ -27,11 +27,11 @@ impl From<RelayCommand> for Operation {
             RelayCommand::Evaluate {
                 language,
                 source,
-                text_results,
+                kernel,
             } => ServerMessage::Evaluate {
                 language,
                 source,
-                text_results,
+                kernel,
             },
             RelayCommand::PrepareR { library } => ServerMessage::PrepareR { library },
             RelayCommand::RResolved { library } => ServerMessage::RResolved { library },

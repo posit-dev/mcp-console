@@ -9,7 +9,7 @@ use super::input::finish_console_stdin_operation;
 use super::r_integration::Integration;
 use super::{activity, bootstrap, core, interrupt};
 use crate::cell::{Cell, Language};
-use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+use crate::worker_protocol::{ConsoleChannel, KernelRequest, ServerMessage, WorkerMessage};
 
 // The runner owns this directory for the worker's lifetime. Runtime startup
 // hooks and cells can change TMPDIR before a managed SQL connection opens.
@@ -44,6 +44,7 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
     let (reader, writer) = crate::sideband::connect_from_env()?;
     let selection = crate::local_runtime::Selection::from_environment()?.unwrap_or(
         crate::local_runtime::WorkerSelection {
+            kernel: None,
             r: true,
             installation: None,
             r_settings: Default::default(),
@@ -79,6 +80,7 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
     crate::python::configure_native_worker_environment(
         managed_tempdir().map(std::path::Path::new),
     )?;
+    core::configure_bootstrap(selection.kernel);
     core::initialize(reader, writer.clone())?;
     let r = Integration::new(r_installation, selection.r_settings.clone())?;
     let python = crate::python::Runtime::new(selection)?;
@@ -146,8 +148,10 @@ impl Coordinator {
         if let Some(message) = take_worker_failure() {
             return Err(io::Error::other(message).into());
         }
-        self.writer
-            .send(&WorkerMessage::RuntimeInitialized { interrupted })?;
+        self.writer.send(&WorkerMessage::RuntimeInitialized {
+            interrupted,
+            error: core::take_execution_error(),
+        })?;
         Ok(())
     }
 
@@ -208,12 +212,12 @@ impl Coordinator {
             ServerMessage::Evaluate {
                 language,
                 source,
-                text_results,
+                kernel,
             } => {
                 self.r.check_interrupts();
                 let result = evaluate_cell(
                     Cell { language, source },
-                    text_results,
+                    kernel,
                     &self.r,
                     &mut self.python,
                     &mut self.sql,
@@ -292,7 +296,7 @@ impl Coordinator {
 
 fn evaluate_cell(
     cell: Cell,
-    text_results: bool,
+    kernel: Option<KernelRequest>,
     r: &Integration,
     python: &mut crate::python::Runtime,
     sql: &mut crate::sql::Bridge,
@@ -304,7 +308,7 @@ fn evaluate_cell(
     if let Some(message) = take_worker_failure() {
         return Err(message);
     }
-    core::begin_cell(cell.language, text_results);
+    core::begin_cell(cell.language, kernel);
     // Publish entry only after the idle event drain and foreground ownership.
     // The controller can now admit reentrant R work without it starting idle
     // ahead of this cell and consuming an interrupt addressed to the cell.

@@ -27,6 +27,13 @@ pub(crate) enum RResolutionFailureKind {
     Operation,
 }
 
+/// The first cell also owns managed input during worker bootstrap.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KernelRequest {
+    pub(crate) allow_stdin: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ServerMessage {
@@ -43,8 +50,8 @@ pub(crate) enum ServerMessage {
     Evaluate {
         language: Language,
         source: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        text_results: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<KernelRequest>,
     },
     PrepareR {
         library: String,
@@ -325,6 +332,8 @@ pub(crate) enum WorkerMessage {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ExecutionError>,
     },
     RInitialization {
         complete: bool,

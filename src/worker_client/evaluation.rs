@@ -231,8 +231,8 @@ impl Evaluation {
         );
     }
 
-    pub(super) fn text_results(&self) -> bool {
-        self.output.is_kernel()
+    pub(super) fn kernel_request(&self) -> Option<crate::worker_protocol::KernelRequest> {
+        self.output.kernel_request()
     }
 
     pub(super) fn id(&self) -> u64 {

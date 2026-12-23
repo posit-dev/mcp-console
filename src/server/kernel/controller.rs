@@ -37,7 +37,6 @@ enum Command {
 
 struct Execution {
     id: String,
-    allow_stdin: bool,
     input: bool,
     error: Option<ExecutionError>,
     evaluation_id: u64,
@@ -143,12 +142,12 @@ pub(super) async fn run(
                 }
             },
             event = events.recv() => if let Some(event) = event {
-                handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
+                handle_event(event, &mut active, previous.as_deref(), &output);
             },
             result = completed(&mut active) => {
                 // Native events are published before the completion receipt. Preserve their order.
                 while let Ok(event) = events.try_recv() {
-                    handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
+                    handle_event(event, &mut active, previous.as_deref(), &output);
                 }
                 let execution = active.take().expect("completed execution");
                 previous = Some(execution.id.clone());
@@ -283,9 +282,7 @@ fn handle_event(
     event: KernelEvent,
     active: &mut Option<Execution>,
     previous: Option<&str>,
-    runtime: &Runtime,
     output: &Output,
-    controls: &mut JoinSet<()>,
 ) {
     let Some(execution) = active else {
         if let Some(id) = previous {
@@ -295,19 +292,11 @@ fn handle_event(
     };
     match event {
         KernelEvent::InputRequested { prompt } => {
-            if execution.allow_stdin {
-                execution.input = true;
-                emit(
-                    output,
-                    json!({"id":execution.id,"event":"input","prompt":prompt}),
-                );
-            } else {
-                execution.error = Some(ExecutionError::new(
-                    "StdinNotImplementedError",
-                    "stdin is disabled for this execute request",
-                ));
-                interrupt(runtime, execution.evaluation_id, controls, None);
-            }
+            execution.input = true;
+            emit(
+                output,
+                json!({"id":execution.id,"event":"input","prompt":prompt}),
+            );
         }
         KernelEvent::InputEnded => {
             execution.input = false;
@@ -360,6 +349,7 @@ fn start(
                 language,
                 source: code,
             },
+            crate::worker_protocol::KernelRequest { allow_stdin },
             runtime.transcript.clone(),
             call.id(),
         )
@@ -402,7 +392,6 @@ fn start(
     });
     Ok(Execution {
         id,
-        allow_stdin,
         input: false,
         error: None,
         evaluation_id,

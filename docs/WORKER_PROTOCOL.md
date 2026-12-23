@@ -37,7 +37,8 @@ The source enums define evaluation, preparation, resolver, input, output, and li
 An ordinary successful evaluation follows `evaluate`, `cell_started`, output events, then `completed`.
 A usable worker emits `execution_error` before completion for an ordinary language failure; diagnostic text alone is not such a failure.
 
-The Jupyter controller requests text results by setting `text_results` on `evaluate`.
+The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` flag on `evaluate`.
+The first request also supplies that policy at worker launch so it covers bootstrap.
 The worker marks the corresponding `console_output` frames with `result: true` for default Python expression values and SQL previews.
 The relay preserves these fields.
 Both fields are absent for ordinary MCP and control calls.
@@ -54,6 +55,7 @@ For built-in workers it means services are connected, not that interpreters are 
 Bootstrap uses the interpreter thread and can emit output, input, and resolver requests before evaluation.
 
 `runtime_initialized` ends built-in bootstrap and reports interruption.
+A denied kernel read during bootstrap includes a structured error on this receipt and withholds the initiating cell.
 Interrupt admission, receipt handling, and enqueueing a pending cell share an ordering point: a pre-dispatch interrupt must withhold that cell even if bootstrap already sampled its interrupt flag.
 Later cells do not inherit the withholding.
 `r_initialization` reports native R entry/completion; incomplete R initialization requires explicit restart.
@@ -77,7 +79,8 @@ Independent native streams may be observed later, regardless of when they were w
 
 ### Managed input
 
-A managed read emits `input_requested` immediately before waiting and exactly one `input_received` or `input_cancelled` before resuming or unwinding.
+A kernel worker rejects managed input before waiting when the initiating request disables stdin or no execution owns the read.
+An admitted managed read emits `input_requested` immediately before waiting and exactly one `input_received` or `input_cancelled` before resuming or unwinding.
 Only one can be outstanding, including while idle.
 Its termination precedes cell completion.
 Direct stdin readers emit no managed-input events.

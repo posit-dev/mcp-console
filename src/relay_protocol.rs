@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::Language;
 use crate::worker_protocol::{
-    NativePythonActivation, PythonRequirementManifest, PythonResolveRequest,
-    PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage, deserialize_payload_free,
+    ExecutionError, KernelRequest, NativePythonActivation, PythonRequirementManifest,
+    PythonResolveRequest, PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage,
+    deserialize_payload_free,
 };
 
 pub(crate) const PARTIAL_COMMAND_EOF: &str = "relay stdin closed midway through a frame";
@@ -29,8 +30,8 @@ pub(crate) enum RelayCommand {
     Evaluate {
         language: Language,
         source: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        text_results: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<KernelRequest>,
     },
     PrepareR {
         library: String,
@@ -89,6 +90,8 @@ pub(crate) enum RelayEvent {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ExecutionError>,
     },
     RInitialization {
         complete: bool,
@@ -151,7 +154,7 @@ pub(crate) enum RelayEvent {
     #[serde(deserialize_with = "deserialize_payload_free")]
     Completed,
     ExecutionError {
-        error: crate::worker_protocol::ExecutionError,
+        error: ExecutionError,
     },
     Stdout {
         data: String,
@@ -196,8 +199,8 @@ impl From<WorkerMessage> for RelayEvent {
             WorkerMessage::Priority { request_id, event } => Self::Priority { request_id, event },
             WorkerMessage::CellStarted => Self::CellStarted,
             WorkerMessage::Ready => Self::Ready,
-            WorkerMessage::RuntimeInitialized { interrupted } => {
-                Self::RuntimeInitialized { interrupted }
+            WorkerMessage::RuntimeInitialized { interrupted, error } => {
+                Self::RuntimeInitialized { interrupted, error }
             }
             WorkerMessage::RInitialization { complete } => Self::RInitialization { complete },
             WorkerMessage::ConsoleOutput { data, result } => Self::ConsoleOutput { data, result },

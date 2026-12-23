@@ -579,6 +579,11 @@ extern "C-unwind" fn r_read_console(
         };
     }
 
+    // R also uses this callback to fetch source. Only evaluated-code reads
+    // are subject to the input policy, before allocating a Rust prompt.
+    if core::reject_disabled_input() {
+        unsafe { libr::Rf_error(c"stdin is disabled for this execute request".as_ptr()) };
+    }
     let prompt = if prompt.is_null() {
         String::new()
     } else {

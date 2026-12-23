@@ -811,7 +811,10 @@ fn handle_semantic_event(
             callbacks.fail_python_activation()?;
             Ok(())
         }
-        RelayEvent::RuntimeInitialized { interrupted } => {
+        RelayEvent::RuntimeInitialized { interrupted, error } => {
+            if let Some(error) = error {
+                output.kernel_event(|| super::KernelEvent::ExecutionError(error));
+            }
             callbacks.finish_bootstrap(operation, interrupted)
         }
         RelayEvent::RInitialization { complete } => {

@@ -547,6 +547,7 @@ fn native_probe() {
         )))
         .expect("configure native worker environment");
         let mut runtime = crate::python::Runtime::new(crate::local_runtime::WorkerSelection {
+            kernel: None,
             r_settings: Default::default(),
             automatic_python_resolution: false,
             r: false,

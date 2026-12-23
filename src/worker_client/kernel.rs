@@ -20,12 +20,16 @@ impl Client {
     pub(crate) fn start_kernel_cell(
         &self,
         cell: crate::cell::Cell,
+        request: crate::worker_protocol::KernelRequest,
         transcript: crate::transcript::Transcript,
         call_id: Option<u64>,
     ) -> Result<(u64, impl Future<Output = Result<Response, String>> + use<>), String> {
         let activation = self.activate_session()?;
         let _operation = self.admit_operation()?;
         let _preparation = self.admit_send()?;
+        // The kernel has one request at a time and never prelaunches. Both
+        // the worker launch and its subsequent Evaluate see this policy.
+        self.0.output.begin_kernel_request(request);
         let (evaluation, claim) =
             self.start_evaluation(cell, None, self.admit()?, transcript, call_id)?;
         let output = self.0.output.clone();

@@ -3,6 +3,7 @@
 use super::preview::Source;
 use super::*;
 use crate::worker_client::KernelEvent;
+use crate::worker_protocol::KernelRequest;
 use std::collections::VecDeque;
 
 /// What output received between operation attachment and worker cell entry is.
@@ -24,6 +25,7 @@ pub(super) struct OutputTapeState {
     history: super::events::History,
     // The process-owned kernel receives live publications before preview limits.
     kernel: Option<tokio::sync::mpsc::UnboundedSender<KernelEvent>>,
+    kernel_request: Option<KernelRequest>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     stream: Option<Stream>,
@@ -74,8 +76,12 @@ impl OutputTape {
         receiver
     }
 
-    pub(in crate::worker_client) fn is_kernel(&self) -> bool {
-        self.lock().kernel.is_some()
+    pub(in crate::worker_client) fn begin_kernel_request(&self, request: KernelRequest) {
+        self.lock().kernel_request = Some(request);
+    }
+
+    pub(in crate::worker_client) fn kernel_request(&self) -> Option<KernelRequest> {
+        self.lock().kernel_request
     }
 
     pub(in crate::worker_client) fn kernel_event(&self, event: impl FnOnce() -> KernelEvent) {
