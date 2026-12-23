@@ -51,7 +51,7 @@ def _console_input(prompt: object = "") -> str:
         raise RuntimeError("stdin is unavailable during priority execution")
     if not _managed():
         return _input(prompt)
-    return _input_value(readline(str(prompt)))
+    return readline(str(prompt))
 
 
 def eval_priority(source: str, filename: str) -> None:
@@ -255,9 +255,3 @@ def traceback_writer() -> Callable[[str], object]:
 
 class StdinNotImplementedError(NotImplementedError):
     """The executing client disallowed managed input."""
-
-
-def _input_value(value: str | None) -> str:
-    if value is None:
-        raise StdinNotImplementedError("stdin is disabled for this execute request")
-    return value

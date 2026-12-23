@@ -374,7 +374,20 @@ unsafe extern "C" fn readline(_: *mut PyObject, prompt: *mut PyObject) -> *mut P
                     line.len() as isize,
                 )
             }),
-            worker::PythonInput::Disabled => Ok(services.none()),
+            worker::PythonInput::Disabled => {
+                // The callback holds the GIL again. The services module
+                // owns the exception class for the duration of this call.
+                unsafe {
+                    let exception = services
+                        .api
+                        .function(c"_mcp_console_services", c"StdinNotImplementedError")?;
+                    (services.set_string)(
+                        exception,
+                        c"stdin is disabled for this execute request".as_ptr(),
+                    );
+                }
+                Ok(std::ptr::null_mut())
+            }
             worker::PythonInput::Interrupted => {
                 worker::acknowledge_python_interrupt();
                 unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };
