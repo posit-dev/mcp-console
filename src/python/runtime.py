@@ -465,7 +465,7 @@ def _mcp_console_print_exception(
     _list=_builtins.list,
     _str=_builtins.str,
     _zip=_builtins.zip,
-    _record_error=_services.report_execution_error,
+    _services=_services,
 ):
     # Build every frame first so filtering retains Python's source positions.
     rendered = _traceback.TracebackException.from_exception(error, limit=_sys.maxsize)
@@ -502,8 +502,8 @@ def _mcp_console_print_exception(
 
     remove_private_frames(error, rendered)
     traceback = _list(rendered.format())
-    _record_error(error, _str(rendered), traceback)
-    _sys.stderr.write("".join(traceback))
+    _services.report_execution_error(error, _str(rendered), traceback)
+    _services.display_traceback(traceback)
 
 
 def _mcp_console_collect_plots(

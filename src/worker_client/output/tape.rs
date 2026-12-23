@@ -55,6 +55,7 @@ enum Stream {
     Output,
     Result,
     Diagnostic,
+    Traceback,
     Stdout,
     Stderr,
     NativeDiagnostic(u64),
@@ -288,6 +289,7 @@ impl OutputTape {
             match channel {
                 crate::worker_protocol::ConsoleChannel::Output => Stream::Output,
                 crate::worker_protocol::ConsoleChannel::Diagnostic => Stream::Diagnostic,
+                crate::worker_protocol::ConsoleChannel::Traceback => Stream::Traceback,
                 crate::worker_protocol::ConsoleChannel::Result => Stream::Result,
             },
             &text,
@@ -649,30 +651,37 @@ impl OutputTapeState {
         }
     }
 
+    fn kernel_text(&self, stream: Stream, text: &str) {
+        let Some(sender) = &self.kernel else {
+            return;
+        };
+        let _ = sender.send(match stream {
+            Stream::Traceback => return,
+            Stream::Result => KernelEvent::Result {
+                text: text.to_owned(),
+            },
+            Stream::Output | Stream::Stdout => KernelEvent::Stream {
+                name: "stdout",
+                text: text.to_owned(),
+            },
+            Stream::Diagnostic | Stream::Stderr | Stream::NativeDiagnostic(_) => {
+                KernelEvent::Stream {
+                    name: "stderr",
+                    text: text.to_owned(),
+                }
+            }
+        });
+    }
+
     fn text(&mut self, stream: Stream, text: &str) {
         if text.is_empty() {
             return;
         }
-        if let Some(sender) = &self.kernel {
-            let text = text.to_owned();
-            let _ = sender.send(match stream {
-                Stream::Result => KernelEvent::Result { text },
-                Stream::Output | Stream::Stdout => KernelEvent::Stream {
-                    name: "stdout",
-                    text,
-                },
-                Stream::Diagnostic | Stream::Stderr | Stream::NativeDiagnostic(_) => {
-                    KernelEvent::Stream {
-                        name: "stderr",
-                        text,
-                    }
-                }
-            });
-        }
+        self.kernel_text(stream, text);
         self.history.text(
             match stream {
                 Stream::Output | Stream::Result => "output",
-                Stream::Diagnostic => "diagnostic",
+                Stream::Diagnostic | Stream::Traceback => "diagnostic",
                 Stream::Stdout => "stdout",
                 Stream::Stderr => "stderr",
                 Stream::NativeDiagnostic(_) => "diagnostic",

@@ -40,8 +40,9 @@ A usable worker emits `execution_error` before completion for an ordinary langua
 The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` flag on `evaluate`.
 The first request also supplies that policy at worker launch so it covers bootstrap.
 The worker marks the corresponding `console_output` frames with `result: true` for default Python expression values and SQL previews.
+Python marks its own traceback rendering with `traceback: true` on `console_diagnostic` so the recording retains the text while Jupyter renders the structured error once.
 The relay preserves these fields.
-Both fields are absent for ordinary MCP and control calls.
+They are absent for ordinary MCP and control calls.
 
 Ordinary cells carry no session name, poll, output acknowledgment, or general request ID.
 One worker belongs to one session.

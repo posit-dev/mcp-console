@@ -89,7 +89,7 @@ def install_interrupt() -> None:
 # Reticulate output remapping is disabled. Install these wrappers once so
 # restoring input and interrupt hooks preserves user stream redirections.
 sys.stdout = _console_stdout = _Output(sys.stdout, write)
-sys.stderr = _Output(sys.stderr, diagnostic)
+sys.stderr = _console_stderr = _Output(sys.stderr, diagnostic)
 
 
 def install_services() -> None:
@@ -243,3 +243,13 @@ def display_sql(output: str) -> None:
         execution_result(output + "\n")
     else:
         print(output)
+
+
+def display_traceback(traceback: list[str]) -> None:
+    text = "".join(traceback)
+    if sys.stderr is _console_stderr and text_results():
+        # Retain the rendered text for recording. The frontend renders the
+        # structured error, so the adapter need not publish another copy.
+        record_traceback(text)
+    else:
+        sys.stderr.write(text)

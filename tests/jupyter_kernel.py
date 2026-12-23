@@ -304,9 +304,12 @@ def python_checks(kernel: Kernel) -> None:
             observed[:100],
             observed[-100:],
         )
-    reply, output = kernel.execute("raise ValueError('fixture')")
+    reply, output = kernel.execute(
+        "print('keep', file=sys.stderr)\nraise ValueError('fixture')"
+    )
     assert_error(reply, output, "ValueError")
-    assert reply["evalue"] == "fixture", reply
+    assert reply["evalue"] == "fixture" and reply["traceback"], reply
+    assert text(output) == "keep\n", output
 
     # Keep the worker blocked while checking for a premature execution reply.
     with socket.socket() as listener:

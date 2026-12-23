@@ -589,7 +589,7 @@ fn fail_relay_exit(
 
 fn startup_semantic_error(event: &RelayEvent) -> String {
     match event {
-        RelayEvent::ConsoleOutput { data, .. } | RelayEvent::ConsoleDiagnostic { data } => {
+        RelayEvent::ConsoleOutput { data, .. } | RelayEvent::ConsoleDiagnostic { data, .. } => {
             format!("worker emitted output before readiness: {data}")
         }
         RelayEvent::Image { .. } => "worker emitted an image before readiness".to_string(),
@@ -606,7 +606,7 @@ fn handle_semantic_event(
     candidates: &mut RuntimeCandidates,
     resolver: &mut Resolver<'_, '_>,
 ) -> Result<(), String> {
-    use crate::worker_protocol::ConsoleChannel::{Diagnostic, Output};
+    use crate::worker_protocol::ConsoleChannel::{Diagnostic, Output, Traceback};
 
     match event {
         RelayEvent::Tools { event } => {
@@ -657,13 +657,17 @@ fn handle_semantic_event(
                 Ok(())
             }
         }),
-        RelayEvent::ConsoleDiagnostic { data } => operation.with_route(|route| match route {
-            Route::Cell(evaluation) => evaluation.output(Diagnostic, data),
-            Route::Bootstrap | Route::Preparation | Route::Idle => {
-                output.push_console_text(Diagnostic, data);
-                Ok(())
-            }
-        }),
+        RelayEvent::ConsoleDiagnostic { data, traceback } => {
+            operation.with_route(|route| match route {
+                Route::Cell(evaluation) => {
+                    evaluation.output(if traceback { Traceback } else { Diagnostic }, data)
+                }
+                Route::Bootstrap | Route::Preparation | Route::Idle => {
+                    output.push_console_text(Diagnostic, data);
+                    Ok(())
+                }
+            })
+        }
         RelayEvent::Image { data, mime_type } => operation.with_route(|route| match route {
             Route::Cell(evaluation) => evaluation.image(data, mime_type),
             Route::Bootstrap | Route::Preparation | Route::Idle => {

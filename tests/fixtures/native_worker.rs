@@ -206,7 +206,7 @@ fn native_python_setup_runs_cells_without_r() {
                     data,
                     result: false,
                 } => output.push_str(&data),
-                WorkerMessage::ConsoleDiagnostic { data } => diagnostic.push_str(&data),
+                WorkerMessage::ConsoleDiagnostic { data, .. } => diagnostic.push_str(&data),
                 WorkerMessage::Completed => break,
                 _ => panic!("unexpected native Python response"),
             }
@@ -304,7 +304,7 @@ fn native_python_activation_preserves_runtime_without_r() {
                     data,
                     result: false,
                 } => output.push_str(&data),
-                WorkerMessage::ConsoleDiagnostic { data } => diagnostic.push_str(&data),
+                WorkerMessage::ConsoleDiagnostic { data, .. } => diagnostic.push_str(&data),
                 WorkerMessage::Completed => break,
                 _ => panic!("unexpected native activation response"),
             }

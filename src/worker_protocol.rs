@@ -292,6 +292,7 @@ pub(crate) enum ConsoleChannel {
     Output,
     Result,
     Diagnostic,
+    Traceback,
 }
 
 /// A language failure, distinct from diagnostic output and worker failure.
@@ -345,6 +346,8 @@ pub(crate) enum WorkerMessage {
     },
     ConsoleDiagnostic {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        traceback: bool,
     },
     Image {
         data: String,

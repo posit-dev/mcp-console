@@ -90,6 +90,7 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
         let methods = Box::leak(Box::new([
             method(c"write", write, 8), // METH_O
             method(c"diagnostic", diagnostic, 8),
+            method(c"record_traceback", record_traceback, 8),
             method(c"execution_error", execution_error, 8),
             method(c"text_results", text_results, 4),
             method(c"execution_result", execution_result, 8),
@@ -271,6 +272,10 @@ unsafe extern "C" fn call_tool(_: *mut PyObject, request: *mut PyObject) -> *mut
 
 unsafe extern "C" fn diagnostic(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
     output(ConsoleChannel::Diagnostic, text)
+}
+
+unsafe extern "C" fn record_traceback(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
+    output(ConsoleChannel::Traceback, text)
 }
 
 unsafe extern "C" fn text_results(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {

@@ -103,6 +103,8 @@ pub(crate) enum RelayEvent {
     },
     ConsoleDiagnostic {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        traceback: bool,
     },
     Image {
         data: String,
@@ -204,7 +206,9 @@ impl From<WorkerMessage> for RelayEvent {
             }
             WorkerMessage::RInitialization { complete } => Self::RInitialization { complete },
             WorkerMessage::ConsoleOutput { data, result } => Self::ConsoleOutput { data, result },
-            WorkerMessage::ConsoleDiagnostic { data } => Self::ConsoleDiagnostic { data },
+            WorkerMessage::ConsoleDiagnostic { data, traceback } => {
+                Self::ConsoleDiagnostic { data, traceback }
+            }
             WorkerMessage::Image { data, mime_type } => Self::Image { data, mime_type },
             WorkerMessage::InputRequested { prompt } => Self::InputRequested { prompt },
             WorkerMessage::InputReceived => Self::InputReceived,

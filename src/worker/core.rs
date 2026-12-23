@@ -458,7 +458,10 @@ fn send_output(channel: ConsoleChannel, bytes: &[u8]) -> Result<(), String> {
     if super::priority::active() {
         return super::priority::publish(crate::worker_protocol::PriorityEvent::Output {
             data,
-            diagnostic: channel == ConsoleChannel::Diagnostic,
+            diagnostic: matches!(
+                channel,
+                ConsoleChannel::Diagnostic | ConsoleChannel::Traceback
+            ),
         })
         .expect("active priority output owner");
     }
@@ -467,7 +470,12 @@ fn send_output(channel: ConsoleChannel, bytes: &[u8]) -> Result<(), String> {
             data,
             result: channel == ConsoleChannel::Result,
         },
-        ConsoleChannel::Diagnostic => WorkerMessage::ConsoleDiagnostic { data },
+        ConsoleChannel::Diagnostic | ConsoleChannel::Traceback => {
+            WorkerMessage::ConsoleDiagnostic {
+                data,
+                traceback: channel == ConsoleChannel::Traceback,
+            }
+        }
     };
     writer
         .send(&message)
