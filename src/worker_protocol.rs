@@ -30,9 +30,21 @@ pub(crate) enum RResolutionFailureKind {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ServerMessage {
+    Tools {
+        command: ToolCommand,
+    },
+    EvaluatePriority {
+        request_id: u64,
+        execution: PriorityExecution,
+        source: String,
+    },
+    #[serde(deserialize_with = "deserialize_payload_free")]
+    PriorityReady,
     Evaluate {
         language: Language,
         source: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        text_results: bool,
     },
     PrepareR {
         library: String,
@@ -63,6 +75,125 @@ pub(crate) enum ServerMessage {
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     Shutdown,
+}
+
+pub(crate) const MAX_TOOL_FRAME: usize = 1024 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolDefinition {
+    pub(crate) registration: u64,
+    pub(crate) description: String,
+    pub(crate) metadata_json: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ToolCommand {
+    #[serde(deserialize_with = "deserialize_payload_free")]
+    CancelPending,
+    Set {
+        request_id: Option<u64>,
+        name: String,
+        definition: Option<ToolDefinition>,
+    },
+    Result {
+        call_id: u64,
+        result: ToolResult,
+    },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ToolResult {
+    // Keep application data as JSON text across the private envelopes. Extra
+    // nesting there must not change its numeric values or the decoder limit.
+    Value(String),
+    Error(ToolError),
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolError {
+    pub(crate) code: String,
+    pub(crate) message: String,
+}
+
+impl ToolError {
+    pub(crate) fn disconnected() -> Self {
+        Self::new("disconnected", "Integrator disconnected")
+    }
+
+    pub(crate) fn too_large() -> Self {
+        Self::new(
+            "message_too_large",
+            "Tool message exceeds the 1 MiB frame limit",
+        )
+    }
+
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolCall {
+    #[serde(skip_serializing)]
+    pub(crate) registration: u64,
+    pub(crate) name: String,
+    args: Box<serde_json::value::RawValue>,
+    kwargs: Box<serde_json::value::RawValue>,
+}
+
+impl ToolCall {
+    pub(crate) fn parse(request: &str) -> Result<Self, String> {
+        // RawValue preserves the exact JSON supplied by Python, including
+        // whitespace. Forward only a single line with the two container types.
+        let call: Self = serde_json::from_str(request).map_err(|error| error.to_string())?;
+        if request.contains('\n')
+            || !call.args.get().starts_with('[')
+            || !call.kwargs.get().starts_with('{')
+        {
+            return Err("expected one JSON line with an args array and a kwargs object".into());
+        }
+        Ok(call)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum ToolEvent {
+    Changed {
+        request_id: u64,
+        error: Option<ToolError>,
+    },
+    Call {
+        call_id: u64,
+        request_json: String,
+    },
+    Cancel {
+        call_id: u64,
+    },
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PriorityExecution {
+    RReentrant,
+    PythonThread,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum PriorityEvent {
+    Output { data: String, diagnostic: bool },
+    Image { data: String, mime_type: String },
+    ExecutionError { error: ExecutionError },
+    Completed { error: Option<String> },
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -152,8 +283,8 @@ pub(crate) struct PythonVersionResolveRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ConsoleChannel {
     Output,
-    Diagnostic,
     Result,
+    Diagnostic,
 }
 
 /// A language failure, distinct from diagnostic output and worker failure.
@@ -163,6 +294,8 @@ pub(crate) struct ExecutionError {
     pub(crate) ename: String,
     pub(crate) evalue: String,
     pub(crate) traceback: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) truncated: bool,
 }
 
 impl ExecutionError {
@@ -171,6 +304,7 @@ impl ExecutionError {
             ename: name.into(),
             evalue: message.into(),
             traceback: Vec::new(),
+            truncated: false,
         }
     }
 }
@@ -178,6 +312,13 @@ impl ExecutionError {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum WorkerMessage {
+    Tools {
+        event: ToolEvent,
+    },
+    Priority {
+        request_id: u64,
+        event: PriorityEvent,
+    },
     #[serde(deserialize_with = "deserialize_payload_free")]
     CellStarted,
     #[serde(deserialize_with = "deserialize_payload_free")]
@@ -190,6 +331,8 @@ pub(crate) enum WorkerMessage {
     },
     ConsoleOutput {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result: bool,
     },
     ConsoleDiagnostic {
         data: String,
@@ -245,9 +388,6 @@ pub(crate) enum WorkerMessage {
     Completed,
     ExecutionError {
         error: ExecutionError,
-    },
-    ExecutionResult {
-        text: String,
     },
 }
 

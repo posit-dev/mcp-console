@@ -2,23 +2,39 @@
 
 use std::time::{Duration, Instant};
 
+use super::environment::{PreparationIntent, PrepareResult};
 use super::evaluation::Origin;
+use super::execution::EvaluationStartError;
 use super::lifecycle::LifecycleState;
-use super::{Client, Content, Response};
+use super::{Client, Content, Response, SessionOperation};
+
+#[derive(Clone)]
+pub(crate) struct IntegratorObservation {
+    pub(crate) request_id: String,
+    pub(crate) hidden: bool,
+}
+
+pub(crate) enum IntegratorRestart {
+    Replace,
+    Stop,
+}
 
 #[derive(Debug)]
 pub(crate) enum IntegratorError {
     Busy,
     Timeout,
     Cancelled,
+    StaleEvaluation,
     Failed(String),
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum IntegratorWait {
-    Reject,
-    Timeout(Duration),
-    Forever,
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PreparationStatus {
+    Prepared,
+    RestartRequired,
+    Busy,
+    Failed,
 }
 
 impl From<String> for IntegratorError {
@@ -28,40 +44,179 @@ impl From<String> for IntegratorError {
 }
 
 impl Client {
-    /// The caller associates this reply with its outstanding managed-input event.
-    /// Select and enqueue under lifecycle ownership so it cannot reach a replacement.
-    pub(crate) fn integrator_stdin(&self, input: String) -> Result<(), String> {
-        let active = self.evaluation()?;
+    pub(crate) async fn integrator_prepare(
+        &self,
+        requirements: super::Requirements,
+    ) -> serde_json::Value {
+        let client = self.clone();
+        let outcome =
+            tokio::task::spawn_blocking(move || client.integrator_prepare_blocking(requirements))
+                .await
+                .unwrap_or_else(|error| {
+                    Err(format!("integrator preparation task failed: {error}"))
+                });
+        let mut snapshot = self.inspect_requirements();
+        snapshot["worker_id"] = serde_json::json!(self.0.output.worker_id());
+        match outcome {
+            Ok(status) => snapshot["status"] = serde_json::json!(status),
+            Err(mut message) => {
+                snapshot["status"] = serde_json::json!(PreparationStatus::Failed);
+                // Resolver diagnostics may be large. Keep this separate from
+                // MCP text assembly and make the operation's limit explicit.
+                if message.len() > 8 * 1024 {
+                    let mut end = 8 * 1024;
+                    while !message.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    message.truncate(end);
+                    snapshot["message_truncated"] = serde_json::json!(true);
+                }
+                snapshot["message"] = serde_json::json!(message);
+            }
+        }
+        snapshot
+    }
+
+    fn integrator_prepare_blocking(
+        &self,
+        requirements: super::Requirements,
+    ) -> Result<PreparationStatus, String> {
+        requirements.validate()?;
+        self.validate_requirements(&requirements)?;
+        let _activation = self.activate_session()?;
+        let Some(startup) = self.startup_result().borrow().clone() else {
+            return Ok(PreparationStatus::Busy);
+        };
+        startup?;
+        self.operation()?.ensure_startup_delivered()?;
+        let Ok(_operation) = self.0.admission.try_read() else {
+            return Ok(PreparationStatus::Busy);
+        };
+        let Ok(generation) = self.admit() else {
+            return Ok(PreparationStatus::Busy);
+        };
+        let Ok(preparation) = self.0.preparation.try_write() else {
+            return Ok(PreparationStatus::Busy);
+        };
+        // Match standalone preparation's idle requirement, including completed
+        // evaluations whose owner has not yet collected their output.
+        if self.operation()?.cell().is_some() {
+            return Ok(PreparationStatus::Busy);
+        }
+        {
+            let lifecycle = self
+                .0
+                .lifecycle
+                .lock()
+                .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
+            lifecycle.ensure_generation(&generation)?;
+            // Configuration can be ready while native interpreter startup is
+            // still running. Preparation must not queue behind that bootstrap.
+            // The preparation guard excludes a new launch after this check;
+            // absent or stopped workers remain eligible for prestart changes.
+            if lifecycle.worker_bootstrapping()? {
+                return Ok(PreparationStatus::Busy);
+            }
+        }
+        match self.prepare_admitted(
+            requirements,
+            &generation,
+            &preparation,
+            PreparationIntent::Standalone,
+        )? {
+            PrepareResult::Prepared => Ok(PreparationStatus::Prepared),
+            PrepareResult::RestartRequired => Ok(PreparationStatus::RestartRequired),
+            PrepareResult::Failed { response, message }
+            | PrepareResult::WorkerStopped { response, message } => {
+                // These existing failure paths may include older MCP output.
+                // Restore it before releasing preparation admission; only the
+                // operation diagnostic is copied into this caller's receipt.
+                self.0.output.recover(response);
+                Err(message)
+            }
+        }
+    }
+
+    pub(crate) async fn integrator_restart(
+        &self,
+        mode: IntegratorRestart,
+    ) -> Result<serde_json::Value, IntegratorError> {
+        let client = self.clone();
+        // A disconnected caller must not abandon retirement or leave ordinary
+        // output owned by the control channel. The blocking task retains both.
+        tokio::task::spawn_blocking(move || {
+            let control = client.begin_controlled_send()?;
+            let restart = client.restart_blocking(
+                super::Requirements::default(),
+                super::WORKER_SHUTDOWN_GRACE,
+                // The eventual MCP collection supplies its own terminal state.
+                match mode {
+                    IntegratorRestart::Replace => super::lifecycle::RestartLaunch::Followup,
+                    IntegratorRestart::Stop => super::lifecycle::RestartLaunch::OnNextSend,
+                },
+                Some(&control),
+            )?;
+            let _operation = client.admit_controlled_operation();
+            // Retirement has already settled each private evaluation with its
+            // original collector. Keep all remaining output available to MCP,
+            // including failure details and restart notices, without delivering it.
+            client.0.output.recover(restart.response);
+            let generation = restart.generation.ok_or_else(|| {
+                "session restart did not complete; collect Console output for details".to_string()
+            })?;
+            client.finish_startup(Ok(()));
+            client.ensure_controlled_generation(&control, &generation)?;
+            Ok(serde_json::json!({
+                "accepted": true,
+                "worker_id": client.0.output.worker_id(),
+            }))
+        })
+        .await
+        .map_err(|error| {
+            IntegratorError::Failed(format!("integrator restart task failed: {error}"))
+        })?
+        .map_err(IntegratorError::Failed)
+    }
+
+    /// Pin the observed evaluation while queuing stdin so a late reply cannot
+    /// reach another cell or a replacement worker.
+    pub(crate) fn integrator_stdin(
+        &self,
+        evaluation_id: u64,
+        input: String,
+    ) -> Result<(), IntegratorError> {
+        let active = self.operation()?;
         let lifecycle = self
             .0
             .lifecycle
             .lock()
             .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
-        lifecycle.ensure_generation(&lifecycle.generation)?;
-        if let Some(active) = active.as_ref() {
-            lifecycle.ensure_generation(&active.evaluation.admission.generation)?;
-            return active.evaluation.submit_integrator_stdin(input);
+        let evaluation = &active
+            .cell()
+            .filter(|active| active.evaluation.id() == evaluation_id)
+            .ok_or(IntegratorError::StaleEvaluation)?
+            .evaluation;
+        lifecycle.ensure_generation(&evaluation.admission.generation)?;
+        if evaluation.admission.outcome()?.is_some() {
+            return Err(IntegratorError::StaleEvaluation);
         }
-        #[cfg(any(unix, windows))]
-        if let Some(worker) = lifecycle.worker_connection()
-            && worker.is_bootstrapping()?
-        {
-            return worker.write_startup_stdin(input);
-        }
-        Err("integrator worker is not waiting for startup input".into())
+        evaluation.submit_integrator_stdin(input)?;
+        Ok(())
     }
 
     pub(crate) async fn integrator_evaluate(
         &self,
         cell: crate::cell::Cell,
-        wait: IntegratorWait,
+        wait: Option<Duration>,
         transcript: crate::transcript::Transcript,
         call_id: Option<u64>,
         mut cancelled: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<Response, IntegratorError> {
+        observation: IntegratorObservation,
+    ) -> Result<(Response, u64, serde_json::Value), IntegratorError> {
         if *cancelled.borrow() {
             return Err(IntegratorError::Cancelled);
         }
+        let _activation = self.activate_session()?;
         let (generation, mut connection) = {
             let lifecycle = self
                 .0
@@ -70,17 +225,19 @@ impl Client {
                 .map_err(|_| "worker lifecycle lock poisoned".to_string())?;
             (lifecycle.generation.clone(), lifecycle.worker_connection())
         };
-        let deadline = match wait {
-            IntegratorWait::Timeout(duration) => Some(Instant::now() + duration),
-            IntegratorWait::Reject | IntegratorWait::Forever => None,
-        };
-        if matches!(wait, IntegratorWait::Reject) {
+        let deadline = wait.map(|wait| Instant::now() + wait);
+        if let Some(deadline) = deadline {
+            pending(deadline, &mut cancelled, self.ready()).await??;
+        } else {
             self.startup_result()
                 .borrow()
                 .clone()
                 .ok_or(IntegratorError::Busy)??;
-        } else {
-            pending(deadline, &mut cancelled, self.ready()).await??;
+        }
+        if self.operation()?.startup_failed() {
+            return Err(IntegratorError::Failed(
+                "worker startup failed; code was not run".into(),
+            ));
         }
         self.validate_cell(&cell)?;
         let mut first_attempt = true;
@@ -91,21 +248,21 @@ impl Client {
             let changed = self.0.admission_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            let operation = match wait {
-                IntegratorWait::Timeout(_) | IntegratorWait::Forever => {
+            let operation = match deadline {
+                Some(deadline) => {
                     pending(deadline, &mut cancelled, self.0.admission.read()).await?
                 }
-                IntegratorWait::Reject => self
+                None => self
                     .0
                     .admission
                     .try_read()
                     .map_err(|_| IntegratorError::Busy)?,
             };
-            let preparation = match wait {
-                IntegratorWait::Timeout(_) | IntegratorWait::Forever => {
+            let preparation = match deadline {
+                Some(deadline) => {
                     pending(deadline, &mut cancelled, self.0.preparation.read()).await?
                 }
-                IntegratorWait::Reject => self
+                None => self
                     .0
                     .preparation
                     .try_read()
@@ -142,7 +299,7 @@ impl Client {
                 // Tokio timeouts can return an already-ready future after their
                 // deadline. Only a zero-duration first attempt is an idle probe.
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline)
-                    && (!matches!(wait, IntegratorWait::Timeout(Duration::ZERO)) || !first_attempt)
+                    && (wait != Some(Duration::ZERO) || !first_attempt)
                 {
                     return Err(IntegratorError::Timeout);
                 }
@@ -159,18 +316,19 @@ impl Client {
                     &mut None,
                     None,
                     Origin::Integrator,
+                    Some(observation.clone()),
                 );
                 match result {
                     Ok(started) => break started,
-                    Err(error) if self.current_evaluation()?.is_none() => return Err(error.into()),
-                    Err(_) => {}
+                    Err(EvaluationStartError::Busy(_)) => {}
+                    Err(EvaluationStartError::Failed(error)) => return Err(error.into()),
                 }
             }
             drop(preparation);
             drop(operation);
-            if matches!(wait, IntegratorWait::Reject) {
+            let Some(deadline) = deadline else {
                 return Err(IntegratorError::Busy);
-            }
+            };
             first_attempt = false;
             if !waiting_recorded {
                 transcript.protocol(
@@ -184,22 +342,23 @@ impl Client {
 
         // Admission is synchronous above. Install the retained owner before the
         // next await, so cancellation cannot leave a sideband cell pollable by MCP.
+        let evaluation_id = evaluation.id();
         let client = self.clone();
         let collector = tokio::spawn(async move {
             let result = evaluation.wait_terminal(claim).await;
             let mut result = result.map(|wait| {
                 super::output::render_response(super::send::send_response_from_wait(wait))
             });
-            let mut active = client.0.evaluation.lock().expect("worker evaluation lock");
+            let mut active = client.0.operation.lock().expect("session operation lock");
             evaluation.restore_idle_prelude();
             if let Ok(response) = &mut result {
                 response.settle_delivery();
             }
             if active
-                .as_ref()
+                .cell()
                 .is_some_and(|current| std::sync::Arc::ptr_eq(&current.evaluation, &evaluation))
             {
-                *active = None;
+                *active = SessionOperation::Idle;
             }
             client.0.admission_changed.notify_waiters();
             result
@@ -209,21 +368,22 @@ impl Client {
             .map_err(|error| {
                 IntegratorError::Failed(format!("integrator evaluation task failed: {error}"))
             })?
+            .map(|response| {
+                (
+                    response,
+                    evaluation_id,
+                    self.0.output.typed_output(Some(evaluation_id)),
+                )
+            })
             .map_err(IntegratorError::Failed)
     }
 
     pub(crate) fn integrator_status(&self) -> serde_json::Value {
-        let Ok(mut active) = self.0.evaluation.try_lock() else {
+        let Ok(mut active) = self.0.operation.try_lock() else {
             return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
         };
-        if active.as_ref().is_some_and(|active| {
-            active
-                .evaluation
-                .reap_delivered_completion()
-                .unwrap_or(false)
-        }) {
-            *active = None;
-            self.0.admission_changed.notify_waiters();
+        if active.settle_delivery(self).is_err() {
+            return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
         }
         let Ok(lifecycle) = self.0.lifecycle.try_lock() else {
             return serde_json::json!({"state": "busy", "idle": false, "evaluation": null});
@@ -231,12 +391,13 @@ impl Client {
         let (state, evaluation) = match lifecycle.state {
             LifecycleState::Restarting { .. } => ("restarting", serde_json::Value::Null),
             LifecycleState::ShuttingDown { .. } => ("shutting_down", serde_json::Value::Null),
-            LifecycleState::Ready => match active.as_ref() {
+            LifecycleState::Ready => match active.cell() {
                 Some(active) => {
                     let (state, started) = active.evaluation.observation();
                     (
                         state,
                         serde_json::json!({
+                            "id": active.evaluation.id(),
                             "origin": if active.evaluation.is_integrator() { "integrator" } else { "mcp" },
                             "language": active.language,
                             "started": started,
@@ -251,10 +412,7 @@ impl Client {
                     .borrow()
                     .as_ref()
                     .is_some_and(Result::is_err)
-                    || self
-                        .0
-                        .startup_failed
-                        .load(std::sync::atomic::Ordering::Acquire) =>
+                    || active.startup_failed() =>
                 {
                     ("failed", serde_json::Value::Null)
                 }
@@ -270,21 +428,47 @@ impl Client {
         serde_json::json!({"state": state, "idle": state == "idle", "evaluation": evaluation})
     }
 
-    pub(crate) fn integrator_preview(&self) -> Result<Vec<Content>, IntegratorError> {
-        let active = self
-            .0
-            .evaluation
-            .try_lock()
-            .map_err(|_| IntegratorError::Busy)?;
-        match active.as_ref() {
-            Some(active) => active.evaluation.preview().ok_or(IntegratorError::Busy),
-            None => Ok(self.0.output.preview()),
+    pub(crate) fn integrator_preview(
+        &self,
+        writer: crate::transcript::WriterState,
+    ) -> Result<Vec<Content>, IntegratorError> {
+        match &*self.operation()? {
+            SessionOperation::Cell(active) => active
+                .evaluation
+                .preview(writer)
+                .ok_or(IntegratorError::Busy),
+            SessionOperation::StartupFailed(response) => Ok(response.preview(writer)),
+            SessionOperation::Idle | SessionOperation::DeliveringStartup(_) => {
+                Ok(self.0.output.preview(writer))
+            }
         }
+    }
+
+    pub(crate) fn inherit_integrator_output(&self, source: &Self) {
+        if source.0.output.history_enabled() {
+            self.enable_integrator_output();
+        }
+    }
+
+    pub(crate) fn integrator_worker_id(&self) -> u64 {
+        self.0.output.worker_id()
+    }
+
+    pub(crate) fn enable_integrator_output(&self) {
+        self.0.output.enable_history();
+    }
+
+    pub(crate) fn integrator_output(&self) -> serde_json::Value {
+        self.0.output.typed_output(None)
+    }
+
+    pub(crate) fn integrator_subscribe(&self) -> tokio::sync::watch::Receiver<()> {
+        self.0.output.subscribe()
     }
 }
 
 async fn pending<T>(
-    deadline: Option<Instant>,
+    deadline: Instant,
     cancelled: &mut tokio::sync::watch::Receiver<bool>,
     future: impl std::future::Future<Output = T>,
 ) -> Result<T, IntegratorError> {
@@ -294,12 +478,6 @@ async fn pending<T>(
     tokio::select! {
         biased;
         _ = cancelled.changed() => Err(IntegratorError::Cancelled),
-        result = async {
-            match deadline {
-                Some(deadline) => tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), future)
-                    .await.map_err(|_| IntegratorError::Timeout),
-                None => Ok(future.await),
-            }
-        } => result,
+        result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), future) => result.map_err(|_| IntegratorError::Timeout),
     }
 }

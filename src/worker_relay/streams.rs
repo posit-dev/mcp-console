@@ -1,11 +1,12 @@
 use std::io::Read;
-use std::os::fd::AsRawFd;
-use std::sync::{Arc, OnceLock, mpsc};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::Instant;
 
 use super::event_writer::EventSender;
 use super::io::{Cancellation, cancellation_pipe, set_nonblocking};
+use super::lifecycle::expected_sideband_eof;
 use super::supervisor::{Control, FailureReporter};
 use crate::readiness::wait_for_io;
 use crate::relay_protocol::{EncodedBytes, RelayEvent};
@@ -13,12 +14,12 @@ use crate::worker_protocol::WorkerMessage;
 
 const READ_CHUNK_SIZE: usize = 8 * 1024;
 
-// Keep readiness waits cancellable through retirement. A worker
-// descendant can retain the pipe after writing only part of a frame, so
-// cancellation bounds additional reads, forwards complete buffered frames,
-// and abandons any incomplete tail.
+// A descendant can hold a partial frame open indefinitely. Drain complete
+// messages without waiting for more bytes. If we do reach EOF, apply the
+// same framing rule as the live reader.
 pub(super) struct SidebandReader {
     pub(super) cancel: Cancellation,
+    sideband_probe: OwnedFd,
     thread: thread::JoinHandle<()>,
 }
 
@@ -28,11 +29,25 @@ impl SidebandReader {
         events: EventSender,
         failures: FailureReporter,
         controls: mpsc::Sender<Control>,
+        interrupted: Arc<Mutex<bool>>,
         drain_deadline: Arc<OnceLock<Instant>>,
     ) -> Result<Self, (crate::sideband::Reader, String)> {
         let (cancelled, cancel) = match cancellation_pipe("worker sideband") {
             Ok(pipe) => pipe,
             Err(error) => return Err((reader, error)),
+        };
+        // The owner can check for an earlier hangup without taking bytes
+        // from the reader or waiting for it to finish forwarding output.
+        // SAFETY: the reader owns this descriptor throughout duplication.
+        let pipe = unsafe { BorrowedFd::borrow_raw(reader.as_raw_fd()) };
+        let sideband_probe = match pipe.try_clone_to_owned() {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                return Err((
+                    reader,
+                    format!("failed to observe worker sideband: {error}"),
+                ));
+            }
         };
         let thread = thread::spawn(move || {
             let mut ordinary_close = false;
@@ -58,6 +73,7 @@ impl SidebandReader {
                     if let Err(error) = drain_retiring_sideband(
                         &mut reader,
                         &events,
+                        &interrupted,
                         *drain_deadline
                             .get()
                             .expect("retirement deadline should be set"),
@@ -69,7 +85,6 @@ impl SidebandReader {
                 if !ready.stream {
                     continue;
                 }
-                let had_buffered_data = reader.has_buffered_data();
                 match reader.read_chunk() {
                     Ok(()) => {}
                     Err(error)
@@ -77,10 +92,7 @@ impl SidebandReader {
                             error.kind(),
                             std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
                         ) => {}
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::UnexpectedEof
-                            && !had_buffered_data =>
-                    {
+                    Err(error) if expected_sideband_eof(&reader, &error, &interrupted) => {
                         ordinary_close = true;
                         break;
                     }
@@ -97,7 +109,30 @@ impl SidebandReader {
                 let _ = controls.send(Control::SidebandEof);
             }
         });
-        Ok(Self { cancel, thread })
+        Ok(Self {
+            cancel,
+            sideband_probe,
+            thread,
+        })
+    }
+
+    pub(super) fn writer_open(&self) -> std::io::Result<bool> {
+        let mut pipe = libc::pollfd {
+            fd: self.sideband_probe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: the single entry refers to our live pipe. A zero
+            // timeout checks for POLLHUP even when data remains unread.
+            if unsafe { libc::poll(&mut pipe, 1, 0) } >= 0 {
+                return Ok(pipe.revents & libc::POLLHUP == 0);
+            }
+            let error = std::io::Error::last_os_error();
+            if error.kind() != std::io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
     }
 
     pub(super) fn cancel_and_join(self) -> Result<(), String> {
@@ -126,6 +161,7 @@ fn forward_buffered_sideband(
 fn drain_retiring_sideband(
     reader: &mut crate::sideband::Reader,
     events: &EventSender,
+    interrupted: &Mutex<bool>,
     deadline: Instant,
 ) -> Result<(), String> {
     loop {
@@ -135,14 +171,8 @@ fn drain_retiring_sideband(
         match reader.read_chunk() {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::UnexpectedEof
-                ) =>
-            {
-                return Ok(());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if expected_sideband_eof(reader, &error, interrupted) => return Ok(()),
             Err(error) => {
                 return Err(format!("worker sideband read failed: {error}"));
             }

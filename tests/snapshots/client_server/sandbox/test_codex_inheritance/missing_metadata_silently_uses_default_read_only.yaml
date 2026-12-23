@@ -21,3 +21,13 @@ result:
       text: |
         read_only fallback
   isError: false
+---
+send:
+  session: second
+  python: from pathlib import Path; print(Path('report').read_text())
+result:
+  content:
+    - type: text
+      text: |
+        created later
+  isError: false

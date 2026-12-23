@@ -1,4 +1,4 @@
-//! Share initial preparation attempts under the owning transport's cancellation.
+//! Own one session's startup and retries under connection cancellation.
 #[cfg(unix)]
 use std::mem::MaybeUninit;
 #[cfg(unix)]
@@ -9,29 +9,25 @@ use std::sync::{Arc, Mutex};
 
 const REGISTRATION_CLOSED: &str = "MCP connection closed during runtime preparation";
 
-pub(crate) struct Runtime {
+pub(super) struct Runtime {
     pub worker: crate::worker_client::Client,
     pub transcript: crate::transcript::Transcript,
 }
 
-pub(crate) struct PreparedRuntime {
-    pub configuration: crate::worker_client::ClientConfiguration,
-    pub transcript: crate::transcript::Transcript,
-}
-
 #[derive(Clone)]
-pub(crate) struct Startup {
+pub(super) struct Startup {
     runtime: Arc<Runtime>,
     cancellation: Arc<Mutex<Cancellation>>,
     input_closed: Option<super::InputClosed>,
     prelaunch: bool,
+    session_pool: crate::worker_client::SessionPool,
     initialize: Arc<Initializer>,
 }
 
 type Initializer = dyn Fn(
         &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
         crate::process_output::Diagnostics,
-    ) -> Result<PreparedRuntime, String>
+    ) -> Result<crate::worker_client::ClientConfiguration, String>
     + Send
     + Sync;
 
@@ -46,14 +42,36 @@ struct Cancellation {
 }
 
 impl Startup {
+    /// Each name owns startup, preparation and execution. The shared initializer
+    /// retains launch settings and the first successful runtime discovery.
+    pub fn named(&self, name: &str) -> Result<Self, String> {
+        let runtime = Arc::new(Runtime {
+            worker: crate::worker_client::Client::pending_named(self.session_pool.try_reserve()?),
+            transcript: self.runtime.transcript.for_session(name),
+        });
+        runtime.worker.record_with(runtime.transcript.clone());
+        runtime
+            .worker
+            .inherit_integrator_output(&self.runtime.worker);
+        Ok(Self {
+            runtime,
+            cancellation: Arc::new(Mutex::new(Cancellation::default())),
+            input_closed: self.input_closed.clone(),
+            prelaunch: false,
+            session_pool: self.session_pool.clone(),
+            initialize: self.initialize.clone(),
+        })
+    }
+
     pub fn new(
         input_closed: Option<super::InputClosed>,
         runtime: Arc<Runtime>,
         prelaunch: bool,
+        session_pool: crate::worker_client::SessionPool,
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
-        ) -> Result<PreparedRuntime, String>
+        ) -> Result<crate::worker_client::ClientConfiguration, String>
         + Send
         + Sync
         + 'static,
@@ -64,17 +82,26 @@ impl Startup {
             cancellation: Arc::new(Mutex::new(Cancellation::default())),
             input_closed,
             prelaunch,
+            session_pool,
             initialize: Arc::new(initialize),
         }
     }
 
-    pub fn start(&self) {
-        {
+    pub fn start(&self) -> Result<(), String> {
+        let activation = {
             let mut control = self.cancellation.lock().expect("startup cancellation lock");
             if control.started || control.closed {
-                return;
+                return Ok(());
             }
+            let activation = self.runtime.worker.activate_session()?;
             control.started = true;
+            activation
+        };
+        // Windows' reader can observe EOF before queued MCP input registers
+        // this name. Finished sessions still drain through ShutdownReader.
+        #[cfg(windows)]
+        if let Some(input_closed) = &self.input_closed {
+            input_closed.cancel_startup_after_physical_eof();
         }
         let control = self.cancellation.clone();
         let completion = control.clone();
@@ -87,6 +114,9 @@ impl Startup {
         let input_closed = self.input_closed.clone();
         let prelaunch = self.prelaunch;
         tokio::spawn(async move {
+            // Startup owns capacity before its blocking task can be scheduled.
+            // Cancellation of the initiating call must not release that slot.
+            let _activation = activation;
             let result = tokio::task::spawn_blocking(move || {
                 observe_input(input_closed, || {
                     let (generation, startup) = {
@@ -112,7 +142,11 @@ impl Startup {
                                 control.registration_closed = true;
                                 return Err(REGISTRATION_CLOSED.into());
                             }
-                            initialize_worker.register_resolver_stop_handle(&generation, resolver)
+                            initialize_worker.register_resolver_stop_handle(
+                                &generation,
+                                crate::worker_client::ResolverOwner::Preparation,
+                                resolver,
+                            )
                         },
                         diagnostics,
                     )?;
@@ -120,8 +154,8 @@ impl Startup {
                     initialize_worker.clear_resolver_stop_handle(&generation)?;
                     // Early control calls can launch once worker configuration
                     // is published. Record its metadata before that boundary.
-                    task_recording.configure(prepared.transcript);
-                    initialize_worker.configure(prepared.configuration);
+                    task_recording.configure(&prepared);
+                    initialize_worker.configure(prepared);
                     if prelaunch {
                         initialize_worker.prelaunch(&generation);
                     }
@@ -145,9 +179,13 @@ impl Startup {
                 }
             }
             let mut control = completion.lock().expect("startup cancellation lock");
+            worker.finish_session_preparation(control.resolvers.iter().all(|resolver| {
+                resolver.cleanup_confirmed() && (result.is_ok() || resolver.retirement_confirmed())
+            }));
             worker.finish_startup(result);
             control.retrying = false;
         });
+        Ok(())
     }
 
     /// Failed initial setup is retried under the connection's existing owner.
@@ -170,6 +208,7 @@ impl Startup {
         {
             return Err("runtime discovery retry requires confirmed preparation cleanup".into());
         }
+        let _activation = self.runtime.worker.activate_session()?;
         if !self.runtime.worker.retry_failed_startup() {
             return Ok(false);
         }
@@ -179,7 +218,7 @@ impl Startup {
         control.retrying = true;
         control.started = false;
         drop(control);
-        self.start();
+        self.start()?;
         Ok(true)
     }
 
@@ -210,11 +249,37 @@ impl Startup {
         self.runtime.worker.cancel_startup(deadline).await
     }
 
-    pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
+    pub async fn shutdown(&self, deadline: std::time::Instant) -> Result<(), String> {
+        let cancellation = self.cancel(deadline).await;
+        let result = match self.ready().await {
+            Ok(runtime) => runtime.worker.shutdown(deadline).await,
+            Err(error) => {
+                let retirement = if self.runtime.worker.is_configured() {
+                    self.runtime.worker.shutdown(deadline).await
+                } else {
+                    Ok(())
+                };
+                retirement.and_then(|()| self.finish_failed_preparation(error))
+            }
+        };
+        cancellation.and(result)
+    }
+
+    fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
         // A failed initializer has no installed configuration to own shutdown. Suppress only
         // connection refusal before admission or resolver cancellation with confirmed
         // cleanup. Completed setup errors must survive even without a resolver handle.
         let control = self.cancellation.lock().expect("startup cancellation lock");
+        // A kernel delivers setup failures to the initiating execution. Its
+        // shutdown still requires confirmed retirement of every resolver.
+        if self.input_closed.is_none()
+            && control
+                .resolvers
+                .iter()
+                .all(|resolver| resolver.cleanup_confirmed() && resolver.retirement_confirmed())
+        {
+            return Ok(());
+        }
         if control.closed
             && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
                 || (control.resolvers.iter().all(|resolver| {
@@ -239,21 +304,6 @@ impl Startup {
             Err(error)
         }
     }
-
-    /// A managed kernel reports setup failure to its execute request. Later
-    /// shutdown must distinguish that result from unconfirmed resource cleanup.
-    pub(crate) fn confirm_preparation_retired(&self, error: String) -> Result<(), String> {
-        let control = self.cancellation.lock().expect("startup cancellation lock");
-        if control
-            .resolvers
-            .iter()
-            .all(|resolver| resolver.cleanup_confirmed() && resolver.retirement_confirmed())
-        {
-            Ok(())
-        } else {
-            Err(error)
-        }
-    }
 }
 
 /// Observe peer closure without consuming queued MCP messages, even when the
@@ -263,8 +313,7 @@ fn observe_input<T>(
     input_closed: Option<super::InputClosed>,
     initialize: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    // The kernel controller reads its private pipe independently of preparation.
-    // Only MCP needs this extra, non-consuming startup EOF observer.
+    // The kernel controller has a dedicated reader which retires on EOF.
     let Some(input_closed) = input_closed else {
         return initialize();
     };

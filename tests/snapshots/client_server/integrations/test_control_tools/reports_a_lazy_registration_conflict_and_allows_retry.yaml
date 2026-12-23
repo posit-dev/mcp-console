@@ -1,0 +1,23 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: deps
+  python: print(tools); del tools
+result:
+  content:
+    - type: text
+      text: |
+        Warning: Python already defines tools. Clear the name and retry with update_tool.
+        mine
+  isError: false
+---
+send:
+  session: deps
+  python: dir(tools)
+result:
+  content:
+    - type: text
+      text: |
+        ['find', 'read']
+  isError: false

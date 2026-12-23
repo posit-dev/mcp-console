@@ -182,7 +182,7 @@ struct RelayCommandThread {
 #[derive(Clone)]
 pub(super) struct RelayCommandSender {
     state: Arc<Mutex<RelayCommandState>>,
-    events: mpsc::Sender<WorkerEvent>,
+    pub(super) events: mpsc::Sender<WorkerEvent>,
 }
 
 struct RelayCommandState {
@@ -277,8 +277,10 @@ impl WorkerRuntime {
         command.env(
             crate::settings::MANAGED_TEMPDIR_ENVIRONMENT,
             if !no_sandbox
-                && crate::settings::Tempdir::from_settings(sandbox_settings)
-                    == crate::settings::Tempdir::Managed
+                && matches!(
+                    crate::settings::Tempdir::from_settings(sandbox_settings),
+                    crate::settings::Tempdir::Managed(_)
+                )
             {
                 "1"
             } else {
@@ -314,12 +316,9 @@ impl WorkerRuntime {
         if let Some(managed_r) = managed_r {
             managed_r.configure_worker(&mut command)?;
         }
-        // Managed Python carries its prepared cache in the runtime selection.
-        // Managed R and custom workers need the startup-captured cache;
-        // a custom worker may accept its first R layer after launch.
-        if (!builtin || managed_r.is_some())
-            && let Some(directory) = duckdb_extension_directory
-        {
+        // R can open DuckDB from installed libraries before or without a
+        // managed R layer. Its catalog must use the resolver's captured cache.
+        if dynamic_resolution && let Some(directory) = duckdb_extension_directory {
             command.env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY, directory);
         }
         command.env(
@@ -849,9 +848,11 @@ impl Worker {
         }
         self.operation.wait_for_bootstrap()?;
         let dispatched = self.operation.dispatch_cell(&evaluation, || {
-            self.relay
-                .commands
-                .send(RelayCommand::Evaluate { language, source })
+            self.relay.commands.send(RelayCommand::Evaluate {
+                language,
+                source,
+                text_results: evaluation.text_results(),
+            })
         });
         let dispatched = match dispatched {
             Ok(dispatched) => dispatched,
@@ -863,7 +864,7 @@ impl Worker {
         if !dispatched {
             // Controller withholding survives receipt processing and delayed
             // evaluator attachment. No Evaluate was queued for this owner.
-            return self.operation.abort_bootstrap_cell();
+            return self.operation.abort_undispatched_cell();
         }
         match receive_operation(result)? {
             OperationResult::Completed => Ok(()),
@@ -1042,6 +1043,10 @@ fn start_relay_event_reader(
 }
 
 impl RelayCommandSender {
+    pub(super) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     pub(super) fn send(&self, command: RelayCommand) -> Result<(), String> {
         self.enqueue(RelayWriterMessage::Command(command))
     }
@@ -1268,6 +1273,35 @@ impl LocalShutdownObservation {
 }
 
 impl WorkerShutdownHandle {
+    pub(super) fn commands(&self) -> RelayCommandSender {
+        self.commands.clone()
+    }
+
+    pub(super) fn owns_commands(&self, commands: &RelayCommandSender) -> bool {
+        self.commands.same_connection(commands)
+    }
+
+    pub(super) fn priority_evaluate(
+        &self,
+        request_id: u64,
+        execution: crate::worker_protocol::PriorityExecution,
+        source: String,
+    ) -> Result<(), String> {
+        let enqueue = || {
+            self.commands.send(RelayCommand::EvaluatePriority {
+                request_id,
+                execution,
+                source,
+            })
+        };
+        match execution {
+            crate::worker_protocol::PriorityExecution::RReentrant => {
+                self.operation.dispatch_r_priority(request_id, enqueue)
+            }
+            crate::worker_protocol::PriorityExecution::PythonThread => enqueue(),
+        }
+    }
+
     pub(super) fn is_same_connection(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.commands.state, &other.commands.state)
     }
@@ -1275,17 +1309,34 @@ impl WorkerShutdownHandle {
     pub(super) fn reserve_failed_shutdown(&self, deadline: Instant) {
         self.reserve_shutdown(deadline, relay_retirement_deadline(deadline));
     }
+
+    pub(super) fn retirement_started(&self) -> bool {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .budgets
+            .is_some()
+    }
+
     pub(super) fn write_startup_stdin(&self, data: String) -> Result<(), String> {
         self.stdin.send(data)
     }
 
-    pub(super) fn interrupt(&self, evaluation: Option<&super::Evaluation>) -> Result<(), String> {
-        let acknowledgment = self
+    pub(super) fn interrupt(
+        &self,
+        evaluation: Option<&super::Evaluation>,
+    ) -> Result<super::lifecycle::InterruptOutcome, String> {
+        let Some(acknowledgment) = self
             .operation
-            .interrupt_cell(evaluation, || self.interrupts.enqueue(&self.commands))?;
+            .interrupt_cell(evaluation, || self.interrupts.enqueue(&self.commands))?
+        else {
+            return Ok(super::lifecycle::InterruptOutcome::TargetCompleted);
+        };
         acknowledgment
             .recv()
-            .map_err(|_| "worker interrupt response was not received".to_string())?
+            .map_err(|_| "worker interrupt response was not received".to_string())??;
+        Ok(super::lifecycle::InterruptOutcome::Accepted)
     }
 
     pub(super) fn is_bootstrapping(&self) -> Result<bool, String> {
@@ -1362,6 +1413,16 @@ impl WorkerShutdownHandle {
 
     pub(super) fn finish_retirement(&self) -> Result<Option<WorkerProcessOutcome>, String> {
         self.retire().io
+    }
+
+    pub(super) fn retirement_confirmed(&self) -> bool {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .result
+            .as_ref()
+            .is_some_and(|result| result.io.is_ok() && result.process_result().is_ok())
     }
 
     fn retire(&self) -> RetirementResult {

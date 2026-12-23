@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use server::kernel;
 
 #[cfg(windows)]
 mod windows;
@@ -14,7 +15,6 @@ mod console_paths;
 mod input_watch;
 #[cfg(any(unix, windows))]
 mod jsonl;
-mod kernel;
 mod local_runtime;
 #[cfg(unix)]
 mod process_descriptors;
@@ -54,13 +54,17 @@ mod worker_protocol;
 mod worker_relay;
 
 fn main() -> ExitCode {
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(windows)]
     if std::env::var_os("PROCESSOR_ARCHITECTURE").is_none_or(|value| value.is_empty()) {
         // Filtered MCP environments can omit this Windows runtime variable.
         // R DuckDB's native teardown can crash without it, including in the
         // preparation child. Each Console process restores its own architecture.
+        #[cfg(target_arch = "x86_64")]
+        let architecture = "AMD64";
+        #[cfg(target_arch = "aarch64")]
+        let architecture = "ARM64";
         // SAFETY: entry is single-threaded, before native runtime loading.
-        unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", "AMD64") };
+        unsafe { std::env::set_var("PROCESSOR_ARCHITECTURE", architecture) };
     }
     let cli = cli::Cli::parse();
     let mut overrides = cli.overrides;
@@ -72,9 +76,7 @@ fn main() -> ExitCode {
             no_sandbox,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match kernel::launch(
                 language,
                 &connection_file,
@@ -91,9 +93,7 @@ fn main() -> ExitCode {
             no_sandbox,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match kernel::run(language, &overrides, no_sandbox) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => exit_with_error(error),
@@ -107,9 +107,7 @@ fn main() -> ExitCode {
             worker,
             relay,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match warmup::run(
                 &overrides,
                 worker,
@@ -144,14 +142,13 @@ fn main() -> ExitCode {
                     overrides: command_overrides,
                     no_sandbox,
                     full,
+                    editable,
                     prune: _,
                     format,
                 },
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
-            match resolve_configuration(&overrides, no_sandbox, full, format) {
+            overrides.extend(command_overrides);
+            match resolve_configuration(&overrides, no_sandbox, full, editable, format) {
                 Ok(output) => {
                     println!("{output}");
                     ExitCode::SUCCESS
@@ -167,9 +164,7 @@ fn main() -> ExitCode {
             writable_root,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match run_server(
                 worker,
                 relay,
@@ -208,9 +203,7 @@ fn main() -> ExitCode {
             writable_root,
             overrides: command_overrides,
         } => {
-            if let Err(error) = overrides.extend(command_overrides) {
-                return exit_with_error(error);
-            }
+            overrides.extend(command_overrides);
             match sandbox::run(
                 &command,
                 exit_with_parent,
@@ -231,10 +224,12 @@ fn resolve_configuration(
     overrides: &cli::ConfigOverrides,
     no_sandbox: bool,
     full: bool,
+    editable: bool,
     format: cli::ConfigFormat,
 ) -> Result<String, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
-    let (captured, value) = settings::read(&directory, overrides)?;
+    let (mut captured, value) = settings::read(&directory, overrides)?;
+    captured.preserve_tool_overrides = editable;
     let policy = if no_sandbox {
         captured.policy.clone()
     } else {
@@ -252,12 +247,7 @@ fn resolve_configuration(
             &directory,
             &cli::ConfigOverrides {
                 no_config: true,
-                no_global_config: false,
-                no_project_config: false,
-                config_file: None,
-                default_values: Vec::new(),
-                values: Vec::new(),
-                values_file: None,
+                ..Default::default()
             },
         )?;
         // Compare with the binary's defaults, including when the internal
@@ -294,13 +284,14 @@ fn run_server(
     let settings::Captured {
         profile,
         network_explicit,
+        preserve_tool_overrides: _,
         tool,
+        sessions,
         startup,
         cache,
         python,
         r,
         languages,
-        source: _,
         policy,
         resolver,
         sandbox_requested,
@@ -354,6 +345,7 @@ fn run_server(
         startup,
         languages,
         tool,
+        sessions,
         control_socket,
     ));
     // `server::run` has already finished owned runtime retirement and response settling. Tokio's

@@ -1,10 +1,11 @@
 import difflib
 import json
+import re
 import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from yaml12 import Yaml, format_yaml, parse_yaml, read_yaml
+from yaml12 import Yaml, format_yaml, parse_yaml
 
 from support.records import (
     McpTranscript,
@@ -13,6 +14,7 @@ from support.records import (
     YamlStream,
 )
 from support.progress import normalize_elapsed
+from support.tool_snapshots import ToolDiscovery, expand, parse_snapshot, variant
 
 root = Path(__file__).resolve().parents[2]
 snapshot_directory = root / "tests" / "snapshots"
@@ -78,7 +80,7 @@ def iter_strings(value: object) -> Iterator[str]:
         yield value
 
 
-def format_transcript(value: YamlStream) -> str:
+def format_transcript(value: YamlStream | dict) -> str:
     strings = tuple(iter_strings(value))
     prefix = "__MCP_CONSOLE_WHITESPACE_SCALAR_"
     while any(prefix in string for string in strings):
@@ -109,72 +111,125 @@ def format_transcript(value: YamlStream) -> str:
             return placeholder
         return item
 
-    formatted = format_yaml(protect(value), multi=True)
+    multi = isinstance(value, list)
+    formatted = format_yaml(protect(value), multi=multi)
     for placeholder, original in replacements.items():
         assert formatted.count(placeholder) == 1, placeholder
         formatted = formatted.replace(placeholder, json.dumps(original))
     formatted = "\n".join(
         "" if line.isspace() else line for line in formatted.split("\n")
     )
-    assert identical(value, parse_yaml(formatted, multi=True)), (
+    assert identical(value, parse_yaml(formatted, multi=multi)), (
         "formatted transcript did not round-trip"
     )
-    return formatted
+    return formatted if multi else formatted + "\n"
+
+
+def snapshot_difference(
+    snapshot: Path, expected: str, actual: str, case: str
+) -> SystemExit:
+    difference = "".join(
+        difflib.unified_diff(
+            expected.splitlines(keepends=True),
+            actual.splitlines(keepends=True),
+            fromfile=str(snapshot.relative_to(root)),
+            tofile="actual",
+        )
+    )
+    return SystemExit(f"{difference}{case} differs from its snapshot")
+
+
+def read_snapshot(snapshot: Path, case: str) -> str:
+    if not snapshot.exists():
+        raise SystemExit(
+            f"{snapshot.relative_to(root)} is missing; run scripts/test --update {case}"
+        )
+    return snapshot.read_text(encoding="utf-8")
+
+
+def write_snapshot(snapshot: Path, text: str) -> None:
+    snapshot.parent.mkdir(parents=True, exist_ok=True)
+    snapshot.write_text(text, encoding="utf-8")
+    print(f"updated {snapshot.relative_to(root)}", flush=True)
 
 
 def check_snapshot(
     snapshot: Path, actual: YamlStream, case: str, *, update: bool
 ) -> None:
     actual_text = format_transcript(actual)
-
     if update:
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        snapshot.write_text(actual_text, encoding="utf-8")
-        print(f"updated {snapshot.relative_to(root)}", flush=True)
+        write_snapshot(snapshot, actual_text)
         return
-    if not snapshot.exists():
-        raise SystemExit(
-            f"{snapshot.relative_to(root)} is missing; run scripts/test --update {case}"
-        )
-
-    expected = read_yaml(snapshot, multi=True)
+    expected = normalize_console_versions(
+        parse_yaml(read_snapshot(snapshot, case), multi=True)
+    )
     if not identical(actual, expected):
-        expected_text = format_transcript(expected)
-        difference = "".join(
-            difflib.unified_diff(
-                expected_text.splitlines(keepends=True),
-                actual_text.splitlines(keepends=True),
-                fromfile=str(snapshot.relative_to(root)),
-                tofile="actual",
-            )
+        raise snapshot_difference(
+            snapshot, format_transcript(expected), actual_text, case
         )
-        raise SystemExit(f"{difference}{case} differs from its snapshot")
 
 
 def check_text_snapshot(
     snapshot: Path, actual: str, case: str, *, update: bool
 ) -> None:
     if update:
-        snapshot.parent.mkdir(parents=True, exist_ok=True)
-        snapshot.write_text(actual, encoding="utf-8")
-        print(f"updated {snapshot.relative_to(root)}", flush=True)
+        write_snapshot(snapshot, actual)
         return
-    if not snapshot.exists():
-        raise SystemExit(
-            f"{snapshot.relative_to(root)} is missing; run scripts/test --update {case}"
-        )
-
-    expected = snapshot.read_text(encoding="utf-8")
+    expected = read_snapshot(snapshot, case)
     if actual != expected:
-        difference = "".join(
-            difflib.unified_diff(
-                expected.splitlines(keepends=True),
-                actual.splitlines(keepends=True),
-                fromfile=str(snapshot.relative_to(root)),
-                tofile="actual",
-            )
-        )
-        raise SystemExit(f"{difference}{case} differs from its snapshot")
+        raise snapshot_difference(snapshot, expected, actual, case)
+
+
+def normalize_console_version(version: str) -> str:
+    """Keep build identity out of snapshots after the owning case asserts it."""
+    assert version == "<Console version>" or re.fullmatch(
+        r"\d+\.\d+\.\d+(?:\+dev(?:\.g[0-9a-f]{12})?)?", version
+    ), version
+    return "<Console version>"
+
+
+def normalize_console_versions(transcript: Transcript) -> Transcript:
+    """Accept older snapshots without rewriting them for each version bump."""
+    rendered = []
+    for entry in transcript:
+        if (
+            isinstance(entry, dict)
+            and isinstance(result := entry.get("result"), dict)
+            and isinstance(info := result.get("serverInfo"), dict)
+            and info.get("name") == "mcp-console"
+        ):
+            entry = {
+                **entry,
+                "result": {
+                    **result,
+                    "serverInfo": {
+                        **info,
+                        "version": normalize_console_version(info["version"]),
+                    },
+                },
+            }
+        if (
+            isinstance(entry, dict)
+            and isinstance(result := entry.get("result"), dict)
+            and isinstance(meta := result.get("_meta"), dict)
+            and isinstance(info := meta.get("io.modelcontextprotocol/serverInfo"), dict)
+            and info.get("name") == "mcp-console"
+        ):
+            entry = {
+                **entry,
+                "result": {
+                    **result,
+                    "_meta": {
+                        **meta,
+                        "io.modelcontextprotocol/serverInfo": {
+                            **info,
+                            "version": normalize_console_version(info["version"]),
+                        },
+                    },
+                },
+            }
+        rendered.append(entry)
+    return rendered
 
 
 def normalize_request_ids(transcript: Transcript) -> Transcript:
@@ -190,7 +245,7 @@ def normalize_request_ids(transcript: Transcript) -> Transcript:
         if "id" in entry and entry["id"] in cancelled_ids:
             labels[entry["id"]] = f"<cancelled request {len(labels) + 1}>"
     rendered = []
-    for entry in transcript:
+    for entry in normalize_console_versions(transcript):
         entry = entry.copy()
         if isinstance(result := entry.get("result"), dict) and "content" in result:
             entry["result"] = {
@@ -221,23 +276,155 @@ def normalize_request_ids(transcript: Transcript) -> Transcript:
     return rendered
 
 
+def protocol_metadata_owners(entry: object) -> Iterator[tuple[str, dict]]:
+    """Select MCP envelope metadata, never similarly named tool payload fields."""
+    if not isinstance(entry, dict):
+        return
+    if isinstance(message := entry.get("input"), dict) and isinstance(
+        params := message.get("params"), dict
+    ):
+        yield "request", params
+    if isinstance(result := entry.get("result"), dict):
+        yield "result", result
+
+
+def canonical_metadata(transcript: Transcript) -> dict[str, dict]:
+    metadata = {}
+    for entry in transcript:
+        for kind, owner in protocol_metadata_owners(entry):
+            if isinstance(meta := owner.get("_meta"), dict) and meta:
+                metadata.setdefault(kind, meta)
+    return metadata
+
+
+def compact_mcp_exchange(
+    entry: dict,
+    metadata: dict[str, dict],
+    *,
+    standard_result_metadata: dict | None,
+) -> dict:
+    """Compact verified standard fields while preserving unexpected envelopes."""
+    result = entry.get("result")
+    if entry.keys() == {"result"}:
+        expected = metadata.get("result", standard_result_metadata)
+        if (
+            expected is not None
+            and isinstance(result, dict)
+            and result.get("resultType") == "complete"
+            and identical(result.get("_meta"), expected)
+        ):
+            return {
+                key: value
+                for key, value in result.items()
+                if key not in {"_meta", "resultType"}
+            }
+        # The wrapper distinguishes missing metadata from verified elision.
+        return entry
+    if metadata.keys() != {"request", "result"}:
+        return entry
+    if "send" in entry:
+        # The client already abbreviates legacy calls. In a modern exchange,
+        # keep missing metadata distinguishable from a verified standard pair.
+        return {
+            "input": {
+                "method": "tools/call",
+                "params": {"name": "send", "arguments": entry["send"]},
+            },
+            **{key: value for key, value in entry.items() if key != "send"},
+        }
+    message = entry.get("input")
+    if (
+        isinstance(message, dict)
+        and message.keys() == {"method", "params"}
+        and message["method"] == "tools/call"
+        and isinstance(params := message["params"], dict)
+        and params.keys() == {"name", "arguments", "_meta"}
+        and params["name"] == "send"
+        and isinstance(params["arguments"], dict)
+        and isinstance(result, dict)
+        and result.get("resultType") == "complete"
+        and identical(params["_meta"], metadata["request"])
+        and identical(result.get("_meta"), metadata["result"])
+    ):
+        return {
+            "send": params["arguments"],
+            **{key: value for key, value in entry.items() if key != "input"},
+            "result": {
+                key: value
+                for key, value in result.items()
+                if key not in {"_meta", "resultType"}
+            },
+        }
+    return entry
+
+
+def expand_initializations(files: dict[Path, str]) -> dict[Path, Transcript]:
+    snapshots = {variant(path): parse_snapshot(text) for path, text in files.items()}
+    # A sandbox-only comparison still needs its direct profiles. Never include
+    # those dependencies among the references eligible for this execution mode.
+    if "direct" not in snapshots and any(
+        isinstance(doc, dict) for doc in snapshots.values()
+    ):
+        primary = root / initialization_reference
+        for path in primary.parent.glob(f"{primary.stem}*.direct.yaml"):
+            snapshots[variant(path)] = parse_snapshot(path.read_text(encoding="utf-8"))
+    expanded = expand(snapshots)
+    return {path: expanded[variant(path)] for path in files}
+
+
+def check_tool_discovery(
+    primary: Path, recorded: ToolDiscovery, case: str, *, update: bool
+) -> set[Path]:
+    actual = {}
+    files = {}
+    for name, transcript in recorded.transcripts.items():
+        path = primary if name == "baseline" else primary.with_suffix(f".{name}.yaml")
+        actual[path] = normalize_request_ids(transcript)
+        files[path] = (
+            format_transcript(recorded.snapshot(name, actual[path]))
+            if update
+            else read_snapshot(path, case)
+        )
+
+    # Check the serialized representation against each complete exchange, even
+    # on update. Reject unrepresented differences before writing this mode.
+    for path, expected in expand_initializations(files).items():
+        expected = normalize_console_versions(expected)
+        if json.dumps(actual[path]) != json.dumps(expected):
+            raise snapshot_difference(
+                path, format_transcript(expected), format_transcript(actual[path]), case
+            )
+    if update:
+        for path, text in files.items():
+            write_snapshot(path, text)
+    return set(files)
+
+
 def compact_initializations(
     actual: Transcript,
-    references: list[Path],
+    references: dict[Path, Transcript],
     *,
     execution: str | None,
     execution_specific: bool,
 ) -> YamlStream:
-    expected = [
-        (path, normalize_request_ids(read_yaml(path, multi=True)))
-        for path in references
-    ]
-    assert all(reference for _, reference in expected), "empty initialization reference"
+    expected = []
+    for path, transcript in references.items():
+        reference = normalize_request_ids(transcript)
+        assert reference, f"empty initialization reference: {path}"
+        expected.append((path, reference, canonical_metadata(reference)))
+    # Adapter snapshots may capture results without request history. Canonical
+    # discovery still supplies the expected server metadata for those results.
+    standard_result_metadata = next(
+        (metadata["result"] for _, _, metadata in expected if "result" in metadata),
+        None,
+    )
+    metadata = {}
     compacted = []
     index = 0
     while index < len(actual):
-        for path, reference in expected:
+        for path, reference, reference_metadata in expected:
             if identical(actual[index : index + len(reference)], reference):
+                metadata = reference_metadata
                 variant = (
                     path.stem.removeprefix(Path(initialization_reference).stem)
                     .removesuffix(".direct")
@@ -258,7 +445,16 @@ def compact_initializations(
                 index += len(reference)
                 break
         else:
-            compacted.append(actual[index])
+            entry = actual[index]
+            if isinstance(message := entry.get("input"), dict) and message.get(
+                "method"
+            ) in {"initialize", "server/discover"}:
+                metadata = {}
+            compacted.append(
+                compact_mcp_exchange(
+                    entry, metadata, standard_result_metadata=standard_result_metadata
+                )
+            )
             index += 1
     return compacted
 
@@ -266,7 +462,7 @@ def compact_initializations(
 def check_recording(
     suite_name: str,
     case_name: str,
-    recorded: Transcript | TranscriptWithCompanions,
+    recorded: Transcript | TranscriptWithCompanions | ToolDiscovery,
     *,
     update: bool,
     execution: str | None = None,
@@ -286,6 +482,9 @@ def check_recording(
     case = f"{suite_name}::{case_name}"
     if execution is not None:
         case += f"[{execution}]"
+    if isinstance(recorded, ToolDiscovery):
+        assert initialization
+        return check_tool_discovery(snapshot, recorded, case, update=update)
     if isinstance(recorded, TranscriptWithCompanions):
         actual = normalize_request_ids(recorded.transcript)
         companions = []
@@ -303,7 +502,7 @@ def check_recording(
         companions = []
     if not initialization:
         reference = root / initialization_reference
-        references = [
+        paths = [
             reference,
             # Prefer the canonical direct handshake when variant schemas are equal.
             *sorted(
@@ -321,20 +520,23 @@ def check_recording(
             ),
         ]
         if execution is not None:
-            references = [
+            paths = [
                 path
-                for path in references
+                for path in paths
                 if path.stem.endswith(".direct") == (execution == "direct")
             ]
         if sys.platform != "win32" or any(
-            "win32" in path.stem.split(".") for path in references
+            "win32" in path.stem.split(".") for path in paths
         ):
-            references = [
+            paths = [
                 path
-                for path in references
+                for path in paths
                 if ("win32" in path.stem.split(".")) == (sys.platform == "win32")
             ]
-        assert references, f"no initialization reference for {execution}"
+        assert paths, f"no initialization reference for {execution}"
+        references = expand_initializations(
+            {path: read_snapshot(path, case) for path in paths}
+        )
         actual = compact_initializations(
             actual,
             references,

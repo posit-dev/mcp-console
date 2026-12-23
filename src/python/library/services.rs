@@ -91,12 +91,17 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
             method(c"write", write, 8), // METH_O
             method(c"diagnostic", diagnostic, 8),
             method(c"execution_error", execution_error, 8),
+            method(c"text_results", text_results, 4),
             method(c"execution_result", execution_result, 8),
+            method(c"priority_active", priority_active, 4), // METH_NOARGS
+            method(c"tool_info", tool_info, 8),
+            method(c"call_tool", call_tool, 8),
             method(c"readline", readline, 8),
             method(c"publish_plot", publish_plot, 8),
             method(c"resolve_import_request", resolve_import_request, 8),
             method(c"attach_r", attach_r, 4),
             method(c"close_r_sql_result", close_r_sql_result, 4),
+            method(c"managed_duckdb_directory", managed_duckdb_directory, 4),
             method(c"interrupt", interrupt, 1), // METH_VARARGS: signal number and frame
             method(c"inspect_python", inspect_python, 8),
             method(
@@ -179,11 +184,30 @@ impl Services {
 }
 
 fn callback(operation: impl FnOnce(&Services) -> Result<*mut PyObject, String>) -> *mut PyObject {
+    dispatch_callback(CallbackThread::Main, operation)
+}
+
+enum CallbackThread {
+    Main,
+    OutputOwner,
+    AnyInWorker,
+}
+
+fn dispatch_callback(
+    thread: CallbackThread,
+    operation: impl FnOnce(&Services) -> Result<*mut PyObject, String>,
+) -> *mut PyObject {
     let services = SERVICES
         .get()
         .expect("Python services initialized before callbacks");
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if std::process::id() != services.pid || std::thread::current().id() != services.thread {
+        let main = std::thread::current().id() == services.thread;
+        let thread_allowed = match thread {
+            CallbackThread::Main => main,
+            CallbackThread::OutputOwner => main || worker::priority_background(),
+            CallbackThread::AnyInWorker => true,
+        };
+        if std::process::id() != services.pid || !thread_allowed {
             return Err("console service requires the main worker thread".to_string());
         }
         operation(services)
@@ -205,12 +229,55 @@ fn callback(operation: impl FnOnce(&Services) -> Result<*mut PyObject, String>) 
     }
 }
 
+unsafe extern "C" fn priority_active(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    let services = SERVICES
+        .get()
+        .expect("Python services initialized before callbacks");
+    // Native ownership spans PyGILState_Release and its thread-local destructors.
+    // A Python thread-local flag can disappear before those callbacks run.
+    let active = std::process::id() == services.pid && worker::priority_active();
+    unsafe { (services.api.long_from_long)(active.into()) }
+}
+
 unsafe extern "C" fn write(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
     output(ConsoleChannel::Output, text)
 }
 
+unsafe extern "C" fn tool_info(_: *mut PyObject, name: *mut PyObject) -> *mut PyObject {
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let name = (name as usize != services.none)
+            .then(|| services.text(name))
+            .transpose()?;
+        let info = worker::tools::lookup(name.as_deref());
+        Ok(info.map_or_else(|| services.none(), |text| services.string(&text)))
+    })
+}
+
+unsafe extern "C" fn call_tool(_: *mut PyObject, request: *mut PyObject) -> *mut PyObject {
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let foreground = std::thread::current().id() == services.thread;
+        let request = services.text(request)?;
+        let reply = services.without_gil(|| {
+            serde_json::to_string(&worker::tools::call(request, foreground))
+                .expect("tool result serialization")
+        });
+        if foreground && worker::acknowledge_python_interrupt() {
+            unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };
+            return Ok(std::ptr::null_mut());
+        }
+        Ok(services.string(&reply))
+    })
+}
+
 unsafe extern "C" fn diagnostic(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
     output(ConsoleChannel::Diagnostic, text)
+}
+
+unsafe extern "C" fn text_results(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    let services = SERVICES
+        .get()
+        .expect("Python services initialized before callbacks");
+    unsafe { (services.api.long_from_long)(worker::text_results().into()) }
 }
 
 unsafe extern "C" fn execution_result(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
@@ -218,7 +285,7 @@ unsafe extern "C" fn execution_result(_: *mut PyObject, text: *mut PyObject) -> 
 }
 
 unsafe extern "C" fn execution_error(_: *mut PyObject, error: *mut PyObject) -> *mut PyObject {
-    callback(|services| {
+    dispatch_callback(CallbackThread::OutputOwner, |services| {
         let error = serde_json::from_str(&services.text(error)?)
             .map_err(|error| format!("invalid Python execution error: {error}"))?;
         services.without_gil(|| worker::record_execution_error(error));
@@ -227,7 +294,7 @@ unsafe extern "C" fn execution_error(_: *mut PyObject, error: *mut PyObject) -> 
 }
 
 fn output(channel: ConsoleChannel, text: *mut PyObject) -> *mut PyObject {
-    callback(|services| {
+    dispatch_callback(CallbackThread::OutputOwner, |services| {
         let text = services.text(text)?;
         if !text.is_empty() {
             services.without_gil(|| worker::emit_output(channel, text.as_bytes()));
@@ -237,7 +304,7 @@ fn output(channel: ConsoleChannel, text: *mut PyObject) -> *mut PyObject {
 }
 
 unsafe extern "C" fn publish_plot(_: *mut PyObject, image: *mut PyObject) -> *mut PyObject {
-    callback(|services| {
+    dispatch_callback(CallbackThread::OutputOwner, |services| {
         let image = services.text(image)?;
         services.without_gil(|| worker::publish_plot(Ok(image)));
         Ok(services.none())
@@ -246,6 +313,9 @@ unsafe extern "C" fn publish_plot(_: *mut PyObject, image: *mut PyObject) -> *mu
 
 unsafe extern "C" fn attach_r(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
     callback(|services| {
+        if worker::priority_background() {
+            return Err("R access is unavailable from a Python priority thread".into());
+        }
         services.without_gil(crate::worker::ensure_bridge)?;
         Ok(services.none())
     })
@@ -255,6 +325,14 @@ unsafe extern "C" fn close_r_sql_result(_: *mut PyObject, _: *mut PyObject) -> *
     callback(|services| {
         services.without_gil(crate::sql::close_r_result)?;
         Ok(services.none())
+    })
+}
+
+unsafe extern "C" fn managed_duckdb_directory(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    // Storage creation needs only the captured runner path and native filesystem.
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let directory = services.without_gil(crate::sql::managed_duckdb_directory)?;
+        Ok(directory.map_or_else(|| services.none(), |path| services.string(&path)))
     })
 }
 
@@ -279,6 +357,9 @@ unsafe extern "C" fn resolve_import_request(
 
 unsafe extern "C" fn readline(_: *mut PyObject, prompt: *mut PyObject) -> *mut PyObject {
     callback(|services| {
+        if worker::priority_active() {
+            return Err("stdin is unavailable during priority execution".into());
+        }
         let prompt = services.text(prompt)?;
         let line = services.without_gil(|| worker::read_python_input(&prompt))?;
         match line {

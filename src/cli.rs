@@ -23,7 +23,7 @@ Examples:
 const CONFIGURE_CLIENT_EXAMPLES: &str = "\
 Prints each configuration file and setting changed. Unrelated settings are
 preserved. Use --dry-run to preview or apply the changes manually.
-Allows Console's send tool without individual approval, subject to client restrictions.
+Allows Console tools without individual approval, subject to client restrictions.
 Starts cache warming in the background; use --no-warmup to skip it.
 Codex launches default to the client's sandbox permissions; configuration files
 can select another profile. Arguments after -- customize the serve settings.
@@ -50,7 +50,7 @@ Examples:
 #[command(
     name = "mcp-console",
     bin_name = "mcp-console",
-    version,
+    version = env!("MCP_CONSOLE_VERSION"),
     about = env!("CARGO_PKG_DESCRIPTION"),
     after_help = ROOT_EXAMPLES
 )]
@@ -76,9 +76,13 @@ pub struct ConfigOverrides {
     #[arg(long)]
     pub no_config: bool,
 
-    /// Use only this YAML or JSON configuration file, then apply -c overrides
+    /// Use only the selected YAML or JSON files; repeat for ordered layers before -c overrides
     #[arg(long, value_name = "PATH")]
-    pub config_file: Option<PathBuf>,
+    pub config_file: Vec<PathBuf>,
+
+    /// Allow a selected --config-file path to be absent; paths match before expansion
+    #[arg(long, value_name = "PATH")]
+    pub optional_config_file: Vec<PathBuf>,
 
     /// Supply defaults below configuration files; repeat for ordered dotted KEY=VALUE assignments
     #[arg(long = "default-config", value_name = "KEY=VALUE")]
@@ -87,32 +91,43 @@ pub struct ConfigOverrides {
     /// Override layered global and project configuration; repeat for ordered dotted KEY=VALUE assignments
     #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
     pub values: Vec<String>,
-
-    /// Private R adapter transport: optional files and ordered KEY=VALUE overrides
-    #[arg(long = "config-overrides-file", hide = true)]
-    pub values_file: Option<PathBuf>,
 }
 
 impl ConfigOverrides {
-    pub fn extend(&mut self, other: Self) -> Result<(), String> {
-        if self.config_file.is_some() && other.config_file.is_some() {
-            return Err("--config-file may be supplied only once".into());
+    /// Reproduce the launch layers in a child Console process.
+    pub fn forward(&self, command: &mut std::process::Command, no_sandbox: bool) {
+        for (flag, enabled) in [
+            ("--no-config", self.no_config),
+            ("--no-global-config", self.no_global_config),
+            ("--no-project-config", self.no_project_config),
+            ("--no-sandbox", no_sandbox),
+        ] {
+            if enabled {
+                command.arg(flag);
+            }
         }
-        if other.config_file.is_some() {
-            self.config_file = other.config_file;
+        for path in &self.config_file {
+            command.arg("--config-file").arg(path);
         }
-        if self.values_file.is_some() && other.values_file.is_some() {
-            return Err("--config-overrides-file may be supplied only once".into());
+        for path in &self.optional_config_file {
+            command.arg("--optional-config-file").arg(path);
         }
-        if other.values_file.is_some() {
-            self.values_file = other.values_file;
+        for value in &self.default_values {
+            command.arg("--default-config").arg(value);
         }
+        for value in &self.values {
+            command.arg("-c").arg(value);
+        }
+    }
+
+    pub fn extend(&mut self, other: Self) {
+        self.config_file.extend(other.config_file);
+        self.optional_config_file.extend(other.optional_config_file);
         self.default_values.extend(other.default_values);
         self.values.extend(other.values);
         self.no_project_config |= other.no_project_config;
         self.no_global_config |= other.no_global_config;
         self.no_config |= other.no_config;
-        Ok(())
     }
 }
 
@@ -123,9 +138,9 @@ pub enum Command {
     Kernel {
         #[command(flatten)]
         overrides: ConfigOverrides,
-        /// Source language for every execution in this kernel
-        #[arg(long, value_enum, value_name = "LANG")]
-        language: crate::kernel::Language,
+        /// Source language for every execution in this kernel (r, python, or sql)
+        #[arg(long, value_enum, value_name = "LANG", hide_possible_values = true)]
+        language: crate::cell::Language,
         /// Jupyter connection file supplied by the kernel manager
         #[arg(long, value_name = "PATH")]
         connection_file: PathBuf,
@@ -142,7 +157,7 @@ pub enum Command {
         #[command(flatten)]
         overrides: ConfigOverrides,
         #[arg(long, value_enum)]
-        language: crate::kernel::Language,
+        language: crate::cell::Language,
         #[arg(long)]
         no_sandbox: bool,
     },
@@ -151,7 +166,7 @@ pub enum Command {
     /// Dependency preparation runs with host permissions, using the same caches
     /// as serve. Run only trusted configuration and dependencies. Runtime checks
     /// use the configured sandbox unless --no-sandbox is selected.
-    #[command(display_order = 5)]
+    #[command(display_order = 6)]
     Warmup {
         #[command(flatten)]
         overrides: ConfigOverrides,
@@ -185,11 +200,11 @@ pub enum Command {
     },
 
     /// Configure clients to launch MCP Console and expose its tools
-    #[command(after_help = CONFIGURE_CLIENT_EXAMPLES, display_order = 4)]
+    #[command(after_help = CONFIGURE_CLIENT_EXAMPLES, display_order = 5)]
     ConfigureClient(ConfigureClientOptions),
 
     /// Create or inspect configuration without starting interpreters or preparing packages
-    #[command(display_order = 3)]
+    #[command(display_order = 4)]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -201,7 +216,7 @@ pub enum Command {
         overrides: ConfigOverrides,
 
         /// Listen for integrator JSONL requests on a private Unix socket
-        #[arg(long, value_name = "PATH")]
+        #[arg(long, value_name = "PATH", hide = true)]
         control_socket: Option<PathBuf>,
 
         /// Run evaluated code and dependency resolution with host permissions
@@ -256,7 +271,7 @@ pub enum Command {
     },
 
     /// Run a command with the default or an explicit sandbox policy
-    #[command(after_help = SANDBOX_EXAMPLES, display_order = 2)]
+    #[command(after_help = SANDBOX_EXAMPLES, display_order = 3)]
     Sandbox {
         #[command(flatten)]
         overrides: ConfigOverrides,
@@ -305,9 +320,12 @@ pub enum ConfigCommand {
         /// Resolve defaults for a subsequent serve --no-sandbox launch
         #[arg(long)]
         no_sandbox: bool,
-        /// Include all configuration defaults and the complete editable tool presentation
+        /// Include all configuration defaults
         #[arg(long, conflicts_with = "prune")]
         full: bool,
+        /// Preserve authored tool settings and omit generated tool descriptions and schema
+        #[arg(long)]
+        editable: bool,
         /// Include only settings that differ from built-in defaults (the default)
         #[arg(long)]
         prune: bool,

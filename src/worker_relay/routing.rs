@@ -14,9 +14,25 @@ pub(super) enum Operation {
 impl From<RelayCommand> for Operation {
     fn from(command: RelayCommand) -> Self {
         let message = match command {
-            RelayCommand::Evaluate { language, source } => {
-                ServerMessage::Evaluate { language, source }
-            }
+            RelayCommand::Tools { command } => ServerMessage::Tools { command },
+            RelayCommand::EvaluatePriority {
+                request_id,
+                execution,
+                source,
+            } => ServerMessage::EvaluatePriority {
+                request_id,
+                execution,
+                source,
+            },
+            RelayCommand::Evaluate {
+                language,
+                source,
+                text_results,
+            } => ServerMessage::Evaluate {
+                language,
+                source,
+                text_results,
+            },
             RelayCommand::PrepareR { library } => ServerMessage::PrepareR { library },
             RelayCommand::RResolved { library } => ServerMessage::RResolved { library },
             RelayCommand::RResolutionFailed { failure, message } => {

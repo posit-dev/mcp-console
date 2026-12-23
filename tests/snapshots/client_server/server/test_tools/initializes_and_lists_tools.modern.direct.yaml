@@ -1,0 +1,52 @@
+profile: default
+exchanges:
+  - input:
+      method: server/discover
+      params:
+        _meta:
+          io.modelcontextprotocol/protocolVersion: 2026-07-28
+          io.modelcontextprotocol/clientInfo:
+            name: mcp
+            version: 0.1.0
+          io.modelcontextprotocol/clientCapabilities: {}
+    result:
+      resultType: complete
+      supportedVersions:
+        - 2024-11-05
+        - 2025-03-26
+        - 2025-06-18
+        - 2025-11-25
+        - 2026-07-28
+      capabilities:
+        tools: {}
+      ttlMs: 0
+      cacheScope: private
+      _meta:
+        io.modelcontextprotocol/serverInfo:
+          name: mcp-console
+          title: MCP Console
+          version: <Console version>
+          description: >-
+            An interactive workbench for agents working in R, Python, and SQL.
+          websiteUrl: https://github.com/posit-dev/mcp-console
+  - input:
+      method: tools/list
+      params:
+        _meta:
+          io.modelcontextprotocol/protocolVersion: 2026-07-28
+          io.modelcontextprotocol/clientInfo:
+            name: mcp
+            version: 0.1.0
+          io.modelcontextprotocol/clientCapabilities: {}
+    result:
+      resultType: complete
+      _meta:
+        io.modelcontextprotocol/serverInfo:
+          name: mcp-console
+          title: MCP Console
+          version: <Console version>
+          description: >-
+            An interactive workbench for agents working in R, Python, and SQL.
+          websiteUrl: https://github.com/posit-dev/mcp-console
+      ttlMs: 0
+      cacheScope: public

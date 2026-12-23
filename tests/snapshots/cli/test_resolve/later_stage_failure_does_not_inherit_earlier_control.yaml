@@ -13,18 +13,12 @@ messages:
           local_has_uv: false
       control: ~
       confirmed: true
-  - Completed:
-      id: 1
-      result:
-        Ok: ~
-      control: ~
-      confirmed: true
   - Controlled:
-      id: 2
+      id: 1
       result:
         Ok: true
   - Completed:
-      id: 2
+      id: 1
       result:
         Err: >-
           managed Python version resolution failed with exit status: 23:

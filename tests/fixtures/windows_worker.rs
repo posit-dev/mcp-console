@@ -100,6 +100,16 @@ fn send_bytes(handle: *mut c_void, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn output_batch() -> String {
+    let mut frames = String::new();
+    for index in 0..1024 {
+        frames.push_str(&format!(
+            "{{\"kind\":\"console_output\",\"data\":\"{index:04}\"}}\n"
+        ));
+    }
+    frames
+}
+
 fn main() -> io::Result<()> {
     let handle = |name| std::env::var(name).unwrap().parse::<usize>().unwrap() as *mut c_void;
     let read = handle("MCP_CONSOLE_SIDEBAND_READ_HANDLE");
@@ -167,12 +177,7 @@ fn main() -> io::Result<()> {
             "commands" => std::fs::write(std::env::var("TEST_DISPATCHED").unwrap(), command)?,
             "invalid_sideband" => send(write, "{\"kind\":\"broken\"}\n")?,
             "exit_tail" | "exit_invalid" => {
-                let mut frames = String::new();
-                for index in 0..1024 {
-                    frames.push_str(&format!(
-                        "{{\"kind\":\"console_output\",\"data\":\"{index:04}\"}}\n"
-                    ));
-                }
+                let mut frames = output_batch();
                 if scenario == "exit_invalid" {
                     frames.push_str("{\"kind\":\"broken\"}\n");
                 } else {
@@ -227,14 +232,24 @@ fn retirement(
         }
         journal.write_all(&command)?;
         let command = String::from_utf8(command).unwrap();
-        if scenario == "retirement_backpressure" && command.contains("evaluate") {
+        if matches!(scenario, "retirement_backpressure" | "retirement_closed_tail")
+            && command.contains("evaluate")
+        {
             // Keep the outer writer inside one frame while the sideband reader
-            // waits for ordinary event capacity. Neither endpoint closes.
+            // waits for ordinary event capacity.
             let data = "x".repeat(1024 * 1024);
             send(
                 write,
                 &format!("{{\"kind\":\"console_output\",\"data\":\"{data}\"}}\n"),
             )?;
+            if scenario == "retirement_closed_tail" {
+                // The batch fits in the pipe but exceeds the event queue.
+                // Close the writer while the unfinished frame is still unread.
+                send(write, &(output_batch() + "{\"kind\":"))?;
+                writer.take();
+                writeln!(ready, "closed")?;
+                continue;
+            }
             loop {
                 send(
                     write,
@@ -248,6 +263,11 @@ fn retirement(
                 // Retirement closes stdin and sends shutdown concurrently.
                 // Publish the EOF checkpoint before acknowledging shutdown.
                 stdin_closed_rx.recv().unwrap();
+            } else if scenario == "retirement_receipt" {
+                send(
+                    write,
+                    "{\"kind\":\"console_output\",\"data\":\"final\"}\n{\"kind\":",
+                )?;
             }
             writeln!(ready, "shutdown")?;
         }

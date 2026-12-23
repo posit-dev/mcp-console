@@ -1,4 +1,4 @@
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -141,8 +141,8 @@ enum Interpreter {
 
 struct Configuration {
     selected: super::NativePython,
-    // Preserve the selection hint before startup hooks can change cwd or PATH.
-    reticulate_python: Option<std::ffi::OsString>,
+    // Keep the hint that selected this interpreter, including its original spelling.
+    reticulate_python: Option<OsString>,
     program_name_wide: Vec<libc::wchar_t>,
 }
 
@@ -227,7 +227,10 @@ pub(super) fn environment_selection_unchanged() -> Result<bool, String> {
     Ok(std::env::var_os("RETICULATE_PYTHON") == configuration.reticulate_python)
 }
 
-pub(super) fn initialize(selected: &super::NativePython) -> Result<bool, String> {
+pub(super) fn initialize(
+    selected: &super::NativePython,
+    reticulate_python: Option<OsString>,
+) -> Result<bool, String> {
     let path = Path::new(&selected.embedding.libpython);
     let path = path.canonicalize().map_err(|error| {
         format!(
@@ -250,7 +253,7 @@ pub(super) fn initialize(selected: &super::NativePython) -> Result<bool, String>
             if library.interpreter == Interpreter::Uninitialized {
                 library.interpreter = Interpreter::External;
             }
-            library.ensure_configuration(selected)?;
+            library.ensure_configuration(selected, reticulate_python)?;
             return Ok(matches!(library.interpreter, Interpreter::RustOwned { .. }));
         }
         match library.interpreter {
@@ -263,7 +266,7 @@ pub(super) fn initialize(selected: &super::NativePython) -> Result<bool, String>
             }
             Interpreter::Initializing => unreachable!(),
         }
-        let configuration = Configuration::new(selected)?;
+        let configuration = Configuration::new(selected, reticulate_python)?;
         let program_name_wide = configuration.program_name_wide.as_ptr();
         super::startup::configure_process_environment(selected)?;
         library.configuration = Some(configuration);
@@ -488,6 +491,10 @@ pub(super) fn services_installed() -> Result<bool, String> {
         .services)
 }
 
+pub(crate) fn install_tool_namespace() -> Result<bool, String> {
+    api()?.with_gil(|api| api.call_bool(c"_mcp_console_services", c"install_tools"))
+}
+
 pub(super) fn install_services() -> Result<(), String> {
     let (api, installed) = {
         let slot = PYTHON_LIBRARY
@@ -538,7 +545,7 @@ pub(super) fn configure_import_resolution(
     })
 }
 
-pub(super) fn runtime_configured() -> Result<bool, String> {
+pub(crate) fn runtime_configured() -> Result<bool, String> {
     let slot = PYTHON_LIBRARY
         .lock()
         .map_err(|_| "Python shared library state is unavailable")?;
@@ -695,9 +702,26 @@ pub(super) fn configure_module_defaults() -> Result<bool, String> {
     })
 }
 
+enum EvaluationMode {
+    Serial,
+    Immediate,
+}
+
 pub(super) fn evaluate(source: &str, filename: &str) -> Result<(), String> {
+    evaluate_function(source, filename, EvaluationMode::Serial)
+}
+
+pub(super) fn evaluate_priority(source: &str) -> Result<(), String> {
+    evaluate_function(source, "<integrator>", EvaluationMode::Immediate)
+}
+
+fn evaluate_function(source: &str, filename: &str, mode: EvaluationMode) -> Result<(), String> {
+    let (module, function) = match mode {
+        EvaluationMode::Serial => (c"_mcp_console", c"eval_cell"),
+        EvaluationMode::Immediate => (c"_mcp_console_services", c"eval_priority"),
+    };
     api()?.with_gil(|api| unsafe {
-        let function = api.function(c"_mcp_console", c"eval_cell")?;
+        let function = api.function(module, function)?;
         let source =
             (api.unicode_from_string_and_size)(source.as_ptr().cast(), source.len() as isize);
         let filename =
@@ -720,9 +744,12 @@ pub(super) fn evaluate(source: &str, filename: &str) -> Result<(), String> {
         (api.dec_ref)(source);
         (api.dec_ref)(filename);
         if result.is_null() {
-            // Only an uncaught cell exit reaches CPython's REPL exit handler.
-            // Adapter and service calls retain their handled-exception boundary.
-            if (api.err_exception_matches)(api.system_exit as *mut PyObject) != 0 {
+            // Only serial evaluation may invoke CPython's process-exit handler.
+            // Immediate teardown/reporting can raise beyond propagate_exit=False;
+            // those exceptions still belong to the private request.
+            if matches!(mode, EvaluationMode::Serial)
+                && (api.err_exception_matches)(api.system_exit as *mut PyObject) != 0
+            {
                 (api.err_print)();
             } else {
                 crate::worker::record_execution_error(crate::worker_protocol::ExecutionError::new(
@@ -836,14 +863,14 @@ pub(super) fn take_sql_restore_request() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"take_managed_restore_request"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"take_managed_restore_request"))
 }
 
 pub(super) fn has_selected_sql_connection() -> Result<bool, String> {
     let Some(api) = installed_sql_api()? else {
         return Ok(false);
     };
-    api.with_gil(|api| api.call_sql_bool(c"has_selected_connection"))
+    api.with_gil(|api| api.call_bool(c"_mcp_console_sql", c"has_selected_connection"))
 }
 
 fn installed_sql_api() -> Result<Option<PythonApi>, String> {
@@ -1009,12 +1036,16 @@ impl LoadedLibrary {
         Ok(matches!(self.interpreter, Interpreter::RustOwned { .. }))
     }
 
-    fn ensure_configuration(&mut self, selected: &super::NativePython) -> Result<(), String> {
+    fn ensure_configuration(
+        &mut self,
+        selected: &super::NativePython,
+        reticulate_python: Option<OsString>,
+    ) -> Result<(), String> {
         let Some(configuration) = self.configuration.as_ref() else {
             // Retain the observed identity when attaching to an interpreter
             // initialized before Console installed its startup adapter. Its
             // environment and thread-state ownership are already established.
-            self.configuration = Some(Configuration::new(selected)?);
+            self.configuration = Some(Configuration::new(selected, reticulate_python)?);
             return Ok(());
         };
         if &configuration.selected == selected {
@@ -1233,14 +1264,14 @@ impl PythonApi {
         }
     }
 
-    fn call_sql_bool(&self, name: &CStr) -> Result<bool, String> {
+    fn call_bool(&self, module: &CStr, name: &CStr) -> Result<bool, String> {
         // SAFETY: The GIL is held for the private Python call and reference release.
         unsafe {
-            let function = self.function(c"_mcp_console_sql", name)?;
+            let function = self.function(module, name)?;
             let result = (self.call_no_args)(function);
             if result.is_null() {
                 self.display_pending_exception();
-                return Err(python_function_error(c"_mcp_console_sql", name));
+                return Err(python_function_error(module, name));
             }
             let requested = (self.long_as_long)(result);
             (self.dec_ref)(result);
@@ -1248,7 +1279,7 @@ impl PythonApi {
                 0 => Ok(false),
                 1 => Ok(true),
                 _ => Err(format!(
-                    "Python SQL `{}` returned an invalid boolean",
+                    "Python function `{}` returned an invalid boolean",
                     name.to_string_lossy()
                 )),
             }
@@ -1401,7 +1432,10 @@ unsafe fn load_symbol<T: Copy>(
 }
 
 impl Configuration {
-    fn new(selected: &super::NativePython) -> Result<Self, String> {
+    fn new(
+        selected: &super::NativePython,
+        reticulate_python: Option<OsString>,
+    ) -> Result<Self, String> {
         #[cfg(windows)]
         // getpath's virtualenv search requires native Windows separators.
         let program_name = selected.embedding.python.replace('/', "\\");
@@ -1432,7 +1466,7 @@ impl Configuration {
         };
         Ok(Self {
             selected: selected.clone(),
-            reticulate_python: std::env::var_os("RETICULATE_PYTHON"),
+            reticulate_python,
             program_name_wide,
         })
     }

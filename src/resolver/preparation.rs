@@ -39,6 +39,23 @@ pub(crate) struct Discovery {
     pub local_has_uv: Option<bool>,
 }
 
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+pub(crate) enum RLibraryFallback {
+    #[default]
+    RequireManaged,
+    UseInstalled {
+        require_tooling: bool,
+    },
+}
+
+/// Initial resolver choices, captured before any package operations.
+/// Only the resolver interprets the serialized host context.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Snapshot {
+    pub(crate) discovery: Discovery,
+    context: serde_json::Value,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum Operation {
@@ -46,11 +63,12 @@ pub(crate) enum Operation {
         #[serde(with = "crate::local_runtime::native_path")]
         executable: std::path::PathBuf,
     },
-    Bootstrap,
     ResolveRStandalone {
         requirements: Vec<String>,
     },
     R {
+        #[serde(default)]
+        fallback: RLibraryFallback,
         requirements: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         defaults: Vec<String>,
@@ -70,9 +88,6 @@ pub(crate) enum Operation {
     },
     InspectPython {
         executable: std::path::PathBuf,
-    },
-    Uv {
-        r: ManagedR,
     },
     Duckdb {
         r: ManagedR,
@@ -96,6 +111,7 @@ pub(crate) enum Operation {
 pub(crate) enum Mode {
     #[default]
     R,
+    ROnly,
     PythonOnly,
     Custom,
     Auto,
@@ -110,11 +126,16 @@ impl Mode {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 enum Input {
+    Resume {
+        context: serde_json::Value,
+    },
     Open {
         #[serde(default, skip_serializing_if = "Mode::is_r")]
         mode: Mode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         installation: Option<crate::local_runtime::RInstallation>,
+        #[serde(default)]
+        capture: bool,
     },
     Run {
         id: u64,

@@ -1,5 +1,8 @@
 mod deferred;
 mod operation;
+mod resolution;
+
+use resolution::{Resolution, Resolver};
 
 pub(super) use operation::{
     EnvironmentPreparationReservation, OperationResult, WorkerOperationState,
@@ -19,6 +22,7 @@ pub(super) enum WorkerEvent {
         admitted: mpsc::SyncSender<Result<(), String>>,
     },
     ResumeBootstrap,
+    ResolutionFinished(Result<Resolution, String>),
     Relay(RelayEvent),
     TransportFailure(String),
     RetireOperation {
@@ -38,7 +42,7 @@ pub(super) struct WorkerEventDispatcher {
     thread: thread::JoinHandle<Result<Option<WorkerProcessOutcome>, String>>,
 }
 
-struct PendingPythonCandidate {
+pub(super) struct PendingPythonCandidate {
     managed: crate::resolver::ManagedPython,
     configuration: crate::python::NativePython,
     import_resolution: Option<crate::worker_protocol::PythonImportResolution>,
@@ -70,19 +74,25 @@ impl WorkerEventDispatcher {
         interrupts: super::platform::InterruptRequests,
         shutdown_started: super::platform::LocalShutdownObservation,
     ) -> Self {
-        let thread = thread::spawn(move || {
-            dispatch_worker_events(
-                events,
-                operation,
-                commands,
-                output,
-                callbacks,
-                startup,
-                ready_commit,
-                interrupts,
-                shutdown_started,
-            )
-        });
+        let thread = thread::Builder::new()
+            .name("worker events".to_string())
+            .spawn(move || {
+                thread::scope(|scope| {
+                    dispatch_worker_events(
+                        Resolver::new(scope, commands.events.clone()),
+                        events,
+                        operation,
+                        commands,
+                        output,
+                        callbacks,
+                        startup,
+                        ready_commit,
+                        interrupts,
+                        shutdown_started,
+                    )
+                })
+            })
+            .expect("spawn worker event dispatcher");
         Self { thread }
     }
 
@@ -95,6 +105,7 @@ impl WorkerEventDispatcher {
 
 #[allow(clippy::too_many_arguments)]
 fn dispatch_worker_events(
+    mut resolver: Resolver<'_, '_>,
     events: mpsc::Receiver<WorkerEvent>,
     operation: WorkerOperationState,
     commands: super::platform::RelayCommandSender,
@@ -122,8 +133,14 @@ fn dispatch_worker_events(
     let mut process_outcome = None;
     let mut relay_closed = false;
 
+    let mut suspension = None;
     let mut deferred = deferred::DeferredEvents::default();
     loop {
+        let stopped = semantic_failure || retiring || intentional_shutdown || sideband_closed;
+        if stopped {
+            // Release any preparation owner waiting for the failed callback.
+            suspension = None;
+        }
         let event = if !operation.bootstrap_suspended()? && !deferred.is_empty() {
             match deferred.pop() {
                 Ok(Some(event)) => WorkerEvent::Relay(event),
@@ -139,11 +156,36 @@ fn dispatch_worker_events(
             let Ok(event) = events.recv() else { break };
             event
         };
-        match event {
+        let result = match event {
             WorkerEvent::SuspendBootstrap { admitted } => {
-                let _ = admitted.send(operation.suspend_bootstrap());
+                // The replacement owner may take the environment lock as
+                // soon as we acknowledge this barrier.
+                if resolver.pending && !stopped {
+                    suspension = Some(admitted);
+                } else {
+                    let _ = admitted.send(operation.suspend_bootstrap());
+                }
+                continue;
             }
-            WorkerEvent::ResumeBootstrap => operation.resume_bootstrap()?,
+            WorkerEvent::ResumeBootstrap => {
+                operation.resume_bootstrap()?;
+                continue;
+            }
+            WorkerEvent::ResolutionFinished(result) => {
+                resolver.pending = false;
+                if stopped {
+                    continue;
+                }
+                let result = result
+                    .and_then(|resolved| resolved.reply(&operation, &commands, &mut candidates));
+                if let Some(admitted) = suspension.take() {
+                    let _ = admitted.send(match &result {
+                        Ok(()) => operation.suspend_bootstrap(),
+                        Err(error) => Err(error.clone()),
+                    });
+                }
+                result
+            }
             WorkerEvent::Relay(event) => {
                 if !semantic_failure
                     && !retiring
@@ -171,7 +213,7 @@ fn dispatch_worker_events(
                     semantic_failure = true;
                     continue;
                 }
-                let result = match event {
+                match event {
                     RelayEvent::WorkerStarted { .. } if worker_acquired => {
                         Err("worker relay sent an unexpected worker start".to_string())
                     }
@@ -179,15 +221,8 @@ fn dispatch_worker_events(
                         worker_acquired = true;
                         let retained = callbacks.client.inspect_requirements();
                         output.worker_started(pid, &retained["requirements"]);
-                        if let Some(active) = callbacks
-                            .client
-                            .0
-                            .evaluation
-                            .lock()
-                            .map_err(|_| "evaluation lock poisoned")?
-                            .as_ref()
-                        {
-                            active.evaluation.associate_waiting_session();
+                        if let Some(active) = callbacks.client.operation()?.cell() {
+                            active.associate_if_prepared();
                         }
                         Ok(())
                     }
@@ -240,6 +275,7 @@ fn dispatch_worker_events(
                         }
                     }
                     RelayEvent::WorkerSidebandClosed => {
+                        callbacks.client.retire_tools(&commands);
                         if sideband_closed {
                             Err("worker relay closed the worker sideband twice".to_string())
                         } else {
@@ -355,6 +391,11 @@ fn dispatch_worker_events(
                         }
                     }
                     semantic if !runtime_started => Err(startup_semantic_error(&semantic)),
+                    semantic
+                        if resolver.pending && !stopped && requires_resolver_reply(&semantic) =>
+                    {
+                        Err("worker advanced before receiving its resolver reply".into())
+                    }
                     semantic => handle_semantic_event(
                         semantic,
                         &operation,
@@ -362,23 +403,24 @@ fn dispatch_worker_events(
                         &output,
                         &callbacks,
                         &mut candidates,
+                        &mut resolver,
                     ),
-                };
-                if let Err(error) = result {
-                    candidates.clear();
-                    fail_dispatch(&operation, &mut startup, &interrupts, error);
-                    semantic_failure = true;
                 }
             }
             WorkerEvent::TransportFailure(error) => {
+                callbacks.client.retire_tools(&commands);
+                callbacks.client.fail_priority(&commands, &error);
                 commands.abort(error.clone());
                 if !retiring {
                     candidates.clear();
                     fail_dispatch(&operation, &mut startup, &interrupts, error);
                     semantic_failure = true;
                 }
+                continue;
             }
             WorkerEvent::RetireOperation { error, reached } => {
+                callbacks.client.retire_tools(&commands);
+                callbacks.client.fail_priority(&commands, &error);
                 deferred.clear();
                 if let Some(startup) = startup.take() {
                     let _ = startup.send(Err(error.clone()));
@@ -391,6 +433,7 @@ fn dispatch_worker_events(
                 if relay_closed {
                     break;
                 }
+                continue;
             }
             WorkerEvent::RelayClosed => {
                 relay_closed = true;
@@ -414,7 +457,15 @@ fn dispatch_worker_events(
                 if retiring || semantic_failure || !intentional_shutdown {
                     break;
                 }
+                continue;
             }
+        };
+        if let Err(error) = result {
+            callbacks.client.retire_tools(&commands);
+            callbacks.client.fail_priority(&commands, &error);
+            candidates.clear();
+            fail_dispatch(&operation, &mut startup, &interrupts, error);
+            semantic_failure = true;
         }
     }
 
@@ -432,6 +483,11 @@ fn dispatch_worker_events(
             "worker event queue closed".to_string(),
         );
     }
+    callbacks.client.retire_tools(&commands);
+    callbacks.client.fail_priority(
+        &commands,
+        "worker stopped before priority execution completed",
+    );
     interrupts.fail("worker stopped before interrupt completed".to_string());
     retirement_failure.map_or(Ok(process_outcome), Err)
 }
@@ -448,6 +504,22 @@ fn bootstrap_callback(event: &RelayEvent) -> bool {
             | RelayEvent::PythonActivationFailed { .. }
             | RelayEvent::RuntimeInitialized { .. }
     )
+}
+
+// The worker waits for the reply before resuming ordinary execution.
+// Other threads can still issue tool calls or publish output.
+fn requires_resolver_reply(event: &RelayEvent) -> bool {
+    bootstrap_callback(event)
+        || matches!(
+            event,
+            RelayEvent::CellStarted
+                | RelayEvent::Completed
+                | RelayEvent::RPrepared { .. }
+                | RelayEvent::RPreparationFailed { .. }
+                | RelayEvent::PythonPrepared
+                | RelayEvent::PythonPreparationFailed { .. }
+                | RelayEvent::PythonPreparationRejected { .. }
+        )
 }
 
 fn sideband_semantic(event: &RelayEvent) -> bool {
@@ -517,7 +589,7 @@ fn fail_relay_exit(
 
 fn startup_semantic_error(event: &RelayEvent) -> String {
     match event {
-        RelayEvent::ConsoleOutput { data } | RelayEvent::ConsoleDiagnostic { data } => {
+        RelayEvent::ConsoleOutput { data, .. } | RelayEvent::ConsoleDiagnostic { data } => {
             format!("worker emitted output before readiness: {data}")
         }
         RelayEvent::Image { .. } => "worker emitted an image before readiness".to_string(),
@@ -532,10 +604,33 @@ fn handle_semantic_event(
     output: &OutputTape,
     callbacks: &WorkerCallbacks,
     candidates: &mut RuntimeCandidates,
+    resolver: &mut Resolver<'_, '_>,
 ) -> Result<(), String> {
     use crate::worker_protocol::ConsoleChannel::{Diagnostic, Output};
 
     match event {
+        RelayEvent::Tools { event } => {
+            let evaluation = operation.with_route(|route| match route {
+                Route::Cell(evaluation) if evaluation.has_entered_cell()? => {
+                    Ok(Some(evaluation.id()))
+                }
+                _ => Ok(None),
+            })?;
+            callbacks.client.tool_event(commands, event, evaluation)
+        }
+        RelayEvent::Priority { request_id, event } => {
+            let completed = matches!(
+                event,
+                crate::worker_protocol::PriorityEvent::Completed { .. }
+            );
+            callbacks
+                .client
+                .priority_event(commands, request_id, event)?;
+            if completed {
+                operation.finish_r_priority(request_id)?;
+            }
+            Ok(())
+        }
         RelayEvent::CellStarted => operation.with_route(|route| match route {
             Route::Cell(evaluation) => evaluation.start_cell_capture(),
             _ => Err("worker started a cell without an admitted source".into()),
@@ -544,19 +639,21 @@ fn handle_semantic_event(
             Route::Cell(evaluation) => evaluation.execution_error(error),
             _ => Err("worker reported an execution error without an admitted source".into()),
         }),
-        RelayEvent::ConsoleOutput { data } => operation.with_route(|route| match route {
+        RelayEvent::ConsoleOutput { data, result: true } => {
+            operation.with_route(|route| match route {
+                Route::Cell(evaluation) => {
+                    evaluation.output(crate::worker_protocol::ConsoleChannel::Result, data)
+                }
+                _ => Err("worker reported a result without an admitted source".into()),
+            })
+        }
+        RelayEvent::ConsoleOutput {
+            data,
+            result: false,
+        } => operation.with_route(|route| match route {
             Route::Cell(evaluation) => evaluation.output(Output, data),
             Route::Bootstrap | Route::Preparation | Route::Idle => {
                 output.push_console_text(Output, data);
-                Ok(())
-            }
-        }),
-        RelayEvent::ExecutionResult { text } => operation.with_route(|route| match route {
-            Route::Cell(evaluation) => {
-                evaluation.output(crate::worker_protocol::ConsoleChannel::Result, text)
-            }
-            Route::Bootstrap | Route::Preparation | Route::Idle => {
-                output.push_console_text(crate::worker_protocol::ConsoleChannel::Result, text);
                 Ok(())
             }
         }),
@@ -588,17 +685,10 @@ fn handle_semantic_event(
         RelayEvent::InputRequested { prompt } => {
             let rendered = serde_json::to_string(&prompt)
                 .map_err(|error| format!("failed to render worker input prompt: {error}"))?;
-            operation.input_requested(prompt.clone(), rendered, output)?;
-            output.publish_kernel_event(super::KernelEvent::InputRequested { prompt });
-            Ok(())
+            operation.input_requested(prompt, rendered, output)
         }
-        RelayEvent::InputReceived | RelayEvent::InputCancelled => {
-            operation.input_received()?;
-            output.publish_kernel_event(super::KernelEvent::InputEnded);
-            Ok(())
-        }
+        RelayEvent::InputReceived | RelayEvent::InputCancelled => operation.input_received(),
         RelayEvent::ResolveR { packages } => {
-            use crate::worker_client::environment::RuntimeRResolutionFailure;
             use crate::worker_protocol::RResolutionFailureKind;
 
             if matches!(
@@ -614,37 +704,8 @@ fn handle_semantic_event(
             ) {
                 return Ok(());
             }
-            let (response, awaiting_activation) = match callbacks.resolve_r(packages) {
-                Ok(managed) => {
-                    let library = managed
-                        .library()
-                        .to_str()
-                        .ok_or_else(|| "resolved R library path is not UTF-8".to_string())?
-                        .to_string();
-                    candidates.r.push(managed);
-                    (RelayCommand::RResolved { library }, true)
-                }
-                Err(failure) => {
-                    let (failure, message) = match failure {
-                        RuntimeRResolutionFailure::Ordinary(message) => {
-                            (RResolutionFailureKind::Host, message)
-                        }
-                        RuntimeRResolutionFailure::Interrupted => (
-                            RResolutionFailureKind::Interrupted,
-                            "R package resolution interrupted".to_string(),
-                        ),
-                        RuntimeRResolutionFailure::Cancelled(message) => {
-                            (RResolutionFailureKind::Operation, message)
-                        }
-                        RuntimeRResolutionFailure::Infrastructure(message) => {
-                            return Err(message);
-                        }
-                    };
-                    (RelayCommand::RResolutionFailed { failure, message }, false)
-                }
-            };
-            commands.send(response)?;
-            operation.runtime_r_reply_sent(awaiting_activation)
+            let callbacks = callbacks.clone();
+            resolver.start(move || Resolution::R(callbacks.resolve_r(packages)))
         }
         RelayEvent::RActivated { library } => {
             operation.ensure_runtime_r_activation_phase()?;
@@ -669,35 +730,24 @@ fn handle_semantic_event(
                     ),
                 })?;
             }
-            let import_resolution = request.import_resolution.clone();
-            let response = match callbacks.resolve_python(
-                request,
-                operation.python_preparation_extensions()?,
-                operation.python_preparation_requirements()?,
-            ) {
-                Ok((managed, configuration)) => {
-                    let python = managed.python().to_string_lossy().into_owned();
-                    let native = Some(Box::new(crate::worker_protocol::NativePythonActivation {
-                        selected: configuration.clone(),
-                        requirements: managed.requirements().clone(),
-                    }));
-                    candidates.python.push(PendingPythonCandidate {
+            let extensions = operation.python_preparation_extensions()?;
+            let requirements = operation.python_preparation_requirements()?;
+            let callbacks = callbacks.clone();
+            resolver.start(move || {
+                let import_resolution = request.import_resolution.clone();
+                let resolved = callbacks.resolve_python(request, extensions, requirements);
+                Resolution::Python(resolved.map(|(managed, configuration)| {
+                    Box::new(PendingPythonCandidate {
                         managed,
                         configuration,
                         import_resolution,
-                    });
-                    RelayCommand::PythonResolved { python, native }
-                }
-                Err(message) => RelayCommand::PythonResolutionFailed { message },
-            };
-            commands.send(response)
+                    })
+                }))
+            })
         }
         RelayEvent::ResolvePythonVersion { request } => {
-            let response = match callbacks.resolve_python_version(request) {
-                Ok(version) => RelayCommand::PythonVersionResolved { version },
-                Err(message) => RelayCommand::PythonVersionResolutionFailed { message },
-            };
-            commands.send(response)
+            let callbacks = callbacks.clone();
+            resolver.start(move || Resolution::Version(callbacks.resolve_python_version(request)))
         }
         RelayEvent::PythonActivated { requirements } => {
             let activated = requirements.clone().normalized();

@@ -19,7 +19,12 @@ result:
       text: "[done]"
   isError: false
 ---
-send: {}
+input:
+  method: ping
+result: {}
+---
+send:
+  session: default
 result:
   content:
     - type: text

@@ -1,0 +1,37 @@
+---
+fixture: Release the project directory lookup after it times out.
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.python-only.direct.yaml
+---
+request:
+  id: "1"
+  op: recording
+response:
+  id: "1"
+  error:
+    code: projection_unavailable
+    message: >-
+      recording is unavailable: recording directory lookup timed out after 5
+      seconds
+---
+send:
+  session: analysis
+  python: print('x' * 12000, end='')
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8143
+        concat:
+          - repeat: x
+            count: 4032
+          - |
+
+            [output omitted: 3936 UTF-8 bytes; no retained log; omitted text unavailable]
+          - repeat: x
+            count: 4032
+  isError: false
+---
+server stderr: >
+  mcp-console: transcript recording disabled: recording directory lookup
+  timed out after 5 seconds

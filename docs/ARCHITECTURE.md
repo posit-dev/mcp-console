@@ -1,75 +1,74 @@
 # Architecture
 
-Console separates session management from live execution.
-The server owns state that survives worker replacement; the worker owns interpreter and database state.
-The native runner owns OS enforcement and process-tree cleanup.
+The server owns session state that survives worker replacement.
+Each worker owns its interpreters, objects, and SQL connections.
+The native runner enforces OS permissions and owns its process-tree cleanup contract.
 
-Read [Public interfaces](API.md) for user-visible behavior.
-This page describes the ownership and invariants contributors must preserve, not every implementation step.
-The [glossary](GLOSSARY.md) defines recurring terms.
+This page describes the boundaries contributors must preserve.
+For observable behavior, use the [public interface](API.md), [language reference](RUNTIME_REFERENCE.md), and [sandbox permissions](SANDBOX_CONFIGURATION.md).
 
 ## Process layout
 
-```text
-MCP client
-  │ MCP over stdio
-  ▼
-server ── native runner → resolve → package tools     preparation
-  │
-  └────── sandbox frontend → native runner
-                                 └─ relay → worker    execution
-                                             ├─ R
-                                             ├─ Python
-                                             └─ SQL providers
-```
+| Path                   | Processes                                                  |
+| ---------------------- | ---------------------------------------------------------- |
+| Dependency preparation | Server → native runner → resolver → package tools          |
+| Code execution         | Server → sandbox frontend → native runner → relay → worker |
 
-Windows uses the same preparation boundary through the pinned MXC companion.
-Per-operation Jobs confirm resolver descendant retirement inside that boundary; native policy and managed-proxy ownership stay with the companion.
-
-These processes run on the same host.
+All processes run on the execution host.
 Remote placement belongs to the client or deployment tooling.
-`--no-sandbox` omits native enforcement and descendant cleanup, not the server/worker separation.
+`--no-sandbox` removes native enforcement and cleanup, while retaining server/worker separation.
 
-The frontend verifies the pinned companion before launch.
+The frontend verifies the pinned companion before launching it.
 On Unix it becomes the runner through `exec`; on Windows it waits for the runner.
-Console must not introduce another native supervisor that competes for the runner's resources.
+The relay owns only the direct worker.
+It must not compete with the runner for native supervision, managed temporary storage, or descendant cleanup.
+Windows preparation uses the pinned MXC companion and per-operation Jobs for resolver retirement.
 
 ## Ownership
 
 | Owner             | Responsibility                                                                                                 |
 | ----------------- | -------------------------------------------------------------------------------------------------------------- |
-| Server            | MCP admission, session identity, worker generations, retained declarations, response delivery, and recordings. |
-| Preparation owner | Discovery, materializer/inspection processes, and confirmed cleanup before publishing their results.           |
-| Native runner     | Native permissions, owned temporary storage, and its documented descendant-retirement contract.                |
-| Relay             | Worker descriptors, stream translation, interruption, and direct-worker shutdown/reaping.                      |
-| Worker            | Interpreter state, evaluation, input, semantic output, SQL connections, and live environment activation.       |
+| Server            | MCP admission, logical sessions, generations, accepted requirements, response delivery, and recording.         |
+| Preparation owner | Runtime discovery and materialization, including cleanup before publishing results.                            |
+| Native runner     | Native policy, managed temporary storage, and descendant retirement.                                           |
+| Relay             | Worker descriptors, stream forwarding, interrupts, and direct-child reaping.                                   |
+| Worker            | Interpreter initialization, evaluation, managed input, semantic output, SQL state, and environment activation. |
 
-Each operation should have one canonical owner.
-In particular, relay exit is not a native cleanup receipt, materialization is not manifest acceptance, and assembled output is not confirmed client receipt.
-
-The [server-relay](RELAY_PROTOCOL.md) and [relay-worker](WORKER_PROTOCOL.md) transports are private JSONL interfaces.
-Interactive stdin and direct stdout/stderr are separate streams.
-Each producer preserves order, but their observation order does not reconstruct a global chronology.
+The [server-relay](RELAY_PROTOCOL.md) and [relay-worker](WORKER_PROTOCOL.md) interfaces are private JSONL protocols.
+Interactive stdin and native stdout/stderr are separate streams.
+Each stream preserves its own order; observation order across streams does not establish a global chronology.
 
 ### Integrator control
 
-The optional Unix listener in [`server/control.rs`](../src/server/control.rs) shares the existing server and worker owners.
-MCP input closure owns shutdown; control connections cannot keep the runtime alive.
-Integrator evaluations acquire the same admission and preparation boundaries as MCP evaluations, retaining the generation they observed while waiting.
-Their terminal collector owns response delivery independently of the socket lifetime and prevents MCP polling or recovery from claiming their output.
-Previously pending MCP output stays with MCP.
-Inspection copies bounded presentation state without draining output, sealing terminal frames, accounting omissions, or acknowledging delivery.
-The socket does not select a new sandbox authority or add interpreter execution threads.
+The optional Unix [control channel](INTEGRATOR_CONTROL.md) uses the same registry, permissions, and lifecycle owners as MCP.
+MCP connection closure owns shutdown; control clients cannot keep the server alive or grant more permissions.
+
+An ordinary control evaluation uses the same admission and preparation boundaries as an MCP cell, but retains its own result owner through socket disconnection.
+MCP cannot claim that result, and pre-existing MCP output stays with MCP.
+Inspection and subscriptions copy bounded views without consuming output, acknowledging delivery, or blocking producers.
+
+A dedicated control connection can expose [application tools to Python](INTEGRATOR_CONTROL.md#call-application-tools-from-python).
+The [server](../src/worker_client/tools.rs) owns registration lifetimes and routes calls to the application, which authorizes and executes them.
+The [worker](../src/worker/tools.rs) owns local lookup and wakes Python callers through the sideband.
+The control socket stays in the server.
+
+Immediate execution has a separate result owner.
+R runs on its owning thread at an event boundary; Python runs on a background thread.
+Neither path takes the ordinary cell's managed output.
+Native process streams cannot identify their writing thread and retain foreground attribution.
+Preparation admission remains held until the immediate request completes.
+Restart or failure settles that request against its original worker connection.
 
 ### Jupyter controller
 
 The `kernel` entry point launches the embedded Python Jupyter adapter in an infrastructure Python environment.
 The adapter owns the standard Jupyter sockets and starts one native `kernel-controller` child over private JSONL pipes.
 Both processes remain outside the workload sandbox.
-The controller uses the integrator admission and terminal collector above; it does not add another execution lifecycle.
+The controller admits each cell through the ordinary session owner and retains the terminal wait claim used by integrator evaluations.
+It has one default session and no control socket.
 Its source language is fixed by the launch arguments.
 
-[`kernel/controller.rs`](../src/kernel/controller.rs) owns the private command and event schema.
+[`kernel/controller.rs`](../src/server/kernel/controller.rs) owns the private command and event schema.
 Execution, exact UTF-8 input, interrupt, and shutdown commands carry request IDs.
 Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
 The raw subscription observes the existing output tape before MCP preview budgets apply.
@@ -86,397 +85,198 @@ See [Jupyter kernels](JUPYTER.md) for launch and frontend behavior.
 
 ## Startup and runtime ownership
 
-The server captures configuration once and constructs tool presentation from it.
-The R adapter sends optional configuration source paths and ordered overrides through a private JSON file using `--config-overrides-file`.
-Native capture owns file parsing, layering, full materialization, and pruning; the adapter converts those results through ordinary S7 constructors.
-Optional source paths require automatic discovery to be disabled and retain the same missing-file, regular-file, and deduplication rules as native discovery.
-Overrides apply after the selected files and before ordinary `-c` overrides; explicit permission nodes retain replacement semantics.
-The adapter removes the file after synchronous materialization or the server's initialization handshake, when native capture has finished reading it.
-One connection-owned background task discovers runtimes, prepares defaults, and prelaunches the built-in worker.
-MCP initialization, tool discovery, and pings do not wait.
-Workers supplied through internal testing hooks are launched on demand.
+The server captures configuration once.
+The connection retains the first successful built-in runtime discovery, including interpreter inspections and the resolver's initial bootstrap choices.
+An overlapping start can finish its own discovery with a different result.
+Later starts, including retries, open a private resolver under the connection's captured authority and resume those choices.
+The [startup cache](../src/worker_client/environment/startup.rs) belongs to that discovery and matches the normalized declaration, including which defaults are optional.
+Overlapping attempts run independently.
+The cache retains package selections and interpreter metadata from the first attempt that prepared the full declaration.
+Errors and skipped defaults stay local to the session.
+Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
+Each session owns its startup, failure delivery, cancellation, requirements, and worker.
+The default session prelaunches in the background; named sessions enter the registry on their first code call or explicit control `create`.
+MCP initialization, discovery, and pings do not wait for runtimes.
 
-With the `inherit_codex` sandbox profile, startup waits for the first `send` to capture client authority before creating any preparation or execution process.
-Capture happens in transport request order before asynchronous handler dispatch; a cancelled first request cannot let a later request select the connection's permissions.
-The server translates supported permissions or selects the configured fallback, defaulting to `read_only`, then composes local permissions and selects caches.
-Absent metadata is silent; unparseable metadata warns on server stderr.
-An untranslatable permission entry rejects the entire client profile rather than discarding a possible denial.
-Only the selected base contributes permissions; the workspace fallback cannot widen a selected client policy.
-The captured policy survives startup retries and worker replacement; changed recognized permissions require a new connection.
-Connection closure before the first call settles pending startup without creating a runtime.
-The metadata adapter and its supported limits live in [`src/server/sandbox.rs`](../src/server/sandbox.rs) and [sandbox permissions](SANDBOX_CONFIGURATION.md#inherit-permissions-from-codex).
+The connection's capacity pool reserves a slot for the default session.
+Startup, preparation, and replacement retain their session's slot independently of request cancellation.
+Stopping a named worker preserves its registry entry and accepted requirements.
+Capacity cannot be released while either preparation or execution still owns resources.
 
-Transport readiness connects command, input, output, and resolver services before built-in interpreter bootstrap.
-It does not mean either interpreter is initialized.
-Unchanged requirements do not wait for bootstrap.
-When R is available, changed requirements wait for built-in bootstrap before reserving environment changes, including replacement of an unused worker.
-This prevents retirement from interrupting a native R startup attempt that began after replacement was selected.
-Python-only workers can replace an unused blocked bootstrap because they cannot enter native R startup.
-Early cells reserve the ordinary evaluation slot; there is no queue.
-Cancelling a call's wait does not cancel shared startup or replay an admitted cell.
+With `inherit_codex`, the first `send` captures client authority in transport request order before any preparation or execution process starts.
+Cancellation cannot let a later request choose the policy.
+An untranslatable permission rejects the whole client profile; fallback permissions cannot widen a selected profile.
+The captured policy survives retries and worker replacement.
+See the [sandbox adapter](../src/server/sandbox.rs) for translation rules.
 
-A failed initial attempt is retried only by explicit restart and only after its preparation and execution owners confirm cleanup.
-Every stage's cleanup evidence matters; a later successful inspection cannot erase an earlier unretired process.
+Transport readiness connects services before interpreter bootstrap.
+Early code can reserve the ordinary evaluation slot, but there is no cell queue and an admitted cell is never replayed.
+Cancelling a wait does not cancel shared startup.
+Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.
+
+Initial discovery failure permits an explicit restart, or a later code call to a named session, only after all relevant owners confirm cleanup.
+After discovery succeeds, each session can retry its startup packages on a later cell.
+Until preparation succeeds, the configured declaration is available for inspection but cannot satisfy an unchanged requirements request.
+Once configured startup or native R initialization may have run, another attempt requires explicit restart.
+A later successful stage cannot erase earlier missing cleanup evidence.
 
 ### Worker
 
-One coordinator serializes interpreter initialization and cell execution on one thread.
-R affinity, CPython thread state/GIL ownership, and reentrant cross-language callbacks constrain this design.
+One coordinator serializes ordinary interpreter initialization and cells on one thread.
+R affinity, CPython thread-state/GIL ownership, and reentrant cross-language callbacks constrain this design.
 Signal handlers mark state and wake waits; they do not enter interpreters.
-Do not hold locks or mutable state borrows across reentrant interpreter calls.
+Do not hold locks or mutable state borrows across reentrant calls.
 
 R and Python are peer runtimes.
-Console owns CPython bootstrap and services; reticulate supplies compatibility and conversion.
-Bridge attachment must use the running interpreter, not select or initialize another one.
-Failed or interrupted native R initialization is not retried in place.
+Console owns CPython bootstrap and services; reticulate provides compatibility and conversion.
+Bridge attachment must use the running interpreter.
+Late R initialization can mutate the process environment while native threads exist; this remains [open work](TODO.md#runtime-and-resource-limits).
 
-SQL connections stay in their owning runtime.
-Actual R capability chooses the default managed provider independently of public language visibility or initialization order.
-Selecting or attaching another runtime must not replace a user-selected connection.
-
-Each SQL provider retains one native result and its bounded preview/lookahead rows.
-The public last-result function consumes those rows before fetching more in its owning runtime, with an optional row limit.
-It returns fetched data and automatically releases native resources on exhaustion, replacement, or retrieval failure.
-Cleanup errors are reported after invalidation and do not cancel replacement SQL or connection selection.
-Successive calls advance the result; repeatedly returning a prefix would require replay or unbounded retention.
-Native DBI/DB-API queries remain available when callers want to own their result lifecycle directly.
-R DBI connections use `dbSendQuery()` and bounded `dbFetch(n)` calls and retain the driver's data frames unchanged, apart from the managed DuckDB workaround below.
-Python returns driver rows with ordered column names and closes only result objects distinct from the selected connection.
-When a DB-API connection is itself the cursor, generic cleanup releases Console's references without closing the connection.
-For Python DuckDB, an empty `execute("")` also supersedes the native result on both 1.x and 2.x: the driver releases unfinished reads and completes pending writes without returning their rows or committing the transaction.
-This keeps DuckDB 2.x connection operations usable after Console discards a result; `abort()` would instead invalidate an open transaction whose unfinished statement writes.
-Each provider initially fetches at most 21 preview/lookahead rows and requests only the remaining row allowance on later bounded fetches.
-Console does not eagerly fetch, copy, count, or spool the complete result; engines and drivers still own their internal buffering.
-An empty fetch or `fetchall()` establishes DB-API exhaustion; a short nonempty batch does not.
-The router and selection callbacks invalidate results across language boundaries without initializing another runtime.
-Observable consumption, conversion, and lifetime rules belong in [Language behavior](RUNTIME_REFERENCE.md#retrieve-the-last-sql-result).
-
-Configured SQL startup code runs once per worker after its helpers are installed.
-A failed startup cannot be silently replayed or replaced with a fallback connection.
-Native R profiles run earlier, inside the worker boundary, before Console's managed graphics device.
-
-The remaining process-environment constraint during late R initialization is recorded in [TODO](TODO.md#runtime-and-resource-limits).
-Splitting interpreter threads would not solve process-wide environment mutation.
-
-#### Managed DuckDB streaming workaround
-
-DuckDB R 1.5.6 materializes ordinary DBI data-frame results before `dbFetch(n)` slices them.
-Managed R DuckDB therefore uses `dbSendQueryArrow()` and bounded `dbFetchArrowChunk()` calls in `fetch_duckdb()`.
-`duckdb_result_data_frame()` isolates the temporary conversion adapter: it passes only fetched batches through `query_arrow()` in a separate scratch catalog, then calls `dbGetQuery()` there for DuckDB's R column conversions.
-The conversion query limits output to the rows consumed by the call, avoiding manual Arrow array slicing and passing oversized row allowances to SQL `LIMIT`.
-The scratch connection explicitly enables `preserve_insertion_order`; the offset only skips consumed rows in saved batches.
-The adapter never replays the submitted SQL, converts the unread result, or depends on the R `arrow` package.
-Selected DBI connections continue through `fetch_dbi()` and keep their driver's types and connection options.
-
-When the supported DuckDB R versions include [streaming data-frame results](https://github.com/duckdb/duckdb-r/pull/2587), enable that mode and use ordinary DBI fetching for managed retrieval too.
-Remove `duckdb_result_data_frame()` and the Arrow-specific retained-result buffer and conversion branches.
-Keep the public row limits, successive consumption, exact preview formatting, and automatic cleanup unchanged.
-The existing public SQL result cases cover those contracts and driver conversion parity.
-Track this replacement in [TODO](TODO.md#runtime-and-resource-limits).
-
-Exact preview formatting also uses `query_arrow()` and the scratch catalog so formatting cannot invalidate a retained source query.
-Those shared preview facilities are separate from the temporary retrieval adapter and remain needed after it is removed.
-Each scratch query registers one fixed relation and unregisters it on exit; the private catalog contains no user tables that could collide with it.
-The scratch connection lives until worker shutdown.
+SQL connections and retained results stay in their owning runtime.
+Actual R capability selects the default managed provider independently of language visibility or initialization order.
+Attaching a runtime must not replace a user-selected connection.
+Reticulate exposes the active connection as a Python proxy in R or an opaque R handle in Python.
+The getter preserves unread rows.
+Selecting a bridged connection delegates validation and result invalidation to its owner.
+Providers retain bounded preview rows and one native result, fetch on demand, and invalidate before cleanup or connection replacement.
+Driver buffering and conversion details belong in [the SQL implementations](../src/sql/), including the managed DuckDB Arrow adapter in [bridge.R](../src/sql/bridge.R).
+The [language reference](RUNTIME_REFERENCE.md#retrieve-the-last-sql-result) owns consumption and lifetime rules.
 
 ## Generations and operations
 
-An evaluation, input write, control target, resolver callback, candidate, and commit belong to the generation that admitted them.
-Old work must never reach or commit into a replacement.
+Evaluations, input, controls, resolver callbacks, and candidates retain the generation that admitted them.
+Old work must never reach a replacement.
+Automatic recovery can reuse a generation, so connection identity also fences follow-up work and activation receipts.
 
-A cell is admitted once.
-Its retained server admission owner exists before a worker does and records pending, dispatched, or withheld code separately from the worker's bootstrap receipt.
-Worker terminal receipts or terminal generation failure settle execution; output observation grace and response delivery do not.
-Completed but unclaimed responses retain the ordinary cell slot until collected.
-Control-and-cell calls retain that admission across their ordered steps.
-Restart input/code targets only the replacement; an interrupt's follow-up cannot silently migrate after a failure.
-[Send operations](API.md#operations) owns the public ordering and partial-effect rules.
+A cell has one admission owner before a worker exists.
+It records pending, dispatched, or withheld source separately from worker entry.
+Terminal worker receipts or generation failure settle execution; observation deadlines and output delivery do not.
+An admitted cell owns its startup result, even if the worker never receives its code.
+If eager startup fails before a cell is admitted, the session holds the error in the same operation slot.
+Delivery releases the slot and cancellation returns the response to its owner.
+Admission never depends on the contents of an output interval.
+The [send reference](API.md#operations) owns combined control-and-cell ordering.
 
-Restart prepares a changed environment before retiring the current worker.
-Failure before acceptance preserves the old declaration and worker.
-Failure after retirement cannot restore live state.
-An established worker failure can trigger one replacement attempt, but never replay of the failed cell or input.
-
-Interrupt selection retains one resolver operation, startup admission, or worker connection and generation through acknowledgment and observation.
-A selected resolver that already completed does not authorize selecting another target.
-Automatic replacement can reuse a generation, so bundled follow-up work also checks the selected connection and prior cell outcome.
+Restart prepares changed requirements before retiring the worker.
+Failure before acceptance preserves the previous declaration and worker; failure after retirement cannot restore live state.
+An established default-session worker can recover once automatically without replaying code or input.
+Named workers wait for another code or nonempty-input call after cleanup.
+Interrupt selection retains its original resolver, startup, or worker target through acknowledgment; it cannot retarget a later operation.
 
 ## Preparation and activation
 
-The hidden `resolve` process materializes environments under the separate [resolver policy](PACKAGE_CONFIGURATION.md).
-The preparation owner publishes a result only after its process and I/O cleanup contract completes.
-The server owns accepted declarations, not the materializer.
+The resolver materializes environments under the separate [preparation policy](PACKAGE_CONFIGURATION.md).
+It publishes results only after process and I/O cleanup.
+The server owns accepted declarations; materialization alone does not accept one.
 
-Installation warmup captures a private launch hint and gives preparation host permissions without changing cache selection or worker enforcement.
-The controller removes that hint from resolver and worker launches so their subprocesses do not inherit it.
-Older selected releases may ignore the hint and retain ordinary preparation.
+When a worker requests a dependency, its dispatcher starts the resolution in a scoped task.
+The calling interpreter thread waits for the reply while the dispatcher continues to process output, tool calls and lifecycle events.
+Completion returns to that connection's event queue.
+Only the dispatcher can send the reply and retain a candidate.
+Retirement joins outstanding resolution work before a replacement can use the session.
 
-Windows preparation adapts Rscript read/search checks with actual opens and directory listing because MXC denies R's impersonation-based ACL query even for readable files.
-The adapter retains the existing preparation Job, profile-free startup, and selected Rscript identity.
-It does not change existence, write, or file-execute checks; native operations continue to enforce explicit filesystem restrictions.
+A live candidate becomes accepted only after the worker validates and activates it and the server receives the matching current-generation receipt.
+Accepted activation survives a later import or cell error.
+Stale or unaccepted candidates do not.
+Explicit changes and runtime callbacks share environment-change ownership so an older resolution cannot overwrite a newer declaration.
 
-For live changes, a resolved environment is provisional.
-The worker validates and activates it, then sends an acceptance receipt.
-Only a matching candidate from the current generation can commit.
-Accepted activation survives a later import or cell error; unaccepted stale candidates do not.
-
-Explicit changes and runtime-originated callbacks share environment-change ownership.
-This prevents a result resolved from an old declaration from overwriting a newer one.
-Live activations can have separate acceptance points; arbitrary package installation, cache, or site-hook effects are not transactional.
-
-The precise message objects live in the [worker protocol](WORKER_PROTOCOL.md); the user's supported changes live in [Requirements](REQUIREMENTS.md).
-Do not duplicate those schemas here.
+Mixed-language changes can have separate acceptance points.
+Package installation, cache writes, and site hooks are not transactional.
+A stopped named session can accept prestart preparation without rewriting its retired worker's recording.
+Unresolved activation failures still require explicit restart.
 
 ## Retirement and cancellation
 
-Each launch has one retained retirement operation, shared by restart, EOF, startup failure, and recovery.
-Later requests observe that operation; they do not renew budgets, resend controls to old PIDs, or join the same tasks independently.
+Each launch has one retained retirement operation shared by restart, EOF, startup failure, and recovery.
+Later requests observe it without renewing deadlines, resending controls to old PIDs, or joining the same tasks independently.
 
-Retirement closes admission, requests orderly shutdown, bounds command/output handling, settles owned I/O, and obtains native cleanup evidence.
-Blocked writes, inherited descriptors, and partial frames must not keep shutdown waiting indefinitely.
-Aborting a partial command ends that transport; no control can be inserted into its bytes.
+Retirement closes admission, requests shutdown, bounds command/output handling, settles owned I/O, and obtains the owning runner's cleanup evidence.
+Blocked writes, inherited descriptors, or partial frames must not prevent retirement.
+Aborting a partial command ends that transport; a control cannot be inserted into its bytes.
 
-Physical cleanup, protocol settlement, and output delivery are separate results.
-Available output is drained within bounds even when cleanup fails.
-The local launch adapter retains raw exit status and requested termination independently of diagnostic suppression.
-The runner owns managed temporary storage; direct workers have no general-purpose Console-owned temp root.
-Outside managed sandbox storage, native Python SQL uses DuckDB's own storage defaults and lifetime.
-Graceful worker shutdown uses R's normal embedded shutdown sequence, including finalizers, device closure, and best-effort session-tempdir cleanup.
-Only an active sandbox with managed storage adds a temporary-storage cleanup guarantee; the runner owns that retirement, including any files R leaves behind.
-Readiness and the origin of an operation failure affect error reporting, not those observations.
+Physical cleanup, protocol settlement, and output delivery are distinct outcomes.
+Available output is drained within bounds even if cleanup fails.
+Graceful worker shutdown runs R finalizers and device cleanup; only runner-managed storage has an additional temporary-storage retirement guarantee.
 
-The existing failure-recovery barrier requires direct-launcher reaping and settled I/O.
-Recovery after runner loss can still permit replacement without confirming native descendant or runner-owned storage cleanup.
-A forced launcher kill, pipe EOF, or suppressed status diagnostic cannot prove that cleanup.
-The pinned runner has no separate Unix cleanup receipt; a nonzero status can represent workload failure or a cleanup error.
+The recovery barrier requires direct-launcher reaping and settled I/O.
+Runner loss can still allow replacement without confirming descendant or private-storage cleanup.
+Pipe EOF, forced launcher termination, and a suppressed diagnostic do not prove native cleanup.
+These [lifetime limits](SANDBOX_CONFIGURATION.md#supported-hosts-and-lifetime-limits) remain part of the supported boundary.
 
-Connection closure cancels startup/preparation, retires execution resources, settles accepted responses, and bounds blocked MCP delivery.
-Physical EOF can precede transport consumption of queued requests; response settlement waits for the transport's input drain within the same delivery deadline.
-Before session initialization, EOF succeeds after a complete bootstrap response and transport input drain; receiving another message clears that completion.
-Native runner loss retains the [documented lifetime limits](SANDBOX_CONFIGURATION.md#supported-hosts-and-lifetime-limits); Console has no independent recovery daemon.
+Connection closure stops registry admission and retires every session's startup, preparation, and execution resources under one shutdown deadline.
+It also bounds MCP delivery and drains already-received transport input before settling responses.
+Recording finalization has a separate filesystem constraint described below.
 
 ## Output and delivery
 
-The server owns an ordered output tape, finite response cuts, text/image budgets, and generated notices.
-Relays forward events; they do not decide MCP response boundaries or candidate acceptance.
+Each session owns an ordered output tape and finite response cuts.
+The server applies text/image budgets and notices.
+One recoverable response stays owned until local delivery or cancellation settles it.
+Failed delivery returns the complete claimed region to its session; aggregate polls settle or restore every session's claim together.
+Polling cannot continue after its call is cancelled.
 
-One recoverable response remains owned until local delivery or cancellation settles it.
-Failed delivery restores the entire claimed region, including output preceding a combined control-and-cell call.
-An admitted poll waits within its existing deadline for pending response delivery before claiming output, including when a later cell began before the poll's handler ran.
-If another call delivered the terminal result, the poll rechecks the active slot and follows the ordinary idle path, including any submitted input.
-This does not guarantee exactly-once observation: cancellation can race with bytes already visible to a client.
+Cancelled delivery can race with bytes already visible to the client, so recovery does not guarantee exactly-once observation.
+A journaled result proves response assembly; a successful local write still does not prove client acknowledgment.
 
-The journal records protocol traffic, canonical calls and assembled results, and actual worker lifetimes.
-Transport receipt reserves send capture in wire order without waiting for the recorder mutex or journal I/O.
-The bounded capture queue retains its ownership across handler and delivery cancellation and releases request payloads after capture.
-If 64 captures remain unfinished, the next send is retained in the bounded protocol queue without a canonical call record, and the transport reports the overload on stderr before retiring the connection.
-Protocol receipt is queued before the corresponding send capture starts.
-Response references carry the originating call's identity through handler completion, even after cancellation removes delivery ownership.
-EOF shutdown closes capture admission before settling its final tail, then publishes outstanding output receipts before recording finalization.
-Recording settlement has no abandonment deadline: every received send must finish capture before `recording_ended` and process exit.
-This assumes filesystem operations eventually return; an indefinitely blocked recording filesystem can keep the Console process alive after transport and worker retirement.
-Fail-open handling applies to reported recording errors and bounded queue overload, not cancellation of an operating-system filesystem call already in progress.
-Closing the delivery gate also settles failed or abandoned protocol writes, including discovery and ping responses, before recording ends.
-Markdown and QMD are projections, not interpreter checkpoints; a journaled result does not prove client receipt.
-See [Recording reference](RECORDING_REFERENCE.md).
+### Recording ownership and failures
 
-### Why native R graphics callbacks
+One connection-wide journal records protocol traffic, calls, results, and actual worker lifetimes.
+Logical names, generation IDs, and recording worker numbers have different purposes.
+Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
+A source admission is not evidence that the worker entered the cell.
 
-Console retains the managed PNG device's native `newPage` and `close` callbacks.
-R's `plot.new()` and `grid.newpage()` hooks do not observe every physical page transition.
-For example, on an open PNG device:
+Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.
+The helper owns no recording state, so a late result cannot publish files or hold up shutdown.
+On timeout the recording queue starts disabled.
+A separate thread writes the diagnostic through its own stderr handle to avoid holding the shared stderr lock.
+Only the writer publishes the temporary capture on the first activating request.
 
-```r
-dev.control(displaylist = "enable")
-plot(1:3)
-saved <- recordPlot()
-replayPlot(saved)
-cat("after first replay\n")
-replayPlot(saved)
-cat("after second replay\n")
-```
+The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
+Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.
+Four waits on the writer remain, each bounded at 5 seconds: creating an output file, pacing a producer of output text or images behind a large backlog, pacing request intake behind queued request operations, and assembling a reply whose omission notice names retained files.
+Output pacing blocks the producer's thread, which can hold the session's output state, and intake pacing delays every later request, including cancellation, so both continue only while the writer makes progress.
+Markdown and QMD are projections; neither is an interpreter checkpoint.
+Reported capture failures disable recording without stopping computation; projection failures can leave the journal and raw files usable.
+The [recording reference](RECORDING_REFERENCE.md#recording-failures) owns retention limits, file layout, and the visible effects of a slow writer.
 
-The initial plot and two replays start three pages, but the replay transitions bypass the R page hooks.
-Observing only those hooks and cell end would miss the intermediate publication points and move completed images past intervening R console text.
-The device callbacks publish after the backend finalizes each page, without replaying plots or capturing incomplete pages.
-
-The [R bridge](../src/r_graphics/bridge.R) assigns each managed device a registration ID unique within its worker.
-The same counter keeps managed filename templates unique across cells, since preserved user devices may still be using an earlier template.
-The native close callback retires that registration; cell cleanup closes only registrations still present in the native registry.
-An explicit user device that reuses a closed managed device's number remains open and uncaptured, even when it also reuses the filename template exposed by `.Devices`.
-The public [plot cases](../tests/boundaries/client_server/r/test_plots.py) cover both distinct and reused templates, drawing in a later cell, and explicit closure.
-The [C trampoline](../src/r_graphics.c) invokes the backend outside Rust lookup/notification frames and locks because R callbacks can `longjmp`; Rust is notified only after normal return.
-Any replacement must preserve these boundaries and the [existing plot contract](RUNTIME_REFERENCE.md#plots-and-images).
-
-## Where to look in source
-
-| Concern                            | Entry point                                                                                                                     |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| MCP arguments and presentation     | [`src/server/arguments.rs`](../src/server/arguments.rs), [`src/server/presentation.rs`](../src/server/presentation.rs)          |
-| Connection startup                 | [`src/server/startup.rs`](../src/server/startup.rs)                                                                             |
-| Session and generation ownership   | [`src/worker_client.rs`](../src/worker_client.rs)                                                                               |
-| Relay and direct worker            | [`src/worker_relay.rs`](../src/worker_relay.rs)                                                                                 |
-| Interpreter coordination           | [`src/worker/coordinator.rs`](../src/worker/coordinator.rs), [`src/python.rs`](../src/python.rs), [`src/sql.rs`](../src/sql.rs) |
-| Preparation                        | [`src/resolver/preparation.rs`](../src/resolver/preparation.rs)                                                                 |
-| Launch and enforcement integration | [`src/worker_client/process.rs`](../src/worker_client/process.rs), [`src/sandbox.rs`](../src/sandbox.rs)                        |
-| Recording                          | [`src/transcript.rs`](../src/transcript.rs)                                                                                     |
-
-Follow these owners into their modules instead of maintaining an exhaustive file inventory.
-[Boundary tests](../tests/boundaries/README.md) provide observable evidence; implementation comments hold local algorithms and exceptional cases.
-
-## Application policy and launch
-
-Console selects policy and verifies its installed, pinned native runner.
-The runner owns OS enforcement, private storage, signals/terminals, and descendant retirement.
-The relay owns only its direct worker, not a second process-tree supervisor.
-
-```text
-MCP server → sandbox frontend → native runner → relay → worker
-                                              or standalone command
-```
-
-There is no runtime runner download or automatic retry with weaker enforcement.
-[Ownership](#ownership) describes component responsibilities; [Release](../RELEASE.md#private-sandbox-executable) describes bundle verification.
+Finalization waits for the writer after worker retirement and transport settlement.
+The integrator's `recording` request also waits for the writer so that its reply covers the request.
+Neither wait is bounded: an indefinitely blocked filesystem operation can keep the process alive at shutdown because fail-open error handling cannot cancel that OS operation ([RT-6](TODO.md)).
+Local capture algorithms and identity rules belong in [transcript.rs](../src/transcript.rs) and its modules.
 
 ## Policy extensions and compatibility
 
-The macOS extension in [`src/sandbox/policy_extensions.sbpl`](../src/sandbox/policy_extensions.sbpl) contains Console-specific allowances and their evidence.
-Host terminal reads and mutating terminal ioctls remain denied, while sandbox-created PTYs support interactive children.
+[policy_extensions.sbpl](../src/sandbox/policy_extensions.sbpl) owns Console's macOS allowances and their evidence.
+Removing an allowance requires a regression through the actual sandboxed workload and selected companion version.
+A host resolver success is not worker-sandbox evidence.
+Keep rule-specific rationale beside the rule; track unresolved review in [TODO](TODO.md#sandbox-and-platforms).
 
-For maintenance, distinguish a rule duplicated by the pinned runner from one genuinely unnecessary for the workload.
-Removing an allowance needs evidence from the actual sandboxed workflow and relevant platform/runtime versions.
-Passing host-resolver tests is not worker-sandbox evidence.
-Historical observations and uncertain callers belong beside the rule in source, not as asserted public guarantees.
+## Where to look in source
 
-The remaining exception-evidence review is listed in [TODO](TODO.md#sandbox-and-platforms).
+| Concern                             | Entry points                                                                                                                                |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| MCP admission and presentation      | [server/arguments.rs](../src/server/arguments.rs), [server/presentation.rs](../src/server/presentation.rs)                                  |
+| Configuration capture               | [config/](../src/config/), [settings/](../src/settings/)                                                                                    |
+| Session startup and generations     | [server/startup.rs](../src/server/startup.rs), [server/sessions.rs](../src/server/sessions.rs), [worker_client.rs](../src/worker_client.rs) |
+| Evaluation and integrator ownership | [worker_client/evaluation.rs](../src/worker_client/evaluation.rs), [worker_client/integrator.rs](../src/worker_client/integrator.rs)        |
+| Interpreter coordination            | [worker/coordinator.rs](../src/worker/coordinator.rs), [python.rs](../src/python.rs), [sql.rs](../src/sql.rs)                               |
+| R graphics publication              | [r_graphics.rs](../src/r_graphics.rs), [r_graphics.c](../src/r_graphics.c)                                                                  |
+| Preparation and activation          | [resolver/preparation.rs](../src/resolver/preparation.rs), [worker_client/environment/](../src/worker_client/environment/)                  |
+| Native launch and relay             | [sandbox.rs](../src/sandbox.rs), [worker_client/process.rs](../src/worker_client/process.rs), [worker_relay.rs](../src/worker_relay.rs)     |
+| Recording and projections           | [transcript.rs](../src/transcript.rs), [transcript/](../src/transcript/)                                                                    |
 
-## Runtime integration details
-
-R and Python initialization and reentrant bridge calls use the worker's owning thread.
-R startup can mutate the native process environment; neither that thread nor the GIL serializes arbitrary native threads accessing it.
-
-R opens installed vignette files using native filename handling and passes their bytes to a callback using Rust's `html2text` crate, without Pandoc, knitr, rmarkdown, or a browser.
-Console removes the temporary converted file if a function pager raises an error.
-Observable text and encoding behavior belongs in [Language behavior](RUNTIME_REFERENCE.md#installed-documentation).
-
-## Internal variables: leave unset
-
-Internal transport/activation names are not supported configuration.
-In particular, do not use the following to choose permissions or runtimes:
-
-`MCP_CONSOLE_LANGUAGES`, `MCP_CONSOLE_SANDBOX`, `MCP_CONSOLE_SANDBOX_SETTINGS`, `MCP_CONSOLE_SANDBOX_CONFIG`, `MCP_CONSOLE_STARTUP_FILE`, `MCP_CONSOLE_LOCAL_RUNTIME`, `MCP_CONSOLE_MANAGED_PYTHON`, `MCP_CONSOLE_R_LIBRARY`, `MCP_CONSOLE_DYNAMIC_ENVIRONMENT_RESOLUTION`, `MCP_CONSOLE_MATPLOTLIB_CACHE`, `MCP_CONSOLE_MANAGED_TEMPDIR`, or `MCP_CONSOLE_TRUSTED_WARMUP`.
-
-The `MCP_CONSOLE_SIDEBAND_*`, `MCP_CONSOLE_INTERRUPT_HANDLE`, and `MCP_CONSOLE_INPUT_READY_HANDLE` families belong to the [worker protocol](WORKER_PROTOCOL.md).
-A marker does not create a sandbox.
-Use public `languages`, `python`, `r`, `requirements`, and sandbox configuration instead.
-
-Build-time `MCP_CONSOLE_SANDBOX_SOURCE` selects a pinned companion checkout during staging; it does not replace an installed runner.
-Cargo and `MCP_CONSOLE_TEST_*` values belong to build/test workflows, not this runtime interface.
-
-Implementation owners are [`console_paths.rs`](../src/console_paths.rs), [`resolver/cache.rs`](../src/resolver/cache.rs), [`resolver/python_configuration.rs`](../src/resolver/python_configuration.rs), [`python/startup.rs`](../src/python/startup.rs), and [`worker/coordinator.rs`](../src/worker/coordinator.rs).
-Keep detailed compatibility handling there rather than reproducing it across guides.
-
-## Recording ownership and failures
-
-One recording belongs to one Console process; numbered sessions identify actual worker lifetimes, including automatic replacements.
-The relay publishes `worker_started` only after acquiring its direct child.
-The server requires exactly one acquisition before readiness and rejects duplicate acquisition events as private-protocol failures.
-The server queues acquisition, readiness, and exit/signal evidence through the bounded recorder drain without changing generation ownership or retirement barriers.
-Journal writes do not run on the worker event dispatcher or delay its retirement join.
-Observed session, cell, and image identities are reserved when events enter the bounded recorder queue, independently of the journal writer.
-Consecutive pending text ranges in the same interval can share an event with the first observation timestamp; images and other events preserve their intervening boundaries.
-The output tape caches interval ownership, so collecting retained restart output does not query the journal.
-Raw capture handles and their publication registry use a separate lock from journal state; creating, appending, and closing interval files do not acquire the journal mutex.
-Image capture reserves bytes, file count, and MIME metadata against its own interval budget before preview admission; preview omission retains the saved file receipt.
-Assembled results can also contain images rejected from raw capture, recorded without image data or a fabricated file reference.
-Startup failure records carry a session number only when that startup acquired a worker.
-
-Before send, the recorder uses private temporary storage for the same journal, output logs, images, and projections.
-First-send publication relocates shared output writers while preserving producer ownership, sequence numbers, and observation timestamps.
-Output receipts resolve their public paths only after successful publication; failed publication leaves omitted text unavailable.
-It preserves the existing storage-root selection, identifier generation, permissions, and retention limits.
-`capture/events.jsonl` is the append-only journal underlying the Markdown and QMD projections.
-
-The output tape owns observed startup, cell, and post-cell boundaries within each worker lifetime.
-The worker's `cell_started` receipt begins execution capture at evaluator entry, after admission; a withheld source gets no executed-cell log.
-The `cell_started` capture event records the call and interval owner; withheld source remains in `tool_call` without an executed-cell association.
-Source admission, worker association, and settlement use that same bounded recorder queue without blocking MCP reception or worker event dispatch on journal I/O.
-Admitted source survives an initial response until association or evaluation settlement.
-`source_admitted` and `source_finished` follow server admission, which can begin before worker acquisition and settle without execution.
-The admission owner records settlement at its first terminal outcome, including operation failure and retirement before evaluation completion.
-They cannot be inferred from `cell_started` and `cell_ended`, which describe actual worker execution.
-`source_associated` identifies the owning worker without claiming that the source ran.
-Actual acquisition and dispatch associate source with its worker; validation rejection can associate otherwise unclaimed source only with the still-surviving addressed worker.
-Calls without source do not acquire source associations.
-Unsettled associations retain call identity and settlement flags, and the source projection retains source rather than complete requests or stdin.
-Both release settled call entries.
-Completion closes the cell interval, and the final startup or post-cell interval includes shutdown output.
-Confirmed completion follows protocol validation; cell entry observed during retirement still starts its capture interval.
-Worker termination closes the final interval and clears its owner before later process diagnostics arrive.
-If the relay omits a worker outcome, launcher retirement and joined output producers close that interval before replacement preparation or launch; no worker-outcome event is fabricated.
-The `image_retained` capture event records each saved image's owner, artifact ID, and file path.
-Capture events carry explicit owners and raw text byte ranges; preview receipts carry the same owners into assembled response fragments, including later polls and replacement responses.
-Combined text/image omission notices retain their common observed interval owner; mixed or unknown ownership is recorded as null.
-Image omission ownership is aggregated before per-interval receipts retire, with bounded state independent of the number of omitted images.
-Response assembly uses those receipts without waiting for the journal to rediscover ownership.
-
-Raw files live under `capture/sessions/NNN/`; recording-wide `transcript.md` and source-only `sessions/session-NNN.qmd` remain projections of the journal.
-Session documents follow actual worker lifetimes, including automatic replacements, and are created only when source is associated.
-Their metadata follows accepted live requirements and acquisition snapshots, including retained R declarations; replacement preparation does not rewrite a retiring session.
-The Markdown projection retains calls and assembled results, including previews and omission notices, while the journal retains routine protocol, delivery, and low-level lifecycle evidence.
-Integrator calls may omit their human-readable projections while preserving journal and raw capture.
-That choice moves from the recorded call into its evaluation owner, then into observed cell/post interval owners, so admission settlement cannot erase it before a late cell-entry receipt.
-Result fragments retain the same choice when later responses include their output; projection writers filter those fragments without changing the journal or delivery data.
-Completed interval files and images become read-only after their writers retire.
-The temporary-publication registry keeps weak references to active file handles and releases completed entries; publication copies completed files while relocating live producers.
-Process-wide files finalize only after retirement, delivery settlement, queued initial capture, and blocking result writers settle.
-Session QMD permissions finalize at that same barrier because source associations and metadata updates can follow worker termination.
-Capture completion ownership survives handler cancellation and delivery deadlines, including after a result writer releases the journal mutex.
-Finalization completes permissions on retained files even after recording or projection failure, without inventing a successful `recording_ended` event for disabled capture.
-
-A journal or artifact failure disables further recording without stopping computation.
-Queued and in-flight protocol, worker lifecycle, and output capture events share a bound of 1,024 events or 8 MiB of serialized event data.
-Exceeding either limit discards pending capture events and disables recording; it does not wait for the journal writer or close MCP input.
-The current write can finish before the recorder reports the failure, so the retained journal may end partway through the exchange.
-A raw-log failure affects that file.
-Failure of a derived projection disables the projections but can leave the journal and artifacts available.
-Diagnostics and notices report unavailable or partial retention.
-
-Journal events and generated projections are internal formats, not independently versioned public APIs.
-A journaled result records response assembly.
-Separate delivery events record whether a local transport write completed successfully, without claiming client acknowledgment or model observation.
-See [Output and delivery](#output-and-delivery) for ownership and [Open work](TODO.md) for retention and export gaps.
+Follow these owners into their modules.
+[Boundary tests](../tests/boundaries/README.md) provide executable evidence.
+Recognized user environment variables belong in the [environment reference](ENVIRONMENT.md); private transport and activation markers are not configuration or proof of enforcement.
 
 ## Developer terms
 
-**Server / controller:** The process speaking MCP.
-It owns admission, retained declarations, bounded responses, and recording.
-
-**Worker:** The process holding interpreter and database state.
-The built-in worker coordinates R, Python, and SQL on one execution thread.
-
-**Generation:** The admission and callback identity retained by lifecycle operations.
-Old input, callbacks, evaluations, and candidate commits must not reach its replacement.
-Automatic recovery can replace a worker within a generation; recording session numbers identify those distinct worker lifetimes.
-Connection checks continue to fence work when the generation is reused.
-
-**Relay:** The process translating worker sideband and standard streams, delivering interruption, and reaping the direct worker.
-It is not the native sandbox supervisor.
-
-**Sideband:** Private JSONL commands and semantic events, separate from stdin/stdout/stderr.
-
-**Native runner:** The verified private executable owning native policy enforcement, temporary storage, and its descendant-cleanup contract.
-
-**Preparation owner:** The machinery owning discovery/materializer processes and their cleanup.
-The server, not this owner, accepts declarations.
-
-**Candidate / activation:** A proposed environment and the step making it usable by a worker.
-Materialization, activation, and server acceptance are distinct.
-
-**Retirement / cleanup receipt:** Stopping an owned resource and obtaining confirmation that its owner's cleanup contract completed.
-Stream closure alone is not that confirmation.
-
-**Output cut:** A finite boundary selected for one response.
-It does not establish chronology across independent streams.
-
-**Execution host:** The machine or environment where the client, Console, and its files/processes run.
+| Term                         | Meaning                                                                                                              |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| Logical session              | A named registry entry with retained configuration, requirements, and worker ownership.                              |
+| Generation                   | The admission and callback identity fencing lifecycle operations; automatic recovery can replace a worker within it. |
+| Sideband                     | Private JSONL commands and semantic events, separate from interactive stdin and native streams.                      |
+| Candidate / activation       | A proposed environment and the step making it usable by the worker; server acceptance is separate.                   |
+| Retirement / cleanup receipt | Stopping an owned resource and confirming its owner's cleanup contract, beyond stream closure.                       |
+| Output cut                   | A finite response boundary in observed output.                                                                       |
+| Execution host               | The environment where Console and its files and processes run.                                                       |

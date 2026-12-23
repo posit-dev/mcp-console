@@ -5,7 +5,8 @@ use super::super::lifecycle::{
     RequirementChangeState, WorkerGeneration,
 };
 use super::super::{
-    Client, EnvironmentPreparationAdmissionFailure, PreparationOutcome, Response, WorkerState,
+    Client, EnvironmentPreparationAdmissionFailure, PreparationOutcome, ResolverOwner, Response,
+    SessionKind, WorkerState,
 };
 use super::requirements::{RequirementDelta, Requirements, push_duckdb_r_target};
 use super::resolution::EnvironmentResolutionFailure;
@@ -14,8 +15,8 @@ use super::state::{Environment, commit_managed_r};
 pub(in crate::worker_client) enum PrepareResult {
     Prepared,
     RestartRequired,
-    Failed(Response),
-    WorkerStopped(Response),
+    Failed { response: Response, message: String },
+    WorkerStopped { response: Response, message: String },
 }
 
 #[derive(Clone, Copy)]
@@ -31,10 +32,14 @@ impl Client {
         &self,
         requirements: Requirements,
     ) -> Result<PrepareResult, String> {
+        let activation = self.activate_session()?;
         let client = self.clone();
-        tokio::task::spawn_blocking(move || client.prepare_blocking(requirements))
-            .await
-            .map_err(|error| format!("requirement preparation task failed: {error}"))?
+        tokio::task::spawn_blocking(move || {
+            let _activation = activation;
+            client.prepare_blocking(requirements)
+        })
+        .await
+        .map_err(|error| format!("requirement preparation task failed: {error}"))?
     }
 
     fn prepare_blocking(&self, requirements: Requirements) -> Result<PrepareResult, String> {
@@ -63,54 +68,38 @@ impl Client {
             .environment
             .as_ref()
             .ok_or_else(|| "managed requirements are unavailable".to_string())?;
-        let active_operation = self
-            .evaluation()?
-            .as_ref()
-            .map(|active| active.evaluation.clone());
-        if let Some(active) =
-            active_operation.filter(|_| !matches!(intent, PreparationIntent::StartupEvaluation))
-        {
-            let environment = match environment.try_lock() {
-                Ok(environment) => environment,
-                Err(std::sync::TryLockError::WouldBlock) => {
-                    return Err(active.reject_preparation_message().to_string());
-                }
-                Err(std::sync::TryLockError::Poisoned(_)) => {
-                    return Err("worker environment lock poisoned".to_string());
-                }
-            };
-            self.ensure_generation(generation)?;
-            let delta = RequirementDelta::calculate(&environment, requirements)?;
-            if delta.is_empty() {
-                return Ok(PrepareResult::Prepared);
-            }
-            self.require_explicit_restart(&delta)?;
-            if self.0.python_only {
-                self.validate_live_native_delta(&environment, &delta)?;
-            }
-            if matches!(intent, PreparationIntent::Standalone)
-                && self.requirement_change_state(generation)?
-                    == RequirementChangeState::RestartRequired
-            {
-                return Ok(PrepareResult::RestartRequired);
-            }
-            return Err(active.reject_preparation_message().to_string());
-        }
-        // Unchanged declarations do not wait for bootstrap. Recalculate after
-        // admission because bootstrap callbacks can change the environment.
-        // An idle resolver callback can own this lock. Let operation admission
-        // reject that conflict instead of waiting for the callback's resolution.
+        let active = self
+            .current_evaluation()?
+            .filter(|_| !matches!(intent, PreparationIntent::StartupEvaluation));
+        // Only a prepared declaration can satisfy a request without admission.
+        // Do not wait for a worker callback that owns the environment lock.
         match environment.try_lock() {
-            Ok(environment) => {
+            Ok(environment) if environment.pending_packages().is_none() => {
                 self.ensure_generation(generation)?;
-                if RequirementDelta::calculate(&environment, requirements.clone())?.is_empty() {
+                let delta = RequirementDelta::calculate(&environment, requirements.clone())?;
+                if delta.is_empty() {
                     return Ok(PrepareResult::Prepared);
                 }
+                if active.is_some() {
+                    self.require_explicit_restart(&delta)?;
+                    if self.0.python_only {
+                        self.validate_live_native_delta(&environment, &delta)?;
+                    }
+                    if matches!(intent, PreparationIntent::Standalone)
+                        && self.requirement_change_state(generation)?
+                            == RequirementChangeState::RestartRequired
+                    {
+                        return Ok(PrepareResult::RestartRequired);
+                    }
+                }
             }
-            Err(std::sync::TryLockError::WouldBlock) => {}
+            Ok(_) | Err(std::sync::TryLockError::WouldBlock) => {}
             Err(std::sync::TryLockError::Poisoned(_)) => {
                 return Err("worker environment lock poisoned".to_string());
             }
+        }
+        if let Some(active) = active {
+            return Err(active.evaluation.reject_preparation_message().to_string());
         }
         // Preparation owns admission and no evaluation is active. A delivered
         // completion can precede release of the evaluator's worker lock.
@@ -158,12 +147,22 @@ impl Client {
             .lock()
             .map_err(|_| "worker environment lock poisoned".to_string())?;
         self.ensure_generation(generation)?;
-        let delta = RequirementDelta::calculate(&environment, requirements)?;
+        let delta = match self.initial_requirement_delta(generation, &mut environment, requirements)
+        {
+            Ok(delta) => delta,
+            Err(failure) => {
+                return self.finish_environment_resolution_failure(generation, intent, failure);
+            }
+        };
         if delta.is_empty() {
             return Ok(PrepareResult::Prepared);
         }
+        // Named sessions can remain stopped after confirmed retirement. Their
+        // next declaration uses prestart preparation, with no live state to patch.
+        let stopped_named =
+            self.0.session_kind == SessionKind::Named && matches!(*worker, WorkerState::Stopped);
         self.require_explicit_restart(&delta)?;
-        if self.0.python_only && !replace_default {
+        if self.0.python_only && !replace_default && !stopped_named {
             match &*worker {
                 WorkerState::Initial => {}
                 WorkerState::Running(_) => {
@@ -188,13 +187,14 @@ impl Client {
                 );
             }
         };
-        if !delta.restart_required
+        if (!delta.restart_required || stopped_named)
             && self.requirement_change_state(generation)? == RequirementChangeState::RestartRequired
         {
             return Ok(PrepareResult::RestartRequired);
         }
         if !delta.restart_required
             && matches!(*worker, WorkerState::Stopped)
+            && !stopped_named
             && matches!(intent, PreparationIntent::Standalone)
         {
             return Ok(PrepareResult::RestartRequired);
@@ -210,13 +210,12 @@ impl Client {
                 r_changed,
                 ..
             } = delta;
+            if duckdb_changed && environment.started_with_installed_r {
+                return Err("DuckDB extension preparation requires a managed R environment; restart with compatible requirements".into());
+            }
+            let resolution = self.resolution(generation, ResolverOwner::Preparation);
             let managed_r = if r_changed {
-                match self.resolve_managed_r(
-                    generation,
-                    &environment.r_resolver,
-                    r_requirements,
-                    Vec::new(),
-                ) {
+                match resolution.resolve_managed_r(&environment.r_resolver, r_requirements) {
                     Ok(managed_r) => Some(managed_r),
                     Err(failure) => {
                         return self
@@ -228,8 +227,7 @@ impl Client {
             };
             if self.0.python_only && duckdb_changed && python_candidate.is_none() {
                 let extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
-                if let Err(failure) = self.resolve_python_duckdb_extensions_for_environment(
-                    generation,
+                if let Err(failure) = resolution.resolve_python_duckdb_extensions_for_environment(
                     &environment,
                     &extensions,
                     &[],
@@ -249,7 +247,7 @@ impl Client {
                 }
                 let duckdb_extensions = duckdb_extensions.iter().cloned().collect::<Vec<_>>();
                 if let Err(failure) =
-                    self.resolve_duckdb_extensions(generation, &targets, &duckdb_extensions, &[])
+                    resolution.resolve_duckdb_extensions(&targets, &duckdb_extensions, &[])
                 {
                     return self.finish_environment_resolution_failure(generation, intent, failure);
                 }
@@ -312,7 +310,11 @@ impl Client {
                 lifecycle.processes.resolver = None;
                 *environment = resolved;
                 self.record_accepted_python(&environment);
-                self.publish_requirements(&environment);
+                if stopped_named {
+                    self.publish_replacement_requirements(&environment);
+                } else {
+                    self.publish_requirements(&environment);
+                }
                 self.record_requirements(action, call_id, &environment);
                 Ok(PrepareResult::Prepared)
             }
@@ -559,21 +561,28 @@ impl Client {
                 if stop_worker {
                     return match self.stop_failed_worker(worker, generation) {
                         Ok(FailedWorkerStop::Stopped(outcome)) => {
+                            let message = error.clone();
                             self.0.output.push_failure(
                                 super::super::output::SendFailure::from(error)
                                     .worker_outcome(outcome)
                                     .worker_stopped(),
                             );
-                            Ok(PrepareResult::WorkerStopped(self.0.output.take()))
+                            Ok(PrepareResult::WorkerStopped {
+                                response: self.0.output.take(),
+                                message,
+                            })
                         }
                         Ok(FailedWorkerStop::RestartOwnsWorker) => Err(error),
                         Err(stop_error) => {
-                            self.0.output.push_failure(
-                                stop_error
-                                    .attach_to(super::super::output::SendFailure::from(error))
-                                    .worker_stopped(),
-                            );
-                            Ok(PrepareResult::WorkerStopped(self.0.output.take()))
+                            let failure = stop_error
+                                .attach_to(super::super::output::SendFailure::from(error))
+                                .worker_stopped();
+                            let message = failure.message.clone();
+                            self.0.output.push_failure(failure);
+                            Ok(PrepareResult::WorkerStopped {
+                                response: self.0.output.take(),
+                                message,
+                            })
                         }
                     };
                 }
@@ -585,16 +594,22 @@ impl Client {
 
     fn failed_preparation_response(&self, error: String) -> PrepareResult {
         let mut response = self.0.output.take();
-        response.push_tool_error(error);
-        PrepareResult::Failed(response)
+        response.push_tool_error(error.clone());
+        PrepareResult::Failed {
+            response,
+            message: error,
+        }
     }
 
     fn failed_pre_evaluation_resolution(&self, error: String) -> PrepareResult {
         let mut response = self.0.output.take_prelude();
         let mut failure = Response::default();
-        failure.push_tool_error(error);
+        failure.push_tool_error(error.clone());
         response.extend_cell_after_idle_prelude(failure);
-        PrepareResult::Failed(response)
+        PrepareResult::Failed {
+            response,
+            message: error,
+        }
     }
 
     fn commit_running_environment(

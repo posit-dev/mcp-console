@@ -13,7 +13,7 @@ pub(crate) struct SelectedPython {
 }
 
 pub(crate) fn initialize_selected(configuration: &super::NativePython) -> Result<bool, String> {
-    super::library::initialize(configuration)
+    super::library::initialize(configuration, std::env::var_os("RETICULATE_PYTHON"))
 }
 
 // Invoked once, after selection validation and before CPython runs any hooks.
@@ -116,6 +116,7 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
         return Ok(false);
     }
     super::library::mark_runtime_configured()?;
+    crate::worker::tools::runtime_ready()?;
     Ok(true)
 }
 
@@ -142,9 +143,10 @@ pub(crate) fn finish_initialization() -> Result<(), String> {
 pub(super) fn initialize_native(
     configuration: &super::NativePython,
     managed: bool,
+    reticulate_python: Option<std::ffi::OsString>,
 ) -> Result<bool, String> {
     let selected = &configuration.embedding;
-    initialize_selected(configuration)?;
+    super::library::initialize(configuration, reticulate_python)?;
     let result = setup_runtime(Path::new(&selected.libpython), managed);
     if !matches!(result, Ok(true)) {
         super::library::display_setup_exception()?;

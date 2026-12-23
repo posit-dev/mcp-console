@@ -15,7 +15,7 @@ from yaml12 import format_yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from support.previews import cell_output_path
+from support.previews import cell_output_path, live_recording_events
 from support.progress import normalize_elapsed, without_elapsed_result
 from support.requirements import (
     NATIVE_FIXTURES,
@@ -90,12 +90,18 @@ def test_materializes_records_only_for_console_use(
         temporary = Path(temporary_directory)
         unused_workspace = temporary / "unused"
         unused_workspace.mkdir()
+        # With no activation, an unusable recording destination stays silent.
         client = McpClient(
             binary,
-            execution.serve("--worker", str(zod)),
-            {**os.environ, "TMPDIR": str(unused_workspace)},
+            execution.serve("--no-config", "--worker", str(zod)),
+            {
+                **os.environ,
+                "TMPDIR": str(unused_workspace),
+                "MCP_CONSOLE_HOME": "relative",
+            },
             current_directory=unused_workspace,
             record_in_project=False,
+            use_home_configuration=True,
         )
         client.initialize_and_list_tools()
         assert not (unused_workspace / ".agents").exists(), unused_workspace
@@ -131,12 +137,7 @@ def test_materializes_records_only_for_console_use(
         assert (sessions[0] / "sessions/session-001.qmd").is_file(), sessions
         assert (sessions[0] / "capture/sessions/001").is_dir(), sessions
         assert (cell_output_path(sessions[0], 1)).read_text() == "zod: echo\n"
-        events = [
-            json.loads(line)
-            for line in (sessions[0] / "capture" / "events.jsonl")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        ]
+        events = live_recording_events(sessions[0])
         semantic_events = call_events(events)
         assert [event["event"] for event in semantic_events] == [
             "recording_started",
@@ -144,6 +145,14 @@ def test_materializes_records_only_for_console_use(
             "cell_output",
             "tool_result",
         ], events
+        console_version = (
+            subprocess.check_output([binary, "--version"], text=True)
+            .strip()
+            .removeprefix("mcp-console ")
+        )
+        assert semantic_events[0]["console_version"] == console_version
+        markdown = (sessions[0] / "transcript.md").read_text(encoding="utf-8")
+        assert f'"console_version": {json.dumps(console_version)}' in markdown
         assert semantic_events[1]["request"]["name"] == "send", semantic_events[1]
         client.finish()
 
@@ -204,8 +213,17 @@ def test_selects_existing_project_or_home_recording_directory(
             ) as client:
                 client.initialize_and_list_tools()
                 assert not (home / ".agents").exists()
+                assert not (project_console / "sessions").exists()
+                assert not console_home.exists()
+                # Reverse the project choice after launch, before activation.
+                if case == "console home":
+                    project_console.mkdir(parents=True)
+                elif case == "project with console home":
+                    project_console.rmdir()
                 client.send(r="preview huge line")
                 recording_root = project_console if in_project else console_home
+                other = console_home if in_project else project_console
+                assert not (other / "sessions").exists(), other
                 (session,) = (recording_root / "sessions").iterdir()
                 log = session / "capture/sessions/001/cell-001.txt"
                 assert log.is_file(), log
@@ -221,7 +239,7 @@ def test_selects_existing_project_or_home_recording_directory(
                     for block in client.transcript[-1]["result"]["content"]
                     if block["type"] == "text"
                 )
-                assert str(public_path) in text
+                assert f"; raw log: {public_path}]\n" in text
                 if case == "home":
                     assert not (workspace / ".agents").exists()
                 if in_project or "console home" in case:
@@ -246,23 +264,15 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         home = Path(os.fsdecode(os.fsencode(temporary) + b"/home-\xff"))
         workspace = root / "workspace"
         workspace.mkdir()
-        project_console = workspace / ".agents/console"
-        project_console.mkdir(parents=True)
-        (project_console / "config.yaml").write_text("{}\n", encoding="utf-8")
-        environment = os.environ | {"HOME": str(home)}
-        environment.pop("MCP_CONSOLE_HOME", None)
         with McpClient(
             binary,
-            ("serve", "--no-sandbox", "--worker", str(zod)),
-            environment=environment,
+            DIRECT.serve("--no-config", "--worker", str(zod)),
+            environment=os.environ | {"MCP_CONSOLE_HOME": str(home)},
             current_directory=workspace,
             record_in_project=False,
             use_home_configuration=True,
         ) as client:
             client.initialize_and_list_tools()
-            # Configuration was captured at launch; recording is selected on send.
-            (project_console / "config.yaml").unlink()
-            project_console.rmdir()
             client.send(r="echo echo")
             assert client.transcript[-1]["result"] == {
                 "content": [{"type": "text", "text": "zod: echo\n"}],
@@ -272,6 +282,7 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         assert stderr == (
             "mcp-console: transcript recording disabled: recording path must be UTF-8\n"
         ), stderr
+        assert not home.exists()
         assert not (workspace / ".agents/console/sessions").exists()
         transcript.append({"server stderr": stderr.strip()})
         return transcript
@@ -349,9 +360,24 @@ def test_updates_quarto_without_rereading_journal(
             journal = session / "capture" / "events.jsonl"
             journal.chmod(0o200)
             journal_read_disabled = True
+            # The harness cannot read this journal for a delivery receipt, so
+            # wait for the projection itself.
+            client.recording_receipts = False
 
             client.send(python="echo second")
-            quarto = (session / "sessions/session-001.qmd").read_text(encoding="utf-8")
+            projection = session / "sessions/session-001.qmd"
+            wait_for_checkpoint(
+                lambda: (
+                    projection
+                    if "echo second" in projection.read_text(encoding="utf-8")
+                    else None
+                ),
+                "second cell projected",
+                root=projection.parent,
+                client=client,
+                timeout=client.response_timeout,
+            )
+            quarto = projection.read_text(encoding="utf-8")
 
             journal.chmod(0o600)
             journal_read_disabled = False
@@ -478,6 +504,12 @@ def test_records_tool_calls_and_images(
         assert run_id.endswith(f"-{client.process.pid:010d}"), run_id
         assert session.name == run_id, (session, run_id)
         assert Path(events[0]["working_directory"]).samefile(workspace), events[0]
+        console_version = (
+            subprocess.check_output([binary, "--version"], text=True)
+            .strip()
+            .removeprefix("mcp-console ")
+        )
+        assert events[0]["console_version"] == console_version
         assert all(event["run_id"] == run_id for event in events), events
         assert all("schema_version" not in event for event in events), events
         assert events[1]["call_id"] == events[2]["call_id"] == 1, events
@@ -616,6 +648,7 @@ def test_records_tool_calls_and_images(
             if "request_id" in event:
                 event["request_id"] = "<request ID>"
         events[0]["working_directory"] = "<workspace>"
+        events[0]["console_version"] = "<Console version>"
         assert journal_text.endswith("\n"), journal_text
         assert markdown_text.endswith("\n"), markdown_text
         assert quarto_text.endswith("\n"), quarto_text
@@ -775,12 +808,7 @@ def test_keeps_recording_after_cell_output_failure(
             "zod: third\n"
         )
 
-        events = [
-            json.loads(line)
-            for line in (session / "capture" / "events.jsonl")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        ]
+        events = live_recording_events(session)
         semantic_events = call_events(events)
         assert [event["event"] for event in semantic_events] == [
             "recording_started",
@@ -828,17 +856,30 @@ def test_flushes_calls_and_keeps_unpolled_images(
             "zod-evaluation-started",
             client,
         )
+        client.await_received(waiting)
         session = next((workspace / ".agents/console" / "sessions").iterdir())
         journal = session / "capture" / "events.jsonl"
-
-        def live_events() -> list[dict]:
-            # Protocol capture can append after a response arrives. Decode only
-            # newline-terminated records, including when the tail splits UTF-8.
-            return [json.loads(line) for line in journal.read_bytes().split(b"\n")[:-1]]
-
         markdown = session / "transcript.md"
-        quarto = session / "sessions/session-001.qmd"
-        before_release = live_events()
+
+        def wait_for_link(target: str) -> None:
+            # The worker can run ahead of the recording writer. Each link
+            # follows both the file it names and the corresponding journal entry.
+            link = f"](<{target}>)".encode()
+            wait_for_checkpoint(
+                lambda: (
+                    markdown
+                    if markdown.exists() and link in markdown.read_bytes()
+                    else None
+                ),
+                f"{target} linked in the live transcript",
+                root=markdown,
+                client=client,
+            )
+
+        source = "sessions/session-001.qmd"
+        wait_for_link(source)
+        quarto = session / source
+        before_release = live_recording_events(session)
         assert [event["event"] for event in call_events(before_release)] == [
             "recording_started",
             "tool_call",
@@ -857,7 +898,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
 
         (started.parent / "zod-release-evaluation").touch()
         client.receive(waiting)
-        after_release = live_events()
+        after_release = live_recording_events(session)
         assert [event["event"] for event in call_events(after_release)] == [
             "recording_started",
             "tool_call",
@@ -893,9 +934,10 @@ def test_flushes_calls_and_keeps_unpolled_images(
             client,
         )
         (image_started.parent / "zod-release-image").touch()
-        wait_for_marker(temporary, "zod-image-processed", client)
+        image = "capture/sessions/001/cell-002-001.png"
+        wait_for_link(image)
 
-        final_events = live_events()
+        final_events = live_recording_events(session)
         assert [event["event"] for event in call_events(final_events)] == [
             "recording_started",
             "tool_call",
@@ -914,7 +956,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
         } == {
             "artifact_id": 1,
             "call_id": 2,
-            "path": "capture/sessions/001/cell-002-001.png",
+            "path": image,
             "mime_type": "image/png",
             "bytes": len(base64.b64decode(PNG_1X1)),
         }, artifact
@@ -940,7 +982,7 @@ def test_flushes_calls_and_keeps_unpolled_images(
             # Completion belongs to call 2 even when it precedes the next poll.
             if any(
                 event.get("event") == "cell_output" and event.get("call_id") == 2
-                for event in live_events()
+                for event in live_recording_events(session)
             ):
                 return journal
             return None
@@ -948,23 +990,23 @@ def test_flushes_calls_and_keeps_unpolled_images(
         wait_for_checkpoint(
             completed_image_output,
             "unpolled cell completion recorded",
-            root=journal.parent,
+            root=journal,
             client=client,
         )
-        completed_events = live_events()
+        completed_events = live_recording_events(session)
         completed_semantic = call_events(completed_events)
         assert [event["event"] for event in completed_semantic] == [
             *[event["event"] for event in call_events(final_events)],
             "cell_output",
         ], completed_events
         assert completed_semantic[-1]["call_id"] == 2, completed_semantic[-1]
-        client.send(timeout_ms=3_000)
+        client.send(session="default", timeout_ms=3_000)
         poll_result = client.transcript[-1]["result"]
         assert poll_result == {
             "content": [{"type": "image", "data": PNG_1X1, "mimeType": "image/png"}],
             "isError": False,
         }, poll_result
-        polled_events = live_events()
+        polled_events = live_recording_events(session)
         polled_semantic = call_events(polled_events)
         assert [event["event"] for event in polled_semantic] == [
             *[event["event"] for event in completed_semantic],
@@ -1254,7 +1296,7 @@ def test_records_early_calls_when_discovery_fails(binary: Path) -> Transcript:
                 )
                 client.send(r="stop('failed discovery ran the cell')", timeout_ms=0)
                 discovery.release()
-                response = client.send()
+                response = client.send(session="default")
                 assert response["isError"], response
                 assert "fixture R discovery failed" in last_result_text(client)
                 _, stderr = client.finish_with_standard_error(expected_exit_status=1)
@@ -1432,7 +1474,7 @@ def test_preserves_early_requirements_in_published_quarto(binary: Path) -> Trans
                     "[running; poll with an empty send]"
                 ), admitted
                 discovery.release()
-                result = client.send()
+                result = client.send(session="default")
                 assert not result["isError"], result
                 assert last_tool_text(client).endswith("[1] 42\n")
                 transcript = client.finish()

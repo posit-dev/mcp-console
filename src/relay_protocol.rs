@@ -18,9 +18,19 @@ pub(crate) struct EncodedBytes(String);
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RelayCommand {
+    Tools {
+        command: crate::worker_protocol::ToolCommand,
+    },
+    EvaluatePriority {
+        request_id: u64,
+        execution: crate::worker_protocol::PriorityExecution,
+        source: String,
+    },
     Evaluate {
         language: Language,
         source: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        text_results: bool,
     },
     PrepareR {
         library: String,
@@ -63,6 +73,13 @@ pub(crate) enum RelayCommand {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum RelayEvent {
+    Tools {
+        event: crate::worker_protocol::ToolEvent,
+    },
+    Priority {
+        request_id: u64,
+        event: crate::worker_protocol::PriorityEvent,
+    },
     #[serde(deserialize_with = "deserialize_payload_free")]
     CellStarted,
     WorkerStarted {
@@ -78,6 +95,8 @@ pub(crate) enum RelayEvent {
     },
     ConsoleOutput {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result: bool,
     },
     ConsoleDiagnostic {
         data: String,
@@ -134,9 +153,6 @@ pub(crate) enum RelayEvent {
     ExecutionError {
         error: crate::worker_protocol::ExecutionError,
     },
-    ExecutionResult {
-        text: String,
-    },
     Stdout {
         data: String,
     },
@@ -176,13 +192,15 @@ pub(crate) enum RelayEvent {
 impl From<WorkerMessage> for RelayEvent {
     fn from(message: WorkerMessage) -> Self {
         match message {
+            WorkerMessage::Tools { event } => Self::Tools { event },
+            WorkerMessage::Priority { request_id, event } => Self::Priority { request_id, event },
             WorkerMessage::CellStarted => Self::CellStarted,
             WorkerMessage::Ready => Self::Ready,
             WorkerMessage::RuntimeInitialized { interrupted } => {
                 Self::RuntimeInitialized { interrupted }
             }
             WorkerMessage::RInitialization { complete } => Self::RInitialization { complete },
-            WorkerMessage::ConsoleOutput { data } => Self::ConsoleOutput { data },
+            WorkerMessage::ConsoleOutput { data, result } => Self::ConsoleOutput { data, result },
             WorkerMessage::ConsoleDiagnostic { data } => Self::ConsoleDiagnostic { data },
             WorkerMessage::Image { data, mime_type } => Self::Image { data, mime_type },
             WorkerMessage::InputRequested { prompt } => Self::InputRequested { prompt },
@@ -214,7 +232,6 @@ impl From<WorkerMessage> for RelayEvent {
             }
             WorkerMessage::Completed => Self::Completed,
             WorkerMessage::ExecutionError { error } => Self::ExecutionError { error },
-            WorkerMessage::ExecutionResult { text } => Self::ExecutionResult { text },
         }
     }
 }

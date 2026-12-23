@@ -4,6 +4,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -16,12 +17,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from support.requirements import POSIX, SANDBOX, SQL, WORKER, requires
 from support.client import McpClient
 from support.evidence import compact_text
-from support.previews import compact_previews
+from support.previews import compact_previews, live_recording_events
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.linux_sandbox import retain_system_bwrap
 from support.normalization import code
-from support.records import Transcript, TranscriptWithCompanions
-from support.resolvers import bare_runtime_environment
+from support.presentation import assert_tool_guidance
+from support.records import Transcript
+from support.tool_snapshots import ToolDiscovery, direct_name
+from support.resolvers import environment_without_r_preparation
 from support.suites import run_this_suite
 from support.snapshots import execution_snapshots
 
@@ -109,82 +112,85 @@ def test_invalid_send_has_no_external_effects(binary: Path) -> Transcript:
 @executions(DIRECT, SANDBOXED)
 def test_initializes_and_lists_tools(
     binary: Path, execution: Execution
-) -> TranscriptWithCompanions:
-    variants = {
-        "baseline": {},
-        "custom.yaml": {"custom": True},
-        "custom-sql.yaml": {"custom": True, "languages": ("sql",)},
-        "bare.yaml": {"bare": True},
-        "python-only.yaml": {"python_only": True},
-        "existing-python.yaml": {"python_only": True, "bootstrap_languages": "python"},
-        "automatic.yaml": {"python_resolution": "implicit"},
-        "configured-python-automatic.yaml": {
+) -> ToolDiscovery:
+    profiles = {
+        "default": {},
+        # Direct wire probes and SDK clients share the SDK's standard identity.
+        "modern": {"modern_client_info": {"name": "mcp", "version": "0.1.0"}},
+        "custom": {"custom": True},
+        "custom-sql": {"custom": True, "languages": ("sql",)},
+        "python-only": {"python_only": True},
+        "existing-python": {"python_only": True, "bootstrap_languages": "python"},
+        "automatic": {"python_resolution": "implicit"},
+        "configured-python-automatic": {
             "bootstrap_languages": "python",
             "python_resolution": "implicit",
         },
-        "fixed.yaml": {"python_resolution": "fixed"},
-        "configured-python-fixed.yaml": {
+        "fixed": {"python_resolution": "fixed"},
+        "configured-python-fixed": {
             "bootstrap_languages": "python",
             "python_resolution": "fixed",
         },
-        "configured-python.yaml": {"bootstrap_languages": "python"},
-        "python-managed.yaml": {"python_only": True, "python_managed": True},
-        "r-sql.yaml": {"bootstrap_languages": "r,sql"},
-        "sql.yaml": {"languages": ("sql",)},
-        "sql-python.yaml": {"languages": ("sql", "python")},
-        "configured-r-sql.yaml": {"languages": ("r", "sql")},
-        "r-only.yaml": {"bootstrap_languages": "r"},
+        "configured-python": {"bootstrap_languages": "python"},
+        "sql": {"languages": ("sql",)},
+        "sql-python": {"languages": ("sql", "python")},
+        "configured-r-sql": {"languages": ("r", "sql")},
+        "r-only": {"bootstrap_languages": "r"},
     }
-    if execution == SANDBOXED:
-        variants.update(
-            {
-                "client-sandbox.yaml": {"sandbox_profile": "inherit_codex"},
-                "configured-python-client-sandbox.yaml": {
-                    "bootstrap_languages": "python",
-                    "sandbox_profile": "inherit_codex",
-                },
-                "existing-python-client-sandbox.yaml": {
-                    "python_only": True,
-                    "bootstrap_languages": "python",
-                    "sandbox_profile": "inherit_codex",
-                },
-                "configured-python-writable.yaml": {
-                    "bootstrap_languages": "python",
-                    "writable": True,
-                },
-                "configured-python-workspace-writable.yaml": {
-                    "bootstrap_languages": "python",
-                    "writable": True,
-                    "sandbox_profile": "workspace",
-                },
-                "existing-python-writable.yaml": {
-                    "python_only": True,
-                    "bootstrap_languages": "python",
-                    "writable": True,
-                },
-                "existing-python-workspace-writable.yaml": {
-                    "python_only": True,
-                    "bootstrap_languages": "python",
-                    "writable": True,
-                    "sandbox_profile": "workspace",
-                },
-                "client-sandbox-python-only.yaml": {
-                    "sandbox_profile": "inherit_codex",
-                    "python_only": True,
-                },
-                "proxy.yaml": {"proxy": True},
-                "workspace-profile.yaml": {"sandbox_profile": "workspace"},
-                "workspace.yaml": {"workspace_profile": True},
-                "writable.yaml": {"writable": True},
-                "python-only-writable.yaml": {"python_only": True, "writable": True},
-                "automatic-writable.yaml": {
-                    "python_resolution": "implicit",
-                    "writable": True,
-                },
-                "custom-writable.yaml": {"custom": True, "writable": True},
-                "r-only-writable.yaml": {"bootstrap_languages": "r", "writable": True},
-            }
-        )
+    if execution == DIRECT:
+        variants = {
+            **profiles,
+            "modern-custom": profiles["modern"] | profiles["custom"],
+        }
+    else:
+        # The same pairs drive the real probes and declare which recorded
+        # profile and permissions each sandboxed exchange must reproduce.
+        workspace_writable = "configured-python-workspace-writable"
+        launches = {
+            "baseline": {},
+            "client-sandbox": {"sandbox_profile": "inherit_codex"},
+            "proxy": {"proxy": True},
+            "workspace-profile": {"sandbox_profile": "workspace"},
+            "workspace": {"workspace_profile": True},
+            "writable": {"writable": True},
+            workspace_writable: {"writable": True, "sandbox_profile": "workspace"},
+        }
+        pairs = {
+            **{name: (name, "baseline") for name in profiles if name != "default"},
+            **{
+                name: ("default", name)
+                for name in launches
+                if name != workspace_writable
+            },
+            "configured-python-client-sandbox": ("configured-python", "client-sandbox"),
+            "existing-python-client-sandbox": ("existing-python", "client-sandbox"),
+            "client-sandbox-python-only": ("python-only", "client-sandbox"),
+            workspace_writable: ("configured-python", workspace_writable),
+            "existing-python-workspace-writable": (
+                "existing-python",
+                workspace_writable,
+            ),
+        }
+        for profile in (
+            "configured-python",
+            "existing-python",
+            "python-only",
+            "automatic",
+            "custom",
+            "r-only",
+        ):
+            pairs[f"{profile}-writable"] = (profile, "writable")
+        variants = {
+            name: profiles[profile] | launches[launch]
+            for name, (profile, launch) in pairs.items()
+        }
+    variants.update(
+        {
+            "bare": {"bare": True},
+            "python-managed": {"python_only": True, "python_managed": True},
+            "r-sql": {"bootstrap_languages": "r,sql"},
+        }
+    )
 
     # Each probe owns its workspace, client, and cleanup. Bound concurrency so
     # this discovery matrix keeps every real probe within the case deadline.
@@ -195,22 +201,29 @@ def test_initializes_and_lists_tools(
             )
             for name, options in variants.items()
         }
-        companions = {}
+        captures = {}
         for name, future in pending.items():
             try:
-                companions[name] = future.result()
+                captures[name] = future.result()
             except Exception as error:
                 for queued in pending.values():
                     queued.cancel()
                 error.add_note(f"discovery variant: {name}")
                 raise
-    baseline = companions.pop("baseline")
-    # Keep every real discovery probe, but compare the complete exchange
-    # instead of storing another byte-identical canonical transcript.
-    for name in ("bare.yaml", "python-managed.yaml"):
-        assert companions.pop(name) == baseline, name
-    assert companions.pop("r-sql.yaml") == companions["configured-r-sql.yaml"]
-    return TranscriptWithCompanions(baseline, companions)
+    # Keep aliases as independent probes and compare the complete exchanges.
+    baseline = "default" if execution == DIRECT else "baseline"
+    for name, owner in (
+        ("bare", baseline),
+        ("python-managed", baseline),
+        ("r-sql", "configured-r-sql"),
+    ):
+        assert json.dumps(captures.pop(name)) == json.dumps(captures[owner]), name
+    if execution == DIRECT:
+        return ToolDiscovery(
+            {direct_name(key): value for key, value in captures.items()},
+            modern={"modern.direct": "default", "modern-custom.direct": "custom"},
+        )
+    return ToolDiscovery(captures, launches=pairs)
 
 
 def _initializes_and_lists_tools(
@@ -228,14 +241,17 @@ def _initializes_and_lists_tools(
     sandbox_profile: str | None = None,
     bootstrap_languages: str | None = None,
     languages: tuple[str, ...] | None = None,
+    modern_client_info: dict[str, str] | None = None,
 ) -> Transcript:
-    environment = os.environ.copy()
-    environment.pop("MCP_CONSOLE_LANGUAGES", None)
-    if bootstrap_languages is not None:
-        environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
     with tempfile.TemporaryDirectory() as library:
-        if bare:
-            environment = bare_runtime_environment(environment, Path(library))
+        environment = (
+            environment_without_r_preparation(Path(library))
+            if bare
+            else os.environ.copy()
+        )
+        environment.pop("MCP_CONSOLE_LANGUAGES", None)
+        if bootstrap_languages is not None:
+            environment["MCP_CONSOLE_LANGUAGES"] = bootstrap_languages
         if python_only:
             python_bin = Path(library) / "bin"
             python_bin.mkdir()
@@ -297,8 +313,26 @@ def _initializes_and_lists_tools(
             workspace,
             record_in_project=False,
         ) as client:
-            client.initialize_and_list_tools()
+            protocol_metadata = {}
+            if modern_client_info is None:
+                client.initialize_and_list_tools()
+                server_info = client.transcript[0]["result"]["serverInfo"]
+            else:
+                protocol_metadata = {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": modern_client_info,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    }
+                }
+                discovered = client.request("server/discover", **protocol_metadata)
+                server_info = discovered["result"]["_meta"][
+                    "io.modelcontextprotocol/serverInfo"
+                ]
+                client.request("tools/list", **protocol_metadata)
             listed_tools = client.transcript[-1]["result"]["tools"]
+            version = subprocess.check_output([binary, "--version"], text=True).strip()
+            assert version == "mcp-console " + server_info["version"]
             assert [tool["name"] for tool in listed_tools] == ["send"], listed_tools
             send = listed_tools[0]
             instructions = client.transcript[0]["result"].get("instructions")
@@ -316,6 +350,8 @@ def _initializes_and_lists_tools(
             if languages is not None:
                 assert set(send["inputSchema"]["properties"]) == {
                     *languages,
+                    "note",
+                    "session",
                     "control",
                     "requirements",
                     "stdin",
@@ -347,6 +383,8 @@ def _initializes_and_lists_tools(
                     "r",
                     "python",
                     "sql",
+                    "note",
+                    "session",
                     "timeout_ms",
                     "control",
                     "stdin",
@@ -380,23 +418,8 @@ def _initializes_and_lists_tools(
                     not in python_guidance
                 ) == (python_resolution != "implicit")
             description = send["description"]
-            if not custom and {"r", "python", "sql"} <= properties.keys():
-                assert (
-                    "Choose whichever language makes each step easiest to express, "
-                    "even when earlier steps used another language. "
-                    "Switch between R, Python, and SQL cells, reusing results "
-                    "through the language bridges, or use reticulate within an "
-                    "R cell to combine R expressions with Python objects and "
-                    "function calls. For example, read a specialized format "
-                    "with a Python library, then continue with an R data frame "
-                    "to transform or summarize the data, fit a statistical "
-                    "model, or make a plot."
-                ) in description, description
-            assert (
-                "ir run script.R" in properties.get("r", {}).get("description", "")
-            ) == (not custom and "r" in send["inputSchema"]["properties"]), description
-            assert "Run one cell at a time" in description
-            assert "An error can leave earlier changes in place" in description
+            assert properties["session"]["type"] == "string"
+            assert properties["session"]["default"] == "default"
             assert f"`timeout_ms={properties['timeout_ms']['default']}`" in description
             assert '`requirements.action="add"`' in description
             for guidance in (description, properties["timeout_ms"]["description"]):
@@ -407,7 +430,6 @@ def _initializes_and_lists_tools(
             assert "active host resolver" not in properties["control"]["description"]
             if custom:
                 assert "custom-worker" in description
-                assert "does not supply built-in runtime packages" in description
                 assert "defaults include SQLite" not in description
             elif SQL.available and "sql" in properties:
                 if not {"r", "python"} <= properties.keys():
@@ -415,13 +437,9 @@ def _initializes_and_lists_tools(
                         "consider DuckDB SQL first"
                     )
                 assert "Results display automatically" in description
-                assert "CSV, Parquet, JSON/JSONL file globs" in description
-                assert "databases via extensions" in description
                 sql_description = send["inputSchema"]["properties"]["sql"][
                     "description"
                 ]
-                assert "read_json('data/*.json*')" in sql_description
-                assert "as tables, including nested fields" in sql_description
                 assert (
                     "bounded table previews that abbreviate long text cells"
                     in sql_description
@@ -436,6 +454,9 @@ def _initializes_and_lists_tools(
                             in description
                         )
                     r_description = properties["r"]["description"]
+                    assert "reticulate proxy" in r_description
+                    assert "bridged DB-API connection" in r_description
+                    assert "errors if" not in r_description
                     assert ".console$sql_last_result(n = 100)" in r_description
                     assert "returns a data frame" in r_description
                     assert "Arrow" not in r_description
@@ -497,33 +518,38 @@ def _initializes_and_lists_tools(
                 if not custom:
                     assert "SQL is not yet supported" in description
             # Inspection does not wait for preparation; it must leave the
-            # configured schema unchanged. Keep the handshake-only snapshot.
+            # configured schema unchanged. Keep the discovery-only snapshot.
             transcript = list(client.transcript)
+            preparation_metadata = protocol_metadata
             if sandbox_profile == "inherit_codex":
-                prepared = client.request(
-                    "tools/call",
-                    name="send",
-                    arguments={"requirements": {"action": "get"}},
-                    _meta={
+                preparation_metadata = {
+                    "_meta": {
+                        **protocol_metadata.get("_meta", {}),
                         "codex/sandbox-state": {
                             "permissionProfile": {
                                 "type": "managed",
                                 "file_system": {"type": "restricted", "entries": []},
                                 "network": "restricted",
                             }
-                        }
-                    },
-                )["result"]
-            else:
-                prepared = client.send(requirements={"action": "get"})
+                        },
+                    }
+                }
+            prepared = client.request(
+                "tools/call",
+                name="send",
+                arguments={"requirements": {"action": "get"}},
+                **preparation_metadata,
+            )["result"]
             assert not prepared.get("isError", False), prepared
-            assert client.request("tools/list")["result"] == transcript[2]["result"]
+            listed_again = client.request("tools/list", **protocol_metadata)["result"]
+            assert json.dumps(listed_again) == json.dumps(transcript[-1]["result"])
             client.finish()
             for response in transcript:
                 for tool in response.get("result", {}).get("tools", []):
                     tool["description"] = tool["description"].replace(
                         json.dumps(str(workspace))[1:-1], "<workspace>"
                     )
+            assert_tool_guidance(send, visible, custom=custom)
             return transcript
 
 
@@ -733,6 +759,8 @@ def test_limits_send_languages_from_environment(binary: Path) -> Transcript:
             assert send_properties.keys() == {
                 "r",
                 "sql",
+                "note",
+                "session",
                 "control",
                 "requirements",
                 "stdin",
@@ -800,7 +828,17 @@ def _reject_send_arguments(client: McpClient) -> None:
     assert result["isError"] is True, result
     assert result["content"][0]["text"] == (
         "failed to deserialize parameters: unknown field `wait_ms`, expected one "
-        "of `r`, `python`, `sql`, `control`, `requirements`, `stdin`, `timeout_ms`"
+        "of `r`, `python`, `sql`, `note`, `session`, `control`, `requirements`, `stdin`, `timeout_ms`"
+    ), result
+    result = client.send(
+        python="sentinel = -1",
+        note=42,
+        control="restart",
+        stdin="must not queue\n",
+    )
+    assert result["isError"] is True, result
+    assert result["content"][0]["text"] == (
+        "failed to deserialize parameters: invalid type: integer `42`, expected a string"
     ), result
     result = client.send(
         r="1",
@@ -927,8 +965,8 @@ def test_bounds_argument_decoding_errors(
             session = next((workspace / ".agents/console/sessions").iterdir())
             recorded = [
                 event["result"]
-                for line in (session / "capture/events.jsonl").read_text().splitlines()
-                if (event := json.loads(line))["event"] == "tool_result"
+                for event in live_recording_events(session)
+                if event["event"] == "tool_result"
             ]
             assert recorded == [*results, result]
             compact_previews(client, "éλ")

@@ -1,0 +1,37 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: |
+    import os
+    import sys
+
+    assert sys.getfilesystemencoding() == "ascii"
+    storage = os.environb[b"TMPDIR"] + b"/mcp-console-duckdb"
+    connection = _console.sql_connection()
+    spill = connection.execute("SELECT current_setting('temp_directory')").fetchone()[0]
+    assert spill.encode("utf-8") == storage + b"/spill"
+    connection.execute("SET threads = 1")
+    connection.execute("SET memory_limit = '16MB'")
+    connection.execute(
+        "CREATE TEMP TABLE spill_probe AS "
+        "SELECT i, hash(i) AS payload FROM range(2000000) AS t(i)"
+    )
+    print("DuckDB spills under the managed UTF-8 parent")
+result:
+  content:
+    - type: text
+      text: |
+        DuckDB spills under the managed UTF-8 parent
+  isError: false
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        answer
+        ------
+        42
+  isError: false

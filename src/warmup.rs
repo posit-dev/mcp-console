@@ -6,9 +6,9 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use rmcp::{
-    RoleClient, ServiceExt,
-    model::CallToolRequestParams,
-    service::{ClientInitializeError, Peer},
+    RoleClient,
+    model::{CallToolRequestParams, ClientConfig, Implementation, ProtocolVersion},
+    service::{ClientInitializeError, ClientLifecycleMode, ClientServiceExt, Peer},
 };
 use tokio::process::Command;
 
@@ -17,7 +17,7 @@ use crate::cli::ConfigOverrides;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
 // Private opt-in metadata; older servers can ignore the request and retain the
 // ordinary warmup checks without implementing another command or tool.
-pub(crate) const RUNTIME_META: &str = "io.github.t-kalinowski.mcp-console/warmup-runtime";
+pub(crate) const RUNTIME_META: &str = "io.github.posit-dev.mcp-console/warmup-runtime";
 // Private launch hint: old selected releases can ignore it and retain ordinary
 // preparation. Capture it before configuration can affect child environments.
 pub(crate) const PREPARATION_ENVIRONMENT: &str = "MCP_CONSOLE_TRUSTED_WARMUP";
@@ -41,28 +41,7 @@ pub(crate) fn run(
             command.arg(flag).arg(path);
         }
     }
-    for (flag, enabled) in [
-        ("--no-config", overrides.no_config),
-        ("--no-global-config", overrides.no_global_config),
-        ("--no-project-config", overrides.no_project_config),
-        ("--no-sandbox", no_sandbox),
-    ] {
-        if enabled {
-            command.arg(flag);
-        }
-    }
-    if let Some(path) = &overrides.config_file {
-        command.arg("--config-file").arg(path);
-    }
-    if let Some(path) = &overrides.values_file {
-        command.arg("--config-overrides-file").arg(path);
-    }
-    for value in &overrides.default_values {
-        command.arg("--default-config").arg(value);
-    }
-    for value in &overrides.values {
-        command.arg("-c").arg(value);
-    }
+    overrides.forward(command.as_std_mut(), no_sandbox);
     for root in writable_roots {
         command.arg("--writable-root").arg(root);
     }
@@ -96,15 +75,32 @@ fn check(mut command: Command, timeout: Duration) -> Result<bool, Box<dyn std::e
         let stdout = child.stdout.take().expect("piped server stdout");
         let stdin = child.stdin.take().expect("piped server stdin");
         let mut failures = 0;
-        match tokio::time::timeout(timeout, ().serve((stdout, stdin))).await {
+        let mut checked_runtimes = false;
+        let client = ClientConfig::new(
+            Default::default(),
+            Implementation::new("mcp-console-warmup", env!("MCP_CONSOLE_VERSION")),
+        );
+        let lifecycle = ClientLifecycleMode::Auto {
+            preferred_versions: vec![ProtocolVersion::LATEST],
+            legacy_version: Some(ProtocolVersion::LATEST_WITH_INITIALIZE),
+        };
+        match tokio::time::timeout(
+            timeout,
+            client.serve_with_lifecycle((stdout, stdin), lifecycle),
+        )
+        .await
+        {
             Ok(Ok(mut client)) => {
                 match tokio::time::timeout(timeout, client.list_all_tools()).await {
                     Ok(Ok(tools)) => {
+                        failures += report("Server", Ok(()));
                         if let Some(tool) = tools.iter().find(|tool| tool.name == "send") {
-                            failures += report("Server", Ok(()));
                             failures += check_languages(&client, tool, timeout).await;
+                            checked_runtimes = true;
                         } else {
-                            failures += report("Server", Err("send tool is missing".into()));
+                            // Discovery works with future tool surfaces. Runtime probes
+                            // require send's execution and polling contract.
+                            println!("Runtime warmup: SKIP (send tool is not available)");
                         }
                     }
                     Ok(Err(error)) => failures += report("Server", Err(error.to_string())),
@@ -168,7 +164,11 @@ fn check(mut command: Command, timeout: Duration) -> Result<bool, Box<dyn std::e
         };
         failures += report("Shutdown", shutdown);
         if failures == 0 {
-            println!("All checks passed. Runtime caches are warm.");
+            if checked_runtimes {
+                println!("All checks passed. Runtime caches are warm.");
+            } else {
+                println!("All available checks passed.");
+            }
         } else {
             let suffix = if failures == 1 { "" } else { "s" };
             println!("Warmup found {failures} failed check{suffix}.");
@@ -212,7 +212,8 @@ async fn check_languages(
         }
         println!("Checking {label}...");
         let deadline = tokio::time::Instant::now() + timeout;
-        match tokio::time::timeout_at(deadline, evaluate(client, Some((field, source)))).await {
+        match tokio::time::timeout_at(deadline, evaluate(client, tool, Some((field, source)))).await
+        {
             Ok(Ok((output, is_error, _))) => {
                 let succeeded = !is_error
                     && if field == "sql" {
@@ -239,7 +240,8 @@ async fn check_languages(
                         // A successful empty send confirms discovery and startup
                         // settled. Absence alone can skip R; unknown capabilities,
                         // preparation errors, and runtime failures remain failures.
-                        match tokio::time::timeout_at(deadline, evaluate(client, None)).await {
+                        match tokio::time::timeout_at(deadline, evaluate(client, tool, None)).await
+                        {
                             Ok(Ok((_, false, Some(false)))) => {
                                 println!("R: SKIP (not installed)");
                                 continue;
@@ -282,6 +284,7 @@ async fn check_languages(
 
 async fn evaluate(
     client: &Peer<RoleClient>,
+    tool: &rmcp::model::Tool,
     cell: Option<(&str, &str)>,
 ) -> Result<(String, bool, Option<bool>), String> {
     let mut arguments = serde_json::Map::from_iter(
@@ -291,6 +294,11 @@ async fn evaluate(
     let mut output = String::new();
     let mut is_error = false;
     loop {
+        // Warmup observes the default session. Older or configured interfaces
+        // can omit session selection from their advertised parameters.
+        if tool.input_schema["properties"].get("session").is_some() {
+            arguments.insert("session".into(), "default".into());
+        }
         let mut request = CallToolRequestParams::new("send").with_arguments(arguments);
         if cell.is_none() {
             let mut metadata = rmcp::model::RequestMetaObject::new();
@@ -323,6 +331,9 @@ async fn evaluate(
                 .and_then(serde_json::Value::as_bool);
             return Ok((output, is_error, r_available));
         }
+        // Status notices are complete lines without a trailing newline. Keep
+        // the next reply separate without altering partial runtime output.
+        output.push('\n');
         // An observation timeout does not cancel or authorize replaying the cell.
         arguments = serde_json::Map::new();
     }

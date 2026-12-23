@@ -30,7 +30,11 @@ stderr: |
             Skip global and project configuration; still apply --default-config
             and -c settings
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
             KEY=VALUE assignments
@@ -87,7 +91,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
@@ -179,7 +188,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
@@ -193,8 +207,11 @@ stdout: |
             Resolve defaults for a subsequent serve --no-sandbox launch
 
         --full
-            Include all configuration defaults and the complete editable tool
-            presentation
+            Include all configuration defaults
+
+        --editable
+            Preserve authored tool settings and omit generated tool descriptions
+            and schema
 
         --prune
             Include only settings that differ from built-in defaults (the default)
@@ -241,7 +258,7 @@ stdout: |
 
   Prints each configuration file and setting changed. Unrelated settings are
   preserved. Use --dry-run to preview or apply the changes manually.
-  Allows Console's send tool without individual approval, subject to client
+  Allows Console tools without individual approval, subject to client
   restrictions.
   Starts cache warming in the background; use --no-warmup to skip it.
   Codex launches default to the client's sandbox permissions; configuration files
@@ -280,7 +297,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
@@ -289,9 +311,6 @@ stdout: |
     -c, --config <KEY=VALUE>
             Override layered global and project configuration; repeat for ordered
             dotted KEY=VALUE assignments
-
-        --control-socket <PATH>
-            Listen for integrator JSONL requests on a private Unix socket
 
         --no-sandbox
             Run evaluated code and dependency resolution with host permissions
@@ -329,7 +348,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
@@ -340,9 +364,7 @@ stdout: |
             dotted KEY=VALUE assignments
 
         --language <LANG>
-            Source language for every execution in this kernel
-            
-            [possible values: r, python, sql]
+            Source language for every execution in this kernel (r, python, or sql)
 
         --connection-file <PATH>
             Jupyter connection file supplied by the kernel manager
@@ -387,7 +409,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted
@@ -462,7 +489,12 @@ stdout: |
             and -c settings
 
         --config-file <PATH>
-            Use only this YAML or JSON configuration file, then apply -c overrides
+            Use only the selected YAML or JSON files; repeat for ordered layers
+            before -c overrides
+
+        --optional-config-file <PATH>
+            Allow a selected --config-file path to be absent; paths match before
+            expansion
 
         --default-config <KEY=VALUE>
             Supply defaults below configuration files; repeat for ordered dotted

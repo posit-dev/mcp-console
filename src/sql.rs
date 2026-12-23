@@ -1,6 +1,30 @@
 mod py_dbapi;
 mod r_dbi;
 
+pub(crate) fn managed_duckdb_directory() -> Result<Option<String>, String> {
+    let Some(parent) = crate::worker::managed_tempdir() else {
+        return Ok(None);
+    };
+    let directory = std::path::Path::new(parent).join("mcp-console-duckdb");
+    // Create the directory using the runner's path, independent of runtime locale.
+    match std::fs::create_dir(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && directory.is_dir() => {}
+        Err(error) => {
+            return Err(format!(
+                "cannot create managed DuckDB storage at {}: {error}",
+                directory.display()
+            ));
+        }
+    }
+    Ok(Some(
+        directory
+            .to_str()
+            .expect("directory built from a UTF-8 managed tempdir")
+            .to_owned(),
+    ))
+}
+
 thread_local! {
     static R_BACKEND: std::cell::OnceCell<std::rc::Rc<r_dbi::Backend>> = const { std::cell::OnceCell::new() };
 }

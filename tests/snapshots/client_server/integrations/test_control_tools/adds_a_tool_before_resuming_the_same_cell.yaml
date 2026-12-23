@@ -1,0 +1,23 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: print('tools' in globals())
+result:
+  content:
+    - type: text
+      text: |
+        False
+  isError: false
+---
+send:
+  session: deps
+  python: |
+    name = tools.find(query="list issues")
+    tools[name](repo="demo")
+result:
+  content:
+    - type: text
+      text: |
+        [42]
+  isError: false

@@ -1,5 +1,6 @@
 """Retain one native SQL result and consume it through the public helpers."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -238,7 +239,9 @@ def test_python_consumes_preview_and_bounded_chunks(
 def test_r_duckdb_returns_driver_data_frames(
     binary: Path, execution: Execution
 ) -> Transcript:
-    with McpClient(binary, execution.serve()) as client:
+    # A local installation of arrow must not mask unsupported nanoarrow conversions.
+    environment = dict(os.environ, R_NANOARROW_WITHOUT_ARROW="true")
+    with McpClient(binary, execution.serve(), environment) as client:
         client.initialize_and_list_tools()
         client.expect(
             # fmt: r
@@ -431,12 +434,63 @@ def test_r_duckdb_returns_driver_data_frames(
         client.expect(
             # fmt: r
             r=code("""
-                configured <- DBI::dbConnect(duckdb::duckdb(), bigint = "integer64")
+                configured <- DBI::dbConnect(
+                  duckdb::duckdb(),
+                  bigint = "integer64",
+                  array = "matrix",
+                  map = "list_of"
+                )
                 .console$sql_connection(configured)
                 """),
         )
         client.send(
-            sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big
+            sql="""SELECT xs, [xs] AS nested, 'abc'::BLOB AS payload,
+                CASE WHEN xs IS NOT NULL THEN [9007199254740993::BIGINT] END AS big
+            FROM (VALUES (NULL), ([1, 2]), ([]), ([3, NULL])) AS t(xs)"""
+        )
+        preview = last_tool_text(client)
+        assert "[1, 2]" in preview and "[[3, NULL]]" in preview, preview
+        assert "[9007199254740993]" in preview, preview
+        client.expect(
+            # fmt: r
+            r=code("""
+                data <- .console$sql_last_result()
+                stopifnot(identical(data$xs, list(NULL, 1:2, integer(), c(3L, NA_integer_))))
+                stopifnot(identical(data$nested, lapply(data$xs, list)))
+                """),
+        )
+        client.send(
+            sql="""SELECT [[i, i + 10]::BIGINT[2]] AS xs,
+                [{'pair': [i, i + 10]::BIGINT[2]}] AS records,
+                [['red', 'blue']::ENUM('red', 'blue')[2]] AS colors
+            FROM range(2) AS t(i)"""
+        )
+        preview = last_tool_text(client)
+        assert "[[0, 10]]" in preview and "[[1, 11]]" in preview, preview
+        assert "[[red, blue]]" in preview, preview
+        client.expect(
+            # fmt: r
+            r=code("""
+                colors <- .console$sql_last_result()$colors
+                pair <- factor(c("red", "blue"), levels = c("red", "blue"))
+                dim(pair) <- c(1L, 2L)
+                stopifnot(identical(colors, list(pair, pair)))
+                """),
+        )
+        client.send(
+            sql="""SELECT [['a'::BLOB, 'b'::BLOB]::BLOB[2]] AS blobs,
+                [MAP(['x'], [[1, 2]])] AS maps"""
+        )
+        preview = last_tool_text(client)
+        assert "[[a, b]]" in preview and "'value': [1, 2]" in preview, preview
+        client.send(sql="SELECT [1::VARIANT, FALSE::VARIANT] AS xs")
+        assert "mixed element types" in last_tool_text(client)
+        client.send(sql="SELECT [1, 2]::BIGINT[2] AS pair WHERE FALSE")
+        empty = last_tool_text(client)
+        assert "int64" in empty, empty
+        client.send(
+            sql="""SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+                [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
             FROM range(30) AS t(i)"""
         )
         client.expect(
@@ -445,13 +499,16 @@ def test_r_duckdb_returns_driver_data_frames(
             r=code("""
                 first <- .console$sql_last_result(5)
                 rest <- .console$sql_last_result()
-                expected <- DBI::dbGetQuery(configured,
-                  "SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big FROM range(30) AS t(i)")
+                expected <- DBI::dbGetQuery(configured, "
+                  SELECT i::INTEGER AS id, 9007199254740993::BIGINT AS big,
+                    [i, i + 10]::BIGINT[2] AS pair, [i::INTEGER] AS items
+                  FROM range(30) AS t(i)")
                 stopifnot(inherits(first$big, "integer64"))
                 stopifnot(identical(as.character(first$big), rep("9007199254740993", 5)))
                 # Binding driver batches can change their implicit row names.
                 # Compare all column values and types with the native driver.
-                stopifnot(identical(as.list(rbind(first, rest)), as.list(expected)))
+                stopifnot(identical(as.list(first), as.list(expected[1:5, ])))
+                stopifnot(identical(as.list(rest), as.list(expected[6:30, ])))
                 .console$sql_connection(NULL)
                 DBI::dbDisconnect(configured, shutdown = TRUE)
                 writeLines("connection type options apply to retrieved data frames")
@@ -536,9 +593,15 @@ def test_dbi_bounds_fetches_and_preserves_transactions(
                   cleared
                 })
                 sqlite <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
-                invisible(DBI::dbExecute(sqlite, "CREATE TABLE transaction_state (id INTEGER)"))
+                invisible(DBI::dbExecute(
+                  sqlite,
+                  "CREATE TABLE transaction_state (id INTEGER, payload BLOB)"
+                ))
                 DBI::dbBegin(sqlite)
-                invisible(DBI::dbExecute(sqlite, "INSERT INTO transaction_state VALUES (1)"))
+                invisible(DBI::dbExecute(
+                  sqlite,
+                  "INSERT INTO transaction_state (id) VALUES (1)"
+                ))
                 counted <- new("CountConnection", native = sqlite)
                 .console$sql_connection(counted)
                 """),
@@ -570,13 +633,15 @@ def test_dbi_bounds_fetches_and_preserves_transactions(
                 writeLines("DBI fetch bounds and native transaction retained")
                 """),
         )
-        client.send(sql="SELECT 1 AS id WHERE FALSE")
+        client.send(sql="SELECT id, payload FROM transaction_state")
+        assert "<binary>" in last_tool_text(client)
         client.expect(
             "empty DBI frame preserves columns\n",
             # fmt: r
             r=code("""
                 result <- .console$sql_last_result()
-                stopifnot(identical(names(result), "id"), nrow(result) == 0L)
+                stopifnot(identical(names(result), c("id", "payload")), nrow(result) == 0L)
+                stopifnot(inherits(result$payload, "blob"))
                 writeLines("empty DBI frame preserves columns")
                 """),
         )
@@ -694,6 +759,109 @@ def test_dbi_bounds_fetches_and_preserves_transactions(
                 .console$sql_connection(NULL)
                 DBI::dbDisconnect(sqlite)
                 DBI::dbDisconnect(next_connection)
+                """),
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
+def test_bridged_connections_preserve_results_and_transactions(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            requirements={"r": ["RSQLite"]},
+            # fmt: r
+            r=code("""
+                selected_r <- DBI::dbConnect(RSQLite::SQLite(), ":memory:")
+                # A list-backed DBI connection must cross the bridge by reference.
+                methods::setClass("ListSQLite", contains = c("SQLiteConnection", "list"))
+                selected_r <- methods::new("ListSQLite", selected_r)
+                invisible(DBI::dbExecute(selected_r, "CREATE TABLE values_table (id INTEGER)"))
+                DBI::dbBegin(selected_r)
+                invisible(DBI::dbExecute(selected_r, "INSERT INTO values_table VALUES (42)"))
+                .console$sql_connection(selected_r)
+                """),
+        )
+        client.expect(None, sql="SELECT id FROM values_table")
+        client.expect(
+            # fmt: python
+            python=code(r"""
+                def __getattr__(name):
+                    if name in ("R", "r"):
+                        return 123
+                    raise AttributeError(name)
+
+
+                # Converting this signature to R would fail on the embedded NUL.
+                def r(separator="\x00"):
+                    return 42
+
+
+                object = 43
+                borrowed_r = _console.sql_connection()
+                assert (r(), object) == (42, 43)
+                assert "R" not in globals() and __getattr__("R") == 123
+                """),
+        )
+        client.expect(r="stopifnot(identical(.console$sql_last_result()$id, 42L))")
+        client.expect(None, sql="SELECT id FROM values_table")
+        client.expect(
+            # fmt: python
+            python=code("""
+                _console.sql_connection(borrowed_r)
+                assert r() == 42
+                del r
+                assert r["function(con) identical(con, selected_r)"](borrowed_r)
+                """),
+        )
+        client.expect(
+            "bridged R selection discards results without committing\n",
+            # fmt: r
+            r=code("""
+                message <- tryCatch(.console$sql_last_result(), error = conditionMessage)
+                stopifnot(grepl("No retained", message, fixed = TRUE))
+                DBI::dbRollback(selected_r)
+                stopifnot(
+                  DBI::dbGetQuery(selected_r, "SELECT count(*) AS n FROM values_table")$n == 0
+                )
+                writeLines("bridged R selection discards results without committing")
+                """),
+        )
+        client.expect(
+            # fmt: python
+            python=code("""
+                import sqlite3
+
+                selected_python = sqlite3.connect(":memory:")
+                selected_python.execute("CREATE TABLE values_table (id INTEGER)")
+                selected_python.execute("INSERT INTO values_table VALUES (42)")
+                _console.sql_connection(selected_python)
+                """),
+        )
+        client.expect(None, sql="SELECT id FROM values_table")
+        client.expect(r="borrowed_python <- .console$sql_connection()")
+        client.expect(
+            python='assert _console.sql_last_result() == {"columns": ("id",), "rows": [(42,)]}'
+        )
+        client.expect(None, sql="SELECT id FROM values_table")
+        client.expect(r=".console$sql_connection(borrowed_python)")
+        client.expect(
+            "bridged Python selection discards results without committing\n",
+            # fmt: python
+            python=code("""
+                try:
+                    _console.sql_last_result()
+                except RuntimeError as error:
+                    assert "No retained" in str(error)
+                else:
+                    raise AssertionError("bridged selection retained unread rows")
+                assert selected_python.in_transaction
+                selected_python.rollback()
+                assert selected_python.execute("SELECT count(*) FROM values_table").fetchone() == (0,)
+                print("bridged Python selection discards results without committing")
                 """),
         )
         return client.finish()

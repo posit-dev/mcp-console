@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server.recording.test_intervals import events
+from support.previews import live_recording_events
 from support.normalization import normalize_recording
 from support.assertions import tool_text
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
@@ -87,8 +88,10 @@ def recording(root: Path) -> Path:
 def await_event(
     client: McpClient, root: Path, kind: str, predicate=lambda event: True
 ) -> dict:
+    recordings = root / ".agents/console/sessions"
+
     def observed():
-        paths = list((root / ".agents/console/sessions").glob("*/capture/events.jsonl"))
+        paths = list(recordings.glob("*/capture/events.jsonl"))
         if not paths:
             return None
         # Appends can be observed midway through their final JSONL frame.
@@ -104,7 +107,12 @@ def await_event(
         )
 
     return wait_for_checkpoint(
-        observed, f"recorded {kind}", root=root, client=client, recursive=True
+        observed,
+        f"recorded {kind}",
+        root=recordings,
+        client=client,
+        recursive=True,
+        watch_files=lambda: recordings.glob("*/capture/events.jsonl"),
     )
 
 
@@ -119,7 +127,7 @@ def test_invalid_completion_does_not_confirm_cell_end(binary: Path) -> Transcrip
         await_event(
             client, root, "worker_started", lambda event: event["session_id"] == 2
         )
-        result = client.send(timeout_ms=60000)
+        result = client.send(session="default", timeout_ms=60000)
         text = result["content"][0]["text"]
         assert result["isError"], result
         assert "worker completed with an outstanding input request" in text, text
@@ -184,7 +192,7 @@ def outcome_less_retirement(binary: Path, *, interval: str) -> Transcript:
         )
         diagnostic = b"".join(
             base64.b64decode(e["data"])
-            for e in events(recording(root))
+            for e in live_recording_events(recording(root))
             if e["event"] == "process_output"
         )
         assert diagnostic == b"replacement launch diagnostic\n", diagnostic

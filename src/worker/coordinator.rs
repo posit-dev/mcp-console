@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::io;
+use std::sync::OnceLock;
 
 #[cfg(all(test, unix))]
 use super::activity::CommandReadiness;
@@ -9,6 +10,14 @@ use super::r_integration::Integration;
 use super::{activity, bootstrap, core, interrupt};
 use crate::cell::{Cell, Language};
 use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+
+// The runner owns this directory for the worker's lifetime. Runtime startup
+// hooks and cells can change TMPDIR before a managed SQL connection opens.
+static MANAGED_TEMPDIR: OnceLock<String> = OnceLock::new();
+
+pub(crate) fn managed_tempdir() -> Option<&'static str> {
+    MANAGED_TEMPDIR.get().map(String::as_str)
+}
 
 struct Coordinator {
     writer: crate::sideband::Writer,
@@ -60,17 +69,15 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
         startup_path.as_deref(),
     )?;
     let startup = crate::settings::startup::Startup::from_file(startup_path.as_deref())?;
-    let temporary =
-        if std::env::var(crate::settings::MANAGED_TEMPDIR_ENVIRONMENT).as_deref() == Ok("1") {
-            Some(
-                std::env::var_os("TMPDIR")
-                    .ok_or("managed worker launch did not supply temporary storage")?,
-            )
-        } else {
-            None
-        };
+    if std::env::var(crate::settings::MANAGED_TEMPDIR_ENVIRONMENT).as_deref() == Ok("1") {
+        let temporary = std::env::var("TMPDIR")
+            .map_err(|_| "managed worker launch did not supply a UTF-8 temporary directory")?;
+        MANAGED_TEMPDIR
+            .set(temporary)
+            .map_err(|_| "managed worker temporary directory already configured")?;
+    }
     crate::python::configure_native_worker_environment(
-        temporary.as_deref().map(std::path::Path::new),
+        managed_tempdir().map(std::path::Path::new),
     )?;
     core::initialize(reader, writer.clone())?;
     let r = Integration::new(r_installation, selection.r_settings.clone())?;
@@ -131,6 +138,7 @@ impl Coordinator {
         let interrupted =
             interrupt::acknowledge_python_interrupt() || core::bootstrap_interrupted();
         core::set_bootstrapping(false);
+        super::tools::runtime_ready()?;
         finish_console_stdin_operation()?;
         if core::is_shutting_down() {
             return Ok(());
@@ -193,11 +201,19 @@ impl Coordinator {
         }
 
         match message {
-            ServerMessage::Evaluate { language, source } => {
+            ServerMessage::PriorityReady => super::priority::consume_r_wakeup(),
+            ServerMessage::EvaluatePriority { .. } | ServerMessage::Tools { .. } => {
+                unreachable!("concurrent commands are handled by ingress")
+            }
+            ServerMessage::Evaluate {
+                language,
+                source,
+                text_results,
+            } => {
                 self.r.check_interrupts();
-                self.writer.send(&WorkerMessage::CellStarted)?;
                 let result = evaluate_cell(
                     Cell { language, source },
+                    text_results,
                     &self.r,
                     &mut self.python,
                     &mut self.sql,
@@ -276,6 +292,7 @@ impl Coordinator {
 
 fn evaluate_cell(
     cell: Cell,
+    text_results: bool,
     r: &Integration,
     python: &mut crate::python::Runtime,
     sql: &mut crate::sql::Bridge,
@@ -287,7 +304,12 @@ fn evaluate_cell(
     if let Some(message) = take_worker_failure() {
         return Err(message);
     }
-    core::begin_cell(cell.language);
+    core::begin_cell(cell.language, text_results);
+    // Publish entry only after the idle event drain and foreground ownership.
+    // The controller can now admit reentrant R work without it starting idle
+    // ahead of this cell and consuming an interrupt addressed to the cell.
+    core::send_worker_message(&WorkerMessage::CellStarted)?;
+    super::tools::begin_cell();
     let nul_error = match cell.language {
         Language::R if cell.source.contains('\0') => Some("Error: R source cannot contain NUL\n"),
         Language::Sql if cell.source.contains('\0') => {
@@ -320,6 +342,7 @@ fn evaluate_cell(
         }
         result
     };
+    super::tools::finish_cell()?;
     core::finish_cell();
     finish_console_stdin_operation()?;
     if result.is_ok() && !core::is_shutting_down() {

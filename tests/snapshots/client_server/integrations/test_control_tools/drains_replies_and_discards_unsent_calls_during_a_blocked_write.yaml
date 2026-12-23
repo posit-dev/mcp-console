@@ -1,0 +1,40 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+
+    def read(path):
+        try:
+            return tools.read(path)
+        except _console.ToolError as error:
+            return error.code
+
+
+    pool = ThreadPoolExecutor(65)
+    batch = [pool.submit(read, str(i)) for i in range(18)]
+    tools.read("start")
+    writing = pool.submit(read, "x" * 900000)
+    print(sum(len(f.result()) for f in batch))
+    queued = [pool.submit(read, "queued") for _ in range(64)]
+    print(next(as_completed(queued)).result())
+result:
+  content:
+    - type: text
+      text: |
+        900000
+        busy
+  isError: false
+---
+send:
+  python: |
+    pool.shutdown()
+    assert writing.result() == "cancelled"
+    assert sum(f.result() == "cancelled" for f in queued) == 63
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

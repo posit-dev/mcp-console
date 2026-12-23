@@ -17,17 +17,27 @@ pub(crate) struct Reader {
 pub(crate) struct Writer(Arc<Mutex<Pipe>>);
 pub(crate) struct ChildEndpoints(OwnedHandle, OwnedHandle);
 
-pub(crate) fn bind(cancel: Event) -> io::Result<(Reader, Writer, ChildEndpoints)> {
+pub(crate) fn local() -> io::Result<(Reader, Writer)> {
+    let (reader, writer) = crate::windows::pipe(true, true)?;
+    Ok((
+        Reader::new(Pipe::from(reader)),
+        Writer(Arc::new(Mutex::new(Pipe::from(writer)))),
+    ))
+}
+
+pub(crate) fn bind(cancel: Event) -> io::Result<(Reader, Writer, ChildEndpoints, OwnedHandle)> {
     let (worker_reader, relay_writer) = crate::windows::pipe(true, true)?;
     let (relay_reader, worker_writer) = crate::windows::pipe(true, true)?;
     crate::windows::inherit(worker_reader.as_raw_handle(), true)?;
     crate::windows::inherit(worker_writer.as_raw_handle(), true)?;
+    let observer = relay_reader.try_clone()?;
     let reader = Pipe::from(relay_reader).with_cancel(cancel.clone());
     let writer = Pipe::from(relay_writer).with_cancel(cancel);
     Ok((
         Reader::new(reader),
         Writer(Arc::new(Mutex::new(writer))),
         ChildEndpoints(worker_reader, worker_writer),
+        observer,
     ))
 }
 
@@ -66,6 +76,19 @@ impl Reader {
         self.receive_with_messages(false)
     }
 
+    pub(crate) fn has_buffered_data(&self) -> bool {
+        self.buffer.has_buffered_data()
+    }
+
+    fn closed(&self) -> io::Error {
+        let message = if self.has_buffered_data() {
+            "worker sideband closed midway through a frame"
+        } else {
+            "worker sideband closed"
+        };
+        io::Error::new(io::ErrorKind::UnexpectedEof, message)
+    }
+
     fn receive_with_messages<T: DeserializeOwned>(&mut self, messages: bool) -> io::Result<T> {
         loop {
             if let Some(message) = self
@@ -84,18 +107,7 @@ impl Reader {
                 self.input.read(&mut chunk)
             };
             match read {
-                Ok(0) if self.buffer.has_buffered_data() => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "worker sideband closed midway through a frame",
-                    ));
-                }
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "worker sideband closed",
-                    ));
-                }
+                Ok(0) => return Err(self.closed()),
                 Ok(length) => self.buffer.append(&chunk[..length]),
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) => return Err(error),
@@ -142,12 +154,23 @@ impl Reader {
                 }
             }
             if remaining == 0 {
-                break; // An incomplete retiring tail is deliberately abandoned.
+                // Distinguish EOF from an inherited writer still holding a
+                // prefix open. Never read beyond the original snapshot.
+                if self.has_buffered_data()
+                    && let Err(error) = self.input.available()
+                {
+                    return Err(if error.kind() == io::ErrorKind::BrokenPipe {
+                        self.closed()
+                    } else {
+                        error
+                    });
+                }
+                break;
             }
             let mut chunk = [0; READ_CHUNK_SIZE];
             let length = remaining.min(chunk.len());
             match self.input.read(&mut chunk[..length]) {
-                Ok(0) => break,
+                Ok(0) => return Err(self.closed()),
                 Ok(length) => {
                     remaining -= length;
                     self.buffer.append(&chunk[..length]);

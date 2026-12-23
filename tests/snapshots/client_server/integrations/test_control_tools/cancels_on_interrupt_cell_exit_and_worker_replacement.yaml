@@ -1,0 +1,90 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: |
+    try:
+        tools.read("interrupted")
+    except KeyboardInterrupt:
+        print("interrupted")
+result:
+  content:
+    - type: text
+      text: |
+        interrupted
+  isError: false
+---
+send:
+  python: |
+    import threading
+
+
+    def background():
+        try:
+            tools.read("background")
+        except _console.ToolError as error:
+            failures.append(error.code)
+
+
+    failures = []
+    thread = threading.Thread(target=background)
+    thread.start()
+    tools.read("foreground")
+result:
+  content:
+    - type: text
+      text: |
+        'done'
+  isError: false
+---
+send:
+  python: thread.join(); print(failures)
+result:
+  content:
+    - type: text
+      text: |
+        ['cancelled']
+  isError: false
+---
+send:
+  python: tools.read('restart')
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  python: assert 'tools' not in globals()
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<mcp-console:python:e5>", line 1, in <module>
+        _console.ToolError: read (disconnected): Worker is shutting down
+        [active evaluation stopped by session restart request]
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+  isError: false
+---
+send:
+  python: tools.read('new')
+result:
+  content:
+    - type: text
+      text: |
+        'new'
+  isError: false

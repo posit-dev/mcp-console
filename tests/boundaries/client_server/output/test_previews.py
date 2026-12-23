@@ -19,7 +19,7 @@ from support.previews import (
     OMISSION,
     assert_preview,
     normalize_preview_paths,
-    recording_events,
+    live_recording_events,
     session_directory,
 )
 from support.client import McpClient
@@ -29,7 +29,7 @@ from support.checkpoints import (
     wait_for_worker_file,
     wait_for_checkpoint,
 )
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.r import startup_r_package
 from support.normalization import code
 from support.native import LOADER_VARIABLE, build_interposer
@@ -96,7 +96,7 @@ after final image
         for block in result["content"]:
             if block["type"] == "text":
                 block["text"] = block["text"].replace(session.name, "<run ID>")
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "\n[idle]"
         client.send(r="echo fresh")
         assert last_tool_text(client) == "zod: fresh\n"
@@ -182,6 +182,9 @@ def test_summarizes_empty_cell_after_oversized_startup_output(
                             "startup output recorded outside a cell",
                             root=sessions,
                             recursive=True,
+                            watch_files=lambda: sessions.glob(
+                                "*/capture/sessions/001/startup.txt"
+                            ),
                             client=client,
                         )
                         text = last_tool_text(client)
@@ -249,7 +252,7 @@ def test_bounds_metadata_for_alternating_tiny_events(binary: Path) -> Transcript
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_edits_mcp_unicode_preview_without_changing_raw_stream(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -290,13 +293,15 @@ def test_edits_mcp_unicode_preview_without_changing_raw_stream(
             assert (
                 cell_output_path(session_directory(client), 1 + 2 * call_id)
             ).read_bytes() == raw
-            assert client.send()["content"] == [{"type": "text", "text": "\n[idle]"}]
+            assert client.send(session="default")["content"] == [
+                {"type": "text", "text": "\n[idle]"}
+            ]
         normalize_preview_paths(client)
         return client.finish()
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_records_raw_unicode_newlines_and_literal_mcp_preview(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -337,7 +342,7 @@ def test_compacts_redraws_before_preview_limits(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_compacts_ansi_redraws_and_discards_oversized_controls(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -381,7 +386,7 @@ def test_compacts_ansi_redraws_and_discards_oversized_controls(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_reports_raw_and_rendered_counts_for_invalid_utf8(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -486,13 +491,13 @@ def test_preserves_active_prompt_and_state_after_text_flood(
         assert last_tool_text(client) == "\n[waiting for stdin]"
         control.send_control(0, "read_preview_input")
         control.wait_for(0, "preview_input_processed")
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "received answer\n", last_tool_text(client)
         return client.finish()
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_image_overflow_preserves_later_text_and_fitting_image(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -503,7 +508,7 @@ def test_image_overflow_preserves_later_text_and_fitting_image(
         content = client.transcript[-1]["result"]["content"]
         assert [block["type"] for block in content] == ["text", "image", "text"]
         session = session_directory(client)
-        capture = recording_events(session)
+        capture = live_recording_events(session)
         omitted, artifact = [e for e in capture if e["event"] == "image_retained"]
         path = Path(".agents/console/sessions") / session.name / omitted["path"]
         assert content[0]["text"] == (
@@ -538,7 +543,7 @@ def test_image_overflow_preserves_later_text_and_fitting_image(
 
 
 @requires(POSIX)
-@executions(DIRECT, SANDBOXED)
+@executions(RUNTIME)
 def test_validates_images_before_omitting_them(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -618,7 +623,7 @@ def test_combines_old_worker_and_replacement_cell_under_one_budget(
         )
         assert not result.get("isError", False), result
         normalize_preview_paths(client)
-        client.send()
+        client.send(session="default")
         assert last_tool_text(client) == "\n[idle]"
         return client.finish()
 
@@ -669,10 +674,7 @@ def test_keeps_partial_idle_utf8_out_of_cell_omission_counts(
             errors="replace"
         ) == idle
         assert (cell_output_path(session, 1)).read_text() == cell
-        events = [
-            json.loads(line)
-            for line in (session / "capture/events.jsonl").read_text().splitlines()
-        ]
+        events = live_recording_events(session)
         cell_summaries = [event for event in events if event["event"] == "cell_output"]
         assert cell_summaries[-1]["inline_omitted_bytes"] == cell_omitted
         normalize_preview_paths(client)

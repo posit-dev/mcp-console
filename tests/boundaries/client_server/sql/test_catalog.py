@@ -24,6 +24,7 @@ from support.normalization import (
 from support.r import (
     isolated_r_home,
     r_duckdb_snapshot_environment,
+    r_duckdb_view_environment,
     r_test_environment,
 )
 from support.records import McpTranscript, Transcript, TranscriptWithCompanions
@@ -675,7 +676,7 @@ def test_interrupts_running_sql_query(binary: Path, execution: Execution) -> Tra
 @requires(R, SQL)
 @executions(SANDBOXED)
 def test_resolves_r_bindings(binary: Path, execution: Execution) -> Transcript:
-    client = McpClient(binary, execution.serve())
+    client = McpClient(binary, execution.serve(), r_duckdb_view_environment())
     client.initialize_and_list_tools()
     # fmt: r
     r = code(r"""
@@ -684,8 +685,7 @@ def test_resolves_r_bindings(binary: Path, execution: Execution) -> Transcript:
           value = c(2L, 5L)
         )
         """)
-    client.send(r=r)
-    assert last_tool_text(client) == "[done]"
+    client.expect(r=r)
 
     sql = code(r"""
         SELECT label, value * 10 AS scaled
@@ -721,9 +721,9 @@ def test_resolves_r_bindings(binary: Path, execution: Execution) -> Transcript:
     sql = code(r"""
         SELECT value FROM live_rebound_measurements
         """)
-    client.send(sql=sql)
+    result = client.send(sql=sql)
     preview = last_tool_text(client)
-    assert preview.splitlines()[-1].split() == ["1", "7"]
+    assert preview.splitlines()[-1].split() == ["1", "7"], result
 
     # fmt: r
     r = code(r"""

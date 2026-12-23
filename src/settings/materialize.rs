@@ -41,18 +41,27 @@ pub(crate) fn configuration(
                 .expect("sandbox defaults")
                 .remove("network");
         }
-        // Removing explicit prose is safe only when this launch would regenerate
-        // the same text. Visibility defaults still remain enabled for pruning.
-        defaults["tool"] = serde_json::to_value(crate::server::materialized_tool(
-            languages,
-            captured.python.as_ref(),
-            policy,
-            no_sandbox,
-            uses_client_profile,
-            &captured.tool,
-            false,
-        ))
-        .expect("tool defaults");
+        if captured.preserve_tool_overrides {
+            // Adapter inspection must retain authorship, even when explicit
+            // text currently equals generated prose.
+            defaults
+                .as_object_mut()
+                .expect("configuration defaults")
+                .remove("tool");
+        } else {
+            // Removing explicit prose is safe only when this launch would regenerate
+            // the same text. Visibility defaults still remain enabled for pruning.
+            defaults["tool"] = serde_json::to_value(crate::server::materialized_tool(
+                languages,
+                captured.python.as_ref(),
+                policy,
+                no_sandbox,
+                uses_client_profile,
+                &captured.tool,
+                false,
+            ))
+            .expect("tool defaults");
+        }
     }
     let tool = crate::server::materialized_tool(
         languages,
@@ -63,7 +72,10 @@ pub(crate) fn configuration(
         &captured.tool,
         true,
     );
-    value["tool"] = serde_json::to_value(tool).expect("tool configuration");
+    if !captured.preserve_tool_overrides {
+        value["tool"] = serde_json::to_value(tool).expect("tool configuration");
+    }
+    value["sessions"] = json!({"max": captured.sessions.max});
     value
         .as_object_mut()
         .expect("configuration mapping")
@@ -189,7 +201,7 @@ fn prune(value: &mut Value, defaults: &Value) {
 /// Translate captured application permissions back to their public spelling.
 /// Missing filesystem policy retains runtime-owned cache/temporary grants.
 fn permissions(settings: &SandboxSettings) -> Value {
-    let mut result = json!({ "network": settings["network"], "tempdir": super::Tempdir::from_settings(settings).name() });
+    let mut result = json!({ "network": settings["network"], "tempdir": super::Tempdir::from_settings(settings).configuration() });
     if settings
         .get("extends")
         .is_some_and(|profile| profile == ":workspace")
@@ -201,11 +213,13 @@ fn permissions(settings: &SandboxSettings) -> Value {
         .and_then(|fs| fs.get("entries"))
         .and_then(Value::as_array)
     {
-        let mut filesystem = json!({ "read_only": [], "read_write": [], "deny": [] });
+        let mut filesystem = json!({ "read_only": [], "read_write": [], "deny": [], "read_only_if_exists": [], "deny_if_exists": [] });
         for entry in entries {
             let access = match entry["access"].as_str().expect("captured access") {
+                "read" if entry.get(super::IF_EXISTS).is_some() => "read_only_if_exists",
                 "read" => "read_only",
                 "write" => "read_write",
+                "deny" if entry.get(super::IF_EXISTS).is_some() => "deny_if_exists",
                 "deny" => "deny",
                 _ => unreachable!(),
             };

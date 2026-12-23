@@ -13,7 +13,7 @@ from support.execution import SANDBOXED, Execution
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code
 from support.processes import ProcessIdentity, child_process_identities
-from support.r import r_test_environment
+from support.r import isolate_system_reticulate, r_test_environment
 from support.requirements import R
 from support.python import virtualenv_python
 
@@ -468,7 +468,19 @@ def bare_runtime_environment(
     environment.pop("RETICULATE_PYTHON", None)
     for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
         environment[name] = str(library)
+    isolate_system_reticulate(environment, library)
     return environment
+
+
+def environment_without_r_preparation(directory: Path) -> dict[str, str]:
+    """Remove resolver executables and the installed reticulate bootstrap."""
+    if R.available:
+        environment, _ = r_test_environment()
+    else:
+        environment = os.environ.copy()
+    library = directory / "empty-library"
+    library.mkdir()
+    return bare_runtime_environment(environment, library)
 
 
 def python_inventory_client(
@@ -518,8 +530,7 @@ def python_inventory_client(
     client.initialize_and_list_tools()
     if not retain_initialization:
         client.transcript.clear()
-    client.send(requirements={"r": ["DBI"]})
-    assert last_result_text(client) == "[prepared]", client.transcript[-1]
+    client.expect("[prepared]", requirements={"r": ["DBI"]})
     arguments.write_text("", encoding="utf-8")
     if resolver_record is not None:
         resolver_record.write_text("", encoding="utf-8")
@@ -607,7 +618,7 @@ def resolve_public_python_version(
         )
         cat(result, "\n", sep = "")
         """)
-    client.send(r=r)
+    client.expect(None, r=r)
     return last_result_text(client)
 
 
@@ -666,8 +677,7 @@ def uv_tool_run_requirements(record: Path) -> list[list[str]]:
 
 
 def initialize_python_and_record_baseline(client: McpClient, record: Path) -> int:
-    client.send(python="None")
-    assert last_result_text(client) == "[done]"
+    client.expect(python="None")
     return len(uv_tool_run_requirements(record))
 
 
@@ -690,7 +700,8 @@ def resolve_managed_python(
         current_directory=workspace,
     ) as client:
         client.initialize_and_list_tools()
-        client.send(
+        client.expect(
+            None,
             # fmt: python
             python=code("""
                 import sys

@@ -599,16 +599,28 @@ def run(binary: Path, languages: list[str]) -> None:
         )
         assert rejected.returncode != 0, rejected
     with tempfile.TemporaryDirectory(prefix="console-jupyter-language-") as directory:
-        config = Path(directory) / "console.json"
+        root = Path(directory)
+        connection = root / "connection.json"
+        write_connection_file(str(connection))
+        config = root / "console.json"
         config.write_text(json.dumps({"languages": ["r"]}))
+        optional = root / "optional.json"
         rejected = subprocess.run(
             [
                 binary,
+                "--config-file",
+                optional,
+                "--default-config",
+                'languages=["python"]',
                 "kernel",
                 "--language",
                 "python",
                 "--connection-file",
-                "unused.json",
+                connection,
+                "--jupyter-python",
+                sys.executable,
+                "--optional-config-file",
+                optional,
                 "--config-file",
                 config,
             ],
@@ -618,7 +630,10 @@ def run(binary: Path, languages: list[str]) -> None:
             timeout=10,
             env=os.environ | {"MCP_CONSOLE_HOME": directory},
         )
-        assert rejected.returncode != 0 and "python" in rejected.stderr, rejected
+        assert rejected.returncode != 0, rejected
+        assert (
+            "kernel language python is disabled by configuration" in rejected.stderr
+        ), rejected
     for language in languages:
         with tempfile.TemporaryDirectory(prefix="console-jupyter-") as directory:
             root = Path(directory)

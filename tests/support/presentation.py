@@ -12,6 +12,14 @@ def descriptions(value: dict) -> Iterator[str]:
             yield from descriptions(item)
 
 
+def definition_title(languages: set[str]) -> str:
+    """The static tool title; a single-language interface names its language."""
+    names = {"r": "R", "python": "Python", "sql": "SQL"}
+    if len(languages) == 1:
+        return f"Run {names[next(iter(languages))]} code"
+    return "Run code"
+
+
 def without_descriptions(value: object) -> object:
     if isinstance(value, dict):
         return {
@@ -43,8 +51,11 @@ def assert_tool_guidance(tool: dict, languages: set[str], *, custom: bool) -> No
         )
         assert (instruction in r_description) == (not custom and "r" in languages)
     for instruction in (
+        "Run one cell at a time per session; collect its result before more code",
+        "Sessions can run concurrently",
         "An error can leave earlier changes in place",
-        "do not resubmit the cell",
+        "Poll without code; do not resubmit",
+        "Empty calls poll all sessions; supply `session` to select one",
         "use only trusted dependencies",
     ):
         assert instruction in description, description
@@ -87,10 +98,13 @@ def assert_tool_guidance(tool: dict, languages: set[str], *, custom: bool) -> No
                 "active native Python connection",
             ):
                 assert instruction in python, python
+            assert "bridged DBI connection" in python
+            assert "errors if" not in python
             if "r" in languages:
-                assert "errors if SQL uses R" in python
+                assert "opaque R DBI handle" in python
+                assert "r['DBI::dbGetQuery']" in python
             else:
-                assert "errors if another runtime owns SQL" in python
+                assert "opaque bridged handle" in python
                 assert "on Python-owned DuckDB" in python
                 assert "`r.name`" not in python
                 assert "R plot rules" not in python
