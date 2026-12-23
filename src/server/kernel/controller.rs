@@ -173,23 +173,22 @@ pub(super) async fn run(
     let cleanup = startup
         .shutdown(Instant::now() + crate::worker_client::WORKER_SHUTDOWN_GRACE)
         .await;
-    if let Some(mut execution) = active.take() {
-        let result = (&mut execution.task).await;
-        while let Ok(event) = events.try_recv() {
-            // Retirement may end input without publishing a cancellation event.
-            if !matches!(
-                event,
-                KernelEvent::InputRequested { .. } | KernelEvent::InputEnded
-            ) {
-                handle_event(
-                    event,
-                    Some(&mut execution),
-                    &runtime,
-                    &output,
-                    &mut controls,
-                );
-            }
+    let receipt = match &mut active {
+        Some(execution) => Some((&mut execution.task).await),
+        None => None,
+    };
+    // Exit finalizers can still publish for the last completed cell. Drain
+    // after retirement even when there is no execution left to finish.
+    while let Ok(event) = events.try_recv() {
+        // Retirement may end input without publishing a cancellation event.
+        if !matches!(
+            event,
+            KernelEvent::InputRequested { .. } | KernelEvent::InputEnded
+        ) {
+            handle_event(event, active.as_mut(), &runtime, &output, &mut controls);
         }
+    }
+    if let Some((execution, result)) = active.zip(receipt) {
         finish(execution, result, &output);
     }
     while controls.join_next().await.is_some() {}

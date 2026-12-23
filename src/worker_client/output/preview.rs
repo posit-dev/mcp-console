@@ -238,6 +238,13 @@ impl Preview {
         self.control(Control::new(text));
     }
 
+    pub(super) fn failure(&mut self, text: String) {
+        self.control(Control {
+            failure: true,
+            ..Control::new(text)
+        });
+    }
+
     fn control(&mut self, mut control: Control) {
         // A sealed interval can begin with a notice before it is composed with
         // earlier output. Apply its line boundary at that composition point too.
@@ -819,6 +826,7 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
 /// accounting when an unclaimed response is composed and bounded again.
 #[derive(Clone, Default)]
 pub(super) struct Control {
+    pub(super) failure: bool,
     head: String,
     tail: String,
     omitted: u64,

@@ -634,14 +634,40 @@ def worker_exit_checks(kernel: Kernel) -> None:
         import os
 
         print("before exit", flush=True)
+        input("name> ")
         os._exit(17)
         """)
     for silent in (True, False):
-        reply, output = kernel.execute(source, silent=silent)
+        request = kernel.client.execute(source, silent=silent, allow_stdin=True)
+        assert (
+            kernel.client.get_stdin_msg(timeout=30)["parent_header"]["msg_id"]
+            == request
+        )
+        kernel.client.input("Alice")
+        reply, output = kernel.collect(request)
         assert reply["status"] == "error" and reply["ename"] == "ConsoleError", reply
         assert "worker exited with status 17" in reply["evalue"], reply
-        assert "before exit" not in reply["evalue"] + "".join(reply["traceback"])
+        diagnostic = reply["evalue"] + "".join(reply["traceback"])
+        assert "before exit" not in diagnostic and "name> " not in diagnostic, reply
         assert text(output) == ("" if silent else "before exit\n"), output
+
+
+def r_shutdown_check(kernel: Kernel) -> None:
+    request = kernel.client.execute(
+        "reg.finalizer(.GlobalEnv, function(e) cat('finalizer'), onexit = TRUE)"
+    )
+    assert kernel.collect(request)[0]["status"] == "ok"
+    shutdown = kernel.shutdown(restart=False)
+    streams = []
+    while True:
+        message = kernel.client.get_iopub_msg(timeout=30)
+        parent = message["parent_header"].get("msg_id")
+        if parent == shutdown and message["msg_type"] == "shutdown_reply":
+            break
+        if message["msg_type"] == "stream":
+            assert parent == request, message
+            streams.append(message)
+    assert text(streams) == "finalizer", streams
 
 
 def suspended_read_check(kernel: Kernel) -> None:
@@ -949,7 +975,10 @@ def run(binary: Path, languages: list[str]) -> None:
                     )
                     prompt = replacement.client.get_stdin_msg(timeout=120)
                     assert prompt["parent_header"]["msg_id"] == pending, prompt
-                replacement.shutdown(restart=False)
+                if language == "r":
+                    r_shutdown_check(replacement)
+                else:
+                    replacement.shutdown(restart=False)
                 if pending is not None:
                     assert_error(*replacement.collect(pending))
             finally:
