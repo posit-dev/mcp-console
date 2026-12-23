@@ -68,7 +68,6 @@ impl ConsoleServer {
         tool_settings: crate::settings::Tool,
         session_settings: crate::settings::Sessions,
     ) -> Result<Self, String> {
-        let recording_directory = std::env::current_dir();
         let (languages, language_setting) = match visibility {
             Some(languages) => (languages, "languages"),
             None => (Languages::from_environment()?, LANGUAGES_ENV),
@@ -94,12 +93,7 @@ impl ConsoleServer {
         );
         let runtime = Arc::new(startup::Runtime {
             worker: crate::worker_client::Client::pending(session_pool.default_slot()),
-            transcript: crate::transcript::Transcript::pending(
-                recording_directory
-                    .as_ref()
-                    .cloned()
-                    .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-            ),
+            transcript: crate::transcript::Transcript::pending(sandbox.directory.clone()),
         });
         let prelaunch = worker.is_none();
         let uses_client_profile = sandbox
@@ -131,14 +125,14 @@ impl ConsoleServer {
                 } else {
                     sandbox.clone()
                 };
-                let configuration = if let Some(program) = worker.clone() {
+                if let Some(program) = worker.clone() {
                     crate::worker_client::ClientConfiguration::new(
                         program,
                         relay.clone(),
                         sandbox.no_sandbox,
                         sandbox.policy,
                     )
-                    .with_resolver_settings(sandbox.resolver)?
+                    .with_resolver_settings(sandbox.resolver)
                 } else {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
@@ -153,22 +147,8 @@ impl ConsoleServer {
                         &discovery,
                         diagnostics,
                         started,
-                    )?
-                };
-                let transcript = crate::transcript::Transcript::configured(
-                    recording_directory
-                        .as_ref()
-                        .cloned()
-                        .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-                    configuration.dynamic_resolution(),
-                    configuration.python_preparation(),
-                    !configuration.python_only(),
-                    configuration.startup_declaration(),
-                );
-                Ok(startup::PreparedRuntime {
-                    configuration,
-                    transcript,
-                })
+                    )
+                }
             },
         );
         if !uses_client_profile {

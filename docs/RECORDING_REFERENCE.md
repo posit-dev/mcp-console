@@ -5,9 +5,12 @@ For reading a recording, retrieving omitted output, or making a report, see [Rec
 
 ## Storage and retention
 
-If `.agents/console` already exists in the launch directory, recordings use `.agents/console/sessions/<run-id>/`.
-Otherwise they use `~/.agents/console/sessions/<run-id>/`; `MCP_CONSOLE_HOME` replaces that fallback Console directory.
-Console does not create a project `.agents` directory just to select project storage.
+Console chooses the recording directory once at launch, even with `--no-config`.
+If `.agents/console` is a directory in the launch directory, Console uses `.agents/console/sessions/<run-id>/`.
+Otherwise it uses `~/.agents/console/sessions/<run-id>/`.
+Set `MCP_CONSOLE_HOME` to replace that fallback Console directory.
+Console creates no directories to make this choice.
+Creating or removing `.agents/console` between launch and activation does not change it.
 There is no aggregate quota or automatic cleanup, so remove old recordings deliberately.
 
 ## Recording activation
@@ -142,7 +145,11 @@ A long-location notice may instead name a path relative to the selected Console 
 Recording can fail or fall behind while computation continues.
 A notice identifies files or artifacts that are unavailable or only partially retained; do not assume all output was saved.
 
-A background writer performs all recording I/O, so recording files can trail the replies that describe them.
+Console waits up to 5 seconds at launch to choose the recording directory.
+If the lookup times out, Console reports the failure on stderr and continues without recording for the rest of the process.
+It gives no recording path and ignores any late result.
+
+A background writer publishes and updates the recording, so recording files can trail the replies that describe them.
 Replies do not wait for the writer, except when an omission notice names retained files: the reply waits up to 5 seconds for the writer to reach them.
 If the writer is still behind, the notice gives the same path and adds `recording writer stalled; retained files may be missing or incomplete`.
 If the writer is still behind on the recording's first write, there is no directory yet, so the notice gives no path and adds `recording writer stalled; retained files are not yet published` instead; later notices give the path once the writer resumes.

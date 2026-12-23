@@ -7,13 +7,14 @@
 //! note, image, and requirement records retain that original worker association.
 //! A recorded result proves assembly, not local delivery or client observation.
 //!
+//! Before serving requests, wait up to `queue::WRITER_WAIT` for the directory
+//! lookup. Only the writer can publish the chosen path.
+//!
 //! The queue's drain thread performs recording I/O: journal lines, output-file
 //! appends and closes, images, publication, and projections. Handlers, worker
-//! output, and replies queue operations for it and return. Three waits remain,
-//! each bounded by `queue::WRITER_WAIT`: creating an output file, pacing a
-//! producer of file data, and a reply whose omission marker names retained
-//! files. A filesystem call that does not return therefore stalls recording,
-//! not ordinary use.
+//! output, and replies queue operations for it and return. The same limit
+//! bounds output file creation, pacing of file data and incoming requests,
+//! and the wait for retained files named by an omission marker.
 //!
 //! The integrator's `recording` request and finalization write under the same
 //! state lock and wait for it without a bound. Finalization follows producer
@@ -25,7 +26,11 @@ use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
 #[cfg(unix)]
+use std::os::fd::AsFd;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+#[cfg(windows)]
+use std::os::windows::io::AsHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,7 +51,7 @@ use serde_json::Value;
 mod event;
 mod files;
 mod queue;
-use files::{CaptureFile, CaptureStorage};
+use files::{CaptureFile, CaptureStorage, RecordingPaths};
 pub(crate) use queue::WriterState;
 use queue::{ProtocolEvents, QueuedEvent};
 mod markdown;
@@ -156,7 +161,6 @@ pub(crate) struct Transcript(
 );
 struct TranscriptState {
     started_at: DateTime<Utc>,
-    working_directory: Result<PathBuf, String>,
     dynamic_resolution: bool,
     python_preparation: bool,
     r_available: bool,
@@ -169,12 +173,10 @@ struct TranscriptState {
 struct ActiveTranscript {
     storage: Arc<CaptureStorage>,
     published: bool,
-    directory: PathBuf,
-    public_directory: Arc<Mutex<PathBuf>>,
+    paths: Arc<RecordingPaths>,
     writer: BufWriter<File>,
     projections: Option<markdown::Writers>,
     pending_projection_failure: Option<String>,
-    run_id: String,
     sequence: u64,
     call_sessions: BTreeMap<u64, CallAssociation>,
     finished: bool,
@@ -274,37 +276,36 @@ impl Transcript {
 
     #[cfg(test)]
     pub(crate) fn new(dynamic_resolution: bool) -> Self {
-        Self::configured(
-            std::env::current_dir(),
-            dynamic_resolution,
-            false,
-            true,
-            crate::worker_client::Declaration::default(),
-        )
+        let value = Self::pending(std::env::current_dir().unwrap());
+        let (mut state, _) = value.lock();
+        state.dynamic_resolution = dynamic_resolution;
+        state.r_available = true;
+        state.metadata_known = true;
+        drop(state);
+        value
     }
-    pub(crate) fn configured(
-        working_directory: std::io::Result<PathBuf>,
-        dynamic_resolution: bool,
-        python_preparation: bool,
-        r_available: bool,
-        startup_requirements: crate::worker_client::Declaration,
-    ) -> Self {
-        let storage = Arc::new(CaptureStorage::default());
+    pub(crate) fn pending(working_directory: PathBuf) -> Self {
+        let started_at = Utc::now();
+        let storage = Arc::new(CaptureStorage::new(working_directory, started_at));
+        let mut events = ProtocolEvents::default();
+        if let Err(error) = &storage.paths {
+            // Stop before any requests, even when worker startup is deferred.
+            events.stop(error.clone());
+            report_launch_failure(error);
+        }
         Self(
             Arc::new(Mutex::new(TranscriptState {
-                started_at: Utc::now(),
-                working_directory: working_directory
-                    .map_err(|e| format!("failed to find the current working directory: {e}")),
-                dynamic_resolution,
-                python_preparation,
-                r_available,
-                startup_requirements,
-                metadata_known: true,
+                started_at,
+                dynamic_resolution: false,
+                python_preparation: false,
+                r_available: false,
+                startup_requirements: Default::default(),
+                metadata_known: false,
                 storage: storage.clone(),
                 active: None,
-                failure: None,
+                failure: events.failure.clone(),
             })),
-            Arc::default(),
+            Arc::new(Mutex::new(events)),
             Arc::default(),
             storage,
             Arc::from("default"),
@@ -320,19 +321,13 @@ impl Transcript {
             Arc::from(session),
         )
     }
-    pub(crate) fn pending(working_directory: std::io::Result<PathBuf>) -> Self {
-        let value = Self::configured(working_directory, false, false, false, Default::default());
-        value.0.lock().expect("transcript lock").metadata_known = false;
-        value
-    }
-    pub(crate) fn configure(&self, configured: Self) {
-        let (configuration, _) = configured.lock();
+    pub(crate) fn configure(&self, configuration: &crate::worker_client::ClientConfiguration) {
         self.queue_event(QueuedEvent::Configure {
             session: self.4.to_string(),
-            dynamic_resolution: configuration.dynamic_resolution,
-            python_preparation: configuration.python_preparation,
-            r_available: configuration.r_available,
-            startup_requirements: configuration.startup_requirements.clone(),
+            dynamic_resolution: configuration.dynamic_resolution(),
+            python_preparation: configuration.python_preparation(),
+            r_available: !configuration.python_only(),
+            startup_requirements: configuration.startup_declaration(),
         });
     }
     #[cfg(unix)]
@@ -626,19 +621,11 @@ impl TranscriptState {
 
 impl ActiveTranscript {
     fn create(configuration: &TranscriptState) -> Result<Self, String> {
-        let working_directory = configuration
-            .working_directory
-            .as_ref()
-            .map_err(Clone::clone)?;
+        let paths = configuration.storage.paths.as_ref().map_err(Clone::clone)?;
+        let working_directory = &paths.working_directory;
         let started_at = configuration.started_at;
         let storage = configuration.storage.clone();
         let working_directory_text = working_directory.to_string_lossy();
-        // Keep incidental process-ID widths from shifting bounded output previews.
-        let run_id = format!(
-            "{}-{:010}",
-            started_at.format("%Y%m%dT%H%M%S%.9fZ"),
-            std::process::id()
-        );
         let directory = storage.directory()?;
         let journal = directory.join("capture/events.jsonl");
         let writer = create_private_file(&journal)
@@ -662,14 +649,12 @@ impl ActiveTranscript {
         };
 
         let mut transcript = Self {
-            public_directory: storage.public_directory.clone(),
             storage,
             published: false,
-            directory,
+            paths: paths.clone(),
             writer,
             projections,
             pending_projection_failure,
-            run_id,
             sequence: 0,
             call_sessions: BTreeMap::new(),
             finished: false,
@@ -695,44 +680,16 @@ impl ActiveTranscript {
 }
 
 impl ActiveTranscript {
-    fn publish(&mut self, working_directory: &Path) -> Result<(), String> {
-        if self.published {
-            return Ok(());
-        }
-        let project_console = working_directory.join(".agents/console");
-        let in_project = match std::fs::metadata(&project_console) {
-            Ok(metadata) => metadata.is_dir(),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) =>
-            {
-                false
-            }
-            Err(e) => return Err(format!("cannot inspect {}: {e}", project_console.display())),
-        };
-        let console = if in_project {
-            project_console
-        } else {
-            crate::console_paths::home_console_directory()?.ok_or("HOME is not set")?
-        };
-        let sessions = console.join("sessions");
-        let directory = sessions.join(&self.run_id);
-        let public = if in_project {
-            PathBuf::from(".agents/console/sessions").join(&self.run_id)
-        } else {
-            directory.clone()
-        };
-        if public.to_str().is_none() {
-            return Err("recording path must be UTF-8".into());
-        }
-        create_private_directory(&sessions, true)
+    fn publish(&mut self) -> Result<(), String> {
+        let destination = self.paths.destination.as_ref().map_err(Clone::clone)?;
+        let directory = &destination.directory;
+        let sessions = directory.parent().expect("recording sessions directory");
+        create_private_directory(sessions, true)
             .map_err(|e| format!("failed to create {}: {e}", sessions.display()))?;
-        create_private_directory(&directory, false)
+        create_private_directory(directory, false)
             .map_err(|e| format!("failed to create {}: {e}", directory.display()))?;
         self.writer.flush().map_err(|e| e.to_string())?;
-        self.storage.relocate(&directory)?;
+        self.storage.relocate(directory)?;
         self.writer = BufWriter::new(
             OpenOptions::new()
                 .append(true)
@@ -740,16 +697,16 @@ impl ActiveTranscript {
                 .map_err(|e| e.to_string())?,
         );
         if let Some(projections) = &mut self.projections
-            && let Err(error) = projections.relocate(&directory)
+            && let Err(error) = projections.relocate(directory)
         {
             self.projections = None;
             self.pending_projection_failure = Some(error);
         }
-        self.directory = directory;
         *self
+            .storage
             .public_directory
             .lock()
-            .map_err(|_| "recording path lock poisoned")? = public;
+            .map_err(|_| "recording path lock poisoned")? = destination.public.clone();
         self.published = true;
         self.storage.finish_publication()?;
         self.append(Event::RecordingActivated, Utc::now())
@@ -827,7 +784,7 @@ impl ActiveTranscript {
         self.sequence += 1;
         let envelope = Envelope {
             event,
-            run_id: &self.run_id,
+            run_id: &self.paths.run_id,
             sequence: self.sequence,
             at: timestamp(at),
         };
@@ -986,11 +943,32 @@ fn timestamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Nanos, true)
 }
 
+fn failure_line(error: &str) -> String {
+    format!("mcp-console: transcript recording disabled: {error}\n")
+}
+
 fn report_failure(error: &str) {
-    let _ = writeln!(
-        std::io::stderr().lock(),
-        "mcp-console: transcript recording disabled: {error}"
-    );
+    let _ = std::io::stderr()
+        .lock()
+        .write_all(failure_line(error).as_bytes());
+}
+
+fn report_launch_failure(error: &str) {
+    // Keep this write off the startup thread and out of the shared stderr
+    // lock. Other stderr users can still block on their own writes. Reporting
+    // is best effort if the thread or handle cannot be allocated.
+    let line = failure_line(error);
+    let _ = std::thread::Builder::new()
+        .name("recording diagnostic".into())
+        .spawn(move || {
+            #[cfg(unix)]
+            let stderr = std::io::stderr().as_fd().try_clone_to_owned();
+            #[cfg(windows)]
+            let stderr = std::io::stderr().as_handle().try_clone_to_owned();
+            if let Ok(handle) = stderr {
+                let _ = File::from(handle).write_all(line.as_bytes());
+            }
+        });
 }
 
 fn report_projection_failure(error: &str) {

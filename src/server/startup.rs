@@ -14,11 +14,6 @@ pub(super) struct Runtime {
     pub transcript: crate::transcript::Transcript,
 }
 
-pub(super) struct PreparedRuntime {
-    pub configuration: crate::worker_client::ClientConfiguration,
-    pub transcript: crate::transcript::Transcript,
-}
-
 #[derive(Clone)]
 pub(super) struct Startup {
     runtime: Arc<Runtime>,
@@ -32,7 +27,7 @@ pub(super) struct Startup {
 type Initializer = dyn Fn(
         &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
         crate::process_output::Diagnostics,
-    ) -> Result<PreparedRuntime, String>
+    ) -> Result<crate::worker_client::ClientConfiguration, String>
     + Send
     + Sync;
 
@@ -76,7 +71,7 @@ impl Startup {
         initialize: impl Fn(
             &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
             crate::process_output::Diagnostics,
-        ) -> Result<PreparedRuntime, String>
+        ) -> Result<crate::worker_client::ClientConfiguration, String>
         + Send
         + Sync
         + 'static,
@@ -157,8 +152,8 @@ impl Startup {
                     initialize_worker.clear_resolver_stop_handle(&generation)?;
                     // Early control calls can launch once worker configuration
                     // is published. Record its metadata before that boundary.
-                    task_recording.configure(prepared.transcript);
-                    initialize_worker.configure(prepared.configuration);
+                    task_recording.configure(&prepared);
+                    initialize_worker.configure(prepared);
                     if prelaunch {
                         initialize_worker.prelaunch(&generation);
                     }

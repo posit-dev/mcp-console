@@ -201,6 +201,12 @@ Logical names, generation IDs, and recording worker numbers have different purpo
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 A source admission is not evidence that the worker entered the cell.
 
+Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.
+The helper owns no recording state, so a late result cannot publish files or hold up shutdown.
+On timeout the recording queue starts disabled.
+A separate thread writes the diagnostic through its own stderr handle to avoid holding the shared stderr lock.
+Only the writer publishes the temporary capture on the first activating request.
+
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.
 Four waits on the writer remain, each bounded at 5 seconds: creating an output file, pacing a producer of output text or images behind a large backlog, pacing request intake behind queued request operations, and assembling a reply whose omission notice names retained files.
