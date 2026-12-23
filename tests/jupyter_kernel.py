@@ -27,6 +27,7 @@ from typing import Any
 
 import jupyter_client
 import psutil
+import zmq
 from jupyter_client import BlockingKernelClient
 from jupyter_client.connect import write_connection_file
 
@@ -399,6 +400,15 @@ def python_checks(kernel: Kernel) -> None:
     assert_error(*kernel.collect(request, prefix), "KeyboardInterrupt")
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
+
+    # A filtered subscriber needs its own welcome before it can rely on
+    # receiving messages on that topic.
+    subscriber = kernel.client.iopub_channel.socket
+    subscriber.setsockopt(zmq.UNSUBSCRIBE, b"")
+    subscriber.setsockopt(zmq.SUBSCRIBE, b"stream")
+    welcome = kernel.client.get_iopub_msg(timeout=30)
+    assert welcome["msg_type"] == "iopub_welcome", welcome
+    assert welcome["content"] == {"subscription": "stream"}, welcome
 
     kernel.client.stop_channels()
     kernel.client = kernel.connect()

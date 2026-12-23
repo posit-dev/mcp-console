@@ -98,9 +98,10 @@ class Kernel:
         identities: list[bytes] | None = None,
     ) -> dict[str, Any]:
         message = self.session.msg(kind, content, parent=parent)
-        identity = kind.encode() if channel == "iopub" else identities
+        if channel == "iopub" and identities is None:
+            identities = [kind.encode()]
         await self.sockets[channel].send_multipart(
-            self.session.serialize(message, ident=identity)
+            self.session.serialize(message, ident=identities)
         )
         return message
 
@@ -498,10 +499,13 @@ class Kernel:
                 if self.sockets["iopub"] in ready:
                     subscription = await self.sockets["iopub"].recv()
                     if subscription[:1] == b"\x01":
+                        # A filtered subscriber can only see its own topic.
+                        topic = subscription[1:]
                         await self.send(
                             "iopub",
                             "iopub_welcome",
-                            {"subscription": subscription[1:].decode()},
+                            {"subscription": topic.decode(errors="replace")},
+                            identities=[topic],
                         )
                 if self.sockets["control"] in ready and (
                     request := await self.receive("control")
