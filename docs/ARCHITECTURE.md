@@ -69,17 +69,21 @@ It has one default session and no control socket.
 Its source language is fixed by the launch arguments.
 
 [`kernel/controller.rs`](../src/server/kernel/controller.rs) owns the private command and event schema.
-Execution, exact UTF-8 input, interrupt, and shutdown commands carry request IDs.
+Commands originating from Jupyter messages carry request IDs.
+A Unix signal can request an interrupt without a reply.
 Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
 The raw subscription observes the existing output tape before MCP preview budgets apply.
 Each publication holds its share of the live output budget from the tape through the controller's pipe flush.
 An exhausted budget reports one error and requests interruption without blocking the worker event dispatcher.
 The adapter reads one event at a time alongside socket activity.
 Interrupt selection captures the current preparation or execution target before asynchronous delivery.
+Control requests receive their own busy and idle messages.
+The adapter acknowledges an interrupt promptly and waits for the active cell to settle before publishing idle, since Kallichore can advance its queue on any idle message.
 Input must match the active execution and an outstanding managed request.
 
 Jupyter transport setup precedes preparation, which starts with the first execution's stdin policy.
-After a worker exits, the controller waits for confirmed retirement and the next cell before starting a replacement with that cell's input policy.
+After a worker exits, the controller waits for confirmed retirement and the next cell before attempting replacement with that cell's input policy.
+The existing startup replay restrictions still apply.
 The native controller uses configured sandbox authority without MCP client metadata.
 Frontend disconnection does not close the private pipes or retire live objects.
 Private pipe closure or shutdown retires native resources, settles the execution collector, and finalizes recordings.

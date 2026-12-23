@@ -78,6 +78,7 @@ class Kernel:
             self.poller.register(socket, zmq.POLLIN)
         self.queue: deque[tuple[list[bytes], dict[str, Any]]] = deque()
         self.controls: dict[str, tuple[list[bytes], dict[str, Any]]] = {}
+        self.completed_interrupts: list[dict[str, Any]] = []
         self.input_commands: set[str] = set()
         self.active: Execution | None = None
         self.previous: Execution | None = None
@@ -99,7 +100,8 @@ class Kernel:
     ) -> dict[str, Any]:
         message = self.session.msg(kind, content, parent=parent)
         if channel == "iopub" and identities is None:
-            identities = [kind.encode()]
+            topic = f"stream.{content['name']}" if kind == "stream" else kind
+            identities = [topic.encode()]
         await self.sockets[channel].send_multipart(
             self.session.serialize(message, ident=identities)
         )
@@ -161,6 +163,7 @@ class Kernel:
             return
         if kind not in {"interrupt_request", "shutdown_request"}:
             return
+        await self.status(request, "busy")
         request_id = request["header"]["msg_id"]
         if kind == "shutdown_request":
             self.shutdown = identities, request
@@ -212,6 +215,7 @@ class Kernel:
                 "restart": request["content"]["restart"],
             }
             await self.send("control", "shutdown_reply", reply, request, identities)
+            await self.status(request, "idle")
             self.stop.set()
             return
         if kind == "reply":
@@ -232,6 +236,7 @@ class Kernel:
                 await self.send(
                     "control", "interrupt_reply", reply, request, identities
                 )
+                self.completed_interrupts.append(request)
             return
         execution = (
             self.active
@@ -370,8 +375,16 @@ class Kernel:
         return {"status": "ok", "history": entries}
 
     async def next_request(self) -> None:
+        # Clients wait for the interrupt's own idle, but Kallichore advances
+        # its queue on any idle. An acknowledgment can precede a deferred
+        # interrupt, so wait for the cell to finish before publishing idle.
+        if self.active is None:
+            for request in self.completed_interrupts:
+                await self.status(request, "idle")
+            self.completed_interrupts.clear()
         while (
             self.queue
+            and not self.controls
             and self.active is None
             and self.shutdown is None
             and self.ready is not None

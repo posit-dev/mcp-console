@@ -132,7 +132,11 @@ class Kernel:
                 return messages
 
     def collect(
-        self, request: str, prefix: list[dict[str, Any]] | None = None
+        self,
+        request: str,
+        prefix: list[dict[str, Any]] | None = None,
+        *,
+        control: bool = False,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         messages = (prefix or []) + self.until_idle(request)
         assert messages[0]["msg_type"] == "status", messages
@@ -140,7 +144,7 @@ class Kernel:
             {"execution_state": "busy"},
             {"execution_state": "idle"},
         ], messages
-        return self.reply(request)["content"], messages
+        return self.reply(request, control=control)["content"], messages
 
     def execute(
         self, code: str, **flags: Any
@@ -409,14 +413,26 @@ def python_checks(kernel: Kernel) -> None:
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
 
-    # A filtered subscriber needs its own welcome before it can rely on
-    # receiving messages on that topic.
+    # Client control futures need both the reply and parented status messages.
+    interrupt = kernel.client.session.msg("interrupt_request", {})
+    kernel.client.control_channel.send(interrupt)
+    reply, _ = kernel.collect(interrupt["header"]["msg_id"], control=True)
+    assert reply == {"status": "ok"}, reply
+
     subscriber = kernel.client.iopub_channel.socket
     subscriber.setsockopt(zmq.UNSUBSCRIBE, b"")
-    subscriber.setsockopt(zmq.SUBSCRIBE, b"stream")
-    welcome = kernel.client.get_iopub_msg(timeout=30)
-    assert welcome["msg_type"] == "iopub_welcome", welcome
-    assert welcome["content"] == {"subscription": "stream"}, welcome
+    for name in ("stdout", "stderr"):
+        topic = f"stream.{name}"
+        subscriber.setsockopt(zmq.SUBSCRIBE, topic.encode())
+        welcome = kernel.client.get_iopub_msg(timeout=30)
+        assert welcome["msg_type"] == "iopub_welcome", welcome
+        assert welcome["content"] == {"subscription": topic}, welcome
+        request = kernel.client.execute(f"written = sys.{name}.write('filtered')")
+        message = kernel.client.get_iopub_msg(timeout=30)
+        assert message["parent_header"]["msg_id"] == request, message
+        assert message["content"] == {"name": name, "text": "filtered"}, message
+        assert kernel.reply(request)["content"]["status"] == "ok"
+        subscriber.setsockopt(zmq.UNSUBSCRIBE, topic.encode())
 
     kernel.client.stop_channels()
     kernel.client = kernel.connect()

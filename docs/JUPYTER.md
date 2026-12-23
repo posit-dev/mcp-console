@@ -143,10 +143,11 @@ Interrupt a running execution with `POST /sessions/example/interrupt`.
 The control channel targets the active preparation or execution.
 After interrupting a running cell, the next cell can use the surviving session.
 If a cell exits the interpreter, the in-memory objects are lost.
-The next cell starts a replacement worker with its own input policy.
+Normally, the next cell starts a replacement worker with its own input policy.
+If configured startup code may already have run, even successfully, or R initialization did not finish, restart the kernel explicitly.
 If runtime discovery fails or is interrupted, the kernel retains the discovery error until restart.
 A later cell can retry package preparation after successful discovery.
-Console does not automatically replay submitted code or failed startup source.
+Console does not automatically replay submitted cells or configured startup code.
 
 Disconnecting `/sessions/example/channels` leaves the kernel and its objects alive.
 Reconnect through the same endpoint to continue using them.
