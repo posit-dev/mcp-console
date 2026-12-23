@@ -367,6 +367,22 @@ def python_checks(kernel: Kernel) -> None:
         output
     )
 
+    reply, output = kernel.execute(
+        code("""
+            def fail_plot(*args, **kwargs):
+                raise RuntimeError("plot failed")
+
+            figure = plt.figure()
+            figure.savefig = fail_plot
+            plt.show()
+            raise ValueError("later error")
+            """)
+    )
+    assert_error(reply, output, "RuntimeError")
+    assert reply["evalue"] == "plot failed"
+    assert text(output).endswith("ValueError: later error\n")
+    assert "plot failed" not in text(output)
+
     request = kernel.client.execute(
         "name = input('name> ')\nempty = input('empty> ')\nprint(repr((name, empty)))",
         allow_stdin=True,

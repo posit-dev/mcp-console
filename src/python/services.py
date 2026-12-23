@@ -68,10 +68,9 @@ def resolve_import(module: str, distribution: str) -> str:
 
 def report_execution_error(
     error: BaseException, message: str, traceback: list[str] | None = None
-) -> None:
-    # Reuse TracebackException's captured message. Calling str(error) again can
-    # execute user code and replace the exception while reporting it.
-    execution_error(
+) -> bool:
+    # Calling str(error) again could replace the exception with a user error.
+    retained = execution_error(
         json.dumps(
             {
                 "ename": type(error).__name__,
@@ -80,6 +79,7 @@ def report_execution_error(
             }
         )
     )
+    return bool(retained)
 
 
 def install_interrupt() -> None:
@@ -245,10 +245,10 @@ def display_sql(output: str) -> None:
         print(output)
 
 
-def traceback_writer() -> Callable[[str], object]:
+def traceback_writer(retained: bool) -> Callable[[str], object]:
     # Keep the write itself in the original exception reporter. User-defined
     # stderr methods can raise and expose the calling frames.
-    if sys.stderr is _console_stderr and text_results():
+    if retained and sys.stderr is _console_stderr and text_results():
         return record_traceback
     return sys.stderr.write
 

@@ -293,8 +293,8 @@ unsafe extern "C" fn execution_error(_: *mut PyObject, error: *mut PyObject) -> 
     dispatch_callback(CallbackThread::OutputOwner, |services| {
         let error = serde_json::from_str(&services.text(error)?)
             .map_err(|error| format!("invalid Python execution error: {error}"))?;
-        services.without_gil(|| worker::record_execution_error(error));
-        Ok(services.none())
+        let retained = services.without_gil(|| worker::record_execution_error(error));
+        Ok(unsafe { (services.api.long_from_long)(retained.into()) })
     })
 }
 

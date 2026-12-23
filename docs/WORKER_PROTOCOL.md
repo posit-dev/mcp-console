@@ -40,7 +40,9 @@ A usable worker emits `execution_error` before completion for an ordinary langua
 The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` and `silent` flags on `evaluate`.
 The first request also supplies that policy at worker launch so it covers bootstrap.
 The worker marks the corresponding `console_output` frames with `result: true` for default Python expression values and SQL previews.
-Python marks its own traceback rendering with `traceback: true` on `console_diagnostic` so the recording retains the text while Jupyter renders the structured error once.
+Python marks only the traceback for the retained structured error with `traceback: true` on `console_diagnostic`.
+The recording keeps the text while Jupyter renders that error once.
+Later exceptions in the same cell retain their stderr output.
 The relay preserves these fields.
 They are absent for ordinary MCP and control calls.
 A kernel worker bounds the structured `execution_error` to 1 MiB before sending it and marks any truncation.

@@ -89,7 +89,9 @@ pub(super) fn begin_cell(language: Language, kernel: Option<KernelRequest>) {
     };
 }
 
-pub(crate) fn record_execution_error(error: ExecutionError) {
+/// Only the first error is retained for the execution reply. Subsequent
+/// errors still need their own visible diagnostics.
+pub(crate) fn record_execution_error(error: ExecutionError) -> bool {
     if super::priority::active() {
         if let Some(Err(message)) =
             super::priority::publish(crate::worker_protocol::PriorityEvent::ExecutionError {
@@ -98,14 +100,15 @@ pub(crate) fn record_execution_error(error: ExecutionError) {
         {
             record_worker_failure(message);
         }
-        return;
+        return false;
     }
-    if cell_language().is_some() {
-        EXECUTION_ERROR
-            .lock()
-            .expect("execution error lock")
-            .get_or_insert(error);
+    if cell_language().is_none() {
+        return false;
     }
+    let mut recorded = EXECUTION_ERROR.lock().expect("execution error lock");
+    let first = recorded.is_none();
+    recorded.get_or_insert(error);
+    first
 }
 
 pub(super) fn take_execution_error() -> Option<ExecutionError> {

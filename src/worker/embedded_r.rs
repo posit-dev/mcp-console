@@ -16,7 +16,7 @@ use super::core::{
 };
 use super::input::{finish_console_stdin_operation, read_console_stdin};
 use crate::cell::Language;
-use crate::worker_protocol::ConsoleChannel;
+use crate::worker_protocol::{ConsoleChannel, ExecutionError};
 
 mod documentation;
 mod parse;
@@ -401,9 +401,8 @@ fn record_unwind_error() {
     let (name, message) =
         match REPL_CONDITION.with(|condition| condition.replace(ReplCondition::None)) {
             ReplCondition::StdinDisabled => {
-                return core::record_execution_error(
-                    crate::worker_protocol::ExecutionError::stdin_disabled(),
-                );
+                core::record_execution_error(ExecutionError::stdin_disabled());
+                return;
             }
             ReplCondition::Error(message) => ("RError", message),
             // Suppressed or redirected diagnostics need not reach our callback.
@@ -418,7 +417,7 @@ fn record_unwind_error() {
             // the observers. Never attribute R's retained error buffer to them.
             ReplCondition::None => ("RAbort", "R evaluation aborted".into()),
         };
-    super::core::record_execution_error(crate::worker_protocol::ExecutionError::new(name, message));
+    core::record_execution_error(ExecutionError::new(name, message));
 }
 
 #[allow(clippy::result_large_err)]

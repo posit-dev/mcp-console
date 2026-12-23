@@ -54,15 +54,16 @@ impl Backend {
     }
 
     pub(super) fn evaluate(&self, source: &str) -> Result<(), String> {
-        match self.0.evaluate_outcome(source)? {
-            EvaluationOutcome::Complete => {}
-            EvaluationOutcome::Error(message) => crate::worker::record_execution_error(
-                crate::worker_protocol::ExecutionError::new("SQLError", message),
-            ),
-            EvaluationOutcome::Interrupted => crate::worker::record_execution_error(
-                crate::worker_protocol::ExecutionError::new("KeyboardInterrupt", ""),
-            ),
-        }
+        let error = match self.0.evaluate_outcome(source)? {
+            EvaluationOutcome::Complete => return Ok(()),
+            EvaluationOutcome::Error(message) => {
+                crate::worker_protocol::ExecutionError::new("SQLError", message)
+            }
+            EvaluationOutcome::Interrupted => {
+                crate::worker_protocol::ExecutionError::new("KeyboardInterrupt", "")
+            }
+        };
+        crate::worker::record_execution_error(error);
         Ok(())
     }
 
