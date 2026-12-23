@@ -245,11 +245,9 @@ def display_sql(output: str) -> None:
         print(output)
 
 
-def display_traceback(traceback: list[str]) -> None:
-    text = "".join(traceback)
+def traceback_writer() -> Callable[[str], object]:
+    # Keep the write itself in the original exception reporter. User-defined
+    # stderr methods can raise and expose the calling frames.
     if sys.stderr is _console_stderr and text_results():
-        # Retain the rendered text for recording. The frontend renders the
-        # structured error, so the adapter need not publish another copy.
-        record_traceback(text)
-    else:
-        sys.stderr.write(text)
+        return record_traceback
+    return sys.stderr.write

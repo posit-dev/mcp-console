@@ -503,7 +503,7 @@ def _mcp_console_print_exception(
     remove_private_frames(error, rendered)
     traceback = _list(rendered.format())
     _services.report_execution_error(error, _str(rendered), traceback)
-    _services.display_traceback(traceback)
+    _services.traceback_writer()("".join(traceback))
 
 
 def _mcp_console_collect_plots(
