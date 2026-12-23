@@ -309,6 +309,13 @@ pub(crate) struct ExecutionError {
 }
 
 impl ExecutionError {
+    pub(crate) fn stdin_disabled() -> Self {
+        Self::new(
+            "StdinNotImplementedError",
+            "stdin is disabled for this execute request",
+        )
+    }
+
     pub(crate) fn new(name: &str, message: impl Into<String>) -> Self {
         Self {
             ename: name.into(),

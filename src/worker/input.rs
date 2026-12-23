@@ -278,13 +278,14 @@ pub(super) fn finish_console_stdin_operation() -> Result<(), String> {
 
 pub(crate) enum PythonInput {
     Line(Vec<u8>),
+    Disabled,
     Interrupted,
     Eof,
 }
 
 pub(crate) fn read_python_input(prompt: &str) -> Result<PythonInput, String> {
     if core::reject_disabled_input() {
-        return Err("stdin is disabled for this execute request".into());
+        return Ok(PythonInput::Disabled);
     }
     (|| -> Result<PythonInput, String> {
         core::send_input_requested(prompt)?;

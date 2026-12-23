@@ -370,6 +370,12 @@ def python_checks(kernel: Kernel) -> None:
     reply, output = kernel.execute("input('forbidden> ')", allow_stdin=False)
     assert_error(reply, output, "StdinNotImplementedError")
     assert not kernel.client.stdin_channel.msg_ready()
+    handled = "try:\n    input()\nexcept RuntimeError:\n    pass\n"
+    assert kernel.execute(handled, allow_stdin=False)[0]["status"] == "ok"
+    assert_error(
+        *kernel.execute(handled + "raise ValueError('later')", allow_stdin=False),
+        "ValueError",
+    )
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
 
@@ -463,6 +469,9 @@ def python_checks(kernel: Kernel) -> None:
 
 
 def suspended_read_check(kernel: Kernel) -> None:
+    handled = "tryCatch(readline(), error = function(e) cat('handled'))"
+    reply, output = kernel.execute(handled, allow_stdin=False)
+    assert reply["status"] == "ok" and text(output) == "handled", (reply, output)
     source = "suspendInterrupts(saved <- readline('value> '))"
     assert_error(*kernel.execute(source, allow_stdin=False), "StdinNotImplementedError")
     assert not kernel.client.stdin_channel.msg_ready()

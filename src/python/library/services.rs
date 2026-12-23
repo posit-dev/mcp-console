@@ -374,6 +374,7 @@ unsafe extern "C" fn readline(_: *mut PyObject, prompt: *mut PyObject) -> *mut P
                     line.len() as isize,
                 )
             }),
+            worker::PythonInput::Disabled => Ok(services.none()),
             worker::PythonInput::Interrupted => {
                 worker::acknowledge_python_interrupt();
                 unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };

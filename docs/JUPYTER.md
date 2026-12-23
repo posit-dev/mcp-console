@@ -157,7 +157,9 @@ Both shutdown paths settle Console recordings before exit.
 ## Input and execution flags
 
 Kallichore's REST and MCP execution collector sets `allow_stdin: false`.
-Code that requests managed input through that collector returns an execution error instead of waiting for an answer.
+A managed read raises a language error immediately.
+If the cell handles that error, execution can continue.
+An unhandled read error fails the cell.
 For interactive input, use Kallichore's existing `/sessions/{id}/channels` interface and a standard Jupyter `execute_request` with `allow_stdin: true`.
 Reply to `input_request` with `input_reply` on the stdin channel.
 Console encodes the reply's `value` as UTF-8 and appends one newline before writing it to its byte-oriented input stream.
@@ -168,6 +170,7 @@ There is no separate input endpoint.
 `store_history: false` also leaves the execution count unchanged.
 These flags do not disable Console's audit recording.
 Startup input follows the execution request's `allow_stdin` policy too.
+If startup requests disabled input, Console withholds the initiating cell and reports the error.
 Only Console's managed reads can request input.
 Direct reads from the worker's stdin do not produce a Jupyter prompt.
 

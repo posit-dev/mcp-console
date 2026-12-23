@@ -58,29 +58,26 @@ pub(super) fn configure_bootstrap(kernel: Option<KernelRequest>) {
 /// Reject a managed read before it publishes a prompt or blocks. An ordinary
 /// interrupt cannot end an R read inside suspendInterrupts().
 pub(super) fn reject_disabled_input() -> bool {
-    let operation = OPERATION.lock().expect("operation lock");
-    let Some(request) = operation.kernel else {
+    let Operation { language, kernel } = *OPERATION.lock().expect("operation lock");
+    let Some(request) = kernel else {
         return false;
     };
     // No frontend owns a prompt between executions.
-    if operation.language.is_none() && !bootstrapping() {
+    if language.is_none() && !bootstrapping() {
         return true;
     }
     if request.allow_stdin {
         return false;
     }
-    drop(operation);
-    // Withhold the initiating cell if its bootstrap requested input.
-    record_bootstrap_interrupt();
-    EXECUTION_ERROR
-        .lock()
-        .expect("execution error lock")
-        .get_or_insert_with(|| {
-            ExecutionError::new(
-                "StdinNotImplementedError",
-                "stdin is disabled for this execute request",
-            )
-        });
+    // In a cell the language may handle the denial. Only its uncaught
+    // failure determines the outcome. Bootstrap has no cell evaluator yet.
+    if bootstrapping() {
+        record_bootstrap_interrupt();
+        EXECUTION_ERROR
+            .lock()
+            .expect("execution error lock")
+            .get_or_insert_with(ExecutionError::stdin_disabled);
+    }
     true
 }
 
