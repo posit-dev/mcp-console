@@ -124,12 +124,21 @@ class Kernel:
     async def status(self, request: dict[str, Any], state: str) -> None:
         await self.send("iopub", "status", {"execution_state": state}, request)
 
-    async def command(self, command: dict[str, Any]) -> None:
+    def write_command(self, command: dict[str, Any]) -> None:
         assert self.backend.stdin is not None
         self.backend.stdin.write(
             (json.dumps(command, ensure_ascii=False) + "\n").encode()
         )
+
+    async def command(self, command: dict[str, Any]) -> None:
+        self.write_command(command)
         await self.backend.stdin.drain()
+
+    def signal_interrupt(self) -> None:
+        # Run on the event loop. Queue this interrupt before a subsequent
+        # execute command, without inventing a Jupyter request to answer.
+        if self.active is not None and self.shutdown is None:
+            self.write_command({"op": "interrupt"})
 
     async def read_backend(self) -> AsyncIterator[dict[str, Any]]:
         assert self.backend.stdout is not None
@@ -463,6 +472,9 @@ class Kernel:
             "--language",
             self.options.language,
             *arguments,
+            # Unix managers signal the whole kernel process group, even
+            # before shutdown. The controller owns worker interruption.
+            start_new_session=os.name == "posix",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
         )
@@ -484,6 +496,8 @@ class Kernel:
                 loop.call_soon_threadsafe(self.stop.set)
 
             threading.Thread(target=watch_launcher, daemon=True).start()
+        else:
+            loop.add_signal_handler(signal.SIGINT, self.signal_interrupt)
         try:
             while not self.stop.is_set():
                 done, _ = await asyncio.wait(
@@ -531,6 +545,8 @@ class Kernel:
                 await self.next_request()
         finally:
             signal.signal(signal.SIGTERM, previous_signal)
+            if os.name == "posix":
+                loop.remove_signal_handler(signal.SIGINT)
             self.backend.stdin.close()
             # EOF asks the native owner to retire its processes and recordings.
             # Continue draining stdout while it does so, including on SIGTERM.

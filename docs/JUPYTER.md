@@ -2,6 +2,8 @@
 
 `mcp-console kernel` runs one R, Python, or SQL session through the standard Jupyter channels.
 Use a TCP connection file from the kernel manager and select the source language at launch.
+Set `"interrupt_mode": "message"` in the kernelspec for portable interruption, including on Windows.
+On Unix, the transport also forwards `SIGINT` to the active execution and ignores it while idle.
 
 ```sh
 mcp-console kernel \

@@ -15,6 +15,7 @@ import argparse
 import base64
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -71,6 +72,7 @@ class Kernel:
             ],
             cwd=root,
             env=os.environ | {"MCP_CONSOLE_HOME": str(root / "console-home")},
+            start_new_session=os.name == "posix",
             stdin=subprocess.DEVNULL,
             stdout=self.log,
             stderr=subprocess.STDOUT,
@@ -398,6 +400,12 @@ def python_checks(kernel: Kernel) -> None:
             prefix.append(message)
     assert kernel.control("interrupt_request", {}) == {"status": "ok"}
     assert_error(*kernel.collect(request, prefix), "KeyboardInterrupt")
+    if os.name == "posix":
+        request = kernel.client.execute("input('signal> ')", allow_stdin=True)
+        prompt = kernel.client.get_stdin_msg(timeout=120)
+        assert prompt["parent_header"]["msg_id"] == request, prompt
+        os.killpg(kernel.process.pid, signal.SIGINT)
+        assert_error(*kernel.collect(request), "KeyboardInterrupt")
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
 
@@ -743,6 +751,10 @@ def run(binary: Path, languages: list[str]) -> None:
                     assert_error(*kernel.execute(fail))
                     if language == "r":
                         suspended_read_check(kernel)
+                if os.name == "posix":
+                    # KernelManager's default signal mode interrupts the
+                    # process group before requesting an orderly shutdown.
+                    os.killpg(kernel.process.pid, signal.SIGINT)
                 kernel.shutdown(restart=True)
                 if language == "python":
                     journals = list(

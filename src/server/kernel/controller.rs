@@ -29,7 +29,8 @@ enum Command {
         data: String,
     },
     Interrupt {
-        id: String,
+        // A Unix signal has no Jupyter control request to acknowledge.
+        id: Option<String>,
     },
     Shutdown {
         id: String,
@@ -149,8 +150,8 @@ pub(super) async fn run(
                 }
                 Some(Ok(Command::Interrupt { id })) => {
                     if let Some(execution) = &active {
-                        interrupt(&runtime, execution.evaluation_id, &mut controls, Some((output.clone(), id)));
-                    } else {
+                        interrupt(&runtime, execution.evaluation_id, &mut controls, id.map(|id| (output.clone(), id)));
+                    } else if let Some(id) = id {
                         reply(&output, id, Ok(()));
                     }
                 }
