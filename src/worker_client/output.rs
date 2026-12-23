@@ -208,8 +208,24 @@ impl Response {
         delivery
     }
 
-    pub(crate) fn completed(&self) -> bool {
-        matches!(self.terminal, Some(TerminalState::Completed))
+    /// Keep Console's failure notices separate from interpreter output. The
+    /// latter was already streamed or suppressed by the request's silent flag.
+    pub(crate) fn kernel_outcome(&self) -> Result<(), String> {
+        if self.is_error {
+            return Err(self
+                .preview
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Notice(notice) => Some(notice.render()),
+                    _ => None,
+                })
+                .collect());
+        }
+        if !matches!(self.terminal, Some(TerminalState::Completed)) {
+            return Err("execution ended without a successful completion receipt".into());
+        }
+        Ok(())
     }
 
     /// The same observation used by the text response, without parsing notices.

@@ -2,7 +2,7 @@
 use std::io::BufRead;
 use std::time::Instant;
 
-use rmcp::model::{CallToolResponse, ContentBlock, RequestId};
+use rmcp::model::{CallToolResponse, RequestId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -393,23 +393,9 @@ fn start(
     let task = tokio::spawn(async move {
         let (outcome, recorded) = match receipt.await {
             Ok(response) => {
-                let completed = response.completed();
+                let outcome = response.kernel_outcome();
                 let result =
                     super::super::evaluation_result(response, &call, &runtime.transcript).await;
-                let outcome = if result.is_error == Some(true) {
-                    Err(result
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            ContentBlock::Text(text) => Some(text.text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<String>())
-                } else if !completed {
-                    Err("execution ended without a successful completion receipt".into())
-                } else {
-                    Ok(())
-                };
                 (outcome, Ok(CallToolResponse::Complete(result)))
             }
             Err(message) => (

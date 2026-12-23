@@ -849,7 +849,7 @@ impl Control {
         }
     }
 
-    fn render(&self) -> String {
+    pub(super) fn render(&self) -> String {
         format!("{}{}{}", self.head, self.marker(), self.tail)
     }
 

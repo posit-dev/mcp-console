@@ -536,6 +536,22 @@ def python_checks(kernel: Kernel) -> None:
             )
 
 
+def worker_exit_checks(kernel: Kernel) -> None:
+    # fmt: python
+    source = code("""
+        import os
+
+        print("before exit", flush=True)
+        os._exit(17)
+        """)
+    for silent in (True, False):
+        reply, output = kernel.execute(source, silent=silent)
+        assert reply["status"] == "error" and reply["ename"] == "ConsoleError", reply
+        assert "worker exited with status 17" in reply["evalue"], reply
+        assert "before exit" not in reply["evalue"] + "".join(reply["traceback"])
+        assert text(output) == ("" if silent else "before exit\n"), output
+
+
 def suspended_read_check(kernel: Kernel) -> None:
     handled = "tryCatch(readline(), error = function(e) cat('handled'))"
     reply, output = kernel.execute(handled, allow_stdin=False)
@@ -822,6 +838,7 @@ def run(binary: Path, languages: list[str]) -> None:
                 assert_error(*replacement.execute(missing))
                 pending = None
                 if language == "python":
+                    worker_exit_checks(replacement)
                     pending = replacement.client.execute(
                         "input('shutdown> ')", allow_stdin=True
                     )
