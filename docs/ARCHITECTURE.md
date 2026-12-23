@@ -79,6 +79,7 @@ Interrupt selection captures the current preparation or execution target before 
 Input must match the active execution and an outstanding managed request.
 
 Jupyter transport setup precedes preparation, which starts with the first execution's stdin policy.
+After a worker exits, the controller waits for confirmed retirement and the next cell before starting a replacement with that cell's input policy.
 The native controller uses configured sandbox authority without MCP client metadata.
 Frontend disconnection does not close the private pipes or retire live objects.
 Private pipe closure or shutdown retires native resources, settles the execution collector, and finalizes recordings.

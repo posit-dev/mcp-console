@@ -138,6 +138,8 @@ Recording retains its [own limits](RECORDING_REFERENCE.md).
 Interrupt a running execution with `POST /sessions/example/interrupt`.
 The control channel targets the active preparation or execution.
 After interrupting a running cell, the next cell can use the surviving session.
+If a cell exits the interpreter, the in-memory objects are lost.
+The next cell starts a replacement worker with its own input policy.
 If runtime discovery fails or is interrupted, the kernel retains the discovery error until restart.
 A later cell can retry package preparation after successful discovery.
 Console does not automatically replay submitted code or failed startup source.

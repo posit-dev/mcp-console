@@ -477,6 +477,31 @@ def suspended_read_check(kernel: Kernel) -> None:
     assert reply["status"] == "ok" and text(output) == "accepted", (reply, output)
 
 
+def replacement_input_check(binary: Path) -> None:
+    with tempfile.TemporaryDirectory(
+        prefix="console-jupyter-replacement-"
+    ) as directory:
+        root = Path(directory)
+        (root / ".Rprofile").write_text("answer <- readline('profile> ')\n")
+        kernel = Kernel(binary, "r", root, {"r": {"packages": [], "vanilla": False}})
+        try:
+            request = kernel.client.execute("q('no')", allow_stdin=True)
+            prompt = kernel.client.get_stdin_msg(timeout=30)
+            assert prompt["parent_header"]["msg_id"] == request, prompt
+            kernel.client.input("first worker")
+            assert_error(*kernel.collect(request), "ConsoleError")
+            assert_error(
+                *kernel.execute("ran <- TRUE", allow_stdin=False),
+                "StdinNotImplementedError",
+            )
+            assert not kernel.client.stdin_channel.msg_ready()
+            reply, output = kernel.execute("cat(exists('ran'))")
+            assert reply["status"] == "ok" and text(output) == "FALSE", (reply, output)
+            kernel.shutdown(restart=False)
+        finally:
+            kernel.close()
+
+
 def startup_input_checks(binary: Path) -> None:
     startup = {
         "startup": {
@@ -740,6 +765,8 @@ def run(binary: Path, languages: list[str]) -> None:
     if "python" in languages:
         transport_exit_check(binary)
         print(json.dumps({"transport_exit": "passed"}))
+    if "r" in languages:
+        replacement_input_check(binary)
     if "sql" in languages:
         startup_input_checks(binary)
         print(json.dumps({"startup_input": "passed"}))
