@@ -208,12 +208,16 @@ class Kernel:
                     f"kernel controller exited unexpectedly ({event['returncode']})"
                 )
             identities, request = self.shutdown
-            reply = {
-                "status": "ok"
-                if self.shutdown_reply["ok"] and event["returncode"] == 0
-                else "error",
-                "restart": request["content"]["restart"],
-            }
+            if not self.shutdown_reply["ok"]:
+                reply = self.error("ConsoleError", self.shutdown_reply["error"])
+            elif event["returncode"] != 0:
+                reply = self.error(
+                    "ConsoleError",
+                    f"kernel controller exited with status {event['returncode']}",
+                )
+            else:
+                reply = {"status": "ok"}
+            reply["restart"] = request["content"]["restart"]
             await self.send("control", "shutdown_reply", reply, request, identities)
             await self.status(request, "idle")
             self.stop.set()
@@ -350,7 +354,12 @@ class Kernel:
 
     @staticmethod
     def error(name: str, value: str) -> dict[str, Any]:
-        return {"status": "error", "ename": name, "evalue": value, "traceback": []}
+        return {
+            "status": "error",
+            "ename": name,
+            "evalue": value,
+            "traceback": [f"{name}: {value}"],
+        }
 
     def history_reply(self, content: dict[str, Any]) -> dict[str, Any]:
         kind = content["hist_access_type"]
@@ -474,7 +483,7 @@ class Kernel:
             )
             await self.status(request, "idle")
 
-    async def run(self) -> None:
+    async def run(self) -> int:
         arguments = self.options.arguments
         if arguments[:1] == ["--"]:
             arguments = arguments[1:]
@@ -570,12 +579,13 @@ class Kernel:
             await events.aclose()
             while await self.backend.stdout.read(65536):
                 pass
-            await self.backend.wait()
+            returncode = await self.backend.wait()
             for socket in self.sockets.values():
                 # Bound transport drainage after native cleanup; linger=0 can
                 # discard the shutdown reply immediately after it was queued.
                 socket.close(linger=1000)
             self.context.term()
+        return returncode
 
 
 def main() -> None:
@@ -584,7 +594,7 @@ def main() -> None:
     parser.add_argument("--language", required=True, choices=("r", "python", "sql"))
     parser.add_argument("--binary", required=True)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
-    asyncio.run(Kernel(parser.parse_args()).run())
+    raise SystemExit(asyncio.run(Kernel(parser.parse_args()).run()))
 
 
 if __name__ == "__main__":
