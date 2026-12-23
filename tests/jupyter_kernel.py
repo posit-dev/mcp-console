@@ -228,12 +228,13 @@ def python_checks(kernel: Kernel) -> None:
         [1, "42"],
         [2, "answer = 6 * 7\nprint(answer)"],
     ], history
-    selected = kernel.reply(
-        kernel.client.history(hist_access_type="range", session=0, start=2, stop=3)
-    )["content"]
-    assert (
-        selected["status"] == "ok" and selected["history"] == history["history"][1:]
-    ), selected
+    for bounds in ({"stop": 3}, {"stop": None}, {}):
+        selected = kernel.reply(
+            kernel.client.history(
+                hist_access_type="range", session=0, start=2, **bounds
+            )
+        )["content"]
+        assert selected == {"status": "ok", "history": history["history"][1:]}, selected
     reply, output = kernel.execute(
         # fmt: python
         code("""
@@ -440,10 +441,29 @@ def python_checks(kernel: Kernel) -> None:
             with connection:
                 connection.sendall(b"x")
             assert_error(*kernel.collect(failed), "ValueError")
+            replacement = kernel.client.execute("answer")
             if stop_on_error:
                 assert kernel.reply(queued)["content"]["status"] == "aborted"
             else:
                 assert kernel.collect(queued)[0]["status"] == "ok"
+            reply, output = kernel.collect(replacement)
+            assert reply["status"] == "ok" and results(output) == ["42"], (
+                reply,
+                output,
+            )
+
+
+def suspended_read_check(kernel: Kernel) -> None:
+    source = "suspendInterrupts(saved <- readline('value> '))"
+    request = kernel.client.execute(source, allow_stdin=True)
+    prompt = kernel.client.get_stdin_msg(timeout=30)
+    assert prompt["parent_header"]["msg_id"] == request, prompt
+    assert kernel.control("interrupt_request", {}) == {"status": "ok"}
+    # R defers the interrupt until after saving the answer.
+    kernel.client.input("accepted")
+    assert_error(*kernel.collect(request), "Interrupt")
+    reply, output = kernel.execute("cat(saved)")
+    assert reply["status"] == "ok" and text(output) == "accepted", (reply, output)
 
 
 def startup_input_checks(binary: Path) -> None:
@@ -518,6 +538,7 @@ def transport_exit_check(binary: Path) -> None:
             assert any(process.pid == worker_pid for process in owned), owned
             # Terminating the public transport closes its private controller
             # pipes. It must not leave the controller or workload running.
+            kernel.client.stop_channels()
             kernel.process.terminate()
             kernel.process.wait(timeout=15)
             _, alive = psutil.wait_procs(owned, timeout=30)
@@ -657,6 +678,8 @@ def run(binary: Path, languages: list[str]) -> None:
                         output,
                     )
                     assert_error(*kernel.execute(fail))
+                    if language == "r":
+                        suspended_read_check(kernel)
                 kernel.shutdown(restart=True)
                 if language == "python":
                     journals = list(

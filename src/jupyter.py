@@ -9,8 +9,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import signal
 import sys
+import threading
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -173,7 +175,8 @@ class Kernel:
         if kind == "shutdown_request":
             self.shutdown = identities, request
             self.poller.unregister(self.sockets["shell"])
-        self.input_request = None
+            self.input_request = None
+        # An interrupt acknowledges delivery. R may defer it until input ends.
         self.controls[request_id] = identities, request
         await self.command({"id": request_id, "op": kind.removesuffix("_request")})
 
@@ -273,8 +276,21 @@ class Kernel:
                 )
         elif kind == "complete":
             assert execution is self.active
+            abort = execution.error is not None and execution.request["content"].get(
+                "stop_on_error", True
+            )
+            if abort:
+                # Freeze the queue before any visible failure. A frontend may
+                # submit its replacement as soon as it sees the IOPub error.
+                while self.sockets["shell"].getsockopt(zmq.EVENTS) & zmq.POLLIN:
+                    if request := await self.receive("shell", flags=zmq.DONTWAIT):
+                        self.queue.append(request)
             if event["status"] == "error":
                 assert execution.error is not None
+                if not execution.silent:
+                    await self.send(
+                        "iopub", "error", execution.error, execution.request
+                    )
                 reply = {"status": "error", **execution.error}
             else:
                 assert event["status"] == "ok" and execution.error is None
@@ -296,17 +312,13 @@ class Kernel:
             await self.status(execution.request, "idle")
             self.input_request = None
             self.active, self.previous = None, execution
-            if execution.error and execution.request["content"].get(
-                "stop_on_error", True
-            ):
+            if abort:
                 await self.abort_queued()
         elif kind == "error":
             assert execution.error is None
             execution.error = {
                 key: event[key] for key in ("ename", "evalue", "traceback")
             }
-            if not execution.silent:
-                await self.send("iopub", "error", execution.error, execution.request)
         elif not execution.silent:
             if kind == "stream":
                 content = {"name": event["name"], "text": event["text"]}
@@ -326,9 +338,6 @@ class Kernel:
             await self.send("iopub", message_type, content, execution.request)
 
     async def abort_queued(self) -> None:
-        while self.sockets["shell"].getsockopt(zmq.EVENTS) & zmq.POLLIN:
-            if request := await self.receive("shell", flags=zmq.DONTWAIT):
-                self.queue.append(request)
         retained = deque()
         while self.queue:
             identities, request = self.queue.popleft()
@@ -363,10 +372,12 @@ class Kernel:
         elif content.get("session", 0) not in {0, 1}:
             entries = []
         else:
+            start = content.get("start") or 0
+            stop = content.get("stop")
             entries = [
                 entry
                 for entry in self.history
-                if content.get("start", 0) <= entry[1] < content.get("stop", 0)
+                if start <= entry[1] and (stop is None or entry[1] < stop)
             ]
         return {"status": "ok", "history": entries}
 
@@ -477,7 +488,18 @@ class Kernel:
         )
         reader = asyncio.create_task(self.read_backend())
         stopped = asyncio.create_task(self.stop.wait())
-        previous_signal = signal.signal(signal.SIGTERM, lambda *_: self.stop.set())
+        loop = asyncio.get_running_loop()
+        previous_signal = signal.signal(
+            signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(self.stop.set)
+        )
+        if sys.platform == "win32":
+            # Only the Windows launcher stays alive. Its private pipe closes
+            # even when a kernel manager terminates it without a shutdown.
+            def watch_launcher() -> None:
+                os.read(sys.stdin.fileno(), 1)
+                loop.call_soon_threadsafe(self.stop.set)
+
+            threading.Thread(target=watch_launcher, daemon=True).start()
         try:
             while not self.stop.is_set():
                 polling = asyncio.ensure_future(self.poller.poll())

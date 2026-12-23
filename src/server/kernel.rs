@@ -40,7 +40,11 @@ pub(crate) fn launch(
     }
     #[cfg(windows)]
     {
-        Ok(if command.status()?.success() {
+        let mut child = command.stdin(std::process::Stdio::piped()).spawn()?;
+        // Child::wait closes stdin by default. Hold the write end for the
+        // launcher's lifetime so the adapter can detect parent termination.
+        let _lifetime = child.stdin.take().expect("piped adapter stdin");
+        Ok(if child.wait()?.success() {
             ExitCode::SUCCESS
         } else {
             ExitCode::FAILURE
