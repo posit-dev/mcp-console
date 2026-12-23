@@ -33,7 +33,7 @@ A SQL kernel retains the supporting runtimes needed by its configured SQL provid
 
 Use the ordinary [startup configuration](RUNTIME_CONFIGURATION.md), [package settings](PACKAGE_CONFIGURATION.md), [sandbox policy](SANDBOX_CONFIGURATION.md), and [recording settings](RECORDING_REFERENCE.md).
 `--config-file` names a file and `--config KEY=VALUE` overrides an individual setting.
-For example, an existing Python environment can be selected with:
+This example selects an existing Python environment.
 
 ```yaml
 python: /path/to/environment/bin/python
@@ -53,14 +53,14 @@ The controller retires its workers and settles recordings if the transport exits
 
 Kallichore creates the connection file and replaces `{connection_file}` in the launch arguments.
 Use its existing session API with `interrupt_mode: "message"`.
-For example, start an installed Kallichore with a bearer-token file:
+Start an installed Kallichore with a bearer-token file.
 
 ```sh
 kcserver --port 8080 --token /path/to/kallichore-token
 ```
 
 The examples below use `http://127.0.0.1:8080` and assume `KALLICHORE_TOKEN` contains that token.
-Replace the executable, configuration, working-directory, and username values in `session.json`:
+Replace the executable, configuration, working-directory, and username values in `session.json`.
 
 ```json
 {
@@ -91,7 +91,7 @@ Replace the executable, configuration, working-directory, and username values in
 }
 ```
 
-Create and start the session:
+Create and start the session.
 
 ```sh
 curl --fail-with-body \
@@ -106,7 +106,7 @@ curl --fail-with-body \
 ```
 
 Wait for the session to become ready on Kallichore's existing channel connection or inspect `GET /sessions/example`.
-Save this ordinary request as `execute.json`:
+Save the following request as `execute.json`.
 
 ```json
 {
@@ -114,7 +114,7 @@ Save this ordinary request as `execute.json`:
 }
 ```
 
-Execute it:
+Submit the saved request to the session.
 
 ```sh
 curl --fail-with-body \
@@ -125,7 +125,7 @@ curl --fail-with-body \
 ```
 
 A second request containing `{"code":"print(answer)"}` sees the same object.
-Text appears in standard `stream` messages; images use MIME `display_data` messages.
+Text appears in standard `stream` messages and images in `display_data` messages.
 A language error such as `raise ValueError('example')` produces a structured Jupyter error and an error execution reply.
 The request stays active until the underlying operation finishes, even across Console observation timeouts.
 
@@ -134,7 +134,8 @@ The independent control channel directs interruption to the active preparation o
 The next cell can use the surviving session.
 
 Disconnecting `/sessions/example/channels` leaves the kernel and its objects alive.
-Reconnect through the same endpoint to continue using them; complete replay of missed output is not promised.
+Reconnect through the same endpoint to continue using them.
+Some output produced during a disconnection may be missing.
 `POST /sessions/example/restart` with `{}` shuts down the old kernel process and launches a replacement with the same arguments.
 The replacement reads its startup configuration again.
 The new session has no previous in-memory objects or live requirements declarations.
@@ -156,10 +157,12 @@ There is no separate input endpoint.
 `store_history: false` also leaves the execution count unchanged.
 These flags do not disable Console's audit recording.
 Startup input follows the execution request's `allow_stdin` policy too.
-Only Console's managed reads can request input; arbitrary direct reads from the worker's stdin do not provide a Jupyter prompt.
+Only Console's managed reads can request input.
+Direct reads from the worker's stdin do not produce a Jupyter prompt.
 
 Completion returns no matches, inspection returns `found: false`, and completeness returns `unknown`.
-Source-only history supports tail and range requests for executions with `store_history: true` and `silent: false`; history search and output history return an unsupported error.
+Source-only history supports tail and range requests for executions with `store_history: true` and `silent: false`.
+History search and output history return an unsupported error.
 User expressions receive a per-expression unsupported error.
 Python expression values from its default display hook and SQL previews use `text/plain` execution results.
 Custom Python display hooks and redirected stdout retain their ordinary behavior.
@@ -171,7 +174,7 @@ The existing MCP entry points remain available.
 ## Run the integration checks
 
 The [Kallichore harness](../tests/kallichore.py) starts an isolated, authenticated Kallichore server and exercises its existing REST and WebSocket interfaces.
-It requires a built Console executable, an unmodified `kcserver`, and a Python environment containing Matplotlib:
+It requires a built Console executable, an unmodified `kcserver`, and a Python environment containing Matplotlib.
 
 ```sh
 uv run tests/kallichore.py \
@@ -190,6 +193,6 @@ Consult each script's `--help` for its arguments.
 
 The runnable harness targets unmodified Kallichore and its [session API](https://github.com/posit-dev/kallichore/blob/b1dd9c5a6ea800a6695a562ab2bfa4e70d422ea1/kallichore.json).
 The transport uses `jupyter_client` for Jupyter message signing and serialization and `pyzmq` for the channels.
-Its advertised protocol version follows the installed `jupyter_client`; the tests report that version.
+The tests report the protocol version advertised by the installed `jupyter_client`.
 The optional Jupyter dependencies do not change the native executable's existing MCP entry points.
 The [Jupyter messaging specification](https://jupyter-client.readthedocs.io/en/stable/messaging.html) defines the standard channels and messages.

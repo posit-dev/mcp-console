@@ -61,7 +61,7 @@ Restart or failure settles that request against its original worker connection.
 
 ### Jupyter controller
 
-The `kernel` entry point launches the embedded Python Jupyter adapter in an infrastructure Python environment.
+The `kernel` entry point launches the embedded Jupyter adapter in the Python environment selected for the transport.
 The adapter owns the standard Jupyter sockets and starts one native `kernel-controller` child over private JSONL pipes.
 Both processes remain outside the workload sandbox.
 The controller admits each cell through the ordinary session owner and retains the terminal wait claim used by integrator evaluations.
@@ -79,7 +79,8 @@ Jupyter transport setup precedes preparation, which starts with the first execut
 The native controller uses configured sandbox authority without MCP client metadata.
 Frontend disconnection does not close the private pipes or retire live objects.
 Private pipe closure or shutdown retires native resources, settles the execution collector, and finalizes recordings.
-A Jupyter restart request follows the same cleanup and exits both processes; the manager launches the replacement from configuration.
+A Jupyter restart request follows the same cleanup and exits both processes.
+The manager launches the replacement from configuration.
 No Jupyter output-observation receipt is inferred from writing a message.
 See [Jupyter kernels](JUPYTER.md) for launch and frontend behavior.
 

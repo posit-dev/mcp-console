@@ -15,7 +15,7 @@ There is no aggregate quota or automatic cleanup, so remove old recordings delib
 
 ## Recording activation
 
-The first received MCP `tools/call` targeting `send`, or a request on the optional [integrator control channel](INTEGRATOR_CONTROL.md) activates a recording for the Console process.
+The first received MCP `tools/call` targeting `send`, or a request on the optional [integrator control channel](INTEGRATOR_CONTROL.md), activates a recording for the Console process.
 Notes, polls, input, controls, rejected submissions, and requests cancelled before execution all activate recording.
 Initialization, tool discovery, pings, startup output, and startup failure alone do not create a persistent recording.
 
