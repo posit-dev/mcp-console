@@ -352,13 +352,8 @@ def python_checks(kernel: Kernel) -> None:
     assert reply["status"] == "ok" and "('café', '')\n" in text(output), (reply, output)
 
     reply, output = kernel.execute("input('forbidden> ')", allow_stdin=False)
-    assert_error(reply, output)
-    try:
-        unexpected = kernel.client.get_stdin_msg(timeout=0)
-    except Empty:
-        pass
-    else:
-        raise AssertionError(f"allow_stdin=False sent an input request: {unexpected}")
+    assert_error(reply, output, "StdinNotImplementedError")
+    assert not kernel.client.stdin_channel.msg_ready()
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
 
@@ -482,38 +477,47 @@ def startup_input_checks(binary: Path) -> None:
             ),
         }
     }
-    for allow_stdin in (True, False):
+    for action in ("reply", "interrupt", "forbid"):
         with tempfile.TemporaryDirectory(
             prefix="console-jupyter-startup-"
         ) as directory:
-            kernel = Kernel(binary, "sql", Path(directory), startup)
+            # An interrupt during bootstrap must withhold the entire first cell.
+            language, source = (
+                ("python", "should_not_run = True")
+                if action == "interrupt"
+                else ("sql", "SELECT 42")
+            )
+            kernel = Kernel(binary, language, Path(directory), startup)
             try:
-                # Connection/readiness completed before interactive preparation.
-                request = kernel.client.execute("SELECT 42", allow_stdin=allow_stdin)
-                if allow_stdin:
+                request = kernel.client.execute(source, allow_stdin=action != "forbid")
+                if action != "forbid":
                     prompt = kernel.client.get_stdin_msg(timeout=120)
                     assert prompt["parent_header"]["msg_id"] == request, prompt
                     assert prompt["content"] == {
                         "prompt": "startup> ",
                         "password": False,
                     }, prompt
-                    kernel.client.input("continue")
+                    if action == "reply":
+                        kernel.client.input("continue")
+                    else:
+                        assert kernel.control("interrupt_request", {}) == {
+                            "status": "ok"
+                        }
                 reply, output = kernel.collect(request)
-                if allow_stdin:
+                if action == "reply":
                     assert reply["status"] == "ok" and "42" in "".join(
                         results(output)
-                    ), (
+                    ), (reply, output)
+                elif action == "interrupt":
+                    assert_error(reply, output, "KeyboardInterrupt")
+                    reply, output = kernel.execute("'should_not_run' in globals()")
+                    assert reply["status"] == "ok" and results(output) == ["False"], (
                         reply,
                         output,
                     )
                 else:
-                    assert_error(reply, output)
-                    try:
-                        unexpected = kernel.client.get_stdin_msg(timeout=0)
-                    except Empty:
-                        pass
-                    else:
-                        raise AssertionError(f"disabled startup input: {unexpected}")
+                    assert_error(reply, output, "StdinNotImplementedError")
+                    assert not kernel.client.stdin_channel.msg_ready()
                 kernel.shutdown(restart=False)
             finally:
                 kernel.close()
@@ -524,6 +528,9 @@ def transport_exit_check(binary: Path) -> None:
         root = Path(directory)
         kernel = Kernel(binary, "python", root)
         try:
+            # Creating a project directory after launch must not redirect recording.
+            project = root / ".agents/console"
+            project.mkdir(parents=True)
             reply, output = kernel.execute("import os\nprint(os.getpid())")
             assert reply["status"] == "ok", reply
             worker_pid = int(text(output).strip())
@@ -538,6 +545,7 @@ def transport_exit_check(binary: Path) -> None:
             journals = list(
                 (root / "console-home").glob("sessions/*/capture/events.jsonl")
             )
+            assert not (project / "sessions").exists()
             assert len(journals) == 1, journals
             events = [json.loads(line) for line in journals[0].read_text().splitlines()]
             assert events[-1]["event"] == "recording_ended", events[-3:]

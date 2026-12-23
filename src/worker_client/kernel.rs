@@ -28,9 +28,20 @@ impl Client {
         let _preparation = self.admit_send()?;
         let (evaluation, claim) =
             self.start_evaluation(cell, None, self.admit()?, transcript, call_id)?;
+        let output = self.0.output.clone();
         Ok((evaluation.id(), async move {
             let _activation = activation;
             let receipt = evaluation.wait_terminal(claim).await?;
+            // Interrupting bootstrap can settle the operation without dispatching
+            // the cell. There is then no worker error for the execute reply.
+            if evaluation.admission.withheld()? {
+                output.kernel_event(|| {
+                    KernelEvent::ExecutionError(crate::worker_protocol::ExecutionError::new(
+                        "KeyboardInterrupt",
+                        "Interrupted before execution",
+                    ))
+                });
+            }
             Ok(render_response(send_response_from_wait(receipt)))
         }))
     }
