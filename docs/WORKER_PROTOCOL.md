@@ -43,6 +43,8 @@ The worker marks the corresponding `console_output` frames with `result: true` f
 Python marks its own traceback rendering with `traceback: true` on `console_diagnostic` so the recording retains the text while Jupyter renders the structured error once.
 The relay preserves these fields.
 They are absent for ordinary MCP and control calls.
+A kernel worker bounds the structured `execution_error` to 1 MiB before sending it and marks any truncation.
+The rendered traceback still follows the ordinary recording policy.
 
 Ordinary cells carry no session name, poll, output acknowledgment, or general request ID.
 One worker belongs to one session.

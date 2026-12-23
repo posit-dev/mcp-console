@@ -775,34 +775,9 @@ fn render_notice(message: impl Into<String>) -> String {
 /// Typed diagnostics have a separate text allowance and must not retain an
 /// unbounded exception beside the ordinary bounded output projection.
 pub(super) fn bounded_execution_error(
-    mut error: crate::worker_protocol::ExecutionError,
+    error: crate::worker_protocol::ExecutionError,
 ) -> crate::worker_protocol::ExecutionError {
-    fn trim(text: &mut String, remaining: &mut usize, truncated: &mut bool) {
-        let length = utf8_prefix_length(text, *remaining);
-        if length < text.len() {
-            *text = text[..length].to_owned();
-            *truncated = true;
-        }
-        *remaining -= length;
-    }
-    let mut remaining = preview::TEXT_BYTES
-        - 2 * std::mem::size_of::<String>()
-        - std::mem::size_of::<Vec<String>>();
-    trim(&mut error.ename, &mut remaining, &mut error.truncated);
-    trim(&mut error.evalue, &mut remaining, &mut error.truncated);
-    let mut retained = 0;
-    for frame in &mut error.traceback {
-        if remaining < std::mem::size_of::<String>() {
-            break;
-        }
-        remaining -= std::mem::size_of::<String>();
-        trim(frame, &mut remaining, &mut error.truncated);
-        retained += 1;
-    }
-    error.truncated |= retained < error.traceback.len();
-    error.traceback.truncate(retained);
-    error.traceback.shrink_to_fit();
-    error
+    error.bounded(preview::TEXT_BYTES)
 }
 
 fn utf8_prefix_length(text: &str, limit: usize) -> usize {

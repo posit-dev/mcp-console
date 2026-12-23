@@ -231,6 +231,11 @@ impl Coordinator {
                     return Err(io::Error::other(message).into());
                 }
                 if let Some(error) = core::take_execution_error() {
+                    let error = if kernel.is_some() {
+                        error.for_kernel()
+                    } else {
+                        error
+                    };
                     self.writer.send(&WorkerMessage::ExecutionError { error })?;
                 }
                 self.writer.send(&WorkerMessage::Completed)?;

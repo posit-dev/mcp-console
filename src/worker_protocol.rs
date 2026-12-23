@@ -309,6 +309,40 @@ pub(crate) struct ExecutionError {
 }
 
 impl ExecutionError {
+    /// A single terminal diagnostic has its own allowance independent of
+    /// stream throughput. Bound it before it crosses the worker sideband.
+    pub(crate) fn for_kernel(self) -> Self {
+        self.bounded(1024 * 1024)
+    }
+
+    pub(crate) fn bounded(mut self, bytes: usize) -> Self {
+        fn trim(text: &mut String, remaining: &mut usize, truncated: &mut bool) {
+            let length = text.floor_char_boundary(*remaining);
+            if length < text.len() {
+                *text = text[..length].to_owned();
+                *truncated = true;
+            }
+            *remaining -= length;
+        }
+        let mut remaining =
+            bytes - 2 * std::mem::size_of::<String>() - std::mem::size_of::<Vec<String>>();
+        trim(&mut self.ename, &mut remaining, &mut self.truncated);
+        trim(&mut self.evalue, &mut remaining, &mut self.truncated);
+        let mut retained = 0;
+        for frame in &mut self.traceback {
+            if remaining < std::mem::size_of::<String>() {
+                break;
+            }
+            remaining -= std::mem::size_of::<String>();
+            trim(frame, &mut remaining, &mut self.truncated);
+            retained += 1;
+        }
+        self.truncated |= retained < self.traceback.len();
+        self.traceback.truncate(retained);
+        self.traceback.shrink_to_fit();
+        self
+    }
+
     pub(crate) fn stdin_disabled() -> Self {
         Self::new(
             "StdinNotImplementedError",

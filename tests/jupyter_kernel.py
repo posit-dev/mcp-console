@@ -311,6 +311,14 @@ def python_checks(kernel: Kernel) -> None:
     assert reply["evalue"] == "fixture" and reply["traceback"], reply
     assert text(output) == "keep\n", output
 
+    reply, output = kernel.execute("raise ValueError('é' * 600000)")
+    assert_error(reply, output, "ValueError")
+    assert reply["evalue"].startswith("é" * 14000)
+    assert reply["evalue"].endswith("[structured error truncated]")
+    assert reply["traceback"][-1].endswith("[structured error truncated]")
+    diagnostic = reply["ename"] + reply["evalue"] + "".join(reply["traceback"])
+    assert len(diagnostic.encode()) <= 1024 * 1024
+
     # One write larger than the live queue is deterministic even with a
     # fast reader. A silent request bypasses that queue.
     oversized = "written = sys.stdout.write('x' * (17 * 1024 * 1024))"

@@ -133,6 +133,8 @@ The controller can queue up to 16 MiB of live streams, images, and results, incl
 Long executions can stream more as the adapter drains the queue.
 If a single publication or the backlog exceeds this limit, Console requests an interrupt, omits further live output for the cell, and reports `OutputLimitExceeded`.
 Silent cells bypass this queue.
+A structured execution error has a separate 1 MiB allowance for its name, value and traceback.
+Console marks truncated errors in the execution reply and the corresponding IOPub error.
 Recording retains its [own limits](RECORDING_REFERENCE.md).
 
 Interrupt a running execution with `POST /sessions/example/interrupt`.
