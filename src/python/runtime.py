@@ -596,7 +596,6 @@ def _mcp_console_display_result(
     value,
     _sys=_sys,
     _default_displayhook=_sys.__displayhook__,
-    _display_value=_services.display_value,
     _builtins=_builtins,
     _getattribute=_builtins.object.__getattribute__,
     _AttributeError=_builtins.AttributeError,
@@ -607,7 +606,7 @@ def _mcp_console_display_result(
     _bytes=_builtins.bytes,
     _TypeError=_builtins.TypeError,
     _base64=_base64,
-    _publish_plot=_services.publish_plot,
+    _services=_services,
 ):
     displayhook = _sys.displayhook
     if value is None or displayhook is not _default_displayhook:
@@ -615,22 +614,22 @@ def _mcp_console_display_result(
     # Skip classes before binding any descriptors. Inspect the real type so
     # lazy proxies need not produce __class__ or resolve missing attributes.
     if _issubclass(_type(value), _type):
-        return _display_value(value, displayhook)
+        return _services.display_value(value, displayhook)
     try:
         represent = _getattribute(value, "_repr_png_")
     except _AttributeError:
         represent = None
     if not _callable(represent):
-        return _display_value(value, displayhook)
+        return _services.display_value(value, displayhook)
 
     # Match displayhook's recursion prevention and last-successful-result update.
     _builtins._ = None
     image = represent()
     if image is None:
-        return _display_value(value, displayhook)
+        return _services.display_value(value, displayhook)
     if not _isinstance(image, _bytes):
         raise _TypeError("_repr_png_() must return bytes or None")
-    _publish_plot(_base64.b64encode(image).decode("ascii"))
+    _services.publish_plot(_base64.b64encode(image).decode("ascii"))
     _builtins._ = value
     return None
 
