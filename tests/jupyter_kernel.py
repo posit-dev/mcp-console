@@ -322,6 +322,7 @@ def python_checks(kernel: Kernel) -> None:
     assert_error(reply, output, "ValueError")
     assert reply["evalue"].startswith("é" * 14000)
     assert reply["evalue"].endswith("[structured error truncated]")
+    assert reply["traceback"][-1].startswith("ValueError: é")
     assert reply["traceback"][-1].endswith("[structured error truncated]")
     diagnostic = reply["ename"] + reply["evalue"] + "".join(reply["traceback"])
     assert len(diagnostic.encode()) <= 1024 * 1024
@@ -330,7 +331,10 @@ def python_checks(kernel: Kernel) -> None:
     # fast reader. A silent request bypasses that queue.
     oversized = "written = sys.stdout.write('x' * (17 * 1024 * 1024))"
     assert kernel.execute(oversized, silent=True)[0]["status"] == "ok"
-    assert_error(*kernel.execute(oversized), "OutputLimitExceeded")
+    reply, output = kernel.execute(oversized)
+    assert_error(reply, output, "OutputLimitExceeded")
+    # The default interactive client prints just the traceback.
+    assert reply["traceback"] == [f"OutputLimitExceeded: {reply['evalue']}"]
 
     # Keep the worker blocked while checking for a premature execution reply.
     with socket.socket() as listener:

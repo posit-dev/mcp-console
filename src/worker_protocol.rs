@@ -309,10 +309,36 @@ pub(crate) struct ExecutionError {
 }
 
 impl ExecutionError {
-    /// A single terminal diagnostic has its own allowance independent of
-    /// stream throughput. Bound it before it crosses the worker sideband.
+    const KERNEL_BYTES: usize = 1024 * 1024;
+
+    /// Bound the structured diagnostic before it crosses the worker sideband.
+    /// R and SQL already print their own errors. A truncated traceback can
+    /// lose its final line, so only that case needs an extra summary.
     pub(crate) fn for_kernel(self) -> Self {
-        self.bounded(1024 * 1024)
+        let error = self.bounded(Self::KERNEL_BYTES);
+        if error.truncated {
+            error.with_kernel_summary()
+        } else {
+            error
+        }
+    }
+
+    /// Controller failures have no corresponding interpreter output.
+    pub(crate) fn kernel_failure(name: &str, message: impl Into<String>) -> Self {
+        Self::new(name, message).with_kernel_summary()
+    }
+
+    fn with_kernel_summary(self) -> Self {
+        // Interactive clients may display only the traceback. Leave room
+        // for a second copy of the name and value within the same budget.
+        let mut error = self.bounded(Self::KERNEL_BYTES / 2);
+        if error.truncated {
+            error.evalue.push_str("\n[structured error truncated]");
+        }
+        error
+            .traceback
+            .push(format!("{}: {}", error.ename, error.evalue));
+        error
     }
 
     pub(crate) fn bounded(mut self, bytes: usize) -> Self {

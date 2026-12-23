@@ -135,7 +135,7 @@ pub(super) async fn run(
                     // lazy so all of its prompts and output belong to this request.
                     match start(&startup, language, id.clone(), code, KernelRequest { allow_stdin, silent }) {
                         Ok(execution) => active = Some(execution),
-                        Err(message) => complete(&output, &id, Some(ExecutionError::new("ConsoleError", message).for_kernel())),
+                        Err(message) => complete(&output, &id, Some(ExecutionError::kernel_failure("ConsoleError", message))),
                     }
                 }
                 Some(Ok(Command::Input { id, execution_id, data })) => {
@@ -281,20 +281,14 @@ fn finish(
         .and_then(|result| result)
         && execution.error.is_none()
     {
-        execution.error = Some(ExecutionError::new("ConsoleError", message).for_kernel());
+        execution.error = Some(ExecutionError::kernel_failure("ConsoleError", message));
     }
     complete(output, &execution.id, execution.error);
 }
 
 fn complete(output: &Output, id: &str, error: Option<ExecutionError>) {
     let status = if error.is_some() { "error" } else { "ok" };
-    if let Some(mut error) = error {
-        // Jupyter clients may render just the traceback or just the value.
-        if error.truncated {
-            const NOTE: &str = "\n[structured error truncated]";
-            error.evalue.push_str(NOTE);
-            error.traceback.push(NOTE.into());
-        }
+    if let Some(error) = error {
         emit(
             output,
             json!({"id":id,"event":"error","ename":error.ename,"evalue":error.evalue,"traceback":error.traceback}),

@@ -71,7 +71,7 @@ impl KernelSubscription {
             }),
             Err(_) => {
                 self.omit_output = true;
-                self.send(KernelEvent::OutputLimit(ExecutionError::new(
+                self.send(KernelEvent::OutputLimit(ExecutionError::kernel_failure(
                     "OutputLimitExceeded",
                     "Jupyter output queue exceeded 16 MiB. Further live output was omitted.",
                 )));
@@ -108,7 +108,7 @@ impl Client {
             // the cell. There is then no worker error for the execute reply.
             if evaluation.admission.withheld()? {
                 output.kernel_event(|| {
-                    KernelEvent::ExecutionError(ExecutionError::new(
+                    KernelEvent::ExecutionError(ExecutionError::kernel_failure(
                         "KeyboardInterrupt",
                         "Interrupted before execution",
                     ))
