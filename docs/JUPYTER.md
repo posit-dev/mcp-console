@@ -1,7 +1,7 @@
 # Run Console as a Jupyter kernel
 
 `mcp-console kernel` runs one R, Python, or SQL session through the standard Jupyter channels.
-Select the source language when launching the process:
+Use a TCP connection file from the kernel manager and select the source language at launch.
 
 ```sh
 mcp-console kernel \
@@ -11,26 +11,28 @@ mcp-console kernel \
   --config-file /path/to/console.yaml
 ```
 
-The transport uses Python with `jupyter_client` and `pyzmq` installed:
+Install `jupyter_client` and `pyzmq` in the Python environment that runs the transport.
 
 ```sh
 uv venv /path/to/jupyter
-uv pip install --python /path/to/jupyter/bin/python jupyter-client pyzmq
+uv pip install --python /path/to/jupyter/bin/python 'jupyter-client>=8,<9' 'pyzmq>=25,<28'
 ```
 
 These dependencies are also available through the `mcp-console[jupyter]` package extra.
-`--jupyter-python` selects that transport interpreter; it defaults to `python3` on Unix and `python` on Windows.
+`--jupyter-python` selects the transport interpreter.
+It defaults to `python3` on Unix and `python` on Windows.
+The transport runs in Python's isolated mode (`-I`), which excludes the working directory, the user site directory and `PYTHONPATH` from its import path.
 This interpreter runs outside the workload sandbox and is independent of the R, Python, or SQL runtime selected in Console configuration.
 It does not prepare workload packages or execute submitted source itself.
 
 `--language` is required and accepts `r`, `python`, or `sql`.
 Every execution uses that language for the lifetime of the process.
-Source reaches Console unchanged; cells need no prefix, metadata, or package requirements fields.
+Console receives complete cells unchanged, without a language prefix, custom metadata or package requirements fields.
 The selected language must be enabled and available under the launch configuration.
 A SQL kernel retains the supporting runtimes needed by its configured SQL provider.
 
 Use the ordinary [startup configuration](RUNTIME_CONFIGURATION.md), [package settings](PACKAGE_CONFIGURATION.md), [sandbox policy](SANDBOX_CONFIGURATION.md), and [recording settings](RECORDING_REFERENCE.md).
-The `--config-file` argument names a file; the existing `--config KEY=VALUE` option overrides an individual setting.
+`--config-file` names a file and `--config KEY=VALUE` overrides an individual setting.
 For example, an existing Python environment can be selected with:
 
 ```yaml
@@ -43,7 +45,8 @@ The kernel opens the Jupyter transport before preparing interpreters and package
 Execution waits for necessary preparation and returns a standard execution error if preparation fails.
 Ordinary code can trigger package preparation according to Console's existing policies.
 There is no Jupyter package-management extension.
-The Python transport starts one native Console controller outside the workload sandbox; submitted code retains the existing worker boundary.
+The transport starts one native Console controller outside the workload sandbox.
+The worker executes the submitted code under the configured sandbox policy.
 The controller retires its workers and settles recordings if the transport exits and closes its pipes.
 
 ## Launch through Kallichore
@@ -124,7 +127,7 @@ curl --fail-with-body \
 A second request containing `{"code":"print(answer)"}` sees the same object.
 Text appears in standard `stream` messages; images use MIME `display_data` messages.
 A language error such as `raise ValueError('example')` produces a structured Jupyter error and an error execution reply.
-Console observation timeouts do not finish a Jupyter execution: the request stays active until the underlying operation finishes.
+The request stays active until the underlying operation finishes, even across Console observation timeouts.
 
 Interrupt a running execution with `POST /sessions/example/interrupt`.
 The independent control channel directs interruption to the active preparation or execution operation.
@@ -185,7 +188,7 @@ Pass `--config /path/to/console.yaml` to exercise a specific startup configurati
 The [direct Jupyter harness](../tests/jupyter_kernel.py) checks standard wire behavior independently of Kallichore, including the R and SQL source languages, raw output beyond preview limits, and controller retirement after the transport exits.
 Consult each script's `--help` for its arguments.
 
-The runnable harness targets unmodified Kallichore and its [session API](https://github.com/posit-dev/kallichore/blob/4ac020249bd40e2780114a0dbf036aa5508aa598/kallichore.json).
+The runnable harness targets unmodified Kallichore and its [session API](https://github.com/posit-dev/kallichore/blob/b1dd9c5a6ea800a6695a562ab2bfa4e70d422ea1/kallichore.json).
 The transport uses `jupyter_client` for Jupyter message signing and serialization and `pyzmq` for the channels.
 Its advertised protocol version follows the installed `jupyter_client`; the tests report that version.
 The optional Jupyter dependencies do not change the native executable's existing MCP entry points.

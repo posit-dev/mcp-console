@@ -166,7 +166,8 @@ It communicates over standard input and output and waits for the client; it is n
 See [MCP client setup](CLIENTS.md).
 
 For project-write setup, follow [Give a session the access it needs](SANDBOX.md#give-a-session-the-access-it-needs).
-The launch flags below also apply to `warmup`:
+Both flags below also apply to `warmup`.
+The `kernel` command accepts `--no-sandbox` too.
 
 | Option                 | Effect                                                                                                                                |
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -185,7 +186,7 @@ Run an installed program with Console's filesystem and network permissions.
 
 ## Configuration options
 
-These options work before or after `serve`, `warmup`, and ordinary `sandbox`, and with [`config resolve`](#inspect-configuration):
+These options work before or after `serve`, `kernel`, `warmup`, and ordinary `sandbox`, and with [`config resolve`](#inspect-configuration):
 
 | Option                               | Effect                                                            |
 | ------------------------------------ | ----------------------------------------------------------------- |
