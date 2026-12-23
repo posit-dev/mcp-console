@@ -40,7 +40,6 @@ class Kernel:
         configuration: dict[str, Any] | None = None,
     ) -> None:
         self.root = root
-        self.language = language
         self.connection = root / "connection.json"
         write_connection_file(str(self.connection), key=b"console-jupyter-test")
         config = root / "console.json"
@@ -114,7 +113,7 @@ class Kernel:
             if message["parent_header"].get("msg_id") == request:
                 return message
 
-    def collect(self, request: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def until_idle(self, request: str) -> list[dict[str, Any]]:
         messages = []
         deadline = time.monotonic() + 120
         while True:
@@ -127,9 +126,17 @@ class Kernel:
             if message["msg_type"] == "status" and message["content"] == {
                 "execution_state": "idle"
             }:
-                break
-        assert messages[0]["content"] == {"execution_state": "busy"}, messages
-        assert messages[-1]["content"] == {"execution_state": "idle"}, messages
+                return messages
+
+    def collect(
+        self, request: str, prefix: list[dict[str, Any]] | None = None
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        messages = (prefix or []) + self.until_idle(request)
+        assert messages[0]["msg_type"] == "status", messages
+        assert [m["content"] for m in messages if m["msg_type"] == "status"] == [
+            {"execution_state": "busy"},
+            {"execution_state": "idle"},
+        ], messages
         return self.reply(request)["content"], messages
 
     def execute(
@@ -300,8 +307,7 @@ def python_checks(kernel: Kernel) -> None:
     assert_error(reply, output, "ValueError")
     assert reply["evalue"] == "fixture", reply
 
-    # A socket gate proves execution is active. Keep it blocked across two
-    # adapter observation budgets; only the worker's completion ends a request.
+    # Keep the worker blocked while checking for a premature execution reply.
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -366,9 +372,7 @@ def python_checks(kernel: Kernel) -> None:
         if message["parent_header"].get("msg_id") == request:
             prefix.append(message)
     assert kernel.control("interrupt_request", {}) == {"status": "ok"}
-    # The busy message was consumed while establishing execution before interrupt.
-    reply, tail = collect_after_busy(kernel, request)
-    assert_error(reply, prefix + tail)
+    assert_error(*kernel.collect(request, prefix), "KeyboardInterrupt")
     reply, output = kernel.execute("print(answer)")
     assert reply["status"] == "ok" and text(output) == "42\n", (reply, output)
 
@@ -399,16 +403,7 @@ def python_checks(kernel: Kernel) -> None:
                 if message["msg_type"] == "iopub_welcome":
                     break
             connection.sendall(b"x")
-        output = []
-        while True:
-            message = kernel.client.get_iopub_msg(timeout=120)
-            if message["parent_header"].get("msg_id") != request:
-                continue
-            output.append(message)
-            if message["msg_type"] == "status" and message["content"] == {
-                "execution_state": "idle"
-            }:
-                break
+        output = kernel.until_idle(request)
         assert text(output) == "reconnected\n", output
         reply, output = kernel.execute("print(answer)")
         assert reply["status"] == "ok" and text(output) == "43\n", (reply, output)
@@ -449,21 +444,6 @@ def python_checks(kernel: Kernel) -> None:
                 assert kernel.reply(queued)["content"]["status"] == "aborted"
             else:
                 assert kernel.collect(queued)[0]["status"] == "ok"
-
-
-def collect_after_busy(
-    kernel: Kernel, request: str
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    messages = []
-    while True:
-        message = kernel.client.get_iopub_msg(timeout=120)
-        if message["parent_header"].get("msg_id") != request:
-            continue
-        messages.append(message)
-        if message["msg_type"] == "status" and message["content"] == {
-            "execution_state": "idle"
-        }:
-            return kernel.reply(request)["content"], messages
 
 
 def startup_input_checks(binary: Path) -> None:
