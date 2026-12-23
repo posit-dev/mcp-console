@@ -163,8 +163,9 @@ class Kernel:
         self.client.control_channel.send(message)
         return self.reply(message["header"]["msg_id"], control=True)["content"]
 
-    def shutdown(self, *, restart: bool) -> None:
-        assert self.control("shutdown_request", {"restart": restart}) == {
+    def shutdown(self, *, restart: bool) -> str:
+        request = self.client.shutdown(restart=restart)
+        assert self.reply(request, control=True)["content"] == {
             "status": "ok",
             "restart": restart,
         }
@@ -176,6 +177,7 @@ class Kernel:
         for journal in journals:
             events = [json.loads(line) for line in journal.read_text().splitlines()]
             assert events[-1]["event"] == "recording_ended", events[-3:]
+        return request
 
 
 def text(messages: list[dict[str, Any]]) -> str:
@@ -612,7 +614,11 @@ def suspended_read_check(kernel: Kernel) -> None:
     assert kernel.control("interrupt_request", {}) == {"status": "ok"}
     # R defers the interrupt until after saving the answer.
     kernel.client.input("accepted")
-    assert_error(*kernel.collect(request), "Interrupt")
+    interrupted, output = kernel.collect(request)
+    assert_error(interrupted, output, "Interrupt")
+    assert interrupted["traceback"] == ["Interrupt: R evaluation interrupted"], (
+        interrupted
+    )
     reply, output = kernel.execute("cat(saved)")
     assert reply["status"] == "ok" and text(output) == "accepted", (reply, output)
 
@@ -860,7 +866,13 @@ def run(binary: Path, languages: list[str]) -> None:
                     # KernelManager's default signal mode interrupts the
                     # process group before requesting an orderly shutdown.
                     os.killpg(kernel.process.pid, signal.SIGINT)
-                kernel.shutdown(restart=True)
+                shutdown = kernel.shutdown(restart=True)
+                broadcasts = [
+                    m["content"]
+                    for m in kernel.until_idle(shutdown)
+                    if m["msg_type"] == "shutdown_reply"
+                ]
+                assert broadcasts == [{"status": "ok", "restart": True}], broadcasts
                 if language == "python":
                     journals = list(
                         (root / "console-home").glob("sessions/*/capture/events.jsonl")

@@ -225,6 +225,8 @@ class Kernel:
                 reply = {"status": "ok"}
             reply["restart"] = request["content"]["restart"]
             await self.send("control", "shutdown_reply", reply, request, identities)
+            # Other frontends can be waiting for input from this kernel.
+            await self.send("iopub", "shutdown_reply", reply, request)
             await self.status(request, "idle")
             self.stop.set()
             return

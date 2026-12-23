@@ -161,6 +161,7 @@ The new session has no previous in-memory objects or live requirements declarati
 To shut down, send a standard Jupyter `shutdown_request` with `{"restart":false}` on the control channel.
 After the kernel exits, `DELETE /sessions/example` removes the stopped session from Kallichore.
 Both shutdown paths settle Console recordings before exit.
+The kernel replies to the requesting client on the control channel and broadcasts the shutdown reply on IOPub for other connected clients.
 If native cleanup fails, the shutdown reply includes the diagnostic and the kernel exits with a nonzero status.
 
 ## Input and execution flags

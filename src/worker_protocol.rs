@@ -312,11 +312,14 @@ impl ExecutionError {
     const KERNEL_BYTES: usize = 1024 * 1024;
 
     /// Bound the structured diagnostic before it crosses the worker sideband.
-    /// R and SQL already print their own errors. A truncated traceback can
-    /// lose its final line, so only that case needs an extra summary.
+    /// R and DBI print ordinary errors but can emit just a newline on
+    /// interrupt. A truncated traceback can also lose its final line.
     pub(crate) fn for_kernel(self) -> Self {
         let error = self.bounded(Self::KERNEL_BYTES);
-        if error.truncated {
+        if error.truncated
+            || (error.traceback.is_empty()
+                && matches!(error.ename.as_str(), "Interrupt" | "KeyboardInterrupt"))
+        {
             error.with_kernel_summary()
         } else {
             error
@@ -335,9 +338,11 @@ impl ExecutionError {
         if error.truncated {
             error.evalue.push_str("\n[structured error truncated]");
         }
-        error
-            .traceback
-            .push(format!("{}: {}", error.ename, error.evalue));
+        error.traceback.push(if error.evalue.is_empty() {
+            error.ename.clone()
+        } else {
+            format!("{}: {}", error.ename, error.evalue)
+        });
         error
     }
 
