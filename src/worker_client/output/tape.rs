@@ -76,12 +76,12 @@ impl OutputTape {
         receiver
     }
 
-    pub(in crate::worker_client) fn begin_kernel_request(&self, request: KernelRequest) {
+    pub(in crate::worker_client) fn begin_kernel_request(&self, id: &str, request: KernelRequest) {
         self.lock()
             .kernel
             .as_mut()
             .expect("kernel subscription")
-            .begin(request);
+            .begin(id, request);
     }
 
     pub(in crate::worker_client) fn kernel_request(&self) -> Option<KernelRequest> {

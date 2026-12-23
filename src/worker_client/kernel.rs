@@ -15,10 +15,14 @@ pub(crate) enum KernelOutput {
 
 pub(crate) enum KernelEvent {
     Output {
+        id: String,
         data: KernelOutput,
         permit: OwnedSemaphorePermit,
     },
-    OutputLimit(ExecutionError),
+    OutputLimit {
+        id: String,
+        error: ExecutionError,
+    },
     InputRequested {
         prompt_id: u64,
         prompt: String,
@@ -36,7 +40,9 @@ pub(super) struct KernelSubscription {
     sender: mpsc::UnboundedSender<KernelEvent>,
     budget: Arc<Semaphore>,
     pub(super) request: Option<KernelRequest>,
-    omit_output: bool,
+    // Capture the request on publication, before another cell can be
+    // admitted. Silent cells and overloaded streams have no live output.
+    output_id: Option<String>,
 }
 
 impl KernelSubscription {
@@ -45,12 +51,12 @@ impl KernelSubscription {
             sender,
             budget: Arc::new(Semaphore::new(OUTPUT_BYTES)),
             request: None,
-            omit_output: false,
+            output_id: None,
         }
     }
 
-    pub(super) fn begin(&mut self, request: KernelRequest) {
-        self.omit_output = request.silent;
+    pub(super) fn begin(&mut self, id: &str, request: KernelRequest) {
+        self.output_id = (!request.silent).then(|| id.to_owned());
         self.request = Some(request);
     }
 
@@ -59,23 +65,27 @@ impl KernelSubscription {
     }
 
     pub(super) fn publish(&mut self, bytes: usize, data: impl FnOnce() -> KernelOutput) {
-        if self.omit_output {
+        let Some(id) = &self.output_id else {
             return;
-        }
+        };
         // Never wait for a slow transport while holding the output tape or
         // operation locks. Send one failure and keep consuming native output.
-        let cost = bytes.min(OUTPUT_BYTES) + FRAME_OVERHEAD;
+        let cost = (bytes + id.len()).min(OUTPUT_BYTES) + FRAME_OVERHEAD;
         match self.budget.clone().try_acquire_many_owned(cost as u32) {
             Ok(permit) => self.send(KernelEvent::Output {
+                id: id.clone(),
                 data: data(),
                 permit,
             }),
             Err(_) => {
-                self.omit_output = true;
-                self.send(KernelEvent::OutputLimit(ExecutionError::kernel_failure(
-                    "OutputLimitExceeded",
-                    "Jupyter output queue exceeded 16 MiB. Further live output was omitted.",
-                )));
+                let id = self.output_id.take().expect("live kernel output");
+                self.send(KernelEvent::OutputLimit {
+                    id,
+                    error: ExecutionError::kernel_failure(
+                        "OutputLimitExceeded",
+                        "Jupyter output queue exceeded 16 MiB. Further live output was omitted.",
+                    ),
+                });
             }
         }
     }
@@ -88,6 +98,7 @@ impl Client {
 
     pub(crate) fn start_kernel_cell(
         &self,
+        id: &str,
         cell: crate::cell::Cell,
         request: KernelRequest,
         transcript: crate::transcript::Transcript,
@@ -98,7 +109,7 @@ impl Client {
         let _preparation = self.admit_send()?;
         // The kernel has one request at a time and never prelaunches. Both
         // the worker launch and its subsequent Evaluate see this policy.
-        self.0.output.begin_kernel_request(request);
+        self.0.output.begin_kernel_request(id, request);
         let (evaluation, claim) =
             self.start_evaluation(cell, None, self.admit()?, transcript, call_id)?;
         let output = self.0.output.clone();

@@ -133,7 +133,10 @@ The request stays active until the underlying operation finishes, even across Co
 
 The controller can queue up to 16 MiB of live streams, images, and results, including message overhead.
 Long executions can stream more as the adapter drains the queue.
-If a single publication or the backlog exceeds this limit, Console requests an interrupt, omits further live output for the cell, and reports `OutputLimitExceeded`.
+If a single publication or the backlog exceeds this limit during execution, Console requests an interrupt, omits further live output for the cell, and reports `OutputLimitExceeded`.
+Native process streams cannot identify the writing thread.
+Console attributes output to the active request when it receives it, or to the previous request between cells.
+An overflow attributed to a completed request is reported on its stderr without interrupting a later request.
 Silent cells bypass this queue.
 A structured execution error has a separate 1 MiB allowance for its name, value and traceback.
 Console marks truncated errors in the execution reply and the corresponding IOPub error.

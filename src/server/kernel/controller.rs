@@ -112,7 +112,6 @@ pub(super) async fn run(
     );
     let runtime = startup.runtime();
     let mut active: Option<Execution> = None;
-    let mut previous = None;
     let mut controls = JoinSet::new();
     let mut writer_finished = false;
     let stopped: Result<Option<String>, String> = loop {
@@ -156,15 +155,14 @@ pub(super) async fn run(
                 }
             },
             event = events.recv() => if let Some(event) = event {
-                handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
+                handle_event(event, active.as_mut(), &runtime, &output, &mut controls);
             },
             result = completed(&mut active) => {
                 // Native events are published before the completion receipt. Preserve their order.
                 while let Ok(event) = events.try_recv() {
-                    handle_event(event, &mut active, previous.as_deref(), &runtime, &output, &mut controls);
+                    handle_event(event, active.as_mut(), &runtime, &output, &mut controls);
                 }
                 let execution = active.take().expect("completed execution");
-                previous = Some(execution.id.clone());
                 finish(execution, result, &output);
             },
             Some(result) = controls.join_next(), if !controls.is_empty() => {
@@ -179,14 +177,17 @@ pub(super) async fn run(
         let result = (&mut execution.task).await;
         while let Ok(event) = events.try_recv() {
             // Retirement may end input without publishing a cancellation event.
-            match event {
-                KernelEvent::ExecutionError(error) | KernelEvent::OutputLimit(error) => {
-                    execution.error.get_or_insert(error);
-                }
-                KernelEvent::Output { data, permit } => {
-                    publish(data, permit, &execution.id, &output)
-                }
-                KernelEvent::InputRequested { .. } | KernelEvent::InputEnded => {}
+            if !matches!(
+                event,
+                KernelEvent::InputRequested { .. } | KernelEvent::InputEnded
+            ) {
+                handle_event(
+                    event,
+                    Some(&mut execution),
+                    &runtime,
+                    &output,
+                    &mut controls,
+                );
             }
         }
         finish(execution, result, &output);
@@ -298,33 +299,32 @@ fn complete(output: &Output, id: &str, error: Option<ExecutionError>) {
 
 fn handle_event(
     event: KernelEvent,
-    active: &mut Option<Execution>,
-    previous: Option<&str>,
+    active: Option<&mut Execution>,
     runtime: &Runtime,
     output: &Output,
     controls: &mut JoinSet<()>,
 ) {
-    match (event, active.as_mut()) {
-        (KernelEvent::Output { data, permit }, execution) => {
-            if let Some(id) = execution
-                .map(|execution| execution.id.as_str())
-                .or(previous)
-            {
-                publish(data, permit, id, output);
-            }
+    match (event, active) {
+        (KernelEvent::Output { id, data, permit }, _) => {
+            let _ = output.send(Frame::Output {
+                id,
+                data,
+                _permit: permit,
+            });
         }
-        (KernelEvent::OutputLimit(error), Some(execution)) => {
+        (KernelEvent::OutputLimit { id, error }, Some(execution)) if id == execution.id => {
             execution.error.get_or_insert(error);
-            interrupt(runtime, execution.evaluation_id, controls, None);
-        }
-        (KernelEvent::OutputLimit(error), None) => {
-            // Background output has no pending execution reply.
-            if let Some(id) = previous {
-                emit(
-                    output,
-                    json!({"id":id,"event":"stream","name":"stderr","text":format!("{}\n", error.evalue)}),
-                );
+            if !execution.task.is_finished() {
+                interrupt(runtime, execution.evaluation_id, controls, None);
             }
+        }
+        (KernelEvent::OutputLimit { id, error }, _) => {
+            // Background output has no pending execution reply. Never
+            // interrupt a newer execution on the previous one's behalf.
+            emit(
+                output,
+                json!({"id":id,"event":"stream","name":"stderr","text":format!("{}\n", error.evalue)}),
+            );
         }
         (KernelEvent::InputRequested { prompt_id, prompt }, Some(execution)) => {
             emit(
@@ -347,14 +347,6 @@ fn handle_event(
     }
 }
 
-fn publish(data: KernelOutput, permit: OwnedSemaphorePermit, id: &str, output: &Output) {
-    let _ = output.send(Frame::Output {
-        id: id.to_owned(),
-        data,
-        _permit: permit,
-    });
-}
-
 fn start(
     startup: &Startup,
     language: Language,
@@ -373,6 +365,7 @@ fn start(
     let (evaluation_id, receipt) = runtime
         .worker
         .start_kernel_cell(
+            &id,
             Cell {
                 language,
                 source: code,

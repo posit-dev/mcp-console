@@ -73,8 +73,10 @@ Commands originating from Jupyter messages carry request IDs.
 A Unix signal can request an interrupt without a reply.
 Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
 The raw subscription observes the existing output tape before MCP preview budgets apply.
+The tape assigns the current request ID as it publishes each item and retains that ID between cells for background output.
 Each publication holds its share of the live output budget from the tape through the controller's pipe flush.
-An exhausted budget reports one error and requests interruption without blocking the worker event dispatcher.
+An exhausted budget reports one error without blocking the worker event dispatcher.
+Only an execution that still owns the failed publication can be interrupted.
 The adapter reads one event at a time alongside socket activity.
 Interrupt selection captures the current preparation or execution target before asynchronous delivery.
 Control requests receive their own busy and idle messages.
