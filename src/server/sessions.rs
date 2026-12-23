@@ -68,22 +68,7 @@ impl Sessions {
         };
         let mut retirements = tokio::task::JoinSet::new();
         for startup in sessions {
-            retirements.spawn(async move {
-                let cancellation = startup.cancel(deadline).await;
-                let result = match startup.ready().await {
-                    Ok(runtime) => runtime.worker.shutdown(deadline).await,
-                    Err(error) => {
-                        let runtime = startup.runtime();
-                        let retirement = if runtime.worker.is_configured() {
-                            runtime.worker.shutdown(deadline).await
-                        } else {
-                            Ok(())
-                        };
-                        retirement.and_then(|()| startup.finish_failed_preparation(error))
-                    }
-                };
-                cancellation.and(result)
-            });
+            retirements.spawn(async move { startup.shutdown(deadline).await });
         }
         let mut failure = None;
         while let Some(result) = retirements.join_next().await {

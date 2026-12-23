@@ -295,7 +295,7 @@ def _fallback_show(cursor):
             visible_columns,
         )
         if len(output.encode("utf-8")) + 1 <= _RESPONSE_BYTES:
-            print(output)
+            _services.display_sql(output)
             return fetched
         if visible_rows > 0:
             visible_rows -= 1

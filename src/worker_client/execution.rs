@@ -361,9 +361,10 @@ impl Client {
             }
         }
 
-        // Named sessions retain the stopped outcome until their next submitted
-        // cell starts a worker. Polling must never create a replacement.
-        if self.0.session_kind == super::SessionKind::Named {
+        // The next cell owns replacement in named sessions and kernels. A
+        // kernel bootstrap needs that cell's stdin policy before running hooks.
+        if self.0.session_kind == super::SessionKind::Named || evaluation.kernel_request().is_some()
+        {
             return Err(failure.worker_stopped());
         }
         let replacement_startup = self.0.preparation.blocking_read();

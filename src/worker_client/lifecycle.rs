@@ -81,7 +81,6 @@ pub(super) enum SelectedInterruptTarget {
 }
 
 /// Owns the selected evaluation and connection across interrupt acknowledgment.
-#[cfg(unix)]
 pub(crate) struct IntegratorInterrupt(SelectedInterruptTarget);
 
 pub(super) enum InterruptOutcome {
@@ -89,7 +88,6 @@ pub(super) enum InterruptOutcome {
     TargetCompleted,
 }
 
-#[cfg(unix)]
 impl IntegratorInterrupt {
     pub(crate) fn interrupt(self) -> Result<(), super::IntegratorError> {
         match self.0.interrupt()? {
@@ -652,7 +650,6 @@ impl Client {
         self.select_interrupt_target(false)?.interrupt().map(|_| ())
     }
 
-    #[cfg(unix)]
     pub(crate) fn select_integrator_interrupt(
         &self,
         evaluation_id: u64,

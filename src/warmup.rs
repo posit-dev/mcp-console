@@ -41,28 +41,7 @@ pub(crate) fn run(
             command.arg(flag).arg(path);
         }
     }
-    for (flag, enabled) in [
-        ("--no-config", overrides.no_config),
-        ("--no-global-config", overrides.no_global_config),
-        ("--no-project-config", overrides.no_project_config),
-        ("--no-sandbox", no_sandbox),
-    ] {
-        if enabled {
-            command.arg(flag);
-        }
-    }
-    for path in &overrides.config_file {
-        command.arg("--config-file").arg(path);
-    }
-    for path in &overrides.optional_config_file {
-        command.arg("--optional-config-file").arg(path);
-    }
-    for value in &overrides.default_values {
-        command.arg("--default-config").arg(value);
-    }
-    for value in &overrides.values {
-        command.arg("-c").arg(value);
-    }
+    overrides.forward(command.as_std_mut(), no_sandbox);
     for root in writable_roots {
         command.arg("--writable-root").arg(root);
     }

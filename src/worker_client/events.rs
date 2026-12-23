@@ -589,7 +589,7 @@ fn fail_relay_exit(
 
 fn startup_semantic_error(event: &RelayEvent) -> String {
     match event {
-        RelayEvent::ConsoleOutput { data } | RelayEvent::ConsoleDiagnostic { data } => {
+        RelayEvent::ConsoleOutput { data, .. } | RelayEvent::ConsoleDiagnostic { data, .. } => {
             format!("worker emitted output before readiness: {data}")
         }
         RelayEvent::Image { .. } => "worker emitted an image before readiness".to_string(),
@@ -606,7 +606,7 @@ fn handle_semantic_event(
     candidates: &mut RuntimeCandidates,
     resolver: &mut Resolver<'_, '_>,
 ) -> Result<(), String> {
-    use crate::worker_protocol::ConsoleChannel::{Diagnostic, Output};
+    use crate::worker_protocol::ConsoleChannel::{Diagnostic, Output, Traceback};
 
     match event {
         RelayEvent::Tools { event } => {
@@ -639,20 +639,35 @@ fn handle_semantic_event(
             Route::Cell(evaluation) => evaluation.execution_error(error),
             _ => Err("worker reported an execution error without an admitted source".into()),
         }),
-        RelayEvent::ConsoleOutput { data } => operation.with_route(|route| match route {
+        RelayEvent::ConsoleOutput { data, result: true } => {
+            operation.with_route(|route| match route {
+                Route::Cell(evaluation) => {
+                    evaluation.output(crate::worker_protocol::ConsoleChannel::Result, data)
+                }
+                _ => Err("worker reported a result without an admitted source".into()),
+            })
+        }
+        RelayEvent::ConsoleOutput {
+            data,
+            result: false,
+        } => operation.with_route(|route| match route {
             Route::Cell(evaluation) => evaluation.output(Output, data),
             Route::Bootstrap | Route::Preparation | Route::Idle => {
                 output.push_console_text(Output, data);
                 Ok(())
             }
         }),
-        RelayEvent::ConsoleDiagnostic { data } => operation.with_route(|route| match route {
-            Route::Cell(evaluation) => evaluation.output(Diagnostic, data),
-            Route::Bootstrap | Route::Preparation | Route::Idle => {
-                output.push_console_text(Diagnostic, data);
-                Ok(())
-            }
-        }),
+        RelayEvent::ConsoleDiagnostic { data, traceback } => {
+            operation.with_route(|route| match route {
+                Route::Cell(evaluation) => {
+                    evaluation.output(if traceback { Traceback } else { Diagnostic }, data)
+                }
+                Route::Bootstrap | Route::Preparation | Route::Idle => {
+                    output.push_console_text(Diagnostic, data);
+                    Ok(())
+                }
+            })
+        }
         RelayEvent::Image { data, mime_type } => operation.with_route(|route| match route {
             Route::Cell(evaluation) => evaluation.image(data, mime_type),
             Route::Bootstrap | Route::Preparation | Route::Idle => {
@@ -671,12 +686,27 @@ fn handle_semantic_event(
                 })
             }
         }),
-        RelayEvent::InputRequested { prompt } => {
+        RelayEvent::InputRequested { prompt, prompt_id } => {
             let rendered = serde_json::to_string(&prompt)
                 .map_err(|error| format!("failed to render worker input prompt: {error}"))?;
-            operation.input_requested(prompt, rendered, output)
+            let request = prompt_id.map(|id| super::KernelEvent::InputRequested {
+                prompt: prompt.clone(),
+                reply: super::KernelPrompt {
+                    id,
+                    commands: commands.clone(),
+                },
+            });
+            operation.input_requested(prompt, rendered, output)?;
+            if let Some(event) = request {
+                output.kernel_event(|| event);
+            }
+            Ok(())
         }
-        RelayEvent::InputReceived | RelayEvent::InputCancelled => operation.input_received(),
+        RelayEvent::InputReceived | RelayEvent::InputCancelled => {
+            operation.input_received()?;
+            output.kernel_event(|| super::KernelEvent::InputEnded);
+            Ok(())
+        }
         RelayEvent::ResolveR { packages } => {
             use crate::worker_protocol::RResolutionFailureKind;
 
@@ -800,7 +830,10 @@ fn handle_semantic_event(
             callbacks.fail_python_activation()?;
             Ok(())
         }
-        RelayEvent::RuntimeInitialized { interrupted } => {
+        RelayEvent::RuntimeInitialized { interrupted, error } => {
+            if let Some(error) = error {
+                output.kernel_event(|| super::KernelEvent::ExecutionError(error));
+            }
             callbacks.finish_bootstrap(operation, interrupted)
         }
         RelayEvent::RInitialization { complete } => {

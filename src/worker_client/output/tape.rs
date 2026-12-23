@@ -2,6 +2,8 @@
 
 use super::preview::Source;
 use super::*;
+use crate::worker_client::{KernelEvent, KernelOutput, kernel::KernelSubscription};
+use crate::worker_protocol::KernelRequest;
 use std::collections::VecDeque;
 
 /// What output received between operation attachment and worker cell entry is.
@@ -21,6 +23,8 @@ pub(in crate::worker_client) enum CellEntryGap {
 #[derive(Default)]
 pub(super) struct OutputTapeState {
     history: super::events::History,
+    // The process-owned kernel receives live publications before preview limits.
+    kernel: Option<KernelSubscription>,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     stream: Option<Stream>,
@@ -48,7 +52,9 @@ pub(super) struct OutputTapeState {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Stream {
     Output,
+    Result,
     Diagnostic,
+    Traceback,
     Stdout,
     Stderr,
     NativeDiagnostic(u64),
@@ -60,6 +66,32 @@ impl OutputTape {
             Arc::new(Mutex::new(OutputTapeState::default())),
             tokio::sync::watch::channel(()).0,
         )
+    }
+
+    pub(in crate::worker_client) fn kernel_events(
+        &self,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<KernelEvent> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.lock().kernel = Some(KernelSubscription::new(sender));
+        receiver
+    }
+
+    pub(in crate::worker_client) fn begin_kernel_request(&self, id: &str, request: KernelRequest) {
+        self.lock()
+            .kernel
+            .as_mut()
+            .expect("kernel subscription")
+            .begin(id, request);
+    }
+
+    pub(in crate::worker_client) fn kernel_request(&self) -> Option<KernelRequest> {
+        self.lock().kernel.as_ref()?.request
+    }
+
+    pub(in crate::worker_client) fn kernel_event(&self, event: impl FnOnce() -> KernelEvent) {
+        if let Some(kernel) = &self.lock().kernel {
+            kernel.send(event());
+        }
     }
 
     pub(in crate::worker_client) fn history_enabled(&self) -> bool {
@@ -260,6 +292,8 @@ impl OutputTape {
             match channel {
                 crate::worker_protocol::ConsoleChannel::Output => Stream::Output,
                 crate::worker_protocol::ConsoleChannel::Diagnostic => Stream::Diagnostic,
+                crate::worker_protocol::ConsoleChannel::Traceback => Stream::Traceback,
+                crate::worker_protocol::ConsoleChannel::Result => Stream::Result,
             },
             &text,
         );
@@ -282,6 +316,12 @@ impl OutputTape {
         // Raw capture has its own interval budget. Preview admission may drop
         // the payload while keeping its file receipt and omission accounting.
         let artifact = make_artifact(&data, &mime_type)?;
+        if let Some(kernel) = &mut state.kernel {
+            kernel.publish(data.len() + mime_type.len(), || KernelOutput::Display {
+                data: data.clone(),
+                mime_type: mime_type.clone(),
+            });
+        }
         state.history.image(&data, &mime_type);
         state.current.image(data, mime_type, artifact);
         Ok(())
@@ -614,14 +654,35 @@ impl OutputTapeState {
         }
     }
 
+    fn kernel_text(&mut self, stream: Stream, text: &str) {
+        let Some(kernel) = &mut self.kernel else {
+            return;
+        };
+        let name = match stream {
+            Stream::Traceback => return,
+            Stream::Result => {
+                return kernel.publish(text.len(), || KernelOutput::Result {
+                    text: text.to_owned(),
+                });
+            }
+            Stream::Output | Stream::Stdout => "stdout",
+            Stream::Diagnostic | Stream::Stderr | Stream::NativeDiagnostic(_) => "stderr",
+        };
+        kernel.publish(text.len(), || KernelOutput::Stream {
+            name,
+            text: text.to_owned(),
+        });
+    }
+
     fn text(&mut self, stream: Stream, text: &str) {
         if text.is_empty() {
             return;
         }
+        self.kernel_text(stream, text);
         self.history.text(
             match stream {
-                Stream::Output => "output",
-                Stream::Diagnostic => "diagnostic",
+                Stream::Output | Stream::Result => "output",
+                Stream::Diagnostic | Stream::Traceback => "diagnostic",
                 Stream::Stdout => "stdout",
                 Stream::Stderr => "stderr",
                 Stream::NativeDiagnostic(_) => "diagnostic",

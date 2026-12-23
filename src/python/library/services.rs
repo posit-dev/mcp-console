@@ -90,7 +90,10 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
         let methods = Box::leak(Box::new([
             method(c"write", write, 8), // METH_O
             method(c"diagnostic", diagnostic, 8),
+            method(c"record_traceback", record_traceback, 8),
             method(c"execution_error", execution_error, 8),
+            method(c"text_results", text_results, 4),
+            method(c"execution_result", execution_result, 8),
             method(c"priority_active", priority_active, 4), // METH_NOARGS
             method(c"tool_info", tool_info, 8),
             method(c"call_tool", call_tool, 8),
@@ -271,12 +274,27 @@ unsafe extern "C" fn diagnostic(_: *mut PyObject, text: *mut PyObject) -> *mut P
     output(ConsoleChannel::Diagnostic, text)
 }
 
+unsafe extern "C" fn record_traceback(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
+    output(ConsoleChannel::Traceback, text)
+}
+
+unsafe extern "C" fn text_results(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    let services = SERVICES
+        .get()
+        .expect("Python services initialized before callbacks");
+    unsafe { (services.api.long_from_long)(worker::text_results().into()) }
+}
+
+unsafe extern "C" fn execution_result(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
+    output(ConsoleChannel::Result, text)
+}
+
 unsafe extern "C" fn execution_error(_: *mut PyObject, error: *mut PyObject) -> *mut PyObject {
     dispatch_callback(CallbackThread::OutputOwner, |services| {
         let error = serde_json::from_str(&services.text(error)?)
             .map_err(|error| format!("invalid Python execution error: {error}"))?;
-        services.without_gil(|| worker::record_execution_error(error));
-        Ok(services.none())
+        let retained = services.without_gil(|| worker::record_execution_error(error));
+        Ok(unsafe { (services.api.long_from_long)(retained.into()) })
     })
 }
 
@@ -356,6 +374,20 @@ unsafe extern "C" fn readline(_: *mut PyObject, prompt: *mut PyObject) -> *mut P
                     line.len() as isize,
                 )
             }),
+            worker::PythonInput::Disabled => {
+                // The callback holds the GIL again. The services module
+                // owns the exception class for the duration of this call.
+                unsafe {
+                    let exception = services
+                        .api
+                        .function(c"_mcp_console_services", c"StdinNotImplementedError")?;
+                    (services.set_string)(
+                        exception,
+                        c"stdin is disabled for this execute request".as_ptr(),
+                    );
+                }
+                Ok(std::ptr::null_mut())
+            }
             worker::PythonInput::Interrupted => {
                 worker::acknowledge_python_interrupt();
                 unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };

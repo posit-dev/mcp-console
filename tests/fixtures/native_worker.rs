@@ -202,8 +202,11 @@ fn native_python_setup_runs_cells_without_r() {
         loop {
             let message = receive_python_probe(&mut reader, &mut child);
             match message {
-                WorkerMessage::ConsoleOutput { data } => output.push_str(&data),
-                WorkerMessage::ConsoleDiagnostic { data } => diagnostic.push_str(&data),
+                WorkerMessage::ConsoleOutput {
+                    data,
+                    result: false,
+                } => output.push_str(&data),
+                WorkerMessage::ConsoleDiagnostic { data, .. } => diagnostic.push_str(&data),
                 WorkerMessage::Completed => break,
                 _ => panic!("unexpected native Python response"),
             }
@@ -297,8 +300,11 @@ fn native_python_activation_preserves_runtime_without_r() {
         let mut diagnostic = String::new();
         loop {
             match receive_python_probe(&mut reader, &mut child) {
-                WorkerMessage::ConsoleOutput { data } => output.push_str(&data),
-                WorkerMessage::ConsoleDiagnostic { data } => diagnostic.push_str(&data),
+                WorkerMessage::ConsoleOutput {
+                    data,
+                    result: false,
+                } => output.push_str(&data),
+                WorkerMessage::ConsoleDiagnostic { data, .. } => diagnostic.push_str(&data),
                 WorkerMessage::Completed => break,
                 _ => panic!("unexpected native activation response"),
             }
@@ -473,7 +479,7 @@ fn native_interrupt_wakes_and_acknowledges_once() {
     let result = unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     assert_eq!(result, 0, "send interrupt");
     assert!(
-        matches!(receive(&mut reader), WorkerMessage::ConsoleOutput { data } if data == "acknowledged")
+        matches!(receive(&mut reader), WorkerMessage::ConsoleOutput { data, result: false } if data == "acknowledged")
     );
     writer
         .send(&ServerMessage::Shutdown)
@@ -541,6 +547,7 @@ fn native_probe() {
         )))
         .expect("configure native worker environment");
         let mut runtime = crate::python::Runtime::new(crate::local_runtime::WorkerSelection {
+            kernel: None,
             r_settings: Default::default(),
             automatic_python_resolution: false,
             r: false,
@@ -714,6 +721,7 @@ _mcp_console.configure_import_resolution = fail_reconfiguration"#,
         writer
             .send(&WorkerMessage::ConsoleOutput {
                 data: "acknowledged".to_string(),
+                result: false,
             })
             .expect("report acknowledgment");
     }

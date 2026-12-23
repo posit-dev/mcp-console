@@ -24,9 +24,15 @@ impl From<RelayCommand> for Operation {
                 execution,
                 source,
             },
-            RelayCommand::Evaluate { language, source } => {
-                ServerMessage::Evaluate { language, source }
-            }
+            RelayCommand::Evaluate {
+                language,
+                source,
+                kernel,
+            } => ServerMessage::Evaluate {
+                language,
+                source,
+                kernel,
+            },
             RelayCommand::PrepareR { library } => ServerMessage::PrepareR { library },
             RelayCommand::RResolved { library } => ServerMessage::RResolved { library },
             RelayCommand::RResolutionFailed { failure, message } => {
@@ -44,6 +50,9 @@ impl From<RelayCommand> for Operation {
             }
             RelayCommand::PythonVersionResolutionFailed { message } => {
                 ServerMessage::PythonVersionResolutionFailed { message }
+            }
+            RelayCommand::KernelInput { prompt_id, data } => {
+                ServerMessage::KernelInput { prompt_id, data }
             }
             RelayCommand::Stdin { data } => return Self::Stdin { data },
             RelayCommand::Interrupt { request_id } => return Self::Interrupt { request_id },

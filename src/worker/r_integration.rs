@@ -29,6 +29,10 @@ fn runtime() -> Option<Rc<embedded_r::Runtime>> {
     RUNTIME.with(|runtime| runtime.borrow().clone())
 }
 
+pub(super) fn stdin_disabled() -> Option<libr::SEXP> {
+    runtime().map(|runtime| runtime.stdin_disabled.sexp)
+}
+
 pub(crate) fn initialized() -> bool {
     runtime().is_some()
 }

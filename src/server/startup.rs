@@ -14,11 +14,18 @@ pub(super) struct Runtime {
     pub transcript: crate::transcript::Transcript,
 }
 
+/// Owns connection closure and delivery of startup failures.
+#[derive(Clone)]
+pub(super) enum Owner {
+    Mcp(super::InputClosed),
+    Kernel,
+}
+
 #[derive(Clone)]
 pub(super) struct Startup {
     runtime: Arc<Runtime>,
     cancellation: Arc<Mutex<Cancellation>>,
-    input_closed: super::InputClosed,
+    owner: Owner,
     prelaunch: bool,
     session_pool: crate::worker_client::SessionPool,
     initialize: Arc<Initializer>,
@@ -56,7 +63,7 @@ impl Startup {
         Ok(Self {
             runtime,
             cancellation: Arc::new(Mutex::new(Cancellation::default())),
-            input_closed: self.input_closed.clone(),
+            owner: self.owner.clone(),
             prelaunch: false,
             session_pool: self.session_pool.clone(),
             initialize: self.initialize.clone(),
@@ -64,7 +71,7 @@ impl Startup {
     }
 
     pub fn new(
-        input_closed: super::InputClosed,
+        owner: Owner,
         runtime: Arc<Runtime>,
         prelaunch: bool,
         session_pool: crate::worker_client::SessionPool,
@@ -80,7 +87,7 @@ impl Startup {
         Self {
             runtime,
             cancellation: Arc::new(Mutex::new(Cancellation::default())),
-            input_closed,
+            owner,
             prelaunch,
             session_pool,
             initialize: Arc::new(initialize),
@@ -100,7 +107,9 @@ impl Startup {
         // Windows' reader can observe EOF before queued MCP input registers
         // this name. Finished sessions still drain through ShutdownReader.
         #[cfg(windows)]
-        self.input_closed.cancel_startup_after_physical_eof();
+        if let Owner::Mcp(input_closed) = &self.owner {
+            input_closed.cancel_startup_after_physical_eof();
+        }
         let control = self.cancellation.clone();
         let completion = control.clone();
         let worker = self.runtime.worker.clone();
@@ -109,14 +118,14 @@ impl Startup {
         let task_recording = recording.clone();
         let initialize_worker = worker.clone();
         let initialize = self.initialize.clone();
-        let input_closed = self.input_closed.clone();
+        let owner = self.owner.clone();
         let prelaunch = self.prelaunch;
         tokio::spawn(async move {
             // Startup owns capacity before its blocking task can be scheduled.
             // Cancellation of the initiating call must not release that slot.
             let _activation = activation;
             let result = tokio::task::spawn_blocking(move || {
-                observe_input(input_closed, || {
+                observe_input(owner, || {
                     let (generation, startup) = {
                         let mut control = control.lock().expect("startup cancellation lock");
                         // Admission and connection closure share this owner. A refused
@@ -247,29 +256,53 @@ impl Startup {
         self.runtime.worker.cancel_startup(deadline).await
     }
 
-    pub fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
-        // A failed initializer has no installed configuration to own shutdown. Suppress only
-        // connection refusal before admission or resolver cancellation with confirmed
-        // cleanup. Completed setup errors must survive even without a resolver handle.
+    pub async fn shutdown(&self, deadline: std::time::Instant) -> Result<(), String> {
+        let cancellation = self.cancel(deadline).await;
+        let result = match self.ready().await {
+            Ok(runtime) => runtime.worker.shutdown(deadline).await,
+            Err(error) => {
+                let retirement = if self.runtime.worker.is_configured() {
+                    self.runtime.worker.shutdown(deadline).await
+                } else {
+                    Ok(())
+                };
+                retirement.and_then(|()| self.finish_failed_preparation(error))
+            }
+        };
+        cancellation.and(result)
+    }
+
+    fn finish_failed_preparation(&self, error: String) -> Result<(), String> {
         let control = self.cancellation.lock().expect("startup cancellation lock");
+        let retired = control
+            .resolvers
+            .iter()
+            .all(|resolver| resolver.cleanup_confirmed() && resolver.retirement_confirmed());
+        // The kernel delivers setup failures to the initiating execution.
+        // Shutdown still requires confirmed retirement of every resolver.
+        if let Owner::Kernel = self.owner {
+            return if retired { Ok(()) } else { Err(error) };
+        }
+        // MCP suppresses only connection refusal before admission or resolver
+        // cancellation with confirmed cleanup. Completed setup errors must survive
+        // even without a resolver handle.
         if control.closed
             && ((control.admission_cancelled && error == REGISTRATION_CLOSED)
-                || (control.resolvers.iter().all(|resolver| {
-                    resolver.cleanup_confirmed() && resolver.retirement_confirmed()
-                }) && control.resolvers.last().is_some_and(|resolver| {
-                    // A close/retirement failure appended by the initializer is
-                    // independent of the registration refusal and must survive.
-                    if control.registration_closed {
-                        error == REGISTRATION_CLOSED
-                    } else {
-                        resolver.terminal_report().is_some_and(|report| {
-                            report.confirmed
-                                && report.control
-                                    == Some(crate::resolver::ResolverControlOutcome::Cancelled)
-                                && report.result == Err(error.clone())
-                        })
-                    }
-                })))
+                || (retired
+                    && control.resolvers.last().is_some_and(|resolver| {
+                        // A close/retirement failure appended by the initializer is
+                        // independent of the registration refusal and must survive.
+                        if control.registration_closed {
+                            error == REGISTRATION_CLOSED
+                        } else {
+                            resolver.terminal_report().is_some_and(|report| {
+                                report.confirmed
+                                    && report.control
+                                        == Some(crate::resolver::ResolverControlOutcome::Cancelled)
+                                    && report.result == Err(error.clone())
+                            })
+                        }
+                    })))
         {
             Ok(())
         } else {
@@ -282,9 +315,13 @@ impl Startup {
 /// protocol task is blocked writing its initialization response.
 #[cfg(unix)]
 fn observe_input<T>(
-    input_closed: super::InputClosed,
+    owner: Owner,
     initialize: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
+    // The kernel controller has a dedicated reader which retires on EOF.
+    let Owner::Mcp(input_closed) = owner else {
+        return initialize();
+    };
     let mut input = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: `input` points to writable storage for the descriptor's status.
     if unsafe { libc::fstat(libc::STDIN_FILENO, input.as_mut_ptr()) } != 0 {
@@ -317,7 +354,7 @@ fn observe_input<T>(
 
 #[cfg(not(unix))]
 fn observe_input<T>(
-    _input_closed: super::InputClosed,
+    _owner: Owner,
     initialize: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     initialize()

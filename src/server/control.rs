@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock, RequestId};
+use rmcp::model::{CallToolResponse, CallToolResult, RequestId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -14,10 +14,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::ConsoleServer;
-use crate::worker_client::{
-    Content, IntegratorError, IntegratorObservation, IntegratorRestart, Response,
-};
+use super::{ConsoleServer, content_blocks, evaluation_result, record_images};
+use crate::worker_client::{IntegratorError, IntegratorObservation, IntegratorRestart};
 
 mod tools;
 
@@ -911,54 +909,5 @@ fn control_error(error: IntegratorError) -> (&'static str, String) {
         IntegratorError::StaleEvaluation => {
             ("stale_evaluation", "evaluation is no longer active".into())
         }
-    }
-}
-
-fn content_blocks(content: Vec<Content>) -> Vec<ContentBlock> {
-    content
-        .into_iter()
-        .map(|content| match content {
-            Content::Text(text) => ContentBlock::text(text),
-            Content::Image {
-                data, mime_type, ..
-            } => ContentBlock::image(data, mime_type),
-        })
-        .collect()
-}
-
-async fn evaluation_result(
-    mut response: Response,
-    call: &crate::transcript::Call,
-    transcript: &crate::transcript::Transcript,
-) -> CallToolResult {
-    response.settle_recording(transcript, &mut []).await;
-    let (content, is_error, delivery, parts) = response.into_parts();
-    call.record_result_parts(parts);
-    record_images(&content, call, transcript);
-    // A private response is never recovered into MCP, even when its socket closes.
-    if let Some(delivery) = delivery {
-        delivery.delivered();
-    }
-    if is_error {
-        CallToolResult::error(content_blocks(content))
-    } else {
-        CallToolResult::success(content_blocks(content))
-    }
-}
-
-fn record_images(
-    content: &[Content],
-    call: &crate::transcript::Call,
-    transcript: &crate::transcript::Transcript,
-) {
-    let images = content
-        .iter()
-        .filter_map(|content| match content {
-            Content::Image { artifact, .. } => Some(artifact.clone()),
-            Content::Text(_) => None,
-        })
-        .collect();
-    if let Err(error) = call.record_result_images(images) {
-        transcript.disable(error);
     }
 }

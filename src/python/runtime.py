@@ -465,7 +465,7 @@ def _mcp_console_print_exception(
     _list=_builtins.list,
     _str=_builtins.str,
     _zip=_builtins.zip,
-    _record_error=_services.report_execution_error,
+    _services=_services,
 ):
     # Build every frame first so filtering retains Python's source positions.
     rendered = _traceback.TracebackException.from_exception(error, limit=_sys.maxsize)
@@ -502,8 +502,8 @@ def _mcp_console_print_exception(
 
     remove_private_frames(error, rendered)
     traceback = _list(rendered.format())
-    _record_error(error, _str(rendered), traceback)
-    _sys.stderr.write("".join(traceback))
+    retained = _services.report_execution_error(error, _str(rendered), traceback)
+    _services.traceback_writer(retained)("".join(traceback))
 
 
 def _mcp_console_collect_plots(
@@ -606,7 +606,7 @@ def _mcp_console_display_result(
     _bytes=_builtins.bytes,
     _TypeError=_builtins.TypeError,
     _base64=_base64,
-    _publish_plot=_services.publish_plot,
+    _services=_services,
 ):
     displayhook = _sys.displayhook
     if value is None or displayhook is not _default_displayhook:
@@ -614,22 +614,22 @@ def _mcp_console_display_result(
     # Skip classes before binding any descriptors. Inspect the real type so
     # lazy proxies need not produce __class__ or resolve missing attributes.
     if _issubclass(_type(value), _type):
-        return displayhook(value)
+        return _services.display_value(value, displayhook)
     try:
         represent = _getattribute(value, "_repr_png_")
     except _AttributeError:
         represent = None
     if not _callable(represent):
-        return displayhook(value)
+        return _services.display_value(value, displayhook)
 
     # Match displayhook's recursion prevention and last-successful-result update.
     _builtins._ = None
     image = represent()
     if image is None:
-        return displayhook(value)
+        return _services.display_value(value, displayhook)
     if not _isinstance(image, _bytes):
         raise _TypeError("_repr_png_() must return bytes or None")
-    _publish_plot(_base64.b64encode(image).decode("ascii"))
+    _services.publish_plot(_base64.b64encode(image).decode("ascii"))
     _builtins._ = value
     return None
 

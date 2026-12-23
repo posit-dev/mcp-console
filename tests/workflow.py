@@ -301,6 +301,17 @@ class WorkflowTests(unittest.TestCase):
                             Path(phase["log"]).read_text().strip(), test_arguments
                         )
 
+    tooling = [
+        "build-version-tests",
+        "release-tests",
+        "staging-tests",
+        "runner-tests",
+        "workflow-tests",
+        "format-tests",
+        "development-tests",
+        "client-tests",
+    ]
+
     def prepare_core(self) -> None:
         shutil.copy2(ROOT / "scripts/check-core", self.root / "scripts/check-core")
         for script in (
@@ -327,16 +338,6 @@ class WorkflowTests(unittest.TestCase):
             "clippy",
             "rust-tests",
         ]
-        tooling = [
-            "build-version-tests",
-            "release-tests",
-            "staging-tests",
-            "runner-tests",
-            "workflow-tests",
-            "format-tests",
-            "development-tests",
-            "client-tests",
-        ]
         # Exercise a shebang alias whose spelling differs from this interpreter.
         (self.root / "scripts/python3").symlink_to(sys.executable)
         self.environment["PATH"] = (
@@ -352,7 +353,7 @@ class WorkflowTests(unittest.TestCase):
                     if r["command"] == ["check-core", *arguments]
                 )
                 expected = (
-                    common[:1] + tooling + common[1:]
+                    common[:1] + self.tooling + common[1:]
                     if arguments == ("--full",)
                     else common
                 )
@@ -367,6 +368,16 @@ class WorkflowTests(unittest.TestCase):
                 if arguments in ((), ("--quick",)):
                     architecture += " SandboxProcessBoundaryTests"
                 self.assertIn(architecture + "\n", result.stderr)
+
+    def start_full_core(self) -> subprocess.Popen[str]:
+        return subprocess.Popen(
+            ["scripts/check-core", "--full"],
+            cwd=self.root,
+            env=self.environment,
+            stdin=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
 
     @unittest.skipUnless(WAITID.available, WAITID.reason)
     def test_tooling_failures_preserve_ownership_and_plan_order(self) -> None:
@@ -383,14 +394,7 @@ class WorkflowTests(unittest.TestCase):
             raise SystemExit(7)
             """,
         )
-        with subprocess.Popen(
-            ["scripts/check-core", "--full"],
-            cwd=self.root,
-            env=self.environment,
-            stdin=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        ) as process:
+        with self.start_full_core() as process:
             assert process.stderr is not None
             lines = iter(TextReader(process.stderr).readline, "")
             self.assertTrue(
@@ -432,18 +436,32 @@ class WorkflowTests(unittest.TestCase):
             """
             import os
             import signal
+            import sys
             from pathlib import Path
 
             # Signal the owner again while it is retiring this sibling.
             signal.signal(signal.SIGTERM, lambda *_: os.kill(os.getppid(), signal.SIGTERM))
+            ready = sys.stdin.buffer.read(1)
             signal.alarm(8)
-            Path("tooling-ready").write_bytes(b"1")
+            Path("tooling-ready").write_bytes(ready)
             while True:
                 signal.pause()
             """,
         )
-        result = self.run_command("scripts/check-core", "--full")
-        self.assertEqual(result.returncode, 128 + signal.SIGTERM, result.stderr)
+        with self.start_full_core() as process:
+            # Each running phase can consume its own shutdown grace period.
+            # Finish the unrelated suites before arming this sibling's alarm.
+            pending = set(self.tooling) - {"release-tests", "build-version-tests"}
+            assert process.stderr is not None
+            for line in iter(TextReader(process.stderr).readline, ""):
+                name, exit_marker, _ = line.partition("] exit ")
+                if exit_marker:
+                    pending.discard(name.removeprefix("["))
+                if not pending:
+                    break
+            self.assertFalse(pending)
+            _, stderr = process.communicate("1", timeout=10)
+            self.assertEqual(process.returncode, 128 + signal.SIGTERM, stderr)
         (record,) = self.records()
         exits = {p["name"]: p["exit_status"] for p in record["phases"]}
         self.assertEqual(exits["build-version-tests"], -signal.SIGKILL)

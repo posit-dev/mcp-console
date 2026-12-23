@@ -1,6 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use server::kernel;
 
 #[cfg(windows)]
 mod windows;
@@ -68,6 +69,36 @@ fn main() -> ExitCode {
     let cli = cli::Cli::parse();
     let mut overrides = cli.overrides;
     match cli.command {
+        cli::Command::Kernel {
+            language,
+            connection_file,
+            jupyter_python,
+            no_sandbox,
+            overrides: command_overrides,
+        } => {
+            overrides.extend(command_overrides);
+            match kernel::launch(
+                language,
+                &connection_file,
+                jupyter_python.as_deref(),
+                &overrides,
+                no_sandbox,
+            ) {
+                Ok(code) => code,
+                Err(error) => exit_with_error(error),
+            }
+        }
+        cli::Command::KernelController {
+            language,
+            no_sandbox,
+            overrides: command_overrides,
+        } => {
+            overrides.extend(command_overrides);
+            match kernel::run(language, &overrides, no_sandbox) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => exit_with_error(error),
+            }
+        }
         cli::Command::Warmup {
             overrides: command_overrides,
             no_sandbox,

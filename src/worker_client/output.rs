@@ -208,6 +208,26 @@ impl Response {
         delivery
     }
 
+    /// Only failures belong in the structured error. Ordinary output and
+    /// managed prompts have their own channels and remain in the recording.
+    pub(crate) fn kernel_outcome(&self) -> Result<(), String> {
+        if self.is_error {
+            return Err(self
+                .preview
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    Part::Notice(notice) if notice.failure => Some(notice.render()),
+                    _ => None,
+                })
+                .collect());
+        }
+        if !matches!(self.terminal, Some(TerminalState::Completed)) {
+            return Err("execution ended without a successful completion receipt".into());
+        }
+        Ok(())
+    }
+
     /// The same observation used by the text response, without parsing notices.
     pub(crate) fn session_status(&self) -> Option<&'static str> {
         let terminal = self.terminal?;
@@ -549,35 +569,43 @@ impl ResponseBuilder {
     }
 
     pub(super) fn notice(&mut self, message: impl Into<String>) {
-        self.control_text(render_notice(message));
+        self.response
+            .preview
+            .notice(self.control_text(render_notice(message)));
     }
 
     pub(super) fn notice_line(&mut self, message: impl Into<String>) {
-        self.control_text(format!("{}\n", render_notice(message)));
+        self.response
+            .preview
+            .notice(self.control_text(format!("{}\n", render_notice(message))));
     }
 
-    fn control_text(&mut self, text: String) {
-        let prefix = if self.line_open() { "\n" } else { "" };
-        self.response.preview.notice(format!("{prefix}{text}"));
+    fn control_text(&self, text: String) -> String {
+        if self.line_open() {
+            format!("\n{text}")
+        } else {
+            text
+        }
     }
 
     pub(super) fn server_failure(&mut self, message: impl Into<String>) {
-        self.notice(message);
-        self.mark_error();
+        self.tool_error(render_notice(message));
     }
 
     fn send_failure(&mut self, failure: SendFailure) {
         self.server_failure(failure.message);
         if let Some(outcome) = failure.worker_outcome {
-            self.notice(outcome.diagnostic());
+            self.server_failure(outcome.diagnostic());
         }
         if failure.worker_stopped {
-            self.notice(WORKER_STOPPED_NOTICE);
+            self.server_failure(WORKER_STOPPED_NOTICE);
         }
     }
 
     pub(super) fn tool_error(&mut self, message: impl Into<String>) {
-        self.control_text(message.into());
+        self.response
+            .preview
+            .failure(self.control_text(message.into()));
         self.mark_error();
     }
 
@@ -771,34 +799,9 @@ fn render_notice(message: impl Into<String>) -> String {
 /// Typed diagnostics have a separate text allowance and must not retain an
 /// unbounded exception beside the ordinary bounded output projection.
 pub(super) fn bounded_execution_error(
-    mut error: crate::worker_protocol::ExecutionError,
+    error: crate::worker_protocol::ExecutionError,
 ) -> crate::worker_protocol::ExecutionError {
-    fn trim(text: &mut String, remaining: &mut usize, truncated: &mut bool) {
-        let length = utf8_prefix_length(text, *remaining);
-        if length < text.len() {
-            *text = text[..length].to_owned();
-            *truncated = true;
-        }
-        *remaining -= length;
-    }
-    let mut remaining = preview::TEXT_BYTES
-        - 2 * std::mem::size_of::<String>()
-        - std::mem::size_of::<Vec<String>>();
-    trim(&mut error.ename, &mut remaining, &mut error.truncated);
-    trim(&mut error.evalue, &mut remaining, &mut error.truncated);
-    let mut retained = 0;
-    for frame in &mut error.traceback {
-        if remaining < std::mem::size_of::<String>() {
-            break;
-        }
-        remaining -= std::mem::size_of::<String>();
-        trim(frame, &mut remaining, &mut error.truncated);
-        retained += 1;
-    }
-    error.truncated |= retained < error.traceback.len();
-    error.traceback.truncate(retained);
-    error.traceback.shrink_to_fit();
-    error
+    error.bounded(preview::TEXT_BYTES)
 }
 
 fn utf8_prefix_length(text: &str, limit: usize) -> usize {

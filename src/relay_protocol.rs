@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::Language;
 use crate::worker_protocol::{
-    NativePythonActivation, PythonRequirementManifest, PythonResolveRequest,
-    PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage, deserialize_payload_free,
+    ExecutionError, KernelRequest, NativePythonActivation, PythonRequirementManifest,
+    PythonResolveRequest, PythonVersionResolveRequest, RResolutionFailureKind, WorkerMessage,
+    deserialize_payload_free,
 };
 
 pub(crate) const PARTIAL_COMMAND_EOF: &str = "relay stdin closed midway through a frame";
@@ -26,9 +27,15 @@ pub(crate) enum RelayCommand {
         execution: crate::worker_protocol::PriorityExecution,
         source: String,
     },
+    KernelInput {
+        prompt_id: u64,
+        data: String,
+    },
     Evaluate {
         language: Language,
         source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<KernelRequest>,
     },
     PrepareR {
         library: String,
@@ -87,15 +94,21 @@ pub(crate) enum RelayEvent {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ExecutionError>,
     },
     RInitialization {
         complete: bool,
     },
     ConsoleOutput {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result: bool,
     },
     ConsoleDiagnostic {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        traceback: bool,
     },
     Image {
         data: String,
@@ -103,6 +116,8 @@ pub(crate) enum RelayEvent {
     },
     InputRequested {
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<u64>,
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     InputReceived,
@@ -147,7 +162,7 @@ pub(crate) enum RelayEvent {
     #[serde(deserialize_with = "deserialize_payload_free")]
     Completed,
     ExecutionError {
-        error: crate::worker_protocol::ExecutionError,
+        error: ExecutionError,
     },
     Stdout {
         data: String,
@@ -192,14 +207,18 @@ impl From<WorkerMessage> for RelayEvent {
             WorkerMessage::Priority { request_id, event } => Self::Priority { request_id, event },
             WorkerMessage::CellStarted => Self::CellStarted,
             WorkerMessage::Ready => Self::Ready,
-            WorkerMessage::RuntimeInitialized { interrupted } => {
-                Self::RuntimeInitialized { interrupted }
+            WorkerMessage::RuntimeInitialized { interrupted, error } => {
+                Self::RuntimeInitialized { interrupted, error }
             }
             WorkerMessage::RInitialization { complete } => Self::RInitialization { complete },
-            WorkerMessage::ConsoleOutput { data } => Self::ConsoleOutput { data },
-            WorkerMessage::ConsoleDiagnostic { data } => Self::ConsoleDiagnostic { data },
+            WorkerMessage::ConsoleOutput { data, result } => Self::ConsoleOutput { data, result },
+            WorkerMessage::ConsoleDiagnostic { data, traceback } => {
+                Self::ConsoleDiagnostic { data, traceback }
+            }
             WorkerMessage::Image { data, mime_type } => Self::Image { data, mime_type },
-            WorkerMessage::InputRequested { prompt } => Self::InputRequested { prompt },
+            WorkerMessage::InputRequested { prompt, prompt_id } => {
+                Self::InputRequested { prompt, prompt_id }
+            }
             WorkerMessage::InputReceived => Self::InputReceived,
             WorkerMessage::InputCancelled => Self::InputCancelled,
             WorkerMessage::RPrepared { library } => Self::RPrepared { library },

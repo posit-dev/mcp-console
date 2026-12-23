@@ -467,6 +467,7 @@ impl WorkerOperationState {
             return Err("worker environment preparation was not reserved".to_string());
         }
         if let Some(prompt) = state.idle_input.as_ref() {
+            let prompt = serde_json::to_string(prompt).expect("input prompt serialization");
             return Err(format!(
                 "idle R callback requested input {prompt} during requirement preparation; collect callback input with send before preparing requirements"
             ));
@@ -681,7 +682,7 @@ impl WorkerOperationState {
                         "worker requested new input before receiving prior input".to_string()
                     );
                 }
-                state.idle_input = Some(rendered.clone());
+                state.idle_input = Some(prompt);
                 output.push_notice_line(format!("input requested: {rendered}"));
                 self.0.runtime_r_reply.notify_all();
                 Ok(())

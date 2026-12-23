@@ -19,11 +19,16 @@ The first received MCP `tools/call` targeting `send`, or a request on the option
 Notes, polls, input, controls, rejected submissions, and requests cancelled before execution all activate recording.
 Initialization, tool discovery, pings, startup output, and startup failure alone do not create a persistent recording.
 
+A [Jupyter kernel](JUPYTER.md) activates recording on the first `execute_request`.
+`silent` and `store_history` control Jupyter output and history without disabling Console recording.
+A Jupyter restart shuts down the process and finalizes its recording.
+The replacement kernel records separately.
+
 Console retains preceding protocol traffic and startup text/images temporarily.
 The activating request publishes that prelude in its observed order with its original timestamps.
-If the process exits without either kind of request, Console discards the temporary capture.
+If the process exits without an activating request, Console discards the temporary capture.
 The recording retains the process start time separately from publication time.
-Restarts and automatic worker replacement create numbered sessions within that same recording.
+Worker restarts and automatic replacement create numbered sessions within that same recording.
 Named sessions share this recording; each worker lifetime receives its own number, independently of the public `session` name.
 Worker-start events retain the name so concurrent sessions and their replacements can be distinguished.
 Each cell gets a log file when execution starts, even if it produces no text output.

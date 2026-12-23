@@ -19,6 +19,7 @@ from checkout_workflow import r_executable
 
 SOURCE_ROOT = ROOT / "src"
 EXPECTED_SOURCES = {
+    "src/jupyter.py",
     "src/python/bridge.R",
     "src/python/initialize.R",
     "src/python/environment.py",
@@ -39,6 +40,7 @@ EXPECTED_SOURCES = {
     "src/worker/embedded_r/conditions.R",
     "src/worker/embedded_r/parse.R",
     "src/worker/embedded_r/priority.R",
+    "src/worker/embedded_r/stdin_disabled.R",
 }
 INCLUDE_PATTERN = re.compile(
     r'include_str!\(\s*"([^"\n]+\.(?:R|py))"\s*\)', re.MULTILINE

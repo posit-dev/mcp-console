@@ -3,6 +3,7 @@ mod arguments;
 mod control;
 #[cfg(windows)]
 mod input_windows;
+pub(crate) mod kernel;
 mod presentation;
 mod sandbox;
 pub(crate) use presentation::{materialized_tool, parameter_schema};
@@ -33,7 +34,7 @@ use rmcp::{
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::oneshot;
 
-use crate::worker_client::WORKER_SHUTDOWN_GRACE;
+use crate::worker_client::{Content, Response, WORKER_SHUTDOWN_GRACE};
 
 use crate::cell::{LANGUAGES_ENV, Languages};
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -105,7 +106,7 @@ impl ConsoleServer {
         let inherited_sandbox = Mutex::new(None);
         let discovery = std::sync::OnceLock::new();
         let startup = startup::Startup::new(
-            input_closed,
+            startup::Owner::Mcp(input_closed),
             runtime,
             prelaunch,
             session_pool,
@@ -429,6 +430,55 @@ impl ConsoleServer {
             delivery,
         )
         .await)
+    }
+}
+
+fn content_blocks(content: Vec<Content>) -> Vec<ContentBlock> {
+    content
+        .into_iter()
+        .map(|content| match content {
+            Content::Text(text) => ContentBlock::text(text),
+            Content::Image {
+                data, mime_type, ..
+            } => ContentBlock::image(data, mime_type),
+        })
+        .collect()
+}
+
+async fn evaluation_result(
+    mut response: Response,
+    call: &crate::transcript::Call,
+    transcript: &crate::transcript::Transcript,
+) -> CallToolResult {
+    response.settle_recording(transcript, &mut []).await;
+    let (content, is_error, delivery, parts) = response.into_parts();
+    call.record_result_parts(parts);
+    record_images(&content, call, transcript);
+    // A private response is never recovered into MCP, even when its socket closes.
+    if let Some(delivery) = delivery {
+        delivery.delivered();
+    }
+    if is_error {
+        CallToolResult::error(content_blocks(content))
+    } else {
+        CallToolResult::success(content_blocks(content))
+    }
+}
+
+fn record_images(
+    content: &[Content],
+    call: &crate::transcript::Call,
+    transcript: &crate::transcript::Transcript,
+) {
+    let images = content
+        .iter()
+        .filter_map(|content| match content {
+            Content::Image { artifact, .. } => Some(artifact.clone()),
+            Content::Text(_) => None,
+        })
+        .collect();
+    if let Err(error) = call.record_result_images(images) {
+        transcript.disable(error);
     }
 }
 

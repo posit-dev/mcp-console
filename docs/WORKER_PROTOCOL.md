@@ -25,7 +25,7 @@ Each direction has one writer emitting complete UTF-8 JSON objects, each followe
 Unknown kinds/fields, wrong types, invalid UTF-8, malformed JSON, and partial-frame closure fail the boundary; nested objects are strict too.
 There is no general frame-size cap.
 
-Stdin is a generation-long byte stream.
+MCP and integrator requests use a generation-long stdin byte stream.
 Writes append exact UTF-8 bytes without newline or echo; payload end is not EOF and unread bytes can reach later reads.
 There is no general stdin-queue cap.
 [TODO](TODO.md#runtime-and-resource-limits) tracks these resource-policy questions.
@@ -36,6 +36,17 @@ Every frame has a `kind`.
 The source enums define evaluation, preparation, resolver, input, output, and lifecycle messages.
 An ordinary successful evaluation follows `evaluate`, `cell_started`, output events, then `completed`.
 A usable worker emits `execution_error` before completion for an ordinary language failure; diagnostic text alone is not such a failure.
+
+The Jupyter controller supplies a private `kernel` object with the request's `allow_stdin` and `silent` flags on `evaluate`.
+The first request also supplies that policy at worker launch so it covers bootstrap.
+The worker marks the corresponding `console_output` frames with `result: true` for default Python expression values and SQL previews.
+Python marks only the traceback for the retained structured error with `traceback: true` on `console_diagnostic`.
+The recording keeps the text while Jupyter renders that error once.
+Later exceptions in the same cell retain their stderr output.
+The relay preserves these fields.
+They are absent for ordinary MCP and control calls.
+A kernel worker bounds the structured `execution_error` to 1 MiB before sending it and marks any truncation.
+The rendered traceback still follows the ordinary recording policy.
 
 Ordinary cells carry no session name, poll, output acknowledgment, or general request ID.
 One worker belongs to one session.
@@ -49,6 +60,7 @@ For built-in workers it means services are connected, not that interpreters are 
 Bootstrap uses the interpreter thread and can emit output, input, and resolver requests before evaluation.
 
 `runtime_initialized` ends built-in bootstrap and reports interruption.
+A denied kernel read during bootstrap includes a structured error on this receipt and withholds the initiating cell.
 Interrupt admission, receipt handling, and enqueueing a pending cell share an ordering point: a pre-dispatch interrupt must withhold that cell even if bootstrap already sampled its interrupt flag.
 Later cells do not inherit the withholding.
 `r_initialization` reports native R entry/completion; incomplete R initialization requires explicit restart.
@@ -72,9 +84,14 @@ Independent native streams may be observed later, regardless of when they were w
 
 ### Managed input
 
-A managed read emits `input_requested` immediately before waiting and exactly one `input_received` or `input_cancelled` before resuming or unwinding.
+A kernel worker rejects managed input before waiting when the initiating request disables stdin or no execution owns the read.
+An admitted managed read emits `input_requested` immediately before waiting and exactly one `input_received` or `input_cancelled` before resuming or unwinding.
 Only one can be outstanding, including while idle.
 Its termination precedes cell completion.
+For Jupyter only, the worker includes a unique per-worker `prompt_id` on `input_requested`.
+The controller returns the ID and one newline-terminated answer in a `kernel_input` command on the sideband.
+The worker discards replies to cancelled prompts, including during resolution or while idle.
+These answers never enter the stdin byte stream.
 Direct stdin readers emit no managed-input events.
 Preparation is noninteractive; requesting managed input during preparation fails the operation and worker.
 

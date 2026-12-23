@@ -64,6 +64,7 @@ For reading and reusing a session, see [Recordings and reports](RECORDING.md).
 ### Command line
 
 - [Command-line reference](CLI.md) documents command behavior, options, and installation checks.
+- [Run Console as a Jupyter kernel](JUPYTER.md) covers launch options, execution, and Kallichore.
 - [CLI help](cli-help.qmd) contains the public commands' complete help text.
 
 <span id="apis-and-package-manuals"></span>

@@ -27,6 +27,15 @@ pub(crate) enum RResolutionFailureKind {
     Operation,
 }
 
+/// The first cell also owns managed input during worker bootstrap.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KernelRequest {
+    pub(crate) allow_stdin: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) silent: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum ServerMessage {
@@ -40,9 +49,15 @@ pub(crate) enum ServerMessage {
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     PriorityReady,
+    KernelInput {
+        prompt_id: u64,
+        data: String,
+    },
     Evaluate {
         language: Language,
         source: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kernel: Option<KernelRequest>,
     },
     PrepareR {
         library: String,
@@ -281,7 +296,9 @@ pub(crate) struct PythonVersionResolveRequest {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ConsoleChannel {
     Output,
+    Result,
     Diagnostic,
+    Traceback,
 }
 
 /// A language failure, distinct from diagnostic output and worker failure.
@@ -296,6 +313,78 @@ pub(crate) struct ExecutionError {
 }
 
 impl ExecutionError {
+    const KERNEL_BYTES: usize = 1024 * 1024;
+
+    /// Bound the structured diagnostic before it crosses the worker sideband.
+    /// R and DBI print ordinary errors but can emit just a newline on
+    /// interrupt. A truncated traceback can also lose its final line.
+    pub(crate) fn for_kernel(self) -> Self {
+        let error = self.bounded(Self::KERNEL_BYTES);
+        if error.truncated
+            || (error.traceback.is_empty()
+                && matches!(error.ename.as_str(), "Interrupt" | "KeyboardInterrupt"))
+        {
+            error.with_kernel_summary()
+        } else {
+            error
+        }
+    }
+
+    /// Controller failures have no corresponding interpreter output.
+    pub(crate) fn kernel_failure(name: &str, message: impl Into<String>) -> Self {
+        Self::new(name, message).with_kernel_summary()
+    }
+
+    fn with_kernel_summary(self) -> Self {
+        // Interactive clients may display only the traceback. Leave room
+        // for a second copy of the name and value within the same budget.
+        let mut error = self.bounded(Self::KERNEL_BYTES / 2);
+        if error.truncated {
+            error.evalue.push_str("\n[structured error truncated]");
+        }
+        error.traceback.push(if error.evalue.is_empty() {
+            error.ename.clone()
+        } else {
+            format!("{}: {}", error.ename, error.evalue)
+        });
+        error
+    }
+
+    pub(crate) fn bounded(mut self, bytes: usize) -> Self {
+        fn trim(text: &mut String, remaining: &mut usize, truncated: &mut bool) {
+            let length = text.floor_char_boundary(*remaining);
+            if length < text.len() {
+                *text = text[..length].to_owned();
+                *truncated = true;
+            }
+            *remaining -= length;
+        }
+        let mut remaining =
+            bytes - 2 * std::mem::size_of::<String>() - std::mem::size_of::<Vec<String>>();
+        trim(&mut self.ename, &mut remaining, &mut self.truncated);
+        trim(&mut self.evalue, &mut remaining, &mut self.truncated);
+        let mut retained = 0;
+        for frame in &mut self.traceback {
+            if remaining < std::mem::size_of::<String>() {
+                break;
+            }
+            remaining -= std::mem::size_of::<String>();
+            trim(frame, &mut remaining, &mut self.truncated);
+            retained += 1;
+        }
+        self.truncated |= retained < self.traceback.len();
+        self.traceback.truncate(retained);
+        self.traceback.shrink_to_fit();
+        self
+    }
+
+    pub(crate) fn stdin_disabled() -> Self {
+        Self::new(
+            "StdinNotImplementedError",
+            "stdin is disabled for this execute request",
+        )
+    }
+
     pub(crate) fn new(name: &str, message: impl Into<String>) -> Self {
         Self {
             ename: name.into(),
@@ -322,15 +411,21 @@ pub(crate) enum WorkerMessage {
     Ready,
     RuntimeInitialized {
         interrupted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<ExecutionError>,
     },
     RInitialization {
         complete: bool,
     },
     ConsoleOutput {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        result: bool,
     },
     ConsoleDiagnostic {
         data: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        traceback: bool,
     },
     Image {
         data: String,
@@ -338,6 +433,8 @@ pub(crate) enum WorkerMessage {
     },
     InputRequested {
         prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt_id: Option<u64>,
     },
     #[serde(deserialize_with = "deserialize_payload_free")]
     InputReceived,

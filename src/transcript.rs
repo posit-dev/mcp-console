@@ -222,10 +222,7 @@ pub(super) enum NoteTarget {
 
 enum CallSource {
     Mcp,
-    #[cfg(unix)]
-    Integrator {
-        include_in_projections: bool,
-    },
+    Integrator { include_in_projections: bool },
 }
 #[derive(Clone)]
 pub(crate) struct Artifact {
@@ -381,7 +378,6 @@ impl Transcript {
         self.begin_call(receipt, request_id, request_meta, request, CallSource::Mcp)
     }
 
-    #[cfg(unix)]
     pub(crate) fn begin_integrator(
         &self,
         request_id: &RequestId,
@@ -415,7 +411,6 @@ impl Transcript {
         } = receipt;
         let (origin, omit_from_projections) = match source {
             CallSource::Mcp => (None, false),
-            #[cfg(unix)]
             CallSource::Integrator {
                 include_in_projections,
             } => (Some("integrator"), !include_in_projections),

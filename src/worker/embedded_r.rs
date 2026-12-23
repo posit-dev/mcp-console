@@ -16,7 +16,7 @@ use super::core::{
 };
 use super::input::{finish_console_stdin_operation, read_console_stdin};
 use crate::cell::Language;
-use crate::worker_protocol::ConsoleChannel;
+use crate::worker_protocol::{ConsoleChannel, ExecutionError};
 
 mod documentation;
 mod parse;
@@ -43,6 +43,7 @@ enum ReplCondition {
     ErrorAwaitingDiagnostic,
     ErrorWithoutDiagnostic,
     Error(String),
+    StdinDisabled,
     Interrupt,
 }
 
@@ -94,6 +95,7 @@ struct CellSource {
 }
 
 pub(super) struct Runtime {
+    pub(super) stdin_disabled: harp::object::RObject,
     parser: parse::Parser,
     priority: priority::Evaluator,
     graphics: crate::r_graphics::Bridge,
@@ -117,6 +119,7 @@ impl Runtime {
     pub(super) fn initialize() -> Result<Self, Box<dyn Error>> {
         harp::parse_eval_base(include_str!("embedded_r/documentation.R"))?;
         Ok(Self {
+            stdin_disabled: harp::parse_eval_base(include_str!("embedded_r/stdin_disabled.R"))?,
             parser: parse::Parser::initialize()?,
             priority: priority::Evaluator::initialize()?,
             graphics: crate::r_graphics::Bridge::initialize()?,
@@ -397,6 +400,10 @@ fn reset_condition_observation() {
 fn record_unwind_error() {
     let (name, message) =
         match REPL_CONDITION.with(|condition| condition.replace(ReplCondition::None)) {
+            ReplCondition::StdinDisabled => {
+                core::record_execution_error(ExecutionError::stdin_disabled());
+                return;
+            }
             ReplCondition::Error(message) => ("RError", message),
             // Suppressed or redirected diagnostics need not reach our callback.
             // Exact metadata for those errors is outside this internal interface:
@@ -410,7 +417,7 @@ fn record_unwind_error() {
             // the observers. Never attribute R's retained error buffer to them.
             ReplCondition::None => ("RAbort", "R evaluation aborted".into()),
         };
-    super::core::record_execution_error(crate::worker_protocol::ExecutionError::new(name, message));
+    core::record_execution_error(ExecutionError::new(name, message));
 }
 
 #[allow(clippy::result_large_err)]
@@ -424,9 +431,12 @@ pub extern "C-unwind" fn mcp_console_repl_interrupt() -> harp::Result<libr::SEXP
 #[harp::register]
 pub extern "C-unwind" fn mcp_console_repl_error(
     diagnostic_visible: SEXP,
+    stdin_disabled: SEXP,
 ) -> harp::Result<libr::SEXP> {
     // A resumed interrupt can be followed by a real error in the same cell.
-    let observation = if bool::try_from(harp::object::RObject::view(diagnostic_visible))? {
+    let observation = if bool::try_from(harp::object::RObject::view(stdin_disabled))? {
+        ReplCondition::StdinDisabled
+    } else if bool::try_from(harp::object::RObject::view(diagnostic_visible))? {
         ReplCondition::ErrorAwaitingDiagnostic
     } else {
         ReplCondition::ErrorWithoutDiagnostic
@@ -579,6 +589,18 @@ extern "C-unwind" fn r_read_console(
         };
     }
 
+    // R also uses this callback to fetch source. Only evaluated-code reads
+    // are subject to the input policy, before allocating a Rust prompt.
+    if core::reject_disabled_input() {
+        // The runtime keeps this expression alive. No Rust-owned value may
+        // cross R's jump to a user handler or the top-level REPL.
+        if let Some(call) = super::r_integration::stdin_disabled() {
+            unsafe { libr::Rf_eval(call, libr::R_BaseEnv) };
+            unreachable!("stop() returned");
+        }
+        // Profiles run before we can create a condition or install observers.
+        unsafe { libr::Rf_error(c"stdin is disabled for this execute request".as_ptr()) };
+    }
     let prompt = if prompt.is_null() {
         String::new()
     } else {
@@ -586,7 +608,14 @@ extern "C-unwind" fn r_read_console(
             .to_string_lossy()
             .into_owned()
     };
-    if let Err(error) = send_input_requested(&prompt) {
+    if core::kernel_session() {
+        return super::input::read_kernel_console(&prompt, buf, buflen, console_interrupt_pending)
+            .unwrap_or_else(|error| {
+                record_worker_failure(error);
+                console_eof(buf)
+            });
+    }
+    if let Err(error) = send_input_requested(&prompt, None) {
         record_worker_failure(error);
         return console_eof(buf);
     }

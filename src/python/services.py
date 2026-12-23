@@ -68,10 +68,9 @@ def resolve_import(module: str, distribution: str) -> str:
 
 def report_execution_error(
     error: BaseException, message: str, traceback: list[str] | None = None
-) -> None:
-    # Reuse TracebackException's captured message. Calling str(error) again can
-    # execute user code and replace the exception while reporting it.
-    execution_error(
+) -> bool:
+    # Calling str(error) again could replace the exception with a user error.
+    retained = execution_error(
         json.dumps(
             {
                 "ename": type(error).__name__,
@@ -80,6 +79,7 @@ def report_execution_error(
             }
         )
     )
+    return bool(retained)
 
 
 def install_interrupt() -> None:
@@ -88,8 +88,8 @@ def install_interrupt() -> None:
 
 # Reticulate output remapping is disabled. Install these wrappers once so
 # restoring input and interrupt hooks preserves user stream redirections.
-sys.stdout = _Output(sys.stdout, write)
-sys.stderr = _Output(sys.stderr, diagnostic)
+sys.stdout = _console_stdout = _Output(sys.stdout, write)
+sys.stderr = _console_stderr = _Output(sys.stderr, diagnostic)
 
 
 def install_services() -> None:
@@ -223,3 +223,35 @@ def install_tools() -> bool:
         return False
     builtins._console.ToolError = ToolError
     return True
+
+
+def display_value(
+    value: object,
+    displayhook: Callable[[object], None],
+    _repr: Callable[[object], str] = repr,
+) -> None:
+    # Called only for the default displayhook after rich display declines.
+    if sys.stdout is not _console_stdout or not text_results():
+        return displayhook(value)
+    builtins._ = None
+    execution_result(_repr(value) + "\n")
+    builtins._ = value
+
+
+def display_sql(output: str) -> None:
+    if sys.stdout is _console_stdout and text_results():
+        execution_result(output + "\n")
+    else:
+        print(output)
+
+
+def traceback_writer(retained: bool) -> Callable[[str], object]:
+    # Keep the write itself in the original exception reporter. User-defined
+    # stderr methods can raise and expose the calling frames.
+    if retained and sys.stderr is _console_stderr and text_results():
+        return record_traceback
+    return sys.stderr.write
+
+
+class StdinNotImplementedError(NotImplementedError):
+    """The executing client disallowed managed input."""

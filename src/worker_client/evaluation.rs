@@ -231,6 +231,10 @@ impl Evaluation {
         );
     }
 
+    pub(super) fn kernel_request(&self) -> Option<crate::worker_protocol::KernelRequest> {
+        self.output.kernel_request()
+    }
+
     pub(super) fn id(&self) -> u64 {
         self.id
     }
@@ -556,6 +560,8 @@ impl Evaluation {
                 "worker reported an execution error outside its cell or more than once".into(),
             );
         }
+        self.output
+            .kernel_event(|| super::KernelEvent::ExecutionError(error.clone()));
         let error = super::output::bounded_execution_error(error);
         self.output.execution_error(&error);
         state.execution_error = Some(error);

@@ -94,6 +94,32 @@ pub struct ConfigOverrides {
 }
 
 impl ConfigOverrides {
+    /// Reproduce the launch layers in a child Console process.
+    pub fn forward(&self, command: &mut std::process::Command, no_sandbox: bool) {
+        for (flag, enabled) in [
+            ("--no-config", self.no_config),
+            ("--no-global-config", self.no_global_config),
+            ("--no-project-config", self.no_project_config),
+            ("--no-sandbox", no_sandbox),
+        ] {
+            if enabled {
+                command.arg(flag);
+            }
+        }
+        for path in &self.config_file {
+            command.arg("--config-file").arg(path);
+        }
+        for path in &self.optional_config_file {
+            command.arg("--optional-config-file").arg(path);
+        }
+        for value in &self.default_values {
+            command.arg("--default-config").arg(value);
+        }
+        for value in &self.values {
+            command.arg("-c").arg(value);
+        }
+    }
+
     pub fn extend(&mut self, other: Self) {
         self.config_file.extend(other.config_file);
         self.optional_config_file.extend(other.optional_config_file);
@@ -107,12 +133,40 @@ impl ConfigOverrides {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run a single-language Jupyter kernel through the Python transport adapter
+    #[command(display_order = 2)]
+    Kernel {
+        #[command(flatten)]
+        overrides: ConfigOverrides,
+        /// Source language for every execution in this kernel (r, python, or sql)
+        #[arg(long, value_enum, value_name = "LANG", hide_possible_values = true)]
+        language: crate::cell::Language,
+        /// Jupyter connection file supplied by the kernel manager
+        #[arg(long, value_name = "PATH")]
+        connection_file: PathBuf,
+        /// Python executable with the optional Jupyter dependencies installed
+        #[arg(long, value_name = "PATH")]
+        jupyter_python: Option<PathBuf>,
+        /// Run evaluated code and dependency resolution with host permissions
+        #[arg(long)]
+        no_sandbox: bool,
+    },
+    /// Private process-owned controller transport for the Jupyter adapter
+    #[command(hide = true)]
+    KernelController {
+        #[command(flatten)]
+        overrides: ConfigOverrides,
+        #[arg(long, value_enum)]
+        language: crate::cell::Language,
+        #[arg(long)]
+        no_sandbox: bool,
+    },
     /// Check the configured server and runtimes and warm their caches
     ///
     /// Dependency preparation runs with host permissions, using the same caches
     /// as serve. Run only trusted configuration and dependencies. Runtime checks
     /// use the configured sandbox unless --no-sandbox is selected.
-    #[command(display_order = 5)]
+    #[command(display_order = 6)]
     Warmup {
         #[command(flatten)]
         overrides: ConfigOverrides,
@@ -146,11 +200,11 @@ pub enum Command {
     },
 
     /// Configure clients to launch MCP Console and expose its tools
-    #[command(after_help = CONFIGURE_CLIENT_EXAMPLES, display_order = 4)]
+    #[command(after_help = CONFIGURE_CLIENT_EXAMPLES, display_order = 5)]
     ConfigureClient(ConfigureClientOptions),
 
     /// Create or inspect configuration without starting interpreters or preparing packages
-    #[command(display_order = 3)]
+    #[command(display_order = 4)]
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
@@ -217,7 +271,7 @@ pub enum Command {
     },
 
     /// Run a command with the default or an explicit sandbox policy
-    #[command(after_help = SANDBOX_EXAMPLES, display_order = 2)]
+    #[command(after_help = SANDBOX_EXAMPLES, display_order = 3)]
     Sandbox {
         #[command(flatten)]
         overrides: ConfigOverrides,

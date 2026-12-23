@@ -59,6 +59,47 @@ Native process streams cannot identify their writing thread and retain foregroun
 Preparation admission remains held until the immediate request completes.
 Restart or failure settles that request against its original worker connection.
 
+### Jupyter controller
+
+The `kernel` entry point launches the embedded Jupyter adapter in the Python environment selected for the transport.
+The adapter owns the standard Jupyter sockets and starts one native `kernel-controller` child over private JSONL pipes.
+Both processes remain outside the workload sandbox.
+The controller admits each cell through the ordinary session owner and retains the terminal wait claim used by integrator evaluations.
+It has one default session and no control socket.
+Its source language is fixed by the launch arguments.
+
+[`kernel/controller.rs`](../src/server/kernel/controller.rs) owns the private command and event schema.
+Commands originating from Jupyter messages carry request IDs.
+Unix signals and IOPub overflow can request an interrupt without a reply.
+Raw stream, image, expression-result, managed-input, and structured-error events precede the matching execution completion.
+The raw subscription observes the existing output tape before MCP preview budgets apply.
+The tape assigns the current request ID as it publishes each item and retains that ID between cells for background output.
+Each publication holds its share of the live output budget from the tape through the controller's pipe flush.
+An exhausted budget reports one error without blocking the worker event dispatcher.
+Only an execution that still owns the failed publication can be interrupted.
+The adapter reads one event at a time alongside socket activity.
+Its XPUB socket reports backpressure instead of silently discarding messages at the per-subscriber high-water mark.
+While blocked, the adapter retains the first unsent publication and following protocol messages, limits further live output and pauses shell admission.
+Only this blocked state uses timed retries because XPUB can indicate writability while a matched subscriber is still full.
+Control, stdin and heartbeat remain available.
+After native retirement, pending publications share the socket linger budget.
+Interrupt selection captures the current preparation or execution target before asynchronous delivery.
+Control requests receive their own busy and idle messages.
+The adapter acknowledges an interrupt promptly and waits for the active cell to settle before publishing idle, since Kallichore can advance its queue on any idle message.
+The worker numbers its managed reads and the controller routes a matching reply to the relay that requested it.
+The worker checks the number again when consuming the answer, so an interrupt can cancel a read even after the controller has queued its reply.
+
+Jupyter transport setup precedes preparation, which starts with the first execution's stdin policy.
+After a worker exits, the controller waits for confirmed retirement and the next cell before attempting replacement with that cell's input policy.
+The existing startup replay restrictions still apply.
+The native controller uses configured sandbox authority without MCP client metadata.
+Frontend disconnection does not close the private pipes or retire live objects.
+Private pipe closure or shutdown retires native resources, settles the execution collector, and finalizes recordings.
+A Jupyter restart request follows the same cleanup and exits both processes.
+The manager launches the replacement from configuration.
+No Jupyter output-observation receipt is inferred from writing a message.
+See [Jupyter kernels](JUPYTER.md) for launch and frontend behavior.
+
 ## Startup and runtime ownership
 
 The server captures configuration once.

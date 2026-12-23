@@ -63,6 +63,8 @@ pub(crate) struct Python {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerSelection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) kernel: Option<crate::worker_protocol::KernelRequest>,
     pub(crate) r: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installation: Option<RInstallation>,
@@ -118,7 +120,11 @@ impl Selection {
             .and_then(|python| python.duckdb_extension_directory.as_deref())
     }
 
-    pub(crate) fn configure(&self, command: &mut Command) -> Result<(), String> {
+    pub(crate) fn configure(
+        &self,
+        command: &mut Command,
+        kernel: Option<crate::worker_protocol::KernelRequest>,
+    ) -> Result<(), String> {
         if let Some(installation) = &self.installation {
             installation.configure(command)?;
         }
@@ -130,6 +136,7 @@ impl Selection {
         command.env(
             ENVIRONMENT,
             serde_json::to_string(&WorkerSelection {
+                kernel,
                 r: self.r_home.is_some(),
                 installation: self.installation.clone(),
                 r_settings: self.r_settings.clone(),

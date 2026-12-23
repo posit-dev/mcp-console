@@ -13,7 +13,9 @@ quote(.Internal(.addGlobHands(
       .Call(
         "mcp_console_repl_error",
         # Do not mistake output from options(error) for a hidden diagnostic.
-        isTRUE(getOption("show.error.messages")) && sink.number("message") == 2L
+        isTRUE(getOption("show.error.messages")) &&
+          sink.number("message") == 2L,
+        inherits(condition, "mcp_console_stdin_disabled")
       )
     }
   ),

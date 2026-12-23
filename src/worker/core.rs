@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use crate::cell::Language;
-use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
+use crate::worker_protocol::{
+    ConsoleChannel, ExecutionError, KernelRequest, ServerMessage, WorkerMessage,
+};
 
 pub(crate) use super::activity::observe_stdin_shutdown;
 // Preserve the existing native probe entry point without exposing readiness
@@ -17,8 +19,17 @@ static WORKER_WRITER: OnceLock<crate::sideband::Writer> = OnceLock::new();
 static PENDING_SERVER_MESSAGES: Mutex<VecDeque<ServerMessage>> = Mutex::new(VecDeque::new());
 static WORKER_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 static WORKER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
-static CELL_LANGUAGE: Mutex<Option<Language>> = Mutex::new(None);
-static EXECUTION_ERROR: Mutex<Option<crate::worker_protocol::ExecutionError>> = Mutex::new(None);
+
+struct Operation {
+    language: Option<Language>,
+    kernel: Option<KernelRequest>,
+}
+
+static OPERATION: Mutex<Operation> = Mutex::new(Operation {
+    language: None,
+    kernel: None,
+});
+static EXECUTION_ERROR: Mutex<Option<ExecutionError>> = Mutex::new(None);
 static BOOTSTRAPPING: AtomicBool = AtomicBool::new(false);
 static BOOTSTRAP_INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
@@ -40,12 +51,47 @@ pub(super) fn bootstrap_interrupted() -> bool {
     BOOTSTRAP_INTERRUPTED.load(Ordering::Relaxed)
 }
 
-pub(super) fn begin_cell(language: Language) {
-    *EXECUTION_ERROR.lock().expect("execution error lock") = None;
-    *CELL_LANGUAGE.lock().expect("cell language lock poisoned") = Some(language);
+pub(super) fn configure_bootstrap(kernel: Option<KernelRequest>) {
+    OPERATION.lock().expect("operation lock").kernel = kernel;
 }
 
-pub(crate) fn record_execution_error(error: crate::worker_protocol::ExecutionError) {
+/// Reject a managed read before it publishes a prompt or blocks. An ordinary
+/// interrupt cannot end an R read inside suspendInterrupts().
+pub(super) fn reject_disabled_input() -> bool {
+    let Operation { language, kernel } = *OPERATION.lock().expect("operation lock");
+    let Some(request) = kernel else {
+        return false;
+    };
+    // No frontend owns a prompt between executions.
+    if language.is_none() && !bootstrapping() {
+        return true;
+    }
+    if request.allow_stdin {
+        return false;
+    }
+    // In a cell the language may handle the denial. Only its uncaught
+    // failure determines the outcome. Bootstrap has no cell evaluator yet.
+    if bootstrapping() {
+        record_bootstrap_interrupt();
+        EXECUTION_ERROR
+            .lock()
+            .expect("execution error lock")
+            .get_or_insert_with(ExecutionError::stdin_disabled);
+    }
+    true
+}
+
+pub(super) fn begin_cell(language: Language, kernel: Option<KernelRequest>) {
+    *EXECUTION_ERROR.lock().expect("execution error lock") = None;
+    *OPERATION.lock().expect("operation lock") = Operation {
+        language: Some(language),
+        kernel,
+    };
+}
+
+/// Only the first error is retained for the execution reply. Subsequent
+/// errors still need their own visible diagnostics.
+pub(crate) fn record_execution_error(error: ExecutionError) -> bool {
     if super::priority::active() {
         if let Some(Err(message)) =
             super::priority::publish(crate::worker_protocol::PriorityEvent::ExecutionError {
@@ -54,26 +100,36 @@ pub(crate) fn record_execution_error(error: crate::worker_protocol::ExecutionErr
         {
             record_worker_failure(message);
         }
-        return;
+        return false;
     }
-    if cell_language().is_some() {
-        EXECUTION_ERROR
-            .lock()
-            .expect("execution error lock")
-            .get_or_insert(error);
+    if cell_language().is_none() {
+        return false;
     }
+    let mut recorded = EXECUTION_ERROR.lock().expect("execution error lock");
+    let first = recorded.is_none();
+    recorded.get_or_insert(error);
+    first
 }
 
-pub(super) fn take_execution_error() -> Option<crate::worker_protocol::ExecutionError> {
+pub(super) fn take_execution_error() -> Option<ExecutionError> {
     EXECUTION_ERROR.lock().expect("execution error lock").take()
 }
 
 pub(super) fn finish_cell() {
-    *CELL_LANGUAGE.lock().expect("cell language lock poisoned") = None;
+    OPERATION.lock().expect("operation lock").language = None;
 }
 
 pub(super) fn cell_language() -> Option<Language> {
-    *CELL_LANGUAGE.lock().expect("cell language lock poisoned")
+    OPERATION.lock().expect("operation lock").language
+}
+
+pub(super) fn kernel_session() -> bool {
+    OPERATION.lock().expect("operation lock").kernel.is_some()
+}
+
+pub(crate) fn text_results() -> bool {
+    let operation = OPERATION.lock().expect("operation lock");
+    operation.language.is_some() && operation.kernel.is_some()
 }
 
 pub(crate) fn initialize(
@@ -140,7 +196,7 @@ pub(crate) fn emit_output(channel: ConsoleChannel, bytes: &[u8]) {
     }
 }
 
-pub(crate) fn send_input_requested(prompt: &str) -> Result<(), String> {
+pub(super) fn send_input_requested(prompt: &str, prompt_id: Option<u64>) -> Result<(), String> {
     if super::priority::active() {
         return Err("stdin is unavailable during priority execution".into());
     }
@@ -149,6 +205,7 @@ pub(crate) fn send_input_requested(prompt: &str) -> Result<(), String> {
         .expect("R worker sideband writer should be initialized")
         .send(&WorkerMessage::InputRequested {
             prompt: prompt.to_string(),
+            prompt_id,
         })
         .map_err(|error| format!("R worker failed to report an input request: {error}"))
 }
@@ -223,6 +280,7 @@ fn resolve_python_candidate(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
@@ -286,6 +344,7 @@ pub(crate) fn resolve_r(
             "worker received a Python resolver response while resolving R".to_string(),
         )),
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady
@@ -319,6 +378,7 @@ pub(crate) fn resolve_python_version(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::KernelInput { .. }
         | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
@@ -349,6 +409,8 @@ fn receive_resolver_message() -> Result<ServerMessage, String> {
     loop {
         let message = receive_server_message()?;
         match message {
+            // An interrupted kernel read can leave a reply in flight.
+            ServerMessage::KernelInput { .. } if kernel_session() => continue,
             ServerMessage::Evaluate { .. }
             | ServerMessage::EvaluatePriority { .. }
             | ServerMessage::PriorityReady
@@ -406,13 +468,24 @@ fn send_output(channel: ConsoleChannel, bytes: &[u8]) -> Result<(), String> {
     if super::priority::active() {
         return super::priority::publish(crate::worker_protocol::PriorityEvent::Output {
             data,
-            diagnostic: channel == ConsoleChannel::Diagnostic,
+            diagnostic: matches!(
+                channel,
+                ConsoleChannel::Diagnostic | ConsoleChannel::Traceback
+            ),
         })
         .expect("active priority output owner");
     }
     let message = match channel {
-        ConsoleChannel::Output => WorkerMessage::ConsoleOutput { data },
-        ConsoleChannel::Diagnostic => WorkerMessage::ConsoleDiagnostic { data },
+        ConsoleChannel::Output | ConsoleChannel::Result => WorkerMessage::ConsoleOutput {
+            data,
+            result: channel == ConsoleChannel::Result,
+        },
+        ConsoleChannel::Diagnostic | ConsoleChannel::Traceback => {
+            WorkerMessage::ConsoleDiagnostic {
+                data,
+                traceback: channel == ConsoleChannel::Traceback,
+            }
+        }
     };
     writer
         .send(&message)

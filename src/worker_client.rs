@@ -13,6 +13,8 @@ mod execution;
 // ownership compiled on every worker platform while that transport is optional.
 #[cfg_attr(not(unix), allow(dead_code))]
 mod integrator;
+mod kernel;
+pub(crate) use kernel::{KernelEvent, KernelOutput, KernelPrompt};
 mod lifecycle;
 mod operation;
 mod output;
@@ -45,8 +47,9 @@ pub(crate) use environment::validate_r_requirements;
 pub(crate) use environment::{Declaration, Requirements, RequirementsAction};
 use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
 use evaluation::Evaluation;
+pub(crate) use integrator::IntegratorError;
 #[cfg(unix)]
-pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
+pub(crate) use integrator::{IntegratorObservation, IntegratorRestart};
 pub(crate) use lifecycle::ResolverOwner;
 use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
 use operation::SessionOperation;
