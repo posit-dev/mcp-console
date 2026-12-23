@@ -130,8 +130,11 @@ A language error such as `raise ValueError('example')` produces a structured Jup
 The request stays active until the underlying operation finishes, even across Console observation timeouts.
 
 Interrupt a running execution with `POST /sessions/example/interrupt`.
-The independent control channel directs interruption to the active preparation or execution operation.
-The next cell can use the surviving session.
+The control channel targets the active preparation or execution.
+After interrupting a running cell, the next cell can use the surviving session.
+If runtime discovery fails or is interrupted, the kernel retains the discovery error until restart.
+A later cell can retry package preparation after successful discovery.
+Console does not automatically replay submitted code or failed startup source.
 
 Disconnecting `/sessions/example/channels` leaves the kernel and its objects alive.
 Reconnect through the same endpoint to continue using them.
