@@ -1103,6 +1103,7 @@ impl Client {
         // Capture this boundary before delivery can return a response or a
         // following worker can contribute another receipt to the same reply.
         let origin = self.0.output.worker_origin();
+        let worker_notice = origin.worker_notice();
         let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
             || (self.0.output.take(), Response::default()),
             |evaluation| evaluation.take_output(&self.0.output),
@@ -1142,7 +1143,7 @@ impl Client {
             // post-cell intervals ahead of the restart's own notices.
             response.extend_logical_region(self.0.output.take());
             if retired_worker {
-                response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
+                response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
             }
             return Ok(response);
         }
@@ -1167,7 +1168,8 @@ impl Client {
                 if unfinished {
                     send_output.push_notice_at(evaluation.stopped_notice(), origin);
                     if retired_worker {
-                        send_output.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
+                        send_output
+                            .push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
                         waiting_response_includes_stopped = true;
                     }
                     send_output.mark_error();
@@ -1209,7 +1211,7 @@ impl Client {
             response.push_notice_at(notice, origin);
         }
         if retired_worker && !reclaimed_worker_stopped {
-            response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, origin);
+            response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
         }
         match settlement_error {
             Some(error) => Err(RestartFailure::with_response(error, response)),

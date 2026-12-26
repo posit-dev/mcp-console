@@ -375,15 +375,19 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
 ) -> Transcript:
     with python_control(binary, execution) as (root, client, endpoint):
         with ControlClient(endpoint) as control:
-            hidden = control.request(
-                op="evaluate",
-                language="python",
-                code="print('hidden measurement')",
-                record=False,
-                busy="wait",
-                wait_ms=30000,
-            )
-            assert hidden["result"]["execution_error"] is None, hidden
+
+            def measure_privately() -> None:
+                hidden = control.request(
+                    op="evaluate",
+                    language="python",
+                    code="print('hidden measurement')",
+                    record=False,
+                    busy="wait",
+                    wait_ms=30000,
+                )
+                assert hidden["result"]["execution_error"] is None, hidden
+
+            measure_privately()
             assert control.request(op="recording")["result"]["qmd"] is None
             client.send(session="default")
             assert not client.bundle_notices
@@ -392,13 +396,20 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
             projection = control.request(op="recording")["result"]
             bundle = Path(projection["qmd"]).parent
             assert bundle.name == "session-001", projection
-            for filename in ("session.qmd", "session.md"):
-                document = (bundle / filename).read_text()
-                assert "print('visible')" in document, document
-                assert "hidden measurement" not in document, document
-            report = (bundle / "session.md").read_text()
-            assert "## Cell 001" not in report and "## Cell 002" in report, report
-        return normalize_recording(client.finish(), root)
+            measure_privately()
+        stopped = "[worker stopped: in-memory state lost]"
+        client.expect(f"{stopped}\n[starting new worker]\n[idle]", control="restart")
+        transcript = client.finish()
+        report = (bundle / "session.md").read_text()
+        connection = Path(projection["markdown"]).read_text()
+        for document in ((bundle / "session.qmd").read_text(), report, connection):
+            assert "print('visible')" in document, document
+            assert "hidden measurement" not in document, document
+        assert "## Cell 001" not in report and "## Cell 002" in report, report
+        assert "## Cell 003" not in report, report
+        for document in (report, connection):
+            assert document.count(stopped) == 1, document
+        return normalize_recording(transcript, root)
 
 
 if __name__ == "__main__":

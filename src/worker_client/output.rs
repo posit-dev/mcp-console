@@ -588,6 +588,7 @@ impl ResponseBuilder {
         self.mark_error();
         let origin = failure.origin.unwrap_or(ResultOrigin::Call);
         self.control_at(render_notice(failure.message), origin);
+        let origin = origin.worker_notice();
         if let Some(outcome) = failure.worker_outcome {
             self.control_at(render_notice(outcome.diagnostic()), origin);
         }

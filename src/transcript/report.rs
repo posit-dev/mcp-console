@@ -331,6 +331,9 @@ impl Reports {
                                 let key = match part.origin {
                                     ResultOrigin::Connection => continue,
                                     ResultOrigin::Call | ResultOrigin::OmissionAt(None) => target,
+                                    ResultOrigin::WorkerNotice(owner) => {
+                                        Some((owner.session_id, SectionId::Notices(*call_id)))
+                                    }
                                     ResultOrigin::Interval(owner)
                                     | ResultOrigin::OmissionAt(Some(owner)) => {
                                         if owner.omit_from_projections {

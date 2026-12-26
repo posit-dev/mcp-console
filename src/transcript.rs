@@ -162,6 +162,9 @@ pub(crate) enum ResultOrigin {
     Connection,
     Call,
     Interval(Owner),
+    /// The interval identifies the retiring worker in capture, but its
+    /// private output does not own the public process diagnostic.
+    WorkerNotice(Owner),
     /// Validation can fail before cell entry and be collected by a later poll.
     Submission {
         owner: Owner,
@@ -172,10 +175,18 @@ pub(crate) enum ResultOrigin {
 }
 
 impl ResultOrigin {
+    pub(crate) fn worker_notice(self) -> Self {
+        match self {
+            Self::Interval(owner) if owner.omit_from_projections => Self::WorkerNotice(owner),
+            _ => self,
+        }
+    }
+
+    /// The output interval whose visibility this fragment inherits.
     pub(crate) fn owner(self) -> Option<Owner> {
         match self {
             Self::Interval(owner) | Self::Submission { owner, .. } => Some(owner),
-            Self::Connection | Self::Call | Self::OmissionAt(_) => None,
+            Self::Connection | Self::Call | Self::WorkerNotice(_) | Self::OmissionAt(_) => None,
         }
     }
 }
@@ -186,7 +197,11 @@ impl Serialize for ResultOrigin {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap as _;
         let mut fields = serializer.serialize_map(None)?;
-        fields.serialize_entry("owner", &self.owner())?;
+        let interval = match self {
+            Self::WorkerNotice(owner) => Some(*owner),
+            _ => self.owner(),
+        };
+        fields.serialize_entry("owner", &interval)?;
         match self {
             Self::Connection => fields.serialize_entry("connection_only", &true)?,
             Self::Submission { call_id, .. } => {
@@ -194,7 +209,7 @@ impl Serialize for ResultOrigin {
             }
             Self::OmissionAt(Some(owner)) => fields.serialize_entry("omission_at", owner)?,
             Self::OmissionAt(None) => fields.serialize_entry("omission_at", "call")?,
-            Self::Call | Self::Interval(_) => {}
+            Self::Call | Self::Interval(_) | Self::WorkerNotice(_) => {}
         }
         fields.end()
     }

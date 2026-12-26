@@ -107,6 +107,7 @@ QMDs omit results, images, input, polls, and control wrappers.
 Existing recordings are not migrated or rewritten.
 
 An integrator evaluation can set `record: false` to omit its source, result, and associated output from the transcript and session documents, including image links and copies in the bundle.
+Public notices about the worker exiting or losing state still appear in the transcript and the retiring worker's report.
 Inspection requests on that channel also stay out of those documents.
 Their journal events and raw capture remain retained under the same limits and failure behavior.
 Immediate integrator images use `capture/sessions/NNN/call-CCC-III.png`, where `CCC` is the call ID and `III` is the image number within that request.
