@@ -116,6 +116,7 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
         return Ok(false);
     }
     super::library::mark_runtime_configured()?;
+    crate::worker::tools::runtime_ready()?;
     Ok(true)
 }
 

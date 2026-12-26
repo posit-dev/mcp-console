@@ -21,6 +21,8 @@ mod priority;
 mod send;
 mod sessions;
 mod status;
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) mod tools;
 
 #[cfg(any(unix, windows))]
 mod events;
@@ -45,6 +47,7 @@ use environment::{Environment, PythonEnvironment, RuntimeRResolutionFailure};
 use evaluation::Evaluation;
 #[cfg(unix)]
 pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRestart};
+pub(crate) use lifecycle::ResolverOwner;
 use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
 use operation::SessionOperation;
 pub(crate) use output::{Content, Response, ResponseDelivery};

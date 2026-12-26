@@ -16,6 +16,8 @@ mod interrupt;
 mod priority;
 #[cfg(any(unix, windows))]
 mod r_integration;
+#[cfg(any(unix, windows))]
+pub(crate) mod tools;
 
 // Keep the rest of the crate dependent on the worker facade. The core owns
 // runtime-neutral sideband state and host callbacks. The coordinator owns

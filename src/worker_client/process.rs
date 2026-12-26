@@ -182,7 +182,7 @@ struct RelayCommandThread {
 #[derive(Clone)]
 pub(super) struct RelayCommandSender {
     state: Arc<Mutex<RelayCommandState>>,
-    events: mpsc::Sender<WorkerEvent>,
+    pub(super) events: mpsc::Sender<WorkerEvent>,
 }
 
 struct RelayCommandState {
@@ -1041,6 +1041,10 @@ fn start_relay_event_reader(
 }
 
 impl RelayCommandSender {
+    pub(super) fn same_connection(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
     pub(super) fn send(&self, command: RelayCommand) -> Result<(), String> {
         self.enqueue(RelayWriterMessage::Command(command))
     }
@@ -1267,8 +1271,12 @@ impl LocalShutdownObservation {
 }
 
 impl WorkerShutdownHandle {
+    pub(super) fn commands(&self) -> RelayCommandSender {
+        self.commands.clone()
+    }
+
     pub(super) fn owns_commands(&self, commands: &RelayCommandSender) -> bool {
-        Arc::ptr_eq(&self.commands.state, &commands.state)
+        self.commands.same_connection(commands)
     }
 
     pub(super) fn priority_evaluate(
@@ -1299,6 +1307,16 @@ impl WorkerShutdownHandle {
     pub(super) fn reserve_failed_shutdown(&self, deadline: Instant) {
         self.reserve_shutdown(deadline, relay_retirement_deadline(deadline));
     }
+
+    pub(super) fn retirement_started(&self) -> bool {
+        self.retirement
+            .state
+            .lock()
+            .expect("generation retirement lock")
+            .budgets
+            .is_some()
+    }
+
     pub(super) fn write_startup_stdin(&self, data: String) -> Result<(), String> {
         self.stdin.send(data)
     }

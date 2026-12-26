@@ -92,6 +92,8 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
             method(c"diagnostic", diagnostic, 8),
             method(c"execution_error", execution_error, 8),
             method(c"priority_active", priority_active, 4), // METH_NOARGS
+            method(c"tool_info", tool_info, 8),
+            method(c"call_tool", call_tool, 8),
             method(c"readline", readline, 8),
             method(c"publish_plot", publish_plot, 8),
             method(c"resolve_import_request", resolve_import_request, 8),
@@ -237,6 +239,32 @@ unsafe extern "C" fn priority_active(_: *mut PyObject, _: *mut PyObject) -> *mut
 
 unsafe extern "C" fn write(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {
     output(ConsoleChannel::Output, text)
+}
+
+unsafe extern "C" fn tool_info(_: *mut PyObject, name: *mut PyObject) -> *mut PyObject {
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let name = (name as usize != services.none)
+            .then(|| services.text(name))
+            .transpose()?;
+        let info = worker::tools::lookup(name.as_deref());
+        Ok(info.map_or_else(|| services.none(), |text| services.string(&text)))
+    })
+}
+
+unsafe extern "C" fn call_tool(_: *mut PyObject, request: *mut PyObject) -> *mut PyObject {
+    dispatch_callback(CallbackThread::AnyInWorker, |services| {
+        let foreground = std::thread::current().id() == services.thread;
+        let request = services.text(request)?;
+        let reply = services.without_gil(|| {
+            serde_json::to_string(&worker::tools::call(request, foreground))
+                .expect("tool result serialization")
+        });
+        if foreground && worker::acknowledge_python_interrupt() {
+            unsafe { (services.set_none)(services.keyboard_interrupt as *mut PyObject) };
+            return Ok(std::ptr::null_mut());
+        }
+        Ok(services.string(&reply))
+    })
 }
 
 unsafe extern "C" fn diagnostic(_: *mut PyObject, text: *mut PyObject) -> *mut PyObject {

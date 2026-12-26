@@ -223,6 +223,7 @@ fn resolve_python_candidate(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
             "worker received an evaluation while resolving Python".to_string(),
@@ -285,6 +286,7 @@ pub(crate) fn resolve_r(
             "worker received a Python resolver response while resolving R".to_string(),
         )),
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady
         | ServerMessage::PreparePython { .. }
@@ -317,6 +319,7 @@ pub(crate) fn resolve_python_version(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
             "worker received an evaluation while resolving a Python version".to_string(),

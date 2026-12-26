@@ -171,6 +171,8 @@ pub(super) fn run(command: Command) -> Result<(), String> {
             }
         }));
     }
+    let mut retirement = Retirement::default();
+    let interrupted = retirement.frame_interrupted.clone();
     let sideband_events = events.clone();
     let sideband_controls = controls.clone();
     tasks.push(thread::spawn(move || {
@@ -186,14 +188,15 @@ pub(super) fn run(command: Command) -> Result<(), String> {
                 Err(error) if error.kind() == io::ErrorKind::ConnectionAborted => {
                     if let Err(error) = sideband.drain_available::<WorkerMessage>(|message| {
                         sideband_events.send(message.into())
-                    }) {
+                    }) && !lifecycle::expected_sideband_eof(&sideband, &error, &interrupted)
+                    {
                         let _ = sideband_controls.send(Control::Failed(format!(
                             "worker sideband read failed: {error}"
                         )));
                     }
                     break;
                 }
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                Err(error) if lifecycle::expected_sideband_eof(&sideband, &error, &interrupted) => {
                     completion = Control::SidebandEof;
                     break;
                 }
@@ -248,11 +251,10 @@ pub(super) fn run(command: Command) -> Result<(), String> {
         input_ready.set();
     }));
     let mut send_stdin = Some(send_stdin);
-    let mut retirement = Retirement::default();
     loop {
         let next = match retirement.remaining() {
             Some(remaining) if remaining.is_zero() => {
-                let _ = child.kill();
+                child.force_stop(&retirement, &controls);
                 break;
             }
             Some(remaining) => commands.recv_timeout(remaining),
@@ -263,14 +265,14 @@ pub(super) fn run(command: Command) -> Result<(), String> {
         match next {
             Ok(Control::Exited) => break,
             Err(_) => {
-                let _ = child.kill();
+                child.force_stop(&retirement, &controls);
                 break;
             }
             Ok(Control::Failed(_) | Control::SidebandForwardingFailed) => {
                 // Failed event admission can precede the writer's failure
                 // callback when stdout is blocked. Retire the direct child
                 // before cancelling/joining its I/O, just as for other failures.
-                let _ = child.kill();
+                child.force_stop(&retirement, &controls);
                 break;
             }
             Ok(Control::ControllerEof | Control::SidebandEof) => {
@@ -299,7 +301,7 @@ pub(super) fn run(command: Command) -> Result<(), String> {
                         if !retirement.accept_shutdown(&events, || {
                             Instant::now() + Duration::from_millis(grace_millis)
                         }) {
-                            let _ = child.kill();
+                            child.force_stop(&retirement, &controls);
                             break;
                         }
                         send_stdin.take();
@@ -366,8 +368,9 @@ fn start_worker(mut command: Command, controls: Controls) -> Result<StartedWorke
         Event::new().map_err(|e| format!("failed to create worker interrupt event: {e}"))?;
     crate::windows::inherit(interrupt.as_raw_handle(), true)
         .map_err(|e| format!("failed to inherit worker interrupt event: {e}"))?;
-    let (sideband, sideband_writer, endpoints) = crate::sideband::bind(cancel.clone())
-        .map_err(|e| format!("failed to create worker sideband: {e}"))?;
+    let (sideband, sideband_writer, endpoints, sideband_probe) =
+        crate::sideband::bind(cancel.clone())
+            .map_err(|e| format!("failed to create worker sideband: {e}"))?;
     command
         .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .env(
@@ -389,11 +392,12 @@ fn start_worker(mut command: Command, controls: Controls) -> Result<StartedWorke
         .stdout(Stdio::from(output))
         .stderr(Stdio::from(diagnostic));
     endpoints.configure_process(&mut command);
-    let child = ChildOwner(
-        command
+    let child = ChildOwner {
+        process: command
             .spawn()
             .map_err(|e| format!("failed to launch worker: {e}"))?,
-    );
+        sideband_probe,
+    };
     drop(command);
     drop(endpoints);
     crate::windows::inherit(interrupt.as_raw_handle(), false)
@@ -423,21 +427,94 @@ fn start_worker(mut command: Command, controls: Controls) -> Result<StartedWorke
 }
 
 // Any error after spawning must still retire the one directly owned worker.
-struct ChildOwner(std::process::Child);
+struct ChildOwner {
+    process: std::process::Child,
+    sideband_probe: OwnedHandle,
+}
+impl ChildOwner {
+    fn sideband_connected(&self) -> io::Result<bool> {
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_PIPE_CONNECTED_STATE, FILE_PIPE_LOCAL_INFORMATION, FilePipeLocalInformation,
+            NtQueryInformationFile,
+        };
+        use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, STATUS_SUCCESS};
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+        // PeekNamedPipe still succeeds after the writer closes if bytes remain
+        // queued. Query the connection without consuming any of those bytes.
+        let mut info = FILE_PIPE_LOCAL_INFORMATION::default();
+        let mut io = IO_STATUS_BLOCK::default();
+        // SAFETY: We own the local pipe's read handle and both output buffers
+        // for this synchronous metadata query.
+        let status = unsafe {
+            NtQueryInformationFile(
+                self.sideband_probe.as_raw_handle(),
+                &mut io,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                FilePipeLocalInformation,
+            )
+        };
+        if status != STATUS_SUCCESS {
+            return Err(io::Error::from_raw_os_error(unsafe {
+                RtlNtStatusToDosError(status) as i32
+            }));
+        }
+        Ok(info.NamedPipeState == FILE_PIPE_CONNECTED_STATE)
+    }
+
+    fn force_stop(&self, retirement: &Retirement, controls: &Controls) {
+        use windows_sys::Wdk::System::Threading::NtTerminateProcess;
+        use windows_sys::Win32::Foundation::{
+            RtlNtStatusToDosError, STATUS_PROCESS_IS_TERMINATING, STATUS_SUCCESS,
+        };
+        let mut interrupted = retirement
+            .frame_interrupted
+            .lock()
+            .expect("worker termination result");
+        // An EOF already returned to the reader belongs to the worker,
+        // even if the reader hasn't reported it yet.
+        let writer_open = match self.sideband_connected() {
+            Ok(connected) => connected,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => false,
+            Err(error) => {
+                let _ = controls.send(Control::Failed(format!(
+                    "failed to check worker sideband: {error}"
+                )));
+                false
+            }
+        };
+        // Child::kill also succeeds after a normal exit. As for resolver
+        // interruption, distinguish a process already terminating while
+        // preserving the usual forced exit code of 1.
+        // SAFETY: Child owns the spawned process handle with termination access.
+        match unsafe { NtTerminateProcess(self.as_raw_handle(), 1) } {
+            STATUS_SUCCESS => *interrupted = writer_open,
+            STATUS_PROCESS_IS_TERMINATING => {}
+            status => {
+                let error =
+                    io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) as i32 });
+                let _ = controls.send(Control::Failed(format!(
+                    "failed to stop the direct worker: {error}"
+                )));
+            }
+        }
+    }
+}
 impl std::ops::Deref for ChildOwner {
     type Target = std::process::Child;
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.process
     }
 }
 impl std::ops::DerefMut for ChildOwner {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.process
     }
 }
 impl Drop for ChildOwner {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.process.kill();
+        let _ = self.process.wait();
     }
 }

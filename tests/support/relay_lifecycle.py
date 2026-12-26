@@ -73,6 +73,10 @@ def exercise_shutdown_admission(
             process.stdin.flush()
         expected = [{"kind": "shutdown"}]
         acceptance = [{"kind": "shutdown_started"}]
+        if scenario == "retirement_receipt":
+            # The worker wrote a complete message and a partial frame before
+            # acknowledging shutdown. Only the complete message survives.
+            acceptance.append({"kind": "console_output", "data": "final"})
 
     # A process checkpoint, not a sleep or timestamp, proves forced retirement.
     # The 30-second repeated allowance cannot satisfy this bounded exit wait.

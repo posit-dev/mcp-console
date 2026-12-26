@@ -36,6 +36,7 @@ unsafe extern "C" fn record_interrupt() {
             unsafe { (state.signal)() };
         }
     }
+    super::tools::interrupt();
 }
 
 fn native_pending() -> bool {

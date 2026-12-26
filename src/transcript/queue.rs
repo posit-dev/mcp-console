@@ -266,16 +266,12 @@ impl QueuedEvent {
         let publishes = matches!(self, Self::Activate | Self::ToolCall { .. });
         #[cfg(not(unix))]
         let publishes = matches!(self, Self::ToolCall { .. });
-        if publishes {
-            let capture = state.capture()?;
-            let published = capture.published;
-            capture.publish()?;
-            if !published {
-                // Receipts issued before publication can now name their files.
-                recorder.writer_changed();
-            }
-        }
         let active = state.capture()?;
+        if publishes && !active.published {
+            active.publish()?;
+            // Receipts issued before publication can now name their files.
+            recorder.writer_changed();
+        }
         let event = match &self {
             Self::Event(_) => {
                 let Self::Event(event) = self else {
@@ -1071,7 +1067,8 @@ impl Transcript {
         result: &mut CallToolResult,
         poll_all: bool,
     ) -> Option<BundleDelivery> {
-        let directory = &self.3.destination.as_ref().ok()?.directory;
+        let paths = self.3.paths.as_ref().ok()?;
+        let directory = &paths.destination.as_ref().ok()?.directory;
         let mut events = self.1.lock().expect("protocol capture lock");
         if events.notices.is_empty() || directory.to_str().is_none() {
             return None;

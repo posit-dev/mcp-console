@@ -14,9 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from support.capture import read_lines, read_relay_ready
 from support.checkpoints import FifoCheckpoint
+from support.events import Events
 from support.native import LOADER_VARIABLE, build_interposer
 from support.records import Transcript
-from support.requirements import NATIVE_FIXTURES, WORKER, requires
+from support.requirements import NATIVE_FIXTURES, PROCESS_EVENTS, WORKER, requires
 from support.suites import run_this_suite
 
 
@@ -30,8 +31,12 @@ def pipe_relay(
         environment = os.environ.copy()
         environment["TMPDIR"] = directory
         ready = FifoCheckpoint.create(root / "ready-written")
-        blocked = FifoCheckpoint.create(root / "writer-blocked")
+        blocked = FifoCheckpoint.create(
+            root / ("eof-read" if mode == "closed-before-stop" else "writer-blocked")
+        )
         release = FifoCheckpoint.create(root / "worker-exit")
+        if mode == "closed-before-stop":
+            environment["MCP_CONSOLE_TEST_HOLD_EOF"] = str(release.path)
         interposer = build_interposer(root, "sideband_pipe_io")
         environment[LOADER_VARIABLE] = str(interposer)
         environment["MCP_CONSOLE_TEST_PIPE_FAULTS"] = "1" if faults else "0"
@@ -171,6 +176,29 @@ def test_reports_eof_in_partial_frame(binary: Path) -> Transcript:
             "kind": "fatal",
             "message": "worker sideband read failed: worker sideband closed midway through a frame",
         } in events, events
+        return events
+
+
+@requires(WORKER, NATIVE_FIXTURES, PROCESS_EVENTS)
+def test_forced_stop_preserves_earlier_partial_eof(binary: Path) -> Transcript:
+    # Hold the actual EOF between the native read and the relay's error
+    # handling. The worker has closed its sideband but is still alive.
+    with pipe_relay(binary, "closed-before-stop") as (process, root, eof, release):
+        eof.wait("worker sideband returned EOF")
+        pid = int((root / "worker-pid").read_text())
+        with Events() as exits:
+            exits.watch_process(pid)
+            send(process, {"kind": "shutdown", "grace_millis": 0})
+            assert exits.wait(5) == {pid}
+        release.release()
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0 and stderr == "", (process.returncode, stderr)
+        events = [json.loads(line) for line in stdout.splitlines()]
+        assert {
+            "kind": "fatal",
+            "message": "worker sideband read failed: worker sideband closed midway through a frame",
+        } in events, events
+        assert events[-1] == {"kind": "worker_signaled", "signal": signal.SIGKILL}
         return events
 
 

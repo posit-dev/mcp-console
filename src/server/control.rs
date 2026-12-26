@@ -19,7 +19,9 @@ use crate::worker_client::{
     Content, IntegratorError, IntegratorObservation, IntegratorRestart, Response,
 };
 
-const MAX_FRAME: usize = 1024 * 1024;
+mod tools;
+
+const MAX_FRAME: usize = crate::worker_protocol::MAX_TOOL_FRAME;
 const MAX_CONNECTIONS: usize = 64;
 
 #[derive(Deserialize)]
@@ -283,14 +285,20 @@ impl Server {
 }
 
 async fn connection(stream: UnixStream, server: ConsoleServer, mut closing: watch::Receiver<bool>) {
-    let (read, mut write) = stream.into_split();
+    let (read, socket) = stream.into_split();
+    let mut write = FrameWriter {
+        socket,
+        at_boundary: true,
+    };
     let (frames, mut received) = mpsc::channel(16);
     let (disconnected, mut disconnect) = watch::channel(false);
     let mut reader_closing = closing.clone();
     let incoming = server.startup.runtime().transcript.clone();
+    let sessions = server.sessions.clone();
     let reader = tokio::spawn(async move {
         let mut read = BufReader::new(read);
         let mut activated = false;
+        let mut oversized = false;
         loop {
             // As at MCP receipt, hold intake to the recording writer's pace.
             tokio::select! {
@@ -305,92 +313,110 @@ async fn connection(stream: UnixStream, server: ConsoleServer, mut closing: watc
                 biased;
                 _ = reader_closing.changed() => break,
                 _ = frames.closed() => break,
+                // A failed write can precede EOF. Finish reading available
+                // lines before stopping, without waiting on a half-open peer.
                 result = bounded.read_until(b'\n', &mut frame) => result,
+                _ = disconnected.closed() => break,
             };
-            if !frame.is_empty() {
-                if !activated {
-                    incoming.activate();
-                    activated = true;
-                }
-                incoming.protocol(
-                    "integrator_to_server",
-                    serde_json::from_slice(&frame).unwrap_or_else(|_| {
-                        Value::String(String::from_utf8_lossy(&frame).into_owned())
-                    }),
-                );
+            if frame.len() > MAX_FRAME {
+                // The call ID may follow the oversized payload. Fail the
+                // connection without parsing or recording a partial value.
+                oversized = true;
+                break;
             }
-            match result {
-                Ok(0) | Err(_) => break,
-                Ok(_) if frame.len() > MAX_FRAME || !frame.ends_with(b"\n") => break,
-                Ok(_) => {
-                    if frames.try_send(frame).is_err() {
-                        break;
-                    }
+            if result.is_err() || !frame.ends_with(b"\n") {
+                break;
+            }
+            let (frame, message) = tools::Frame::parse(&frame, &sessions);
+            if !activated {
+                incoming.activate();
+                activated = true;
+            }
+            incoming.protocol("integrator_to_server", message);
+            if matches!(frame, tools::Frame::Control(_)) {
+                if frames.try_send(frame).is_err() {
+                    break;
+                }
+            } else {
+                // Concurrent calls can produce a burst of results. Keep them
+                // in wire order with changes, applying bounded backpressure.
+                tokio::select! {
+                    _ = reader_closing.changed() => break,
+                    sent = frames.send(frame) => if sent.is_err() { break },
                 }
             }
         }
         let _ = disconnected.send(true);
+        oversized
     });
+    let mut provider = None;
+    let recording = server.startup.runtime().transcript.clone();
     loop {
         let frame = tokio::select! {
-            biased;
             _ = closing.changed() => break,
+            _ = disconnect.changed() => break,
             frame = received.recv() => match frame {
                 Some(frame) => frame,
                 None => break,
             },
         };
-        let parsed = serde_json::from_slice::<Request>(&frame);
-        let transcript = server
-            .startup
-            .runtime()
-            .transcript
-            .for_session(parsed.as_ref().map_or("default", Request::session));
-        let subscription = match &parsed {
-            Ok(Request::Subscribe {
-                id,
-                format,
-                session,
-            }) => server.sessions.get(session).map(|startup| {
-                let worker = startup.runtime().worker.clone();
-                Subscription {
-                    id: id.clone(),
-                    session: session.clone(),
-                    format: *format,
-                    changes: worker.integrator_subscribe(),
-                    worker,
-                    recording: transcript.clone(),
+        let mut subscription = None;
+        let (response, call_id) = match frame {
+            tools::Frame::Result { .. } => continue,
+            tools::Frame::Command(command, target) => {
+                let response = tokio::select! {
+                    _ = closing.changed() => break,
+                    _ = disconnect.changed() => break,
+                    response = tools::Connection::open(&server, &mut provider, command, target) => response,
+                };
+                (response, None)
+            }
+            tools::Frame::Control(request) => {
+                if let Request::Subscribe {
+                    id,
+                    format,
+                    session,
+                } = &request
+                {
+                    subscription = server.sessions.get(session).map(|startup| {
+                        let worker = startup.runtime().worker.clone();
+                        Subscription {
+                            id: id.clone(),
+                            session: session.clone(),
+                            format: *format,
+                            changes: worker.integrator_subscribe(),
+                            worker,
+                            recording: recording.for_session(session),
+                        }
+                    });
                 }
-            }),
-            _ => None,
-        };
-        let (response, call_id) = match parsed {
-            Ok(request) => handle(&server, request, &mut closing, &mut disconnect).await,
-            Err(error) => (
-                failure(Value::Null, "invalid_request", error.to_string()),
-                None,
-            ),
+                handle(&server, request, &mut closing, &mut disconnect).await
+            }
+            tools::Frame::Rejected(response) => (response, None),
         };
         // The canonical result owns image artifacts. Keep transport evidence
         // correlated without duplicating potentially large base64 payloads.
-        transcript.protocol("server_to_integrator", match call_id {
+        recording.protocol("server_to_integrator", match call_id {
             Some(call_id) => json!({"id": response["id"], "tool_result_call_id": call_id, "error": response.get("error"), "execution_error": response["result"].get("execution_error")}),
             None => response.clone(),
         });
         let mut bytes = serde_json::to_vec(&response).expect("control response serialization");
         bytes.push(b'\n');
-        let delivered = if *closing.borrow() || *disconnect.borrow() {
-            false
-        } else {
-            tokio::select! {
-                biased;
-                _ = closing.changed() => false,
-                _ = disconnect.changed() => false,
-                result = write.write_all(&bytes) => result.is_ok(),
-            }
-        };
-        transcript.delivery(&response["id"], call_id, delivered);
+        let delivered = write.send(&bytes, &mut closing, &mut disconnect).await;
+        recording.delivery(&response["id"], call_id, delivered);
         if !delivered {
+            break;
+        }
+        if let Some(connection) = &provider {
+            connection
+                .serve(
+                    &mut received,
+                    &mut write,
+                    &recording,
+                    &mut closing,
+                    &mut disconnect,
+                )
+                .await;
             break;
         }
         if let Some(subscription) = subscription.filter(|_| response.get("error").is_none()) {
@@ -405,8 +431,67 @@ async fn connection(stream: UnixStream, server: ConsoleServer, mut closing: watc
             break;
         }
     }
+    drop(disconnect);
+    if let Some(provider) = &provider {
+        // EOF can interrupt a command receipt or a write. The provider cannot
+        // wait for acknowledgments of results, so settle every complete answer
+        // already accepted before withdrawing the remaining calls.
+        while let Some(frame) = received.recv().await {
+            if let tools::Frame::Result { id, result } = frame {
+                provider.tools.answer(&id, result);
+            }
+        }
+    }
     drop(received);
-    let _ = reader.await;
+    if matches!(reader.await, Ok(true)) {
+        let error = crate::worker_protocol::ToolError::too_large();
+        if let Some(provider) = &mut provider {
+            provider.tools.disconnect_error = error.clone();
+        }
+        drop(provider);
+        if !write.at_boundary || *closing.borrow() {
+            return;
+        }
+        let mut bytes = serde_json::to_vec(&json!({"id":null, "error":error})).unwrap();
+        bytes.push(b'\n');
+        tokio::select! {
+            _ = closing.changed() => {}
+            _ = write.write_all(&bytes) => {}
+        }
+    }
+}
+
+struct FrameWriter {
+    socket: tokio::net::unix::OwnedWriteHalf,
+    at_boundary: bool,
+}
+
+impl FrameWriter {
+    async fn write_all(&mut self, frame: &[u8]) -> io::Result<()> {
+        // Cancellation can leave a prefix on the wire. Only a completed
+        // write allows another frame, including a terminal size error.
+        self.at_boundary = false;
+        self.socket.write_all(frame).await?;
+        self.at_boundary = true;
+        Ok(())
+    }
+
+    async fn send(
+        &mut self,
+        bytes: &[u8],
+        closing: &mut watch::Receiver<bool>,
+        disconnect: &mut watch::Receiver<bool>,
+    ) -> bool {
+        if *closing.borrow() || *disconnect.borrow() {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            _ = closing.changed() => false,
+            _ = disconnect.changed() => false,
+            result = self.write_all(bytes) => result.is_ok(),
+        }
+    }
 }
 
 struct Subscription {
@@ -420,10 +505,10 @@ struct Subscription {
 
 async fn stream_snapshots(
     subscription: Subscription,
-    write: &mut tokio::net::unix::OwnedWriteHalf,
+    write: &mut FrameWriter,
     closing: &mut watch::Receiver<bool>,
     disconnect: &mut watch::Receiver<bool>,
-    received: &mut mpsc::Receiver<Vec<u8>>,
+    received: &mut mpsc::Receiver<tools::Frame>,
 ) {
     let Subscription {
         id,
@@ -459,15 +544,10 @@ async fn stream_snapshots(
         if previous.as_ref() != Some(&event) {
             let mut bytes = serde_json::to_vec(&event).expect("preview serialization");
             bytes.push(b'\n');
-            if *closing.borrow() || *disconnect.borrow() {
-                break;
-            }
             let delivered = tokio::select! {
                 biased;
-                _ = closing.changed() => false,
-                _ = disconnect.changed() => false,
                 _ = received.recv() => false,
-                result = write.write_all(&bytes) => result.is_ok(),
+                delivered = write.send(&bytes, closing, disconnect) => delivered,
             };
             if !delivered {
                 break;

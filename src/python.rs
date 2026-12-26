@@ -13,6 +13,8 @@ pub(crate) use startup::{finish_initialization, initialize_selected, setup_runti
 
 const RUNTIME_SOURCE: &str = include_str!("python/runtime.py");
 
+pub(crate) use library::{install_tool_namespace, runtime_configured};
+
 pub(crate) fn evaluate_priority(source: &str) -> Result<(), String> {
     if !library::runtime_configured()? {
         return Err("initialize Python with a serial evaluation before immediate execution".into());

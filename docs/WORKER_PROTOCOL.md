@@ -92,6 +92,7 @@ The host checks admission policy on every request, independently of runtime reso
 
 Only one nested resolver request can be outstanding.
 Wait for its matching reply; shutdown ends the wait.
+The server dispatches the result on the same worker event queue, so independent tool calls and output can proceed during resolution.
 Queued evaluation may wait until the callback finishes.
 Wrong-kind, duplicate, or unsolicited replies fail the boundary.
 Report activation failure before propagating the language error; do not disguise transport failure as a missing package.
@@ -108,6 +109,24 @@ Native streams remain untagged.
 Priority work cannot prepare dependencies or request managed stdin.
 Retirement settles only the matching connection's result owner.
 The [integrator guide](INTEGRATOR_CONTROL.md#opt-in-to-immediate-execution) describes admission and caller responsibilities; ingress wakeup mechanics belong in source.
+
+### Python tool calls
+
+The `tools` messages carry [application tool](INTEGRATOR_CONTROL.md#call-application-tools-from-python) changes and calls over the sideband.
+Worker ingress applies `set`, `result` and `cancel_pending` in wire order, including while the interpreter thread waits for a tool.
+A `set` with a request ID requires a matching `changed` receipt after the catalog change or rejection.
+Initial definitions queued before the first cell and withdrawals on disconnect need no receipt.
+Registration identity survives updates and changes when a name is reused.
+
+Workers emit `call` with a registration, a worker-local call ID, and separate positional and keyword arguments.
+The server supplies the ordinary evaluation ID, chooses the owning connection, and assigns the public call ID.
+Interrupts and cell exit cancel outstanding calls.
+The worker publishes `cancel` before cell completion, and retirement discards the connection's remaining routes.
+When the running cell's resolver owns SIGINT, the server sends `cancel_pending` to the worker, which uses the same `cancel` events as a worker interrupt.
+Interrupting preparation for a replacement leaves the current worker's calls running.
+
+The worker publishes admitted calls before acknowledging removal.
+The server retains the original route through that receipt and queues the removal reply behind those calls.
 
 ## Shutdown and closure
 

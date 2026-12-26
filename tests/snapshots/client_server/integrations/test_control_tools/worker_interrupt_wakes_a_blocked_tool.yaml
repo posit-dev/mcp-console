@@ -1,0 +1,30 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    import signal
+    from concurrent.futures import ThreadPoolExecutor
+
+
+    def interrupt():
+        tools.read("signal")
+        signal.raise_signal(signal.SIGINT)
+
+
+    with ThreadPoolExecutor(2) as pool:
+        background = pool.submit(tools.read, "background")
+        trigger = pool.submit(interrupt)
+        try:
+            tools.read("blocked")
+        except KeyboardInterrupt:
+            print("interrupted")
+        trigger.result()
+        print(background.exception().code)
+result:
+  content:
+    - type: text
+      text: |
+        interrupted
+        cancelled
+  isError: false

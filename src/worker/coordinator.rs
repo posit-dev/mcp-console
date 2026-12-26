@@ -138,6 +138,7 @@ impl Coordinator {
         let interrupted =
             interrupt::acknowledge_python_interrupt() || core::bootstrap_interrupted();
         core::set_bootstrapping(false);
+        super::tools::runtime_ready()?;
         finish_console_stdin_operation()?;
         if core::is_shutting_down() {
             return Ok(());
@@ -201,8 +202,8 @@ impl Coordinator {
 
         match message {
             ServerMessage::PriorityReady => super::priority::consume_r_wakeup(),
-            ServerMessage::EvaluatePriority { .. } => {
-                unreachable!("priority commands are handled by ingress")
+            ServerMessage::EvaluatePriority { .. } | ServerMessage::Tools { .. } => {
+                unreachable!("concurrent commands are handled by ingress")
             }
             ServerMessage::Evaluate { language, source } => {
                 self.r.check_interrupts();
@@ -302,6 +303,7 @@ fn evaluate_cell(
     // The controller can now admit reentrant R work without it starting idle
     // ahead of this cell and consuming an interrupt addressed to the cell.
     core::send_worker_message(&WorkerMessage::CellStarted)?;
+    super::tools::begin_cell();
     let nul_error = match cell.language {
         Language::R if cell.source.contains('\0') => Some("Error: R source cannot contain NUL\n"),
         Language::Sql if cell.source.contains('\0') => {
@@ -334,6 +336,7 @@ fn evaluate_cell(
         }
         result
     };
+    super::tools::finish_cell()?;
     core::finish_cell();
     finish_console_stdin_operation()?;
     if result.is_ok() && !core::is_shutting_down() {

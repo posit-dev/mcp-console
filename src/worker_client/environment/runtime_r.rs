@@ -1,8 +1,8 @@
-use super::super::Client;
 use super::super::lifecycle::{
     GenerationStatus, LifecycleState, OldGenerationCommitDisposition, RequirementChangeState,
     WorkerGeneration,
 };
+use super::super::{Client, ResolverOwner};
 use super::requirements::{merge_r_requirements, select_r_activation};
 use super::resolution::EnvironmentResolutionFailure;
 use super::state::commit_managed_r;
@@ -80,8 +80,8 @@ impl Client {
             }
         }
 
-        let managed = self
-            .resolution(&generation)
+        let request_resolver = self.resolution(&generation, ResolverOwner::Worker);
+        let managed = request_resolver
             .resolve_managed_r(&environment.r_resolver, requirements)
             .map_err(RuntimeRResolutionFailure::from)?;
         if !environment.duckdb_extensions.is_empty() {
@@ -90,7 +90,7 @@ impl Client {
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>();
-            self.resolution(&generation)
+            request_resolver
                 .resolve_duckdb_extensions(std::slice::from_ref(&managed), &extensions, &[])
                 .map_err(RuntimeRResolutionFailure::from)?;
         }

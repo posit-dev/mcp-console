@@ -1,0 +1,69 @@
+---
+request:
+  id: "1"
+  op: create
+  session: deps
+response:
+  id: "1"
+  result:
+    session: deps
+    state: stopped
+    worker_id: 0
+---
+request:
+  id: "2"
+  op: add_tool
+  name: find
+  description: Find a tool.
+  session: deps
+response:
+  id: "2"
+  result:
+    added: find
+---
+request:
+  id: "3"
+  op: add_tool
+  name: read
+  description: Wrong session.
+response:
+  id: "3"
+  error:
+    code: wrong_session
+    message: This connection belongs to another session
+---
+event: tool_call
+call_id: c1
+evaluation_id: 2
+name: find
+args: []
+kwargs:
+  query: list issues
+---
+request:
+  id: "5"
+  op: add_tool
+  session: deps
+  name: list_issues
+  description: List issues for a repository.
+response:
+  id: "5"
+  result:
+    added: list_issues
+---
+event: tool_result
+call_id: c1
+value: list_issues
+---
+event: tool_call
+call_id: c2
+evaluation_id: 2
+name: list_issues
+args: []
+kwargs:
+  repo: demo
+---
+event: tool_result
+call_id: c2
+value:
+  - 42

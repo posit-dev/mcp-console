@@ -101,7 +101,7 @@ impl ConsoleServer {
         );
         let runtime = Arc::new(startup::Runtime {
             worker: crate::worker_client::Client::pending(session_pool.default_slot()),
-            transcript: crate::transcript::Transcript::pending(std::env::current_dir()),
+            transcript: crate::transcript::Transcript::pending(sandbox.directory.clone()),
         });
         let prelaunch = worker.is_none();
         let uses_client_profile = sandbox
@@ -133,14 +133,14 @@ impl ConsoleServer {
                 } else {
                     sandbox.clone()
                 };
-                let configuration = if let Some(program) = worker.clone() {
+                if let Some(program) = worker.clone() {
                     crate::worker_client::ClientConfiguration::new(
                         program,
                         relay.clone(),
                         sandbox.no_sandbox,
                         sandbox.policy,
                     )
-                    .with_resolver_settings(sandbox.resolver)?
+                    .with_resolver_settings(sandbox.resolver)
                 } else {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
@@ -155,9 +155,8 @@ impl ConsoleServer {
                         &discovery,
                         diagnostics,
                         started,
-                    )?
-                };
-                Ok(configuration)
+                    )
+                }
             },
         );
         if !uses_client_profile {

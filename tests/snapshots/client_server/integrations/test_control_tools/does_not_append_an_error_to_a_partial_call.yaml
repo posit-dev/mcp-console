@@ -1,0 +1,25 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    from concurrent.futures import ThreadPoolExecutor
+
+
+    def read(path):
+        try:
+            return tools.read(path)
+        except _console.ToolError as error:
+            return error.code
+
+
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(read, "first")
+        tools.read("start")
+        print(read("x" * 900000), first.result())
+result:
+  content:
+    - type: text
+      text: |
+        message_too_large message_too_large
+  isError: false
