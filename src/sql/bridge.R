@@ -26,6 +26,16 @@ base::local(
       envir = globalenv()
     )
 
+    close_unclaimed <- function(connection) {
+      # A hook can select the connection being opened or reuse a nested one.
+      if (
+        !identical(connection, managed_connection) &&
+          !identical(connection, selected_connection)
+      ) {
+        DBI::dbDisconnect(connection)
+      }
+    }
+
     open_connection <- function(config = list()) {
       config$extension_directory <- .Call(
         "mcp_console_duckdb_extension_directory"
@@ -47,7 +57,7 @@ base::local(
       on.exit({
         if (!complete) {
           tryCatch(
-            DBI::dbDisconnect(connection),
+            close_unclaimed(connection),
             error = function(condition) {
               cat(
                 "Error closing SQL connection: ",
@@ -68,10 +78,13 @@ base::local(
       if (is.null(managed_connection)) {
         connection <- open_connection()
         # A load hook may already have obtained and used the managed catalog.
-        if (is.null(managed_connection)) {
+        if (
+          is.null(managed_connection) &&
+            !identical(connection, selected_connection)
+        ) {
           managed_connection <<- connection
-        } else if (!identical(connection, managed_connection)) {
-          DBI::dbDisconnect(connection)
+        } else {
+          close_unclaimed(connection)
         }
       }
       invisible(managed_connection)

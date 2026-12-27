@@ -101,19 +101,18 @@ def test_getter_keeps_selection_made_during_duckdb_connect(
                 # fmt: python
                 python=code("""
                     import duckdb
-                    import sqlite3
 
-                    selected = sqlite3.connect(":memory:")
-                    selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
                     connect = duckdb.connect
 
 
                     def select_during_connect(*args, **kwargs):
-                        global managed
+                        global managed, selected
                         duckdb.connect = connect
                         managed = _console.sql_connection()
+                        selected = connect(*args, **kwargs)
+                        selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
                         _console.sql_connection(selected)
-                        return connect(*args, **kwargs)
+                        return selected
 
 
                     duckdb.connect = select_during_connect
@@ -128,6 +127,7 @@ def test_getter_keeps_selection_made_during_duckdb_connect(
                     assert _console.sql_last_result()["rows"] == [(42,)]
                     _console.sql_connection(None)
                     assert _console.sql_connection() is managed
+                    assert selected.execute("SELECT answer FROM chosen").fetchone() == (42,)
                     """),
             )
             return client.finish()

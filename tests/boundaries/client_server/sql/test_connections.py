@@ -115,6 +115,43 @@ def test_first_query_uses_connection_selected_while_loading_duckdb(
 
 @requires(R, SQL)
 @executions(RUNTIME)
+def test_dbi_getter_keeps_selection_made_during_connect(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        client.expect(
+            # fmt: r
+            r=code("""
+                invisible(suppressMessages(trace(
+                  "dbConnect",
+                  where = asNamespace("DBI"),
+                  print = FALSE,
+                  exit = quote({
+                    if (!exists("selected", envir = .GlobalEnv, inherits = FALSE)) {
+                      selected <<- returnValue()
+                      managed <<- .console$sql_connection()
+                      .console$sql_connection(selected)
+                    }
+                  })
+                )))
+                stopifnot(
+                  identical(.console$sql_connection(), selected),
+                  DBI::dbIsValid(selected)
+                )
+                .console$sql_connection(NULL)
+                stopifnot(
+                  identical(.console$sql_connection(), managed),
+                  DBI::dbIsValid(managed),
+                  DBI::dbIsValid(selected)
+                )
+                """),
+        )
+        return client.finish()
+
+
+@requires(R, SQL)
+@executions(RUNTIME)
 def test_duckdb_load_hook_can_switch_to_python_before_first_use(
     binary: Path, execution: Execution
 ) -> Transcript:

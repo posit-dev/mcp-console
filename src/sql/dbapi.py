@@ -424,15 +424,15 @@ def _ensure_native_connection():
             connection.execute("SET enable_progress_bar = false")
         except BaseException:
             try:
-                connection.close()
+                _close_unclaimed(connection)
             except BaseException:
                 _traceback.print_exc()
             raise
-        # A hook can obtain the managed catalog or select another connection.
-        if _managed_connection is None:
+        # A hook can return the connection it selected or obtained recursively.
+        if _managed_connection is None and connection is not _connection:
             _managed_connection = connection
-        elif connection is not _managed_connection:
-            connection.close()
+        else:
+            _close_unclaimed(connection)
     if _connection is None:
         _connection = _managed_connection
 
@@ -479,6 +479,11 @@ def initialize_connection(source: str) -> int:
 
 def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
+
+
+def _close_unclaimed(connection: object) -> None:
+    if connection is not _managed_connection and connection is not _connection:
+        connection.close()
 
 
 def _clear_duckdb_result(connection: object) -> None:
