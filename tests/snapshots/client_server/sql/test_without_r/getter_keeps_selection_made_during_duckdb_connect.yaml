@@ -15,11 +15,13 @@ send:
         selected = connect(*args, **kwargs)
         selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
         _console.sql_connection(selected)
+        selected.execute("SELECT answer FROM chosen")
         return selected
 
 
     duckdb.connect = select_during_connect
     assert _console.sql_connection() is selected
+    assert selected.fetchall() == [(42,)]
 result:
   content:
     - type: text

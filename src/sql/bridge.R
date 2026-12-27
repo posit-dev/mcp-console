@@ -26,14 +26,9 @@ base::local(
       envir = globalenv()
     )
 
-    close_unclaimed <- function(connection) {
-      # A hook can select the connection being opened or reuse a nested one.
-      if (
-        !identical(connection, managed_connection) &&
-          !identical(connection, selected_connection)
-      ) {
-        DBI::dbDisconnect(connection)
-      }
+    unclaimed <- function(connection) {
+      !identical(connection, managed_connection) &&
+        !identical(connection, selected_connection)
     }
 
     open_connection <- function(config = list()) {
@@ -53,11 +48,17 @@ base::local(
           environment_scan = TRUE
         )
       )
+      # A dbConnect hook can return a selected or nested managed connection.
+      # Leave its settings and pending results alone. dbExecute can also run
+      # hooks, so check ownership again before adoption or cleanup.
+      if (!unclaimed(connection)) {
+        return(connection)
+      }
       complete <- FALSE
       on.exit({
-        if (!complete) {
+        if (!complete && unclaimed(connection)) {
           tryCatch(
-            close_unclaimed(connection),
+            DBI::dbDisconnect(connection),
             error = function(condition) {
               cat(
                 "Error closing SQL connection: ",
@@ -78,13 +79,12 @@ base::local(
       if (is.null(managed_connection)) {
         connection <- open_connection()
         # A load hook may already have obtained and used the managed catalog.
-        if (
-          is.null(managed_connection) &&
-            !identical(connection, selected_connection)
-        ) {
-          managed_connection <<- connection
-        } else {
-          close_unclaimed(connection)
+        if (unclaimed(connection)) {
+          if (is.null(managed_connection)) {
+            managed_connection <<- connection
+          } else {
+            DBI::dbDisconnect(connection)
+          }
         }
       }
       invisible(managed_connection)

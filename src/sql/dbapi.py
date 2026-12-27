@@ -420,19 +420,19 @@ def _ensure_native_connection():
             config["secret_directory"] = _os.path.join(storage, "stored-secrets")
             config["temp_directory"] = _os.path.join(storage, "spill")
         connection = duckdb.connect(":memory:", config=config)
-        try:
-            connection.execute("SET enable_progress_bar = false")
-        except BaseException:
+        # Even SET would replace unread rows on a hook's selected connection.
+        if _unclaimed(connection):
             try:
-                _close_unclaimed(connection)
+                connection.execute("SET enable_progress_bar = false")
             except BaseException:
-                _traceback.print_exc()
-            raise
-        # A hook can return the connection it selected or obtained recursively.
-        if _managed_connection is None and connection is not _connection:
-            _managed_connection = connection
-        else:
-            _close_unclaimed(connection)
+                _discard_failed_connection(connection)
+                raise
+        # Setup itself can run a hook that claims the connection.
+        if _unclaimed(connection):
+            if _managed_connection is None:
+                _managed_connection = connection
+            else:
+                connection.close()
     if _connection is None:
         _connection = _managed_connection
 
@@ -481,9 +481,16 @@ def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
 
 
-def _close_unclaimed(connection: object) -> None:
-    if connection is not _managed_connection and connection is not _connection:
-        connection.close()
+def _unclaimed(connection: object) -> bool:
+    return connection is not _managed_connection and connection is not _connection
+
+
+def _discard_failed_connection(connection: object) -> None:
+    if _unclaimed(connection):
+        try:
+            connection.close()
+        except BaseException:
+            _traceback.print_exc()
 
 
 def _clear_duckdb_result(connection: object) -> None:

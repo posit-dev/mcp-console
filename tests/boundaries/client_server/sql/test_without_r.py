@@ -112,11 +112,13 @@ def test_getter_keeps_selection_made_during_duckdb_connect(
                         selected = connect(*args, **kwargs)
                         selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
                         _console.sql_connection(selected)
+                        selected.execute("SELECT answer FROM chosen")
                         return selected
 
 
                     duckdb.connect = select_during_connect
                     assert _console.sql_connection() is selected
+                    assert selected.fetchall() == [(42,)]
                     """),
             )
             client.expect(None, sql="SELECT answer FROM chosen")
