@@ -4,7 +4,7 @@
 import os
 from pathlib import Path
 
-from scripted_relay import CAPTURE_NAME, ScriptedRelay, write_all
+from scripted_relay import CAPTURE_NAME, PNG_1X1, ScriptedRelay, write_all
 
 
 def gate(name: str) -> None:
@@ -44,6 +44,17 @@ try:
     elif mode == "lost_named_owner":
         # Retire the named session without sending a worker exit receipt.
         assert command["kind"] == "evaluate", command
+    elif mode == "idle_images":
+        relay.send({"kind": "completed"})
+        gate("release")
+        rejected = {"kind": "image", "data": "AAAA", "mime_type": "m" * 65537}
+        relay.send(rejected)
+        relay.send({"kind": "image", "data": PNG_1X1, "mime_type": "image/png"})
+        assert relay.receive(cell_started=False)["kind"] == "evaluate"
+        relay.send(rejected)
+        relay.send({"kind": "cell_started"})
+        relay.complete()
+        relay.retire()
     elif mode == "missing_entry":
         gate("release")
         relay.send({"kind": "completed"})

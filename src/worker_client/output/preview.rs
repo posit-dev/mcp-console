@@ -28,15 +28,16 @@ pub(super) enum Part {
     Image(Arc<Content>),
     /// Only the first omitted image contributes a marker to the wire.
     ImageGap,
-    /// The actual position of an omission within a retained receipt.
-    ImageBoundary,
+    /// A gap in the report, independent of the combined wire marker. Images
+    /// follow the enclosing receipt until it is sealed.
+    Boundary(Option<Owner>),
     Source(Source),
     Summary(Summary),
 }
 
 impl Part {
     fn visible(&self) -> bool {
-        !matches!(self, Self::Source(_) | Self::ImageBoundary)
+        !matches!(self, Self::Source(_) | Self::Boundary(_))
     }
 }
 
@@ -57,9 +58,6 @@ pub(super) struct Preview {
     omitted_image_bytes: u64,
     attributed_omitted_images: u64,
     omitted_image_origin: Option<ResultOrigin>,
-    /// Owners with no remaining preview range. These positions matter
-    /// while assembling the reply, including before sessions are combined.
-    compacted_omissions: BTreeSet<Owner>,
     recorded_omitted_images: u64,
     omitted_artifacts: Location,
     omitted_controls: u64,
@@ -285,12 +283,17 @@ impl Preview {
     fn trim_controls(&mut self, limit: usize, each: usize) {
         // Repeated input reports may accumulate before a cut. Preserve the latest
         // active report and summarize older reports when their storage is exhausted.
+        let previous = self.omitted_controls;
         let mut remaining = limit;
         for part in self.parts.iter_mut().rev() {
             if let Part::Notice(control) = part {
                 if !control.trim(remaining.min(each)) {
                     self.omitted_controls += 1;
                     self.omitted_control_bytes += control.bytes();
+                    if let Some(ResultOrigin::Interval(owner)) = control.origin {
+                        *part = Part::Boundary(Some(owner));
+                        continue;
+                    }
                     control.head.clear();
                     control.tail.clear();
                     control.omitted = 0;
@@ -298,16 +301,24 @@ impl Preview {
                 remaining -= control.len();
             }
         }
-        // Removing earlier notices can leave adjacent image omissions.
-        let mut at_boundary = false;
-        self.parts.retain(|part| {
-            if matches!(part, Part::Notice(control) if control.bytes() == 0) {
-                return false;
+        if self.omitted_controls != previous {
+            self.parts
+                .retain(|part| !matches!(part, Part::Notice(control) if control.bytes() == 0));
+            self.coalesce_boundaries();
+        }
+    }
+
+    // Trimming can join gaps, even across receipt boundaries. Keep one
+    // position per affected interval between surviving fragments.
+    fn coalesce_boundaries(&mut self) {
+        let mut owners = BTreeSet::new();
+        self.parts.retain(|part| match part {
+            Part::Boundary(owner) => owners.insert(*owner),
+            Part::Text(_) | Part::Information(_) | Part::Image(_) | Part::Notice(_) => {
+                owners.clear();
+                true
             }
-            let boundary = matches!(part, Part::ImageBoundary);
-            let keep = !boundary || !at_boundary;
-            at_boundary = boundary;
-            keep
+            _ => true,
         });
     }
 
@@ -336,8 +347,8 @@ impl Preview {
         if self.omitted_images == 0 {
             self.parts.push(Part::ImageGap);
         }
-        if !matches!(self.parts.last(), Some(Part::ImageBoundary)) {
-            self.parts.push(Part::ImageBoundary);
+        if !matches!(self.parts.last(), Some(Part::Boundary(None))) {
+            self.parts.push(Part::Boundary(None));
         }
         self.omitted_images = self.omitted_images.saturating_add(1);
         self.omitted_image_bytes = self.omitted_image_bytes.saturating_add(bytes as u64);
@@ -371,26 +382,24 @@ impl Preview {
             self.omitted_images - self.attributed_omitted_images,
             source.origin(),
         );
-        let interval = || {
-            self.parts
-                .iter()
-                .rev()
-                .take_while(|part| !matches!(part, Part::Source(_)))
-        };
-        let has_text = interval()
-            .any(|part| matches!(part, Part::Text(_) | Part::Gap(_) | Part::Information(_)));
+        let mut has_text = false;
+        let mut has_content = false;
+        for part in self.parts.iter_mut().rev() {
+            match part {
+                Part::Source(_) => break,
+                Part::Text(_) | Part::Gap(_) | Part::Information(_) => has_text = true,
+                Part::Image(_) | Part::Notice(_) => has_content = true,
+                Part::Boundary(None) => *part = Part::Boundary(source.owner),
+                Part::Boundary(Some(_)) | Part::Summary(_) | Part::ImageGap => {}
+            }
+        }
         if !has_text {
             // Notices and images need ownership, but no raw-text receipt. Release empty
             // logs so completion can publish without another poll.
             if let Some(file) = source.file.take() {
                 file.publish();
             }
-            if !interval().any(|part| {
-                matches!(
-                    part,
-                    Part::Notice(_) | Part::Image(_) | Part::ImageGap | Part::ImageBoundary
-                )
-            }) {
+            if !has_content {
                 return;
             }
         }
@@ -410,30 +419,37 @@ impl Preview {
     /// retry keeps the combined total and all positions in retained output,
     /// without accumulating a history of earlier cancelled submissions.
     pub(super) fn prepare_recovery(&mut self) {
-        self.compacted_omissions.clear();
-        // Call-specific status has already been projected for that call.
-        // Keep it on the wire without letting a later receipt adopt it.
-        for part in &mut self.parts {
-            if let Part::Notice(control) = part
-                && control.origin == Some(ResultOrigin::Call)
-            {
+        let retained: BTreeSet<_> = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Source(source) => source.owner,
+                Part::Summary(summary) => summary.origin.and_then(ResultOrigin::owner),
+                _ => None,
+            })
+            .chain(self.omitted_image_origin.and_then(ResultOrigin::owner))
+            .collect();
+        self.parts.retain_mut(|part| match part {
+            Part::Boundary(Some(owner)) => retained.contains(owner),
+            // Keep replayed status on the wire without letting another call adopt it.
+            Part::Notice(control) if control.origin == Some(ResultOrigin::Call) => {
                 control.origin = Some(ResultOrigin::Connection);
+                true
             }
-        }
+            _ => true,
+        });
     }
 
     pub(super) fn extend(&mut self, other: Self) {
-        self.compacted_omissions.extend(other.compacted_omissions);
         for part in other.parts {
             match part {
                 Part::Text(text) => self.text(&text),
                 Part::Gap(gap) => self.omitted(gap),
                 Part::Notice(control) => self.control(control),
                 Part::Information(text) => self.information(text),
-                Part::ImageBoundary => self.parts.push(Part::ImageBoundary),
+                Part::Boundary(owner) => self.parts.push(Part::Boundary(owner)),
                 Part::ImageGap => {
                     if let Some(origin) = other.omitted_image_origin {
-                        self.compacted_omissions.extend(origin.owner());
                         self.attribute_image_omissions(other.attributed_omitted_images, origin);
                     }
                     if self.omitted_images == 0 {
@@ -560,7 +576,7 @@ impl Preview {
             match (self.parts.last_mut(), part) {
                 // Adjacent omissions need only one position, even for an
                 // arbitrarily long alternating stream.
-                (Some(Part::Gap(_) | Part::ImageBoundary), Part::ImageBoundary) => {}
+                (Some(Part::Gap(_) | Part::Boundary(None)), Part::Boundary(None)) => {}
                 (Some(Part::Gap(previous)), Part::Gap(gap)) => {
                     previous.bytes += gap.bytes;
                     previous.notices += gap.notices;
@@ -603,12 +619,12 @@ impl Preview {
                         gap.notices += omitted.notices;
                     }
                 }
-                if parts.iter().any(|part| matches!(part, Part::ImageBoundary)) {
-                    self.compacted_omissions.extend(source.owner);
-                }
+                let owner = source.owner;
                 let mut summary = Summary::new(source, gap);
                 for part in &mut self.parts[start..=end] {
-                    if matches!(part, Part::Gap(_) | Part::Source(_) | Part::ImageBoundary) {
+                    if matches!(part, Part::Source(_)) && gap.bytes != 0 && owner.is_some() {
+                        *part = Part::Boundary(owner);
+                    } else if matches!(part, Part::Gap(_) | Part::Source(_)) {
                         *part = Part::Summary(std::mem::take(&mut summary));
                     }
                 }
@@ -618,12 +634,10 @@ impl Preview {
         let mut combined = Summary::default();
         let mut first = None;
         for (index, part) in self.parts.iter_mut().enumerate() {
-            if let Part::Summary(summary) = part {
-                if summary.gap.bytes != 0 {
-                    first.get_or_insert(index);
-                    self.compacted_omissions
-                        .extend(summary.origin.and_then(ResultOrigin::owner));
-                }
+            if let Part::Summary(summary) = part
+                && summary.gap.bytes != 0
+            {
+                first.get_or_insert(index);
                 combined.extend(std::mem::take(summary));
             }
         }
@@ -632,13 +646,13 @@ impl Preview {
         }
         self.parts
             .retain(|part| !matches!(part, Part::Summary(summary) if summary.gap.bytes == 0));
+        self.coalesce_boundaries();
     }
 
     /// Reserve notices first, then divide ordinary text between its head and tail.
     pub(super) fn render_recorded(&mut self) -> (Vec<Content>, Vec<crate::transcript::ResultPart>) {
         self.bound();
-        let mut projection = self.project(ProjectionMode::Record);
-        projection.record_compacted_intervals(&self.compacted_omissions);
+        let projection = self.project(ProjectionMode::Record);
         (
             projection.content.expect("rendered projection"),
             projection.parts,
@@ -698,7 +712,6 @@ impl Preview {
             content: (!matches!(mode, ProjectionMode::Measure)).then(Vec::new),
             text_bytes: 0,
             parts: Vec::new(),
-            after_shared_marker: None,
         };
         if self.omitted_controls != 0 {
             let notice = format!(
@@ -782,7 +795,7 @@ impl Preview {
                                 // A retained image or notice can separate two
                                 // gaps within one receipt. Only the first has
                                 // a wire marker, but both interrupt the report.
-                                projection.record_gap(&source);
+                                projection.record_gap(source.origin());
                             }
                         }
                         text_marker = false;
@@ -822,9 +835,10 @@ impl Preview {
                         }
                         image_marker = false;
                     }
-                    Part::ImageBoundary => {
-                        if account && (marker_origin != source.origin() || !at_gap) {
-                            projection.record_gap(&source);
+                    Part::Boundary(owner) => {
+                        let origin = owner.map_or_else(|| source.origin(), ResultOrigin::Interval);
+                        if account && (marker_origin != origin || !at_gap) {
+                            projection.record_gap(origin);
                         }
                     }
                     Part::Source(_) => unreachable!(),
@@ -848,7 +862,6 @@ struct Projection {
     content: Option<Vec<Content>>,
     text_bytes: usize,
     parts: Vec<crate::transcript::ResultPart>,
-    after_shared_marker: Option<usize>,
 }
 
 impl Projection {
@@ -861,43 +874,18 @@ impl Projection {
             origin
         };
         self.text(text.as_deref().unwrap_or("\n[…]\n"), origin);
-        if text.is_some() && shared && self.content.is_some() {
-            self.after_shared_marker = Some(self.parts.len());
-        }
     }
 
     /// A zero-width range preserves a gap after retained text or an image
     /// even when the receipt's wire marker appeared earlier.
-    fn record_gap(&mut self, source: &Source) {
-        if source.origin() == ResultOrigin::Connection {
+    fn record_gap(&mut self, origin: ResultOrigin) {
+        if origin == ResultOrigin::Connection {
             return;
         }
         let previous = self.parts.last().expect("later gap follows its marker");
-        if previous.origin != ResultOrigin::OmissionAt(source.owner) {
-            self.parts.push(previous.gap_after(source.owner));
+        if previous.origin != ResultOrigin::OmissionAt(origin.owner()) {
+            self.parts.push(previous.gap_after(origin.owner()));
         }
-    }
-
-    /// The wire carries one combined total. A fully omitted interval has
-    /// no remaining preview bytes to carry its own gap, so record its
-    /// position at the shared marker without duplicating any output.
-    fn record_compacted_intervals(&mut self, compacted: &BTreeSet<Owner>) {
-        let Some(index) = self.after_shared_marker else {
-            return;
-        };
-        let mut missing = compacted.clone();
-        for part in &self.parts {
-            if let ResultOrigin::OmissionAt(Some(owner)) = part.origin {
-                missing.remove(&owner);
-            }
-        }
-        let marker = self.parts[index - 1].clone();
-        self.parts.splice(
-            index..index,
-            missing
-                .into_iter()
-                .map(|owner| marker.gap_after(Some(owner))),
-        );
     }
 
     fn text(&mut self, text: &str, origin: ResultOrigin) {
@@ -914,8 +902,7 @@ impl Projection {
                 content.push(Content::Text(text.to_owned()));
                 (content.len() - 1, 0)
             };
-            if self.after_shared_marker != Some(self.parts.len())
-                && let Some(previous) = self.parts.last_mut()
+            if let Some(previous) = self.parts.last_mut()
                 && previous.block == block
                 && previous.end == start
                 && previous.origin == origin

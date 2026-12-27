@@ -34,10 +34,12 @@ def result_text(response: dict[str, Any]) -> str:
     return "".join(block["text"] for block in result["content"])
 
 
-def wait_for_pending_text(endpoint: Path, text: str) -> None:
+def wait_for_pending_text(
+    endpoint: Path, text: str, *, session: str = "default"
+) -> None:
     """Wait until the server holds `text` as pending output, without collecting it."""
     with ControlClient(endpoint) as observer:
-        subscribed = observer.request(op="subscribe")
+        subscribed = observer.request(op="subscribe", session=session)
         assert subscribed.get("result") == {"subscribed": True}, subscribed
         while True:
             # Each frame replaces the previous preview; the latest retains text.

@@ -237,6 +237,25 @@ def test_relay_loss_finalizes_post_cell_before_replacement(binary: Path) -> Tran
 
 
 @requires(POSIX)
+def test_report_marks_idle_image_gaps_across_admission(binary: Path) -> Transcript:
+    # Split one idle interval exactly at admission, before the next cell enters.
+    with capture_relay(binary, "idle_images") as (client, root, gates):
+        client.expect(r="first")
+        gates["release"].release()
+        await_event(client, root, "image_retained")
+        result = client.send(r="second")
+        before, image = result["content"]
+        assert before["text"].count("[output omitted: 2 images") == 1, result
+        assert image["type"] == "image" and not result["isError"], result
+        transcript = client.finish()
+        (report,) = (recording(root) / "sessions").glob("session-*/session.md")
+        prior, later = report.read_text().split("![Recorded image]")
+        assert prior.count("[output omitted: 2 images") == 1, prior
+        assert later.index("_Output omitted here.") < later.index("## Cell 002"), later
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
 def test_relay_loss_retires_named_report(binary: Path) -> Transcript:
     # The relay vanishes without sending the usual worker exit event.
     with capture_relay(binary, "lost_named_owner") as (client, root, _):

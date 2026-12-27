@@ -225,8 +225,8 @@ These ranges and unowned aggregate errors stay in the connection transcript.
 When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
 Console records each gap between retained fragments, including gaps on both sides of a retained image.
 An immediate evaluation has no foreground interval, so its gaps use `"omission_at": "call"`.
-If compaction removes an interval's entire preview, a zero-width range at the shared marker records the gap.
-The assembled result keeps those positions.
+When compaction removes an entire interval or prompt, its position and owner stay with the ordered preview.
+A zero-width range marks a gap when its combined notice appears elsewhere in the reply.
 Recovery retains the combined totals and gaps in surviving output without accumulating a history of fully omitted intervals.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.

@@ -1,0 +1,25 @@
+---
+fixture: "Gated relay: idle images."
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
+---
+send:
+  r: first
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: second
+result:
+  content:
+    - type: text
+      text: |
+
+        [output omitted: 2 images (8 encoded bytes); 2 images not retained]
+    - type: image
+      data: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=
+      mimeType: image/png
+  isError: false

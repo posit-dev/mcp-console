@@ -1,0 +1,138 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  session: alpha
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: alpha
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: beta
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: beta
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: default
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: default
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 2223
+        concat:
+          - |-
+            [control preview: omitted 4 earlier notices (12135 rendered UTF-8 bytes); not retained]
+            [input requested: "
+          - repeat: x
+            count: 464
+          - "[… omitted 11058 rendered UTF-8 bytes; not retained …]"
+          - repeat: x
+            count: 478
+          - |-
+            > "]
+            [waiting for stdin]
+            [session: "default"; status: waiting_for_stdin]
+            [input requested: "
+          - repeat: x
+            count: 464
+          - "[… omitted 11058 rendered UTF-8 bytes; not retained …]"
+          - repeat: x
+            count: 478
+          - |-
+            > "]
+            [waiting for stdin]
+  isError: false
+---
+send:
+  session: alpha
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: beta
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: default
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

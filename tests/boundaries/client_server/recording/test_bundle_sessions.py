@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.integrations.test_control import wait_for_pending_text
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.recording.test_intervals import events
@@ -22,6 +23,7 @@ from support.control import ControlClient
 from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_recording
+from support.previews import compact_previews
 from support.progress import RUNNING
 from support.records import Transcript
 from support.requirements import NATIVE_FIXTURES, POSIX, requires
@@ -287,6 +289,44 @@ def python_control(
         ) as client:
             client.initialize_and_list_tools()
             yield root, client, endpoint
+
+
+@requires(POSIX)
+@executions(DIRECT)
+def test_aggregate_poll_marks_an_omitted_prompt(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with python_control(binary, execution) as (root, client, endpoint):
+        names = ("alpha", "beta", "default")
+        with closing(FifoCheckpoint.create(root / "release")) as gate:
+            for name in names:
+                client.expect(session=name, python="pass")
+                client.send(
+                    session=name,
+                    timeout_ms=0,
+                    # fmt: python
+                    python=code("""
+                        with open("release", "rb", buffering=0) as gate:
+                            assert gate.read(1) == b"1"
+                        answer = input("x" * 12000 + "> ")
+                        """),
+                )
+                gate.release()
+                wait_for_pending_text(endpoint, "input requested:", session=name)
+        result = client.send(timeout_ms=0)
+        text = result["content"][0]["text"]
+        assert text.count("[control preview: omitted") == 1, text
+        assert text.count("input requested:") == 2, text
+        for name in names:
+            client.expect(session=name, stdin="done\n")
+        transcript = client.finish()
+        for name, notice in zip(names, client.bundle_notices, strict=True):
+            report = (bundle_path(notice) / "session.md").read_text()
+            cell = report.split("## Cell 002")[1]
+            assert cell.count("input requested:") == int(name != "alpha"), cell
+            assert cell.count("_Output omitted here.") == int(name == "alpha"), cell
+        compact_previews(client, "x")
+        return transcript
 
 
 @requires(POSIX)
