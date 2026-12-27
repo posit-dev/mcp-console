@@ -197,6 +197,7 @@ def sample(
             env,
             current_directory=workspace,
             record_in_project=False,
+            recording_receipts=False,
             use_home_configuration=True,
             use_r_startup_files=True,
             response_timeout=options.timeout,
@@ -343,13 +344,13 @@ def main() -> None:
             "sandbox": options.sandbox,
             "silent": options.silent,
             "sample_order": "Round robin by variant and binary; reverse binary order on alternate rounds.",
-            "console_endpoint": "Process launch through completed public send, including initialize and tools/list.",
+            "console_endpoint": "Process launch through completed public send, including initialize and tools/list. No wait for recording delivery.",
             "plain_endpoint": "Process launch through first stdout line; shutdown excluded.",
             "cache_mode": "managed (native sandbox default)"
             if options.sandbox
             else "host (--no-sandbox default)",
             "cache_state": "Default dependency cache locations preserved and shared across binaries; untimed warmup per variant and binary. Console homes are retained for this run only and do not select dependency caches.",
-            "r_disabled_variant": "Candidate only; other no-R variants use identical filtered environments for both binaries.",
+            "r_disabled_variant": "Both binaries use r.enabled=false. Other no-R variants use identical filtered environments.",
         },
         "host": {
             "platform": platform.platform(),
@@ -403,11 +404,7 @@ def main() -> None:
             result["variants"][name] = {"skipped": reason}
         else:
             active[name] = variant
-            result["variants"][name] = {
-                label: []
-                for label in binaries
-                if not (variant.disable_r and label == "baseline")
-            }
+            result["variants"][name] = {label: [] for label in binaries}
     if rscript:
         result["plain"].update({"r-visible": [], "r-silent": []})
     with tempfile.TemporaryDirectory(prefix="console-startup-homes-") as directory:
@@ -449,8 +446,6 @@ def main() -> None:
                         result["plain"][name].append(row)
             for name, variant in active.items():
                 for label in list(binaries)[:: 1 if round_number % 2 == 0 else -1]:
-                    if variant.disable_r and label == "baseline":
-                        continue
                     row = sample(
                         binaries[label],
                         name,
