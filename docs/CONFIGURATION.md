@@ -36,7 +36,7 @@ See [Merge rules](#merge-rules) for `null` and empty values.
 | Setting        | Accepted values and defaults                                                                                                                                                                                                 |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `r`            | An executable path, a mapping of the fields below, or `null`. A path is shorthand for `r.executable`.                                                                                                                        |
-| `r.enabled`    | `true` (default) or `false`. False skips R discovery, package preparation, and startup. Omit `r.executable`, nonempty `r.packages`, and R startup source.                                                                    |
+| `r.enabled`    | `true` (default) or `false`. False skips R discovery, preparation, and startup, including when calling Console from R.                                                                                                       |
 | `r.executable` | A nonempty path to an R executable or launcher, or `null`. Omission uses installation hints and PATH; `null` clears an earlier selection. R package callers supply their calling R installation as a lower-priority default. |
 | `r.packages`   | A list of single-line `ir` package references. Omission keeps the default startup packages; `[]` requests no optional packages.                                                                                              |
 | `r.resolution` | `implicit` (default), `explicit`, `fixed`, or `disabled`; see [package policies](#dependency-resolution-policies).                                                                                                           |
@@ -44,13 +44,13 @@ See [Merge rules](#merge-rules) for `null` and empty values.
 
 Select an executable, not an installation directory, Rscript, or a command with arguments.
 See [R startup behavior](RUNTIME_CONFIGURATION.md#native-r-startup) for profiles and workspace restoration.
-For a Python and SQL session with R installed on the host, see [Run without R](RUNTIME_CONFIGURATION.md#without-r).
 
 ### Python {#python-environment-selection}
 
 | Setting                  | Accepted values and defaults                                                                                                                                                                                           |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `python`                 | An existing executable or virtual environment, a mapping, or `null`. An empty mapping explicitly selects managed Python. See [default Python selection policy](RUNTIME_CONFIGURATION.md#python-environment-selection). |
+| `python.enabled`         | `true` (default) or `false`. False skips Python discovery, preparation, and startup.                                                                                                                                   |
 | `python.existing`        | A nonempty path to an existing CPython executable or standard virtual environment. Use its installed packages; accept no managed settings alongside it.                                                                |
 | `python.managed`         | A mapping with `version`, `packages`, and `resolution`. These fields may instead appear directly under `python`.                                                                                                       |
 | `python.version`         | A quoted version or constraint, such as `"3.13"` or `">=3.12,<3.14"`. Omission adds no constraint; CPython older than 3.10 is excluded.                                                                                |
@@ -58,7 +58,7 @@ For a Python and SQL session with R installed on the host, see [Run without R](R
 | `python.resolution`      | `explicit` (default), `implicit`, or `fixed`; see [package policies](#dependency-resolution-policies).                                                                                                                 |
 | `python.first_available` | A nonempty list of `{existing: PATH}`, `active_venv`, and `{managed: {...}}` choices. At most one `active_venv` and one managed choice; managed must be last.                                                          |
 
-A Python mapping uses direct managed fields or exactly one of `existing`, `managed`, and `first_available`.
+In addition to the optional `enabled` switch, a Python mapping can use direct managed fields or exactly one of `existing`, `managed`, and `first_available`.
 Managed fields also apply inside a managed candidate.
 An absent candidate advances to the next choice; a present but unusable environment fails.
 For example:
@@ -75,6 +75,13 @@ python:
 ```
 
 See [Python environment behavior](RUNTIME_CONFIGURATION.md#python-environment-selection) for embedding requirements and selection details.
+
+### SQL
+
+`sql.enabled` accepts `true` (default) or `false`.
+False skips Console's SQL helpers, database connections, and automatic DuckDB preparation.
+At least one of R and Python must remain enabled.
+See [Disable R, Python, or SQL](RUNTIME_CONFIGURATION.md#disable-languages) for combinations and examples.
 
 ### Package policies {#dependency-resolution-policies}
 
@@ -182,7 +189,7 @@ See [recognized environment variables](ENVIRONMENT.md), [package sources](PACKAG
 
 | Setting                              | Accepted values and defaults                                                                                                                                              |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Defaults to all three. See [tool fields and R-only startup](TOOL_CONFIGURATION.md#model-visible-languages).      |
+| `languages`                          | Nonempty list of `r`, `python`, and/or `sql`, or `null`. Defaults to all enabled languages. See [tool fields](TOOL_CONFIGURATION.md#model-visible-languages).             |
 | `tool`                               | Mapping of `description`, `instructions`, and `parameters`.                                                                                                               |
 | `tool.description`                   | String replacing the complete `send` description, or `null` for generated text.                                                                                           |
 | `tool.instructions`                  | String replacing server initialization instructions, or `null` for generated text.                                                                                        |
@@ -420,6 +427,8 @@ Changing one selector does not implicitly remove incompatible siblings.
 
 Before merging each layer, Console expands an R path to `r.executable` and direct managed Python fields to `python.managed`.
 An empty `python: {}` also selects the managed form.
+A mapping containing only `python.enabled` preserves the previous selection, including a path.
+Changing the selection preserves the switch unless you clear the whole node with `python: null`.
 Flat and nested runtime settings therefore merge at the same paths; [Languages and startup](RUNTIME_CONFIGURATION.md) describes the selection rules.
 
 Network shorthands are also normalized before merging, for both worker and resolver policies.
@@ -464,7 +473,9 @@ Exported interpreter paths must be representable as UTF-8.
 
 ### Edit exported tool settings
 
-The full output contains captured settings, configuration defaults, generated instructions and descriptions, and every parameter selected by `languages`, including disabled parameters.
+The full output contains captured settings, configuration defaults, generated instructions and descriptions, and parameters for the enabled languages selected by `languages`.
+It retains an explicit `languages` list even when some of its entries are disabled.
+Parameters hidden through `tool.parameters` remain available for inspection.
 Each parameter has explicit `enabled` and `description` fields, read-only `schema` metadata for its type and constraints, and a `parameters` mapping for nested fields.
 Generated Python parameter descriptions export as `null` so the next launch regenerates guidance for its selected environment and resolution policy.
 An explicit Python description remains verbatim, including an empty string.
@@ -476,7 +487,8 @@ Edit that text too if the experiment should remove its timeout guidance.
 Removing an override or setting `description: null` restores generated text; an empty string replaces it with empty text.
 The exported document keeps the ordinary configuration semantics; deleting a parameter entry restores its defaults rather than hiding it.
 
-Changing `languages` may make saved parameter entries unavailable; resolve the desired language selection before editing the tool.
+Changing `languages` or disabling a language can make saved parameter entries unavailable.
+Resolve the desired language selection before editing the tool.
 
 ### Inspect and edit settings from R
 

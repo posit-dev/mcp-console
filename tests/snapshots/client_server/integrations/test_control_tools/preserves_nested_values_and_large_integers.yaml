@@ -1,0 +1,15 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    import json
+
+    nested = json.loads("[" * 125 + "1" + "]" * 125)
+    value = tools.read(nested, number=2**70 + 1)
+    assert value == tools.read.metadata == {"number": 2**70 + 1, "items": [[nested]]}
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

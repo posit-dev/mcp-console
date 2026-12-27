@@ -1,0 +1,91 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: tools = 'mine'
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: print(tools); del tools
+result:
+  content:
+    - type: text
+      text: |
+        mine
+  isError: false
+---
+send:
+  python: |
+    import contextlib, io
+
+    alias, saved = tools, tools.read
+    assert "read" in dir(tools) and callable(saved)
+    assert saved.__doc__ == "Read a file."
+    assert saved.metadata == {"kind": ["text", None]}
+    assert tools["exact-name"].__doc__ == "Hyphen."
+    assert tools["__class__"].__doc__ == "Collision."
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: |
+    assert alias is tools and alias.read.metadata is None
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        help(alias.read)
+    assert alias.read.__doc__ == "Read UTF-8 text." in output.getvalue()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: saved('first', encoding=None)
+result:
+  content:
+    - type: text
+      text: |
+        'original'
+  isError: false
+---
+send:
+  python: |
+    assert "read" not in dir(alias) and not hasattr(alias, "read")
+
+
+    def check_revoked():
+        try:
+            saved()
+        except _console.ToolError as error:
+            assert error.name == "read" and error.code == "unknown_tool"
+        else:
+            raise AssertionError("saved function is still active")
+
+
+    check_revoked()
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: |
+    check_revoked()
+    try:
+        alias.read(path="private")
+    except _console.ToolError as error:
+        print(error.name, error.code, error.message)
+result:
+  content:
+    - type: text
+      text: |
+        read denied Read was not approved
+  isError: false

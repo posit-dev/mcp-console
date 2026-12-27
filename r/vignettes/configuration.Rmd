@@ -43,20 +43,6 @@ Use `ConsoleConfig(r = list(executable = "/opt/R/bin/R"))` to select another ins
 An executable selected in a file or supplied object takes precedence over that default.
 `ConsoleConfig()` itself does not fill in an executable.
 
-To run Python and SQL without an R runtime in the worker, disable R explicitly.
-
-```r
-config <- ConsoleConfig(
-  r = list(enabled = FALSE),
-  python = ".venv",
-  languages = c("python", "sql")
-)
-```
-
-This skips R discovery, package preparation, and startup.
-The existing Python environment needs `duckdb` for managed SQL.
-Hiding the R source field alone leaves R available to the SQL provider.
-
 Select an existing Python environment with `python = ".venv"` or `python = list(existing = ".venv")`.
 It must already exist; Console does not install packages into it.
 Managed Python accepts `version`, `packages`, and `resolution`, either inside `managed` or directly in the Python mapping.
@@ -82,6 +68,21 @@ All relative configuration paths use it, including paths written in a global fil
 Use R lists for nested settings, character vectors for lists of strings, and `TRUE` or `FALSE` for booleans.
 `NULL` omits a field from a newly constructed object; empty vectors and mappings are retained.
 The [ConsoleConfig reference](https://posit-dev.github.io/mcp-console/r/reference/consoleconfig/) lists all fields and their accepted values.
+
+The `enabled` switches control what Console starts.
+For example, to run only Python, even when calling Console from R, use
+
+```r
+config <- ConsoleConfig(
+  r = list(enabled = FALSE),
+  sql = list(enabled = FALSE)
+)
+```
+
+For R alone, disable Python and SQL.
+When SQL is enabled it needs at least one interpreter, which can be hidden from the model with `languages`.
+A disabled interpreter cannot have an explicit executable, startup code, or nonempty package list.
+To use installed packages, select an existing Python environment or use `ConsoleConfig(r = list(resolution = "disabled"))`.
 
 To expose only R and SQL, use installed R packages, and limit the connection to one session:
 
@@ -178,6 +179,8 @@ load_console_config(global_file = NULL, project_file = "settings/report.yaml")
 ```
 
 Settings apply in this order: built-in defaults and the calling R preference, global file, project file, then `overrides`.
+On a loaded configuration, `config@r@enabled <- FALSE` suppresses the calling R preference.
+Clear any explicit R executable and nonempty startup package list before disabling R.
 In a selected file, `r: null` or `r.executable: null` clears the calling R preference and leaves R discovery to Console, including after edits and at launch.
 Exporting with `jsonlite::write_json(as.list(config), "config.json", auto_unbox = TRUE)` retains that reset as `r.executable: null`; reloading the file with `load_console_config()` preserves native discovery.
 `overrides` can be a named list or a `ConsoleConfig`:
@@ -195,9 +198,11 @@ config <- load_console_config(
 
 Mappings normally merge recursively; arrays and scalars replace earlier values.
 An explicitly supplied worker sandbox policy, resolver sandbox policy, or Python selection replaces that entire inherited node.
+Replacing the Python selection keeps an inherited `python.enabled` switch unless you also supply the switch.
 For example, `overrides = list(sandbox = list(filesystem = list(read_write = "./reports")))` replaces an inherited worker policy, including its network grants.
 An override such as `sandbox = list(network = NULL)` omits the network field but still replaces the inherited policy, just like `sandbox = list()`.
 Omitted fields do not act as overrides.
+For example, `overrides = list(python = list(enabled = TRUE, packages = NULL))` preserves an inherited Python version.
 An empty package vector means no optional startup packages.
 
 File discovery ends when the loader returns.

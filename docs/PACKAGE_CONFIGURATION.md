@@ -28,8 +28,13 @@ See [accepted requirement input](API.md#accepted-requirement-input) for R refere
 | Runtime | Packages or extensions                                                                           |
 | ------- | ------------------------------------------------------------------------------------------------ |
 | R       | `tidyverse`, `dplyr`, `dbplyr`, `reticulate`, `DBI`, `duckdb`, `nanoarrow`, `yyjsonr`, `ggplot2` |
-| Python  | `numpy`, `pandas`, `matplotlib`, `plotnine`; also `duckdb` without R                             |
+| Python  | `numpy`, `pandas`, `matplotlib`, `plotnine`, plus `duckdb` when Python provides SQL              |
 | DuckDB  | `icu`, `json`, `sqlite`, when the managed provider is available                                  |
+
+These defaults assume [R, Python, and SQL are enabled](RUNTIME_CONFIGURATION.md#disable-languages).
+Disabling Python removes `reticulate` from the R defaults.
+Disabling SQL removes `DBI`, `dbplyr`, `duckdb`, and `nanoarrow` from the R defaults and skips DuckDB extensions.
+Packages can still be installed as dependencies or by explicit request in an enabled interpreter.
 
 Convenience defaults are best-effort: Console reports and skips each failed default, then continues.
 If a session cannot prepare the R packages for its bridge and SQL adapters at startup, it reports the failure and uses the selected R installation's existing libraries.
@@ -124,6 +129,8 @@ cache: host
 ```
 
 Console uses the effective resolver environment to select uv, ir, renv, R, plotting, and DuckDB cache paths, then grants preparation access to the selected subtrees.
+Console skips automatic cache directories for disabled languages.
+R-only sessions can still use reticulate's cache to install uv and run ir.
 An explicit `resolver.sandbox.filesystem` replaces those generated grants.
 Host caches may also be used by other tools, so preparation can change shared host state.
 The selection rules live in [resolver cache selection](../src/resolver/cache.rs); recognized variables and overrides are listed in [Environment variables](ENVIRONMENT.md#cache-and-data-locations).

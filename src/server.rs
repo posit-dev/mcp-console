@@ -35,7 +35,7 @@ use tokio::sync::oneshot;
 
 use crate::worker_client::WORKER_SHUTDOWN_GRACE;
 
-use crate::cell::{LANGUAGES_ENV, Languages};
+use crate::cell::{Interface, LANGUAGES_ENV};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
 #[derive(Clone)]
@@ -46,9 +46,8 @@ struct ConsoleServer {
     startup: startup::Startup,
     sessions: sessions::Sessions,
     deliveries: crate::server_transport::ResponseDeliveries,
-    languages: Languages,
+    interface: Interface,
     language_setting: &'static str,
-    r_enabled: bool,
     tool_router: ToolRouter<Self>,
     instructions: String,
     tool_settings: Arc<crate::settings::Tool>,
@@ -56,32 +55,29 @@ struct ConsoleServer {
 }
 
 impl ConsoleServer {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         input_closed: InputClosed,
         worker: Option<PathBuf>,
         relay: Option<PathBuf>,
         sandbox: SandboxConfiguration,
-        python: Option<crate::settings::PythonChoice>,
-        r: crate::settings::R,
-        startup: Option<crate::settings::startup::Startup>,
-        visibility: Option<Languages>,
+        builtin: crate::worker_client::BuiltinSettings,
         tool_settings: crate::settings::Tool,
         session_settings: crate::settings::Sessions,
     ) -> Result<Self, String> {
-        let recording_directory = std::env::current_dir();
-        let (languages, language_setting) = match visibility {
-            Some(languages) => (languages, "languages"),
-            None => (Languages::from_environment()?, LANGUAGES_ENV),
+        let interface = Interface::new(builtin.languages, builtin.enabled)?;
+        let language_setting = if builtin.languages.is_some() {
+            "languages"
+        } else {
+            LANGUAGES_ENV
         };
         if worker.is_none() && relay.is_some() {
             return Err("a custom relay requires a custom worker".into());
         }
         // Presentation has no dependency on the client or its discovered capabilities.
         let (tool_router, instructions) = Self::configured_presentation(
-            languages,
+            interface,
             worker.is_none(),
-            python.as_ref(),
+            builtin.python.as_ref(),
             &sandbox.policy,
             sandbox.no_sandbox,
             sandbox
@@ -95,15 +91,9 @@ impl ConsoleServer {
         );
         let runtime = Arc::new(startup::Runtime {
             worker: crate::worker_client::Client::pending(session_pool.default_slot()),
-            transcript: crate::transcript::Transcript::pending(
-                recording_directory
-                    .as_ref()
-                    .cloned()
-                    .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-            ),
+            transcript: crate::transcript::Transcript::pending(sandbox.directory.clone()),
         });
         let prelaunch = worker.is_none();
-        let r_enabled = r.enabled;
         let uses_client_profile = sandbox
             .profile
             .as_ref()
@@ -123,56 +113,35 @@ impl ConsoleServer {
                     // of conditional paths. Leave failed configuration retryable.
                     let mut selected = inherited_sandbox.lock().expect("inherited sandbox lock");
                     if selected.is_none() {
-                        *selected = Some(
-                            sandbox
-                                .clone()
-                                .configure(startup_inheritance.policy(), python.as_ref())?,
-                        );
+                        *selected = Some(sandbox.clone().configure(
+                            startup_inheritance.policy(),
+                            builtin.python.as_ref(),
+                            builtin.enabled,
+                        )?);
                     }
                     selected.as_ref().expect("configured sandbox").clone()
                 } else {
                     sandbox.clone()
                 };
-                let configuration = if let Some(program) = worker.clone() {
+                if let Some(program) = worker.clone() {
                     crate::worker_client::ClientConfiguration::new(
                         program,
                         relay.clone(),
                         sandbox.no_sandbox,
                         sandbox.policy,
                     )
-                    .with_resolver_settings(sandbox.resolver)?
+                    .with_resolver_settings(sandbox.resolver)
                 } else {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
                         sandbox.policy,
-                        crate::worker_client::BuiltinSettings {
-                            python: python.clone(),
-                            r: r.clone(),
-                            startup: startup.clone(),
-                            languages: visibility,
-                            host_cache: sandbox.no_sandbox
-                                || matches!(sandbox.cache, Some(crate::settings::Cache::Host)),
-                        },
+                        builtin.clone(),
                         sandbox.resolver,
                         &discovery,
                         diagnostics,
                         started,
-                    )?
-                };
-                let transcript = crate::transcript::Transcript::configured(
-                    recording_directory
-                        .as_ref()
-                        .cloned()
-                        .map_err(|error| std::io::Error::new(error.kind(), error.to_string())),
-                    configuration.dynamic_resolution(),
-                    configuration.python_preparation(),
-                    !configuration.python_only(),
-                    configuration.startup_declaration(),
-                );
-                Ok(startup::PreparedRuntime {
-                    configuration,
-                    transcript,
-                })
+                    )
+                }
             },
         );
         if !uses_client_profile {
@@ -182,9 +151,8 @@ impl ConsoleServer {
             sessions: sessions::Sessions::new(startup.clone()),
             startup,
             deliveries: crate::server_transport::ResponseDeliveries::default(),
-            languages,
+            interface,
             language_setting,
-            r_enabled,
             tool_router,
             instructions,
             tool_settings: Arc::new(tool_settings),
@@ -246,11 +214,12 @@ impl ConsoleServer {
             _ => {
                 return Err(format!(
                     "only one of {} may be supplied",
-                    self.languages.cell_fields()
+                    self.interface.visible.cell_fields()
                 ));
             }
         };
         if let Some(requirements) = &requirements {
+            requirements.validate_enabled(self.interface.enabled)?;
             use crate::worker_client::RequirementsAction::{Get, Reset};
             if matches!(requirements.action, Get | Reset)
                 && (requirements.r.is_some()
@@ -361,7 +330,7 @@ impl ConsoleServer {
                     .await);
                 }
             }
-            let snapshot = runtime.worker.inspect_requirements();
+            let snapshot = self.present_requirements(runtime.worker.inspect_requirements());
             let json = serde_json::to_string_pretty(&snapshot).expect("requirements JSON");
             let text = if json.len() <= 8 * 1024 {
                 json
@@ -694,7 +663,7 @@ impl ServerHandler for ConsoleServer {
             .and_then(|()| {
                 SendArguments::validate_fields(
                     request.arguments.as_ref(),
-                    self.languages,
+                    self.interface,
                     self.language_setting,
                 )
             })
@@ -736,7 +705,7 @@ impl ServerHandler for ConsoleServer {
         {
             result.meta.get_or_insert_default().insert(
                 crate::warmup::RUNTIME_META.into(),
-                serde_json::json!({ "r": available, "rEnabled": self.r_enabled }),
+                serde_json::json!({ "r": available }),
             );
         }
         // Add identity before recording and response-delivery wrapping so the
@@ -760,10 +729,7 @@ pub async fn run(
     worker: Option<PathBuf>,
     relay: Option<PathBuf>,
     sandbox: SandboxConfiguration,
-    python: Option<crate::settings::PythonChoice>,
-    r: crate::settings::R,
-    startup: Option<crate::settings::startup::Startup>,
-    visibility: Option<Languages>,
+    builtin: crate::worker_client::BuiltinSettings,
     tool_settings: crate::settings::Tool,
     session_settings: crate::settings::Sessions,
     control_socket: Option<PathBuf>,
@@ -785,10 +751,7 @@ pub async fn run(
         worker,
         relay,
         sandbox,
-        python,
-        r,
-        startup,
-        visibility,
+        builtin,
         tool_settings,
         session_settings,
     )

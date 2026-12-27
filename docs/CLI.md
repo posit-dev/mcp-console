@@ -149,9 +149,8 @@ The check runs with your shell's environment; a client launched with a different
 
 Each language reports `OK`, `FAIL`, or `SKIP`.
 If the server closes its connection before initialization completes, warmup reports the closed connection and exit status while preserving the server's diagnostics on stderr.
-Disabled languages report `SKIP (disabled)`.
-R also reports this when `r.enabled: false`.
-R reports `SKIP (not installed)` when runtime discovery confirms it is absent, while Python and SQL are still checked.
+Checks for [disabled languages](RUNTIME_CONFIGURATION.md#disable-languages) or hidden source fields report `SKIP (disabled)`.
+When discovery confirms R is absent, warmup reports `SKIP (not installed)` for R and continues with the remaining checks.
 An explicitly selected or discovered but broken R installation remains a failure, as do package preparation and runtime errors.
 Warmup prints diagnostics, continues after completed language failures, and exits with status 1 if a check or server shutdown fails.
 `--timeout SECONDS` limits initialization and each language check to 600 seconds by default.
@@ -240,6 +239,14 @@ Filesystem settings add exceptions to the selected profile; to restrict writes t
 
 Only the starter permissions and supplied settings are saved: initialization does not copy discovered global or project configuration or expand built-in defaults.
 Explicit values are retained even when they equal built-in defaults, so a new project layer can override different global values.
+To replace an inherited Python selection while retaining its enablement setting, use `-c python=PATH` alone.
+To save both a path and an explicit switch in one mapping, use `-c python.existing=PATH -c python.enabled=true`.
+The mapping merges with inherited settings.
+One file cannot reset a runtime mapping and then rebuild it.
+For example, `config init` rejects `-c python=null -c python.enabled=false` and `-c python=null -c python=PATH` before writing.
+Saving only the path would lose the reset of an inherited `python.enabled`.
+To clear inherited packages while disabling Python, use `-c 'python.packages=[]' -c python.enabled=false`.
+Use ordered overrides at launch to clear the whole node.
 Configuration-source flags such as `--config-file` and `--no-config` are not accepted.
 `--default-config` is a launch setting and is not accepted by initialization; use `-c` for settings to save in the new file.
 

@@ -24,7 +24,6 @@ result:
   _meta:
     io.github.posit-dev.mcp-console/warmup-runtime:
       r: true
-      rEnabled: true
     io.modelcontextprotocol/serverInfo:
       name: mcp-console
       title: MCP Console

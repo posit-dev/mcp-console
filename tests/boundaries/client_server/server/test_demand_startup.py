@@ -160,8 +160,6 @@ def test_python_startup_precedes_native_r_without_replacing_state(
             execution.serve(
                 "--no-config",
                 "-c",
-                "languages=[python,sql]",
-                "-c",
                 "python=" + json.dumps(sys.executable),
                 "-c",
                 "r.packages=[]",

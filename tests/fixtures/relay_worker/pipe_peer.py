@@ -71,8 +71,12 @@ elif mode == "closed":
     send({"kind": "console_output", "data": "reader closed\n"})
     assert os.read(0, 1) == b""
 else:
-    assert mode == "partial"
+    assert mode in {"partial", "closed-before-stop"}
+    if mode == "closed-before-stop":
+        (root / "worker-pid").write_text(str(os.getpid()))
     os.close(reader)
     assert os.write(writer, b'{"kind":"console_output"') > 0
     os.close(writer)
+    if mode == "closed-before-stop":
+        signal.pause()
     assert os.read(0, 1) == b""

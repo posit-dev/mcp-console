@@ -102,10 +102,16 @@ pub extern "C-unwind" fn mcp_console_python_environment_selection_unchanged() ->
 impl Adapter {
     pub(super) fn initialize() -> Result<Self, String> {
         let managed = std::env::var_os("MCP_CONSOLE_MANAGED_PYTHON").is_some();
+        let sql = if crate::worker::enabled().sql {
+            "TRUE"
+        } else {
+            "FALSE"
+        };
         let source = format!(
             "base::local(
   {{
     state <- ({PYTHON_BRIDGE_SOURCE})
+    state$sql_enabled <- {sql}
 {PYTHON_INITIALIZER_SOURCE}
     state
   }},

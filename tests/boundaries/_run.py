@@ -139,6 +139,7 @@ from support.cases import (
 )
 from support.execution import Execution
 from support.records import Transcript, TranscriptWithCompanions
+from support.tool_snapshots import ToolDiscovery
 from support.requirements import missing_reasons
 from support.snapshots import (
     check_recording,
@@ -163,7 +164,7 @@ FREQUENT_STATUS_UNTIL_SECONDS = 600.0
 LATER_STATUS_SECONDS = 300.0
 
 
-RecordedTranscript = Transcript | TranscriptWithCompanions
+RecordedTranscript = Transcript | TranscriptWithCompanions | ToolDiscovery
 TranscriptCase = Callable[..., RecordedTranscript]
 
 

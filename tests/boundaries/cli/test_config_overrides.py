@@ -640,7 +640,7 @@ def test_rejects_invalid_startup(binary: Path) -> Transcript:
         ("startup.code=42", "startup.code"),
         ("startup.code=null", "startup.code"),
         ("startup.extra=true", "unknown field `extra`"),
-        ("sql.provider=python", "unknown field `sql`"),
+        ("sql.provider=python", "unknown field `provider`"),
     )
     records = []
     with TemporaryDirectory() as temporary:

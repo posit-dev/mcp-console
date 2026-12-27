@@ -74,7 +74,7 @@ impl Source {
                 .processes
                 .resolver
                 .as_ref()
-                .and_then(|handle| handle.phase_observation().phase())
+                .and_then(|resolver| resolver.handle.phase_observation().phase())
             {
                 Some(phase)
             } else if matches!(lifecycle.state, LifecycleState::Restarting { .. }) {
@@ -111,7 +111,7 @@ impl Client {
                 .processes
                 .resolver
                 .as_ref()
-                .is_some_and(|resolver| resolver.phase_observation().phase().is_some())
+                .is_some_and(|resolver| resolver.handle.phase_observation().phase().is_some())
         {
             return "starting";
         }
@@ -156,7 +156,7 @@ impl Client {
         let owner = if let Some(evaluation) = evaluation {
             Owner::Evaluation(evaluation)
         } else if let Some(resolver) = lifecycle.processes.resolver.as_ref() {
-            Owner::Resolver(resolver.phase_observation())
+            Owner::Resolver(resolver.handle.phase_observation())
         } else if matches!(lifecycle.state, LifecycleState::Restarting { .. }) {
             Owner::Replacement
         } else if let Some(startup) = lifecycle.startup_observation() {

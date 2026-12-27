@@ -13,6 +13,8 @@ pub(crate) use startup::{finish_initialization, initialize_selected, setup_runti
 
 const RUNTIME_SOURCE: &str = include_str!("python/runtime.py");
 
+pub(crate) use library::{install_tool_namespace, runtime_configured};
+
 pub(crate) fn evaluate_priority(source: &str) -> Result<(), String> {
     if !library::runtime_configured()? {
         return Err("initialize Python with a serial evaluation before immediate execution".into());
@@ -198,6 +200,12 @@ fn initialize_for_evaluation() -> Result<bool, String> {
 
 impl Runtime {
     pub(crate) fn new(selection: crate::local_runtime::WorkerSelection) -> Result<Self, String> {
+        let runtime = Self {
+            next_evaluation_id: 1,
+        };
+        if !selection.enabled.python {
+            return Ok(runtime);
+        }
         requirements::configure()?;
         // Capture the explicit interpreter before native R startup can change
         // RETICULATE_PYTHON, PATH, or the working directory. Inspect it on use.
@@ -215,9 +223,7 @@ impl Runtime {
                 automatic_python_resolution: selection.automatic_python_resolution,
             })
             .map_err(|_| "runtime capabilities already configured")?;
-        Ok(Self {
-            next_evaluation_id: 1,
-        })
+        Ok(runtime)
     }
 
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
@@ -316,14 +322,24 @@ mod platform {
 
     pub(crate) fn configure_worker_environment(
         temporary_directory: Option<&Path>,
+        enabled: crate::cell::Languages,
     ) -> io::Result<()> {
-        for (name, value, overwrite) in [
-            (c"COLUMNS", c"200", true),
-            (c"UV_OFFLINE", c"1", true),
-            (c"MPLBACKEND", c"agg", false),
-        ] {
-            set_environment(name, value, overwrite)?;
+        // These defaults also apply to R and its subprocesses.
+        set_environment(c"COLUMNS", c"200", true)?;
+        set_environment(c"UV_OFFLINE", c"1", true)?;
+        if enabled.python {
+            configure_matplotlib(temporary_directory)?;
         }
+        if let Some(directory) = temporary_directory {
+            let cache = path_cstring(&directory.join("cache"))
+                .expect("temporary directory should not contain NUL");
+            set_environment(c"XDG_CACHE_HOME", &cache, true)?;
+        }
+        Ok(())
+    }
+
+    fn configure_matplotlib(temporary_directory: Option<&Path>) -> io::Result<()> {
+        set_environment(c"MPLBACKEND", c"agg", false)?;
         // Unmanaged modes retain the libraries' normal cache selection; no
         // fixed shared subdirectory may masquerade as Console-owned scratch.
         let Some(temporary_directory) = temporary_directory else {
@@ -351,15 +367,9 @@ mod platform {
         }
         link_matplotlib_caches();
 
-        for (name, directory) in [
-            (c"MPLCONFIGDIR", matplotlib_directory),
-            (c"XDG_CACHE_HOME", temporary_directory.join("cache")),
-        ] {
-            let directory =
-                path_cstring(&directory).expect("temporary directory should not contain NUL");
-            set_environment(name, &directory, true)?;
-        }
-        Ok(())
+        let directory = path_cstring(&matplotlib_directory)
+            .expect("temporary directory should not contain NUL");
+        set_environment(c"MPLCONFIGDIR", &directory, true)
     }
 
     pub(crate) fn link_matplotlib_caches() {
@@ -478,8 +488,8 @@ mod platform {
         name: &str,
         value: &std::ffi::OsStr,
     ) -> io::Result<()> {
+        use libloading::os::windows::Library;
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 
         let name_wide = std::ffi::OsStr::new(name)
             .encode_wide()
@@ -494,15 +504,17 @@ mod platform {
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status));
         }
-        let module = unsafe { GetModuleHandleW(windows_sys::w!("ucrtbase.dll")) };
-        if module.is_null() {
+        let Ok(runtime) = Library::open_already_loaded("ucrtbase.dll") else {
             return Ok(()); // No loaded shared CRT has an environment copy to update.
-        }
-        let address = unsafe { GetProcAddress(module, c"_wputenv_s".as_ptr().cast()) }
-            .ok_or_else(|| io::Error::other("loaded Windows CRT does not export _wputenv_s"))?;
-        let putenv: unsafe extern "C" fn(*const u16, *const u16) -> libc::c_int =
-            unsafe { std::mem::transmute(address) };
-        let status = unsafe { putenv(name_wide.as_ptr(), value_wide.as_ptr()) };
+        };
+        // SAFETY: The symbol uses the same CRT signature as libc::wputenv_s.
+        // The library and both terminated strings live through the call.
+        let status = unsafe {
+            let putenv = runtime
+                .get::<unsafe extern "C" fn(*const u16, *const u16) -> libc::c_int>(b"_wputenv_s\0")
+                .map_err(io::Error::other)?;
+            putenv(name_wide.as_ptr(), value_wide.as_ptr())
+        };
         if status != 0 {
             return Err(io::Error::from_raw_os_error(status));
         }

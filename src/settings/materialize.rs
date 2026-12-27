@@ -27,11 +27,14 @@ pub(crate) fn configuration(
     if no_sandbox && !matches!(cache, Cache::Host) {
         return Err("Console caches require sandboxing; use cache: host with --no-sandbox".into());
     }
-    let languages = captured
-        .languages
-        .map(Ok)
-        .unwrap_or_else(crate::cell::Languages::from_environment)?;
+    let interface = crate::cell::Interface::new(captured.languages, captured.enabled)?;
     if let Some(defaults) = defaults {
+        defaults["languages"] = json!(captured.enabled.fields());
+        // The default selection is null. A switch alone leaves that selection
+        // intact, so compare it to its own default when pruning a mapping.
+        if value["python"].is_object() {
+            defaults["python"] = json!({"enabled": true});
+        }
         if uses_client_profile {
             defaults["cache"] = Value::Null;
             // The selected client supplies the network default. Even an
@@ -52,7 +55,7 @@ pub(crate) fn configuration(
             // Removing explicit prose is safe only when this launch would regenerate
             // the same text. Visibility defaults still remain enabled for pruning.
             defaults["tool"] = serde_json::to_value(crate::server::materialized_tool(
-                languages,
+                interface,
                 captured.python.as_ref(),
                 policy,
                 no_sandbox,
@@ -64,7 +67,7 @@ pub(crate) fn configuration(
         }
     }
     let tool = crate::server::materialized_tool(
-        languages,
+        interface,
         captured.python.as_ref(),
         policy,
         no_sandbox,
@@ -81,7 +84,9 @@ pub(crate) fn configuration(
         .expect("configuration mapping")
         .entry("startup")
         .or_insert(Value::Null);
-    value["languages"] = json!(languages.fields());
+    // Preserve the configured list. Only an explicit [r] selection skips
+    // managed Python preparation, even if disabling SQL also leaves R visible.
+    value["languages"] = json!(captured.languages.unwrap_or(interface.visible).fields());
     value["cache"] = if uses_client_profile && captured.cache.is_none() {
         Value::Null
     } else {
@@ -99,11 +104,14 @@ pub(crate) fn configuration(
         .cloned()
         .unwrap_or_else(|| json!({}));
     let r = captured.r.unwrap_or_default();
-    value["r"] =
-        json!({ "enabled": r.enabled, "vanilla": r.vanilla, "resolution": r.resolution.name() });
+    let reset = !captured.enabled.r && value.pointer("/r/executable") == Some(&Value::Null);
+    value["r"] = json!({ "enabled": captured.enabled.r, "vanilla": r.vanilla, "resolution": r.resolution.name() });
+    value["sql"] = json!({ "enabled": captured.enabled.sql });
     if let Some(path) = r.executable {
         value["r"]["executable"] = serde_json::to_value(path)
             .map_err(|error| format!("cannot export r.executable: {error}"))?;
+    } else if reset {
+        value["r"]["executable"] = Value::Null;
     }
     if let Some(packages) = r.packages {
         value["r"]["packages"] = json!(packages);
@@ -112,7 +120,8 @@ pub(crate) fn configuration(
     // run discovery/preparation merely to print configuration.
     // A fallback chain remains a launch policy; its current winner must not
     // replace active_venv or the remaining existing/managed candidates.
-    if value["python"].get("first_available").is_none() {
+    let python_enabled = value["python"].get("enabled").cloned();
+    if captured.enabled.python && value["python"].get("first_available").is_none() {
         value["python"] = match captured.python {
             None => Value::Null,
             Some(python) => match python.executable {
@@ -130,6 +139,9 @@ pub(crate) fn configuration(
                 }
             },
         };
+    }
+    if let Some(enabled) = python_enabled {
+        value["python"]["enabled"] = enabled;
     }
     value["sandbox"] = if no_sandbox {
         Value::Null

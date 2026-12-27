@@ -419,6 +419,58 @@ unstaged
             {"files": 1, "added": 3, "deleted": 0, "binary_files": 0},
         )
 
+    def test_review_diff_groups_tool_edits_across_snapshot_formats(self) -> None:
+        prefix = "tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools"
+
+        def handshake(permissions: str) -> str:
+            tool = {
+                "name": "send",
+                "description": "Open.\n\n" + permissions,
+                "inputSchema": {
+                    "properties": {
+                        "r": {"description": "First. Old. Last.", "default": True}
+                    }
+                },
+            }
+            return "".join(
+                "---\n" + json.dumps(entry) + "\n"
+                for entry in (
+                    {"result": {"instructions": "Open.", "capabilities": {}}},
+                    {"result": {"tools": [tool]}},
+                )
+            )
+
+        direct = handshake("Direct.")
+        self.write(prefix + ".direct.yaml", direct)
+        self.write(prefix + ".yaml", handshake("Sandbox."))
+        self.write(prefix + ".removed.direct.yaml", direct)
+        parent = self.commit()
+
+        self.write(prefix + ".yaml", "profile: default\npermissions: Sandbox.\n")
+        self.write(prefix + ".added.yaml", "profile: default\nlaunch: baseline\n")
+        (self.root / (prefix + ".removed.direct.yaml")).unlink()
+        self.git("add", ".")
+        self.write(
+            prefix + ".direct.yaml",
+            direct.replace("Old.", "New.")
+            .replace("true", "1")
+            .replace('"capabilities": {}', '"capabilities": {"tools": {}}'),
+        )
+        result = self.command("review-diff", parent, "--tools")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Added: added", result.stdout)
+        self.assertIn("Removed: removed.direct", result.stdout)
+        self.assertIn("baseline, direct", result.stdout)
+        self.assertEqual(result.stdout.count("Old."), 1)
+        self.assertEqual(result.stdout.count("New."), 1)
+        self.assertNotIn("First.", result.stdout)
+        self.assertIn("send.r.default", result.stdout)
+        self.assertIn("capabilities.tools", result.stdout)
+        full = self.command("review-diff", "--show-tool", "added")
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertIn("First. New. Last.", full.stdout)
+        self.assertIn("Sandbox.", full.stdout)
+
     def test_review_diff_requires_a_valid_explicit_base(self) -> None:
         self.write("README.md", "Fixture\n")
         self.commit()

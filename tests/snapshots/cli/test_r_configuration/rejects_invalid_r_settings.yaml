@@ -1,20 +1,4 @@
 ---
-setting: r.enabled=1
-stderr: >
-  configuration with CLI overrides: r: enabled: invalid type: integer `1`,
-  expected a boolean; see docs/CONFIGURATION.md for the public format
----
-setting: r.enabled=null
-stderr: >
-  configuration with CLI overrides: r: enabled: invalid type: null,
-  expected a boolean; see docs/CONFIGURATION.md for the public format
----
-setting: r.enabled="false"
-stderr: >
-  configuration with CLI overrides: r: enabled: invalid type: string
-  "false", expected a boolean; see docs/CONFIGURATION.md for the public
-  format
----
 setting: r.vanilla=1
 stderr: >
   configuration with CLI overrides: r: vanilla: invalid type: integer `1`,

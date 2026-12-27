@@ -47,6 +47,11 @@ An ordinary control evaluation uses the same admission and preparation boundarie
 MCP cannot claim that result, and pre-existing MCP output stays with MCP.
 Inspection and subscriptions copy bounded views without consuming output, acknowledging delivery, or blocking producers.
 
+A dedicated control connection can expose [application tools to Python](INTEGRATOR_CONTROL.md#call-application-tools-from-python).
+The [server](../src/worker_client/tools.rs) owns registration lifetimes and routes calls to the application, which authorizes and executes them.
+The [worker](../src/worker/tools.rs) owns local lookup and wakes Python callers through the sideband.
+The control socket stays in the server.
+
 Immediate execution has a separate result owner.
 R runs on its owning thread at an event boundary; Python runs on a background thread.
 Neither path takes the ordinary cell's managed output.
@@ -66,8 +71,6 @@ Overlapping attempts run independently.
 The cache retains package selections and interpreter metadata from the first attempt that prepared the full declaration.
 Errors and skipped defaults stay local to the session.
 Each session applies cached selections to its own environment and bootstraps its private resolver on demand.
-An existing Python environment with R disabled needs only a one-shot inspection.
-Its result is reusable after the inspection process retires.
 
 When a resolver does run, Matplotlib font preparation and DuckDB extension installation can reuse earlier work in the same cache, including across connections.
 Those receipts compare the current runtime, packages, embedded preparation source, requested extensions where applicable, and cache artifacts.
@@ -160,6 +163,12 @@ The resolver materializes environments under the separate [preparation policy](P
 It publishes results only after process and I/O cleanup.
 The server owns accepted declarations; materialization alone does not accept one.
 
+When a worker requests a dependency, its dispatcher starts the resolution in a scoped task.
+The calling interpreter thread waits for the reply while the dispatcher continues to process output, tool calls and lifecycle events.
+Completion returns to that connection's event queue.
+Only the dispatcher can send the reply and retain a candidate.
+Retirement joins outstanding resolution work before a replacement can use the session.
+
 A live candidate becomes accepted only after the worker validates and activates it and the server receives the matching current-generation receipt.
 Accepted activation survives a later import or cell error.
 Stale or unaccepted candidates do not.
@@ -209,6 +218,12 @@ One connection-wide journal records protocol traffic, calls, results, and actual
 Logical names, generation IDs, and recording worker numbers have different purposes.
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 A source admission is not evidence that the worker entered the cell.
+
+Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.
+The helper owns no recording state, so a late result cannot publish files or hold up shutdown.
+On timeout the recording queue starts disabled.
+A separate thread writes the diagnostic through its own stderr handle to avoid holding the shared stderr lock.
+Only the writer publishes the temporary capture on the first activating request.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.

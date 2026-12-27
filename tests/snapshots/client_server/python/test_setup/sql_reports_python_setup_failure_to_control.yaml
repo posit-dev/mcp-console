@@ -1,5 +1,5 @@
 ---
-!same-as python-only MCP initialization for this execution mode
+!same-as disabled-r-existing MCP initialization for this execution mode
 ---
 send:
   python: assert id(runtime_identity) == runtime_identity_id; 42

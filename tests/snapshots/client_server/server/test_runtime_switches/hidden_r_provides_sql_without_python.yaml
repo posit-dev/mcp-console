@@ -1,0 +1,111 @@
+---
+!same-as sql-with-r MCP initialization for this execution mode
+---
+send:
+  sql: SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+           answer
+          <int32>
+        1      42
+  isError: false
+---
+send:
+  requirements:
+    action: get
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [
+              "DBI",
+              "dbplyr",
+              "dplyr",
+              "duckdb",
+              "ggplot2",
+              "nanoarrow",
+              "tidyverse",
+              "yyjsonr"
+            ],
+            "duckdb": [
+              "icu",
+              "json",
+              "sqlite"
+            ]
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [
+              "DBI",
+              "duckdb",
+              "jsonlite",
+              "nanoarrow",
+              "pillar",
+              "tibble",
+              "utf8"
+            ],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r:
+        - DBI
+        - dbplyr
+        - dplyr
+        - duckdb
+        - ggplot2
+        - nanoarrow
+        - tidyverse
+        - yyjsonr
+      duckdb:
+        - icu
+        - json
+        - sqlite
+    prepared: true
+    runtime_requirements:
+      r:
+        - DBI
+        - duckdb
+        - jsonlite
+        - nanoarrow
+        - pillar
+        - tibble
+        - utf8
+      python: []
+  isError: false
+---
+send:
+  python: "1"
+result:
+  content:
+    - type: text
+      text: "`python` is disabled by `python.enabled=false`"
+  isError: true
+---
+send:
+  requirements:
+    python_version:
+      - "3.14"
+result:
+  content:
+    - type: text
+      text: "`python` is disabled by `python.enabled=false`"
+  isError: true
+---
+send:
+  control: restart
+  requirements:
+    action: set
+    exclude_newer: ~
+result:
+  content:
+    - type: text
+      text: "`python` is disabled by `python.enabled=false`"
+  isError: true

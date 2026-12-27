@@ -3,7 +3,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
-use crate::cell::Language;
+use crate::cell::{Language, Languages};
 use crate::worker_protocol::{ConsoleChannel, ServerMessage, WorkerMessage};
 
 pub(crate) use super::activity::observe_stdin_shutdown;
@@ -14,6 +14,7 @@ pub(super) use super::activity::next_command;
 
 static WORKER_READER: OnceLock<Mutex<crate::sideband::Reader>> = OnceLock::new();
 static WORKER_WRITER: OnceLock<crate::sideband::Writer> = OnceLock::new();
+static ENABLED: OnceLock<Languages> = OnceLock::new();
 static PENDING_SERVER_MESSAGES: Mutex<VecDeque<ServerMessage>> = Mutex::new(VecDeque::new());
 static WORKER_FAILURE: Mutex<Option<String>> = Mutex::new(None);
 static WORKER_SHUTDOWN: AtomicBool = AtomicBool::new(false);
@@ -76,10 +77,18 @@ pub(super) fn cell_language() -> Option<Language> {
     *CELL_LANGUAGE.lock().expect("cell language lock poisoned")
 }
 
+pub(crate) fn enabled() -> Languages {
+    *ENABLED.get().expect("worker runtime configuration")
+}
+
 pub(crate) fn initialize(
     reader: crate::sideband::Reader,
     writer: crate::sideband::Writer,
+    enabled: Languages,
 ) -> io::Result<()> {
+    ENABLED
+        .set(enabled)
+        .map_err(|_| io::Error::other("runtime configuration already captured"))?;
     WORKER_WRITER
         .set(writer)
         .map_err(|_| io::Error::other("R worker sideband was already initialized"))?;
@@ -223,6 +232,7 @@ fn resolve_python_candidate(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
             "worker received an evaluation while resolving Python".to_string(),
@@ -285,6 +295,7 @@ pub(crate) fn resolve_r(
             "worker received a Python resolver response while resolving R".to_string(),
         )),
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady
         | ServerMessage::PreparePython { .. }
@@ -317,6 +328,7 @@ pub(crate) fn resolve_python_version(
             Err("worker is shutting down".to_string())
         }
         ServerMessage::Evaluate { .. }
+        | ServerMessage::Tools { .. }
         | ServerMessage::EvaluatePriority { .. }
         | ServerMessage::PriorityReady => Err(infrastructure_failure(
             "worker received an evaluation while resolving a Python version".to_string(),

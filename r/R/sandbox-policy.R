@@ -181,7 +181,7 @@ SandboxPolicy <- S7::new_class(
 # Wire conversion preserves omissions, mappings, and arrays; native validation
 # and defaults remain the CLI's responsibility.
 config_mapping <- function(fields) {
-  fields <- fields[!vapply(fields, is.null, logical(1))]
+  fields <- config_supplied_fields(fields)
   arrays <- c(
     "read_only",
     "read_write",

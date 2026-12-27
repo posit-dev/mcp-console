@@ -1,0 +1,69 @@
+languages:
+  - sql
+requirement_fields:
+  - action
+  - python_version
+  - exclude_newer
+  - duckdb
+  - python
+title: Run SQL code
+opening: >-
+  Persistent SQL REPL for calculations, data exploration and analysis, database
+  queries, debugging, simulations, and plots. Reuse objects across calls to
+  inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `sql` cell per call. Results display automatically;
+  supported plots return as images.
+
+
+  For databases and structured files, consider DuckDB SQL first for inspection,
+  joins, and aggregation.
+
+
+  DuckDB can query CSV, Parquet, JSON/JSONL file globs, and databases via
+  extensions.
+sql: >-
+  Evaluate one complete SQL cell through the active connection. Managed
+  DuckDB keeps a persistent catalog. Results are bounded table previews
+  that abbreviate long text cells; query focused subsets or aggregates.
+  The selected driver supplies its own SQL dialect and types. Managed
+  conveniences/extensions apply only to DuckDB. Read JSON/JSONL file globs
+  as tables, including nested fields, with `read_json('data/*.json*')`.
+  Read SQLite with `ATTACH 'path' AS name (TYPE sqlite, READ_ONLY)`. With
+  a sandbox, attach existing DuckDB databases outside writable paths using
+  `ATTACH 'path' AS name (READ_ONLY)`. Use `SHOW TABLES`, `DESCRIBE`,
+  `SUMMARIZE`, or `EXPLAIN`; CLI dot commands are not supported.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.
+requirements.action: >-
+  get reads the retained declaration, not an installed-package inventory,
+  without starting a worker or consuming output; use it alone, without
+  code, stdin, control, or payload fields. The complete declaration is in
+  structuredContent.requirements. add (default) accumulates up to 64
+  entries per language per call; bare {} is invalid. set replaces the
+  whole declaration without defaults; omitted lists/constraints are empty,
+  even with only action supplied. reset restores startup defaults and
+  rejects payload fields. Changed set/reset with a live worker require
+  control="restart". Repeating a prepared declaration is a no-op. An
+  initial set prepares its entries even when they match startup defaults.
+  set accepts the complete accumulated manifest without add's per-list
+  limit.
+requirements.python_version: >-
+  Runtime version numbers or ==, !=, <, <=, >, >= constraints (e.g.
+  >=3.11). add appends; changes with a live worker require
+  control="restart".
+requirements.exclude_newer: >-
+  Package publication cutoff accepted by uv, e.g. "2026-01-01". set clears
+  an omitted/null cutoff; add preserves omission and cannot replace an
+  existing one.
+requirements.python: >-
+  Named PEP 508 registry requirements for dependency preparation, e.g.
+  duckdb>=1, with versions, extras, or markers. Paths, URLs, editable
+  requirements, direct references, and local sources are rejected. Bare or
+  user-selected environments and custom workers disable managed registry
+  requirements.

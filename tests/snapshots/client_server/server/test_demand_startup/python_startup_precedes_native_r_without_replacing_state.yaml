@@ -4,7 +4,7 @@ fixture: >-
   Startup retains Python objects, interpreter paths, and redirected
   streams for checks after R and its Python bridge initialize.
 ---
-!same-as existing-python-sql MCP initialization for this execution mode
+!same-as python-only MCP initialization for this execution mode
 ---
 send:
   python: |

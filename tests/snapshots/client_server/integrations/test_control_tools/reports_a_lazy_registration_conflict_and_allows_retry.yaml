@@ -2,27 +2,22 @@
 !same-as python-only MCP initialization for this execution mode
 ---
 send:
-  python: answer = 1 + 1; answer
+  session: deps
+  python: print(tools); del tools
 result:
   content:
     - type: text
       text: |
-        2
+        Warning: Python already defines tools. Clear the name and retry with update_tool.
+        mine
   isError: false
 ---
 send:
-  r: 1 + 1
-result:
-  content:
-    - type: text
-      text: R cells are unavailable in Python sessions without R
-  isError: true
----
-send:
-  python: answer
+  session: deps
+  python: dir(tools)
 result:
   content:
     - type: text
       text: |
-        2
+        ['find', 'read']
   isError: false

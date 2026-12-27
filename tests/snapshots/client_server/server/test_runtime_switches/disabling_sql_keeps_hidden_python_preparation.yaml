@@ -1,0 +1,14 @@
+---
+!same-as r-with-hidden-python MCP initialization for this execution mode
+---
+send:
+  r: py_eval("40 + 2")
+  requirements:
+    python:
+      - numpy
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

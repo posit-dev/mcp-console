@@ -18,7 +18,7 @@ reads optional global/project files once and combines their settings.
 Pass \code{ConsoleConfig()} to skip files and use built-in defaults: host reads,
 private temporary writes, and no worker networking. Resolver defaults are
 independent. A supplied config never reads additional configuration files.
-When R is enabled, the calling R installation is the default unless
+When R is enabled, the calling installation is the default unless
 \code{r.executable} selects another installation. Explicit \code{NULL} is equivalent to
 \code{ConsoleConfig()}. Use the same \code{path}, \code{version}, and \code{project} when
 inspecting and launching a config.}

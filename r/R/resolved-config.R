@@ -16,9 +16,11 @@
 #' Tool presentation is generated from the final configuration at launch.
 #'
 #' Explicit worker/resolver permissions and Python selections replace their
-#' corresponding inherited nodes. Other mappings merge recursively.
-#' The calling R installation is a low-priority default. Files and overrides
-#' can disable R or select another executable. A file's `r: null` or
+#' corresponding inherited nodes. Replacing the Python selection preserves
+#' `python.enabled`, and the switch alone preserves the inherited selection.
+#' Other mappings merge recursively.
+#' The calling R installation is a low-priority default. File settings and
+#' overrides can disable R or select another executable. A file's `r: null` or
 #' `r.executable: null` clears that preference and retains native R discovery
 #' when the loaded object is edited, exported with `as.list()`, reloaded, or
 #' launched.
@@ -100,11 +102,20 @@ load_console_config <- function(
   directory <- tempfile("mcp-console-config-")
   stopifnot(dir.create(directory))
   on.exit(unlink(directory, recursive = TRUE), add = TRUE)
+  # Resolve captures R paths without starting or inspecting R. A private
+  # path identifies the caller default even if a file selects this same R.
+  # Older executables omit cleared paths, so omission alone cannot do this.
+  # Match the native separators in resolved paths and exported settings.
+  native_path <- function(path) {
+    if (.Platform$OS.type == "windows") chartr("/", "\\", path) else path
+  }
+  caller <- native_path(file.path(normalizePath(directory), "calling-R"))
   arguments <- console_cli_arguments(
     overrides,
     directory,
     files = c(global_file, project_file),
-    required_files = required_files
+    required_files = required_files,
+    calling_r = caller
   )
   result <- processx::run(
     binary,
@@ -127,10 +138,18 @@ load_console_config <- function(
   if (identical(overrides@sandbox, FALSE)) {
     settings$sandbox <- FALSE
   }
+  implicit <- identical(settings$r$executable, caller)
+  if (implicit) {
+    settings$r$executable <- NULL
+  }
   config <- ConsoleConfig(settings)
-  # Native capture already applied the calling-R preference. Preserve its
-  # absence after an explicit reset or disabled R, even across export and edits.
-  if (is.null(config@r@executable)) {
+  if (implicit) {
+    attr(config@r, "calling_r") <- native_path(current_r())
+  } else if (
+    is.null(config@r@executable) &&
+      (!isFALSE(config@r@enabled) ||
+        "executable" %in% names(settings$r))
+  ) {
     attr(config, "r_executable_reset") <- TRUE
   }
   config

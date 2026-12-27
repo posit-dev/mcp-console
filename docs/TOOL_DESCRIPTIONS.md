@@ -7,7 +7,7 @@ Tutorials belong in guides; implementation explanations belong beside the code.
 ## Source and stability
 
 [presentation.rs](../src/server/presentation.rs) composes [named prose sections](../src/server/presentation/sections.rs); [arguments.rs](../src/server/arguments.rs) owns the input schema.
-The [canonical handshake](../tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.yaml) records the advertised definition.
+The [direct handshake](../tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.direct.yaml) records the advertised definition in full.
 Edit those sources rather than copying their full text into documentation.
 
 Presentation follows captured configuration and stays stable through startup success or failure.
@@ -75,14 +75,26 @@ Language visibility is not a security boundary.
 
 ## Comparing the advertised definition
 
-Capture the canonical handshake and affected variants, then regenerate through:
+Regenerate the discovery snapshots, then rerun the same case to check the complete exchanges.
 
 ```sh
 scripts/test --update client_server/server/test_tools::initializes_and_lists_tools
 scripts/test client_server/server/test_tools::initializes_and_lists_tools
 ```
 
-Inspect every changed description and the complete tool object.
-For a prose-only change, remove `description` fields recursively and verify the remaining schema and metadata are unchanged.
+Stage new snapshots before review.
+Use the intended parent branch or commit for `BASE`.
+
+```sh
+scripts/review-diff BASE --tools
+scripts/review-diff --show-tool automatic-writable
+```
+
+The first command compares the tracked working tree with the merge base.
+It groups identical wording edits by field, lists the affected variants, and reports changes to the schema and protocol separately.
+The second prints one complete exchange as YAML.
+Use the filename suffix after `initializes_and_lists_tools.` and before `.yaml`, or `baseline` for the unsuffixed sandboxed case.
+For example, `direct` selects the full direct handshake and `modern-custom.direct` selects modern discovery with a custom worker.
+
 Use the same serialization/tokenizer for size comparisons and report UTF-8 bytes alongside tokens.
 Agent evaluations, tracked in [TODO](TODO.md#documentation-and-agent-usability), are needed to establish behavioral improvement; a smaller definition alone does not do that.

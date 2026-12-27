@@ -1,5 +1,13 @@
 base::local(
   {
+    # Each enabled adapter registers its own helpers on the shared search path.
+    base::attach(
+      NULL,
+      pos = 2L,
+      name = "tools:mcp-console",
+      warn.conflicts = FALSE
+    )
+
     set_library_paths <- function(paths) {
       # Drop stale entries as .libPaths() would, before checking glob matches.
       paths <- paths[base::dir.exists(paths)]

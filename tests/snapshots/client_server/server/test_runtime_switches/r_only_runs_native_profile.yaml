@@ -1,0 +1,18 @@
+---
+!same-as only-r MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(
+      !exists("py"),
+      !exists(".console"),
+      Sys.getenv("UV_OFFLINE") == "1",
+      Sys.getenv("COLUMNS") == "200"
+    )
+    from_profile
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

@@ -25,7 +25,7 @@ from support.normalization import code
 from support.python import python_script_header
 from support.progress import without_elapsed
 from support.records import ToolResult, Transcript
-from support.r import r_test_environment
+from support.r import installed_r_library, r_test_environment
 from support.resolvers import r_library_cache_environment
 from boundaries.client_server.python.test_without_r import environment
 
@@ -609,6 +609,44 @@ def test_bootstraps_reticulate_uv_with_host_cache_policy(binary: Path) -> Transc
         assert (cache / "R/reticulate/uv/bin/uv").is_file()
         assert not (cache / "reticulate").exists()
     return [{"reticulate_managed_uv": "R/reticulate", "cache_write_granted": True}]
+
+
+@requires(SANDBOX, R, command("ir"))
+def test_r_only_bootstraps_ir_through_reticulate(binary: Path) -> Transcript:
+    # Keep the cold cache outside the Darwin temporary directory grant.
+    with TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        env, _ = r_test_environment()
+        env.update(r_library_cache_environment(env))
+        env.update(
+            R_LIBS=str(installed_r_library(env, "reticulate")),
+            R_USER_CACHE_DIR=str(root / "cache"),
+            RETICULATE_UV="managed",
+            PATH=os.pathsep.join(
+                entry
+                for entry in env["PATH"].split(os.pathsep)
+                if not any((Path(entry) / name).exists() for name in ("ir", "uv"))
+            ),
+        )
+        args = (
+            "serve",
+            "-c",
+            "cache=host",
+            "-c",
+            "python.enabled=false",
+            "-c",
+            "sql.enabled=false",
+        )
+        with McpClient(binary, args, env, root) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                "[1] TRUE\n",
+                requirements={"action": "set", "r": ["utf8"]},
+                r='utf8::utf8_valid("resolved")',
+            )
+            client.finish()
+        assert (root / "cache/R/reticulate/uv/bin/uv").is_file()
+        return [{"reticulate_bootstrapped_ir_without_python": True}]
 
 
 @requires(SANDBOX, R, command("ir"))

@@ -14,19 +14,130 @@ from boundaries.client_server.integrations.test_control import (
     ControlClient,
     result_text,
 )
+from boundaries.client_server.python.test_without_r import selected_environment
 from boundaries.client_server.recording.test_process import recording_events
+from boundaries.client_server.sandbox.test_codex_inheritance import send_with_state
 from support.allocations import AllocationProfile
 from support.checkpoints import FifoCheckpoint, wait_for_path
 from support.client import McpClient
-from support.execution import DIRECT
+from support.execution import DIRECT, SANDBOXED
 from support.native import LOADER_VARIABLE, build_interposer
-from support.previews import OMISSION, TEXT_BUDGET, assert_preview
+from support.previews import OMISSION, TEXT_BUDGET, assert_preview, compact_previews
 from support.records import Transcript
-from support.requirements import NATIVE_FIXTURES, POSIX, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, SANDBOX, requires
 from support.suites import run_this_suite
 
 BEHIND = "recording writer stalled; retained files may be missing or incomplete"
 UNPUBLISHED = "recording writer stalled; retained files are not yet published"
+LOOKUP_TIMEOUT = "recording directory lookup timed out after 5 seconds"
+
+
+@contextmanager
+def stalled_directory(
+    binary: Path,
+    launch: tuple[str, ...],
+) -> Iterator[tuple[McpClient, Path, FifoCheckpoint, FifoCheckpoint]]:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        (root / "python3").symlink_to(sys.executable)
+        project = root / ".agents/console"
+        home = root / "console-home"
+        with (
+            closing(FifoCheckpoint.create(root / "observed")) as observed,
+            closing(FifoCheckpoint.create(root / "release")) as release,
+            closing(FifoCheckpoint.create(root / "diagnostic")) as diagnostic,
+            McpClient(
+                binary,
+                (
+                    *launch,
+                    "--no-config",
+                    "--control-socket",
+                    str(root / "control.sock"),
+                ),
+                {
+                    **selected_environment(root),
+                    LOADER_VARIABLE: str(
+                        build_interposer(root, "recording_observation")
+                    ),
+                    "MCP_CONSOLE_TEST_OBSERVED_DIRECTORY": str(project),
+                    "MCP_CONSOLE_TEST_DIRECTORY_RELEASE": str(release.path),
+                    "MCP_CONSOLE_TEST_OBSERVED_TEXT": "transcript recording disabled:",
+                    "MCP_CONSOLE_TEST_JOURNAL_OBSERVED": str(observed.path),
+                    "MCP_CONSOLE_TEST_JOURNAL_RELEASE": str(diagnostic.path),
+                    "MCP_CONSOLE_HOME": str(home),
+                },
+                root,
+                use_home_configuration=True,
+                recording_receipts=False,
+                response_timeout=15,
+            ) as client,
+        ):
+            try:
+                observed.wait("recording directory lookup at launch", client=client)
+                observed.wait("recording timeout diagnostic", client=client)
+                client.await_recording_disabled()
+                client.initialize_and_list_tools()
+                yield client, root, observed, release
+            finally:
+                diagnostic.release()
+                release.release()
+            assert not (project / "sessions").exists()
+            assert not home.exists()
+
+
+@requires(NATIVE_FIXTURES, POSIX, SANDBOX)
+def test_stalled_directory_allows_evaluation_and_shutdown(binary: Path) -> Transcript:
+    # Inheriting the client policy defers worker startup. No protocol or
+    # worker event should be needed to report the launch timeout.
+    launch = SANDBOXED.serve("-c", "sandbox.profile=inherit_codex")
+    with stalled_directory(binary, launch) as (client, _, _, _):
+        # The fallback warning must be able to use stderr while the recording
+        # diagnostic is still in write().
+        reply = send_with_state(client, {}, python="print(6 * 7)")
+        assert result_text(reply) == "42\n"
+        assert client.request("ping")["result"] == {}
+        transcript, stderr = client.finish_with_standard_error()
+        assert stderr == (
+            f"mcp-console: transcript recording disabled: {LOOKUP_TIMEOUT}\n"
+            "Warning: could not parse Codex sandbox settings; falling back to read_only\n"
+        ), stderr
+        return [
+            {
+                "fixture": "Hold the lookup and its timeout diagnostic through shutdown. Trigger a separate sandbox warning during evaluation."
+            },
+            *transcript,
+            {"server stderr": stderr},
+        ]
+
+
+@requires(NATIVE_FIXTURES, POSIX)
+def test_late_directory_cannot_revive_recording(binary: Path) -> Transcript:
+    with stalled_directory(binary, DIRECT.serve()) as (client, root, observed, release):
+        release.release()
+        observed.wait("directory lookup thread exited", client=client)
+        # Let the integrator make the first activating request.
+        with ControlClient(root / "control.sock") as control:
+            assert control.request(op="recording")["error"] == {
+                "code": "projection_unavailable",
+                "message": f"recording is unavailable: {LOOKUP_TIMEOUT}",
+            }
+        client.expect(None, session="analysis", python="print('x' * 12000, end='')")
+        text = response_text(client.transcript[-1])
+        assert_preview(text, "x" * 12000)
+        (marker,) = OMISSION.finditer(text)
+        assert marker[0].endswith("; no retained log; omitted text unavailable]\n")
+        transcript, stderr = client.finish_with_standard_error()
+        assert (
+            stderr == f"mcp-console: transcript recording disabled: {LOOKUP_TIMEOUT}\n"
+        )
+        compact_previews(client, "x")
+        return [
+            {"fixture": "Release the project directory lookup after it times out."},
+            *transcript[:3],
+            *control.transcript,
+            *transcript[3:],
+            {"server stderr": stderr},
+        ]
 
 
 @contextmanager

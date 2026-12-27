@@ -8,6 +8,7 @@ ConsoleConfig(
   ...,
   r = NULL,
   python = NULL,
+  sql = NULL,
   resolver = NULL,
   sandbox = NULL,
   languages = NULL,
@@ -24,9 +25,8 @@ ConsoleConfig(
 arguments. All other arguments must be supplied by their full names.}
 
 \item{r}{An R executable path, or a list with \code{enabled}, \code{executable},
-\code{packages}, \code{resolution}, and \code{vanilla}. Use \code{list(enabled = FALSE)} to
-skip R discovery and startup, including on hosts with R installed.
-Resolution is \code{"implicit"} (prepare packages
+\code{packages}, \code{resolution}, and \code{vanilla}. Set \code{enabled = FALSE} to skip R
+even when launching from R. Resolution is \code{"implicit"} (prepare packages
 as needed), \code{"explicit"} (only on request), \code{"fixed"} (startup packages
 only), or \code{"disabled"} (use installed packages). \code{vanilla = TRUE} skips
 native R startup files.}
@@ -34,7 +34,14 @@ native R startup files.}
 \item{python}{An existing environment path, \code{list(existing = path)}, or
 \code{list(managed = list(version = "3.13", packages = "pandas", resolution = "fixed"))}. Managed Python supports \code{"implicit"}, \code{"explicit"},
 and \code{"fixed"}. \code{list(first_available = list(...))} tries existing paths,
-\code{"active_venv"}, and an optional managed choice, last, in order.}
+\code{"active_venv"}, and an optional managed choice, last, in order.
+Use \code{list(enabled = FALSE)} to skip Python. Setting \code{enabled = TRUE} on
+its own leaves interpreter selection unchanged. Keep \code{enabled} beside
+\code{existing}, \code{managed}, or \code{first_available} when combining settings.}
+
+\item{sql}{Use \code{list(enabled = FALSE)} to skip Console's SQL connections,
+helpers, and automatic DuckDB preparation. R, Python, and SQL are enabled
+by default. Keep at least one of R and Python enabled, even for SQL alone.}
 
 \item{resolver}{A list with \code{environment}, \code{inherit_environment}, and
 \code{sandbox}, controlling package preparation separately from executed code.
@@ -62,7 +69,8 @@ resolver's \code{sandbox} controls package preparation. See
 for R path and directory permission requirements.}
 
 \item{languages}{A character vector selecting \code{"r"}, \code{"python"}, and/or
-\code{"sql"}. By default all three are visible to the model.}
+\code{"sql"} for the model. By default all enabled languages are visible.
+SQL can use a hidden interpreter. Keep at least one source field visible.}
 
 \item{cache}{\code{"managed"}, \code{"host"}, or \code{list(directory = "/path/to/cache")}
 for package caches. Defaults to managed caches with sandboxing and host
@@ -99,8 +107,8 @@ with \code{@}, including replacing a nested object with another named list.
 \details{
 Use \code{\link[=load_console_config]{load_console_config()}} to read configuration files once. Both constructors
 return the same class, and passing either result to \code{\link[=console_tools]{console_tools()}} disables
-further file discovery. When R is enabled, the calling R installation is the
-default at load or launch.
+further file discovery. Unspecified R selection uses the calling R installation
+at load or launch, below explicit configuration.
 
 \code{NULL} fields are omitted. Empty mappings and character vectors are retained.
 \code{as.list()} returns JSON-ready application settings; the launch-only choice
@@ -120,6 +128,7 @@ field. R \code{network = NULL} is omitted from the constructed settings.
 }
 \examples{
 ConsoleConfig()
+ConsoleConfig(python = list(enabled = FALSE), sql = list(enabled = FALSE))
 ConsoleConfig(r = list(packages = c("dplyr", "ggplot2")))
 ConsoleConfig(sandbox = list(network = c("api.example.com", "*.example.org")))
 ConsoleConfig(list(

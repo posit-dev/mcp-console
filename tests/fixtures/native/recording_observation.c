@@ -3,15 +3,18 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 static _Atomic int observed;
+static _Atomic int directory_observed;
 static _Atomic int close_observed;
 static pid_t owner;
 
@@ -112,7 +115,30 @@ static int observed_close(int descriptor) {
 #endif
 }
 
+// Notify the client after the lookup thread has attempted to send its result.
+static void lookup_finished(void *reached) {
+    hold(reached, NULL);
+}
+
+// Hold a successful directory lookup just before it returns.
+static void observed_directory(const char *path) {
+    const char *directory = getenv("MCP_CONSOLE_TEST_OBSERVED_DIRECTORY");
+    if (directory == NULL || getpid() != owner || strcmp(path, directory) != 0) return;
+    if (atomic_exchange(&directory_observed, 1)) _exit(127); // No retries.
+    char *reached = getenv("MCP_CONSOLE_TEST_JOURNAL_OBSERVED");
+    pthread_key_t finished;
+    if (pthread_key_create(&finished, lookup_finished) != 0 ||
+        pthread_setspecific(finished, reached) != 0) _exit(125);
+    hold(reached, getenv("MCP_CONSOLE_TEST_DIRECTORY_RELEASE"));
+}
+
 #ifdef __APPLE__
+static int observed_stat(const char *path, struct stat *status) {
+    int result = stat(path, status);
+    if (result == 0) observed_directory(path);
+    return result;
+}
+
 __attribute__((used)) static struct {
     const void *replacement;
     const void *replacee;
@@ -120,8 +146,17 @@ __attribute__((used)) static struct {
     (const void *)(uintptr_t)&observed_write, (const void *)(uintptr_t)&write,
 }, interpose_close __attribute__((section("__DATA,__interpose"))) = {
     (const void *)(uintptr_t)&observed_close, (const void *)(uintptr_t)&close,
+}, interpose_stat __attribute__((section("__DATA,__interpose"))) = {
+    (const void *)(uintptr_t)&observed_stat, (const void *)(uintptr_t)&stat,
 };
 #else
+// Rust uses statx for metadata on Linux.
+int statx(int directory, const char *path, int flags, unsigned int mask, struct statx *status) {
+    int (*next)(int, const char *, int, unsigned int, struct statx *) = dlsym(RTLD_NEXT, "statx");
+    int result = next(directory, path, flags, mask, status);
+    if (result == 0) observed_directory(path);
+    return result;
+}
 ssize_t write(int descriptor, const void *buffer, size_t length) {
     return observed_write(descriptor, buffer, length);
 }

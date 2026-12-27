@@ -45,7 +45,7 @@
 #'   Pass `ConsoleConfig()` to skip files and use built-in defaults: host reads,
 #'   private temporary writes, and no worker networking. Resolver defaults are
 #'   independent. A supplied config never reads additional configuration files.
-#'   When R is enabled, the calling R installation is the default unless
+#'   When R is enabled, the calling installation is the default unless
 #'   `r.executable` selects another installation. Explicit `NULL` is equivalent to
 #'   `ConsoleConfig()`. Use the same `path`, `version`, and `project` when
 #'   inspecting and launching a config.

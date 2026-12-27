@@ -6,13 +6,6 @@ materialized_r:
   resolution: implicit
 ---
 selected_r:
-  enabled: false
-materialized_r:
-  enabled: false
-  vanilla: true
-  resolution: implicit
----
-selected_r:
   executable: ~
   packages: []
   resolution: disabled

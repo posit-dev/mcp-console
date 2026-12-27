@@ -1,0 +1,104 @@
+---
+settings:
+  - r.enabled=null
+stderr: >
+  configuration with CLI overrides: r: enabled: invalid type: null,
+  expected a boolean; see docs/CONFIGURATION.md for the public format
+---
+settings:
+  - python.enabled=1
+stderr: >
+  configuration with CLI overrides: python.enabled: invalid type: integer
+  `1`, expected a boolean; see docs/CONFIGURATION.md for the public format
+---
+settings:
+  - sql.enabled="false"
+stderr: >
+  configuration with CLI overrides: sql: enabled: invalid type: string
+  "false", expected a boolean; see docs/CONFIGURATION.md for the public
+  format
+---
+settings:
+  - r=missing
+  - r.enabled=false
+stderr: |
+  configuration with CLI overrides: r.executable requires r.enabled=true
+---
+settings:
+  - r.enabled=false
+  - r.packages=[cli]
+stderr: |
+  configuration with CLI overrides: nonempty r.packages requires r.enabled=true
+---
+settings:
+  - python=missing
+  - python.enabled=false
+stderr: |
+  python.existing requires python.enabled=true
+---
+settings:
+  - python.enabled=false
+  - python.first_available=[active_venv]
+stderr: |
+  python.first_available requires python.enabled=true
+---
+settings:
+  - python.enabled=false
+  - python.version='3.13'
+stderr: |
+  python.managed.version requires python.enabled=true
+---
+settings:
+  - python.enabled=false
+  - python.packages=[numpy]
+stderr: |
+  nonempty python.managed.packages requires python.enabled=true
+---
+settings:
+  - r.enabled=false
+  - "startup={language: r, code: example}"
+stderr: |
+  configuration with CLI overrides: R startup source requires r.enabled=true
+---
+settings:
+  - python.enabled=false
+  - "startup={language: python, code: example}"
+stderr: >
+  configuration with CLI overrides: Python startup source requires
+  python.enabled=true
+---
+settings:
+  - sql.enabled=false
+  - "startup={language: r, code: example}"
+stderr: >
+  configuration with CLI overrides: startup selects a SQL connection and
+  requires sql.enabled=true
+---
+settings:
+  - python.enabled=false
+  - r.enabled=false
+  - languages=[sql]
+stderr: |
+  configuration with CLI overrides: at least one of R or Python must be enabled
+---
+settings:
+  - r.enabled=false
+  - languages=[r]
+stderr: >
+  configuration with CLI overrides: languages must include at least one
+  enabled source field
+---
+settings:
+  - sql.enabled=false
+  - languages=[sql]
+stderr: >
+  configuration with CLI overrides: languages must include at least one
+  enabled source field
+---
+settings:
+  - python.enabled=false
+  - languages=[python,r]
+  - tool.parameters.r.enabled=false
+stderr: >
+  configuration with CLI overrides: tool.parameters must leave at least
+  one enabled source field

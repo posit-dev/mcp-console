@@ -1,0 +1,19 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: |
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(tools.read, "a", flags=[True, None, 1.5])
+        second = pool.submit(tools.read, "b")
+        text = first.result()
+        assert text == "apple\npear\n" * 20000
+        print(len(text), second.result())
+result:
+  content:
+    - type: text
+      text: |
+        220000 None
+  isError: false

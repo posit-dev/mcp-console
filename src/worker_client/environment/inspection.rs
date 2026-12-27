@@ -47,6 +47,21 @@ const R_RUNTIME_REQUIREMENTS: &[&str] = &[
 ];
 
 impl Environment {
+    // Only filter Console's own packages. An explicit library request still
+    // belongs to the enabled interpreter, regardless of the other switches.
+    fn default_r_package(&self, package: &str) -> bool {
+        let enabled = self
+            .local_runtime
+            .as_ref()
+            .expect("built-in runtime")
+            .enabled;
+        match package {
+            "reticulate" => enabled.python,
+            "DBI" | "dbplyr" | "duckdb" | "nanoarrow" | "pillar" | "tibble" | "utf8" => enabled.sql,
+            _ => true,
+        }
+    }
+
     pub(super) fn manages_python(&self) -> bool {
         match &self.r_resolver {
             RResolver::Pending(setup) => setup.python_resolver.is_some(),
@@ -63,7 +78,7 @@ impl Environment {
             self.startup.python.manifest(
                 self.local_runtime
                     .as_ref()
-                    .is_some_and(crate::local_runtime::Selection::python_only),
+                    .is_some_and(crate::local_runtime::Selection::python_sql),
             )
         } else {
             Default::default()
@@ -73,6 +88,7 @@ impl Environment {
                 self.startup.r.clone().unwrap_or_else(|| {
                     super::super::DEFAULT_R_REQUIREMENTS
                         .iter()
+                        .filter(|package| self.default_r_package(package))
                         .map(|s| (*s).into())
                         .collect()
                 })
@@ -81,7 +97,12 @@ impl Environment {
             },
             python: python.packages,
             python_version: python.python_version,
-            duckdb: if managed_r {
+            duckdb: if managed_r
+                && self
+                    .local_runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.enabled.sql)
+            {
                 super::super::DEFAULT_DUCKDB_EXTENSIONS
                     .iter()
                     .map(|s| (*s).into())
@@ -118,14 +139,19 @@ impl Environment {
         .normalized()
     }
 
-    pub(in crate::worker_client) fn runtime_r_requirements(&self) -> &'static [&'static str] {
-        if self.custom_worker {
+    pub(in crate::worker_client) fn runtime_r_requirements(&self) -> Vec<String> {
+        let packages = if self.custom_worker {
             super::super::CUSTOM_DUCKDB_R_REQUIREMENTS
         } else if matches!(self.r_resolver, RResolver::Disabled) {
             &[]
         } else {
             R_RUNTIME_REQUIREMENTS
-        }
+        };
+        packages
+            .iter()
+            .filter(|package| self.custom_worker || self.default_r_package(package))
+            .map(|s| (*s).into())
+            .collect()
     }
 
     pub(in crate::worker_client) fn inspection(&self) -> serde_json::Value {

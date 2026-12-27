@@ -1,13 +1,10 @@
 ---
-exit_code: 0
 stdout: |
   MCP Console warmup
   Server: OK
   Checking R...
-  R: SKIP (disabled)
-  Checking Python...
-  Python: OK
-  Checking SQL...
-  SQL: OK
+  R: OK
+  Python: SKIP (disabled)
+  SQL: SKIP (disabled)
   Shutdown: OK
   All checks passed. Runtime caches are warm.

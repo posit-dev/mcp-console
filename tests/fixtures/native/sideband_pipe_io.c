@@ -115,6 +115,13 @@ static ssize_t observed_read(int fd, void *buffer, size_t length) {
         memcmp(buffer, ready, sizeof(ready) - 1) == 0) {
         atomic_store(&reader, fd);
     }
+    if (result == 0 && fd == atomic_load(&reader) && getenv("MCP_CONSOLE_TEST_HOLD_EOF")) {
+        mark("eof-read", true);
+        int gate = open(getenv("MCP_CONSOLE_TEST_HOLD_EOF"), O_RDONLY | O_CLOEXEC);
+        char token;
+        if (gate < 0 || read(gate, &token, 1) != 1 || token != '1') _exit(94);
+        close(gate);
+    }
     return result;
 }
 

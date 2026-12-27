@@ -1,5 +1,5 @@
 use super::super::lifecycle::WorkerGeneration;
-use super::super::{Client, RResolver};
+use super::super::{Client, RResolver, ResolverOwner};
 use super::requirements::RequirementDelta;
 use super::state::{Environment, PythonEnvironment};
 
@@ -72,10 +72,15 @@ impl Client {
         RequirementDelta::calculate(environment, requirements).map_err(Operation)
     }
 
-    pub(super) fn resolution<'a>(&'a self, generation: &'a WorkerGeneration) -> Resolution<'a> {
+    pub(super) fn resolution<'a>(
+        &'a self,
+        generation: &'a WorkerGeneration,
+        owner: ResolverOwner,
+    ) -> Resolution<'a> {
         Resolution {
             client: self,
             generation,
+            owner,
         }
     }
 }
@@ -83,6 +88,7 @@ impl Client {
 pub(super) struct Resolution<'a> {
     client: &'a Client,
     generation: &'a WorkerGeneration,
+    owner: ResolverOwner,
 }
 
 impl Resolution<'_> {
@@ -100,7 +106,7 @@ impl Resolution<'_> {
         let result = run(&|current| {
             handle.replace(Some(current.clone()));
             self.client
-                .register_resolver_stop_handle(self.generation, current)
+                .register_resolver_stop_handle(self.generation, self.owner, current)
         });
         let handle = handle.into_inner();
         self.client
@@ -121,7 +127,7 @@ impl Resolution<'_> {
         if let Some(PythonEnvironment::Pending(resolver)) = &environment.python {
             let mut prepared = environment.clone();
             let runtime = prepared.local_runtime.as_mut().expect("built-in runtime");
-            let manifest = prepared.startup.python.manifest(runtime.python_only());
+            let manifest = prepared.startup.python.manifest(runtime.python_sql());
             let defaults = if prepared.startup.python.packages.is_none() {
                 manifest.packages.clone()
             } else {
@@ -140,7 +146,7 @@ impl Resolution<'_> {
                 managed: true,
                 duckdb_extension_directory: self.client.0.duckdb_extension_directory.clone(),
             });
-            if runtime.python_only()
+            if runtime.python_sql()
                 && let Some(extensions) = self.call(|started| {
                     runtime.prepare_default_duckdb_extensions(&selected, resolver, started)
                 })?
@@ -435,8 +441,11 @@ impl Resolution<'_> {
                     let (preparation, _) = self.call(|started| {
                         crate::resolver::preparation::Preparation::open_local(
                             crate::resolver::preparation::Mode::Custom,
-                            self.client.0.resolver_settings.clone(),
-                            self.client.0.no_sandbox,
+                            crate::resolver::preparation::Launch {
+                                settings: &self.client.0.resolver_settings,
+                                no_sandbox: self.client.0.no_sandbox,
+                                enabled: crate::cell::Languages::all(),
+                            },
                             std::env::var_os("RETICULATE_PYTHON").as_deref(),
                             None,
                             self.client.diagnostics(),

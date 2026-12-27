@@ -251,6 +251,7 @@ fn run_server(
     }
     let directory = std::env::current_dir()?;
     let settings::Captured {
+        enabled,
         profile,
         network_explicit,
         preserve_tool_overrides: _,
@@ -278,6 +279,10 @@ fn run_server(
     if r.is_some() && (worker.is_some() || relay.is_some()) {
         return Err("r settings require the built-in worker and relay".into());
     }
+    if (!enabled.python || !enabled.sql) && (worker.is_some() || relay.is_some()) {
+        return Err("disabling Python or SQL requires the built-in worker and relay".into());
+    }
+    let host_cache = matches!(cache, Some(settings::Cache::Host));
     let sandbox = server::SandboxConfiguration {
         no_sandbox,
         profile,
@@ -295,7 +300,7 @@ fn run_server(
     {
         sandbox
     } else {
-        sandbox.configure(None, python.as_ref())?
+        sandbox.configure(None, python.as_ref(), enabled)?
     };
     // Stdio uses blocking adapters and child processes have native observers.
     // Only the optional control socket needs this runtime's I/O driver.
@@ -309,10 +314,14 @@ fn run_server(
         worker,
         relay,
         sandbox,
-        python,
-        r.unwrap_or_default(),
-        startup,
-        languages,
+        worker_client::BuiltinSettings {
+            enabled,
+            host_cache,
+            python,
+            r: r.unwrap_or_default(),
+            startup,
+            languages,
+        },
         tool,
         sessions,
         control_socket,

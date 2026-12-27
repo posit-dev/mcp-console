@@ -99,8 +99,7 @@ def install_services() -> None:
 
 install_services()
 
-# Attachment retains the real proxy even when a workspace variable hides r.
-_r_proxy = None
+_r_proxy = None  # Retain the real proxy even when the workspace shadows r.
 
 
 class _LazyR:
@@ -124,7 +123,8 @@ class _LazyR:
         self._bridge()[name] = value
 
 
-builtins.r = _LazyR()
+def install_r() -> None:
+    builtins.r = _LazyR()
 
 
 # Import while no_site is set, keeping site processing explicit and retryable.
@@ -143,6 +143,91 @@ def r_sql_connection(*args: object) -> object:
     # Use the private callback even if the workspace shadows r.
     attach_r()
     return _r_sql_connection(*args)
+
+
+class ToolError(RuntimeError):
+    """A call to an integrator tool failed."""
+
+    __module__ = "_console"
+
+    def __init__(self, name: str, code: str, message: str) -> None:
+        self.name, self.code, self.message = name, code, message
+        super().__init__(f"{name} ({code}): {message}")
+
+
+def _check_json(value: Any) -> None:
+    # json.dumps silently stringifies non-string keys and accepts tuples.
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("tool argument object keys must be strings")
+            _check_json(item)
+    elif isinstance(value, list):
+        for item in value:
+            _check_json(item)
+    elif value is not None and not isinstance(value, (str, float, int)):
+        raise TypeError(f"unsupported tool argument type: {type(value).__name__}")
+
+
+class _Tools:
+    __slots__ = ()
+
+    def __dir__(self) -> list[str]:
+        return json.loads(tool_info(None))
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        try:
+            return self[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def __getitem__(self, name: str) -> Callable[..., Any]:
+        if not isinstance(name, str):
+            raise TypeError("tool name must be a string")
+        info = tool_info(name)
+        if info is None:
+            raise KeyError(name)
+        definition = json.loads(info)
+        registration = definition["registration"]
+
+        def invoke(*args: Any, **kwargs: Any) -> Any:
+            request = dict(
+                registration=registration, name=name, args=list(args), kwargs=kwargs
+            )
+            _check_json(request)
+            result = json.loads(
+                call_tool(
+                    json.dumps(
+                        request,
+                        ensure_ascii=False,
+                        allow_nan=False,
+                        separators=(",", ":"),
+                    )
+                )
+            )
+            if "error" in result:
+                raise ToolError(name, **result["error"])
+            return json.loads(result["value"])
+
+        invoke.__name__ = invoke.__qualname__ = name
+        invoke.__doc__ = definition["description"]
+        invoke.metadata = json.loads(definition["metadata_json"] or "null")
+        return invoke
+
+
+_tools = _Tools()
+
+
+def install_tools() -> bool:
+    if vars(sys.modules["__main__"]).setdefault("tools", _tools) is not _tools:
+        return False
+    # SQL normally creates this namespace before tools are installed.
+    if not hasattr(builtins, "_console"):
+        from types import SimpleNamespace
+
+        builtins._console = SimpleNamespace()
+    builtins._console.ToolError = ToolError
+    return True
 
 
 def conversion_metadata() -> str:

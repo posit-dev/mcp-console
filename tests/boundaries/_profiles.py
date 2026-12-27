@@ -42,6 +42,7 @@ PR_TREES = (
 PR = (
     *SMOKE,
     "client_server/server/test_tools",
+    "client_server/server/test_runtime_switches",
     "client_server/server/test_protocol",
     "client_server/server/test_sessions",
     "client_server/server/test_demand_startup::r_defers_python_and_sql_until_use",
@@ -57,7 +58,6 @@ PR = (
     "client_server/python/test_bridge",
     "client_server/python/test_images",
     "client_server/python/test_selection",
-    "client_server/python/test_disabled_r::disabled_r_uses_existing_python",
     "client_server/python/test_startup",
     "client_server/python/test_lifecycle",
     "client_server/python/test_namespace",
@@ -77,11 +77,16 @@ PR = (
     "client_server/sql/test_startup::r_startup_interrupt_preserves_transaction_without_replay",
     "client_server/sql/test_startup::python_startup_preserves_identity_transactions_and_captured_restart",
     "client_server/integrations/test_control",
+    "client_server/integrations/test_control_tools",
     "client_server/integrations/test_python_protocol",
     "client_server/integrations/test_python::callable_preserves_mixed_language_state",
+    "client_server/recording/test_journal::selects_existing_project_or_home_recording_directory",
+    "client_server/recording/test_journal::rejects_non_utf8_home_recording_path",
     "client_server/recording/test_markdown",
     "client_server/recording/test_pending_source",
     "client_server/recording/test_sources",
+    "client_server/recording/test_stalled_writer::stalled_directory_allows_evaluation_and_shutdown",
+    "client_server/recording/test_stalled_writer::late_directory_cannot_revive_recording",
 )
 
 # Allocation ceilings and repeated overlap retain their original workloads.

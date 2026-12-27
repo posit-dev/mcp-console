@@ -54,6 +54,10 @@ preview: |
     ## false is unsupported on Windows when a proxy is enabled.
     #   allow_local_binding: true
 
+  ## R, Python, and SQL are enabled by default.
+  ## Set enabled: false under r, python, or sql to skip that language.
+  ## Keep R or Python enabled, even when exposing only SQL.
+  ##
   ## Package preparation policies for R and managed Python:
   ## R defaults to implicit; managed Python defaults to explicit.
   ## implicit: startup packages, explicit requests, and missing loads/imports.
@@ -160,6 +164,10 @@ created: |
     ## false is unsupported on Windows when a proxy is enabled.
     #   allow_local_binding: true
 
+  ## R, Python, and SQL are enabled by default.
+  ## Set enabled: false under r, python, or sql to skip that language.
+  ## Keep R or Python enabled, even when exposing only SQL.
+  ##
   ## Package preparation policies for R and managed Python:
   ## R defaults to implicit; managed Python defaults to explicit.
   ## implicit: startup packages, explicit requests, and missing loads/imports.

@@ -1,12 +1,16 @@
-config_scalar <- function() {
-  S7::new_property(NULL | S7::class_character, validator = function(value) {
-    if (
-      !is.null(value) &&
-        (length(value) != 1L || is.na(value) || !nzchar(value))
-    ) {
-      "must be NULL or one non-empty string"
+config_scalar <- function(...) {
+  S7::new_property(
+    NULL | S7::class_character,
+    ...,
+    validator = function(value) {
+      if (
+        !is.null(value) &&
+          (length(value) != 1L || is.na(value) || !nzchar(value))
+      ) {
+        "must be NULL or one non-empty string"
+      }
     }
-  })
+  )
 }
 
 config_environment <- function() {
@@ -29,7 +33,23 @@ RConfig <- S7::new_class(
   "RConfig",
   parent = ConfigNode,
   properties = list(
-    executable = config_scalar(),
+    # A loaded caller preference only applies while R is enabled. Writing
+    # the path explicitly takes precedence, even for the same installation.
+    executable = config_scalar(
+      getter = function(self) {
+        path <- self@executable
+        if (is.null(path) && !isFALSE(self@enabled)) {
+          attr(self, "calling_r")
+        } else {
+          path
+        }
+      },
+      setter = function(self, value) {
+        attr(self, "calling_r") <- NULL
+        self@executable <- value
+        self
+      }
+    ),
     packages = config_string_list(),
     resolution = config_choice(c(
       "implicit",
@@ -42,7 +62,7 @@ RConfig <- S7::new_class(
   ),
   validator = function(self) {
     if (
-      identical(self@enabled, FALSE) &&
+      isFALSE(self@enabled) &&
         (!is.null(self@executable) || length(self@packages))
     ) {
       return("disabled R cannot select an executable or startup packages")
@@ -61,7 +81,13 @@ current_r <- function() {
 PythonConfig <- S7::new_class(
   "PythonConfig",
   parent = ConfigNode,
-  abstract = TRUE
+  properties = list(enabled = config_flag())
+)
+
+SqlConfig <- S7::new_class(
+  "SqlConfig",
+  parent = ConfigNode,
+  properties = list(enabled = config_flag())
 )
 
 ExistingPython <- S7::new_class(
@@ -93,14 +119,15 @@ FirstAvailablePython <- S7::new_class(
               value,
               function(candidate) {
                 identical(candidate, "active_venv") ||
-                  S7::S7_inherits(candidate, ExistingPython) ||
-                  S7::S7_inherits(candidate, ManagedPython)
+                  ((S7::S7_inherits(candidate, ExistingPython) ||
+                    S7::S7_inherits(candidate, ManagedPython)) &&
+                    is.null(candidate@enabled))
               },
               logical(1)
             ))
         ) {
           return(
-            "must contain existing, active_venv, or managed candidates"
+            "must contain existing, active_venv, or managed candidates without enabled"
           )
         }
         if (sum(vapply(value, identical, logical(1), "active_venv")) > 1L) {
@@ -215,8 +242,8 @@ SessionsConfig <- S7::new_class(
 #'
 #' Use [load_console_config()] to read configuration files once. Both constructors
 #' return the same class, and passing either result to [console_tools()] disables
-#' further file discovery. When R is enabled, the calling R installation is the
-#' default at load or launch.
+#' further file discovery. Unspecified R selection uses the calling R installation
+#' at load or launch, below explicit configuration.
 #'
 #' `NULL` fields are omitted. Empty mappings and character vectors are retained.
 #' `as.list()` returns JSON-ready application settings; the launch-only choice
@@ -237,9 +264,8 @@ SessionsConfig <- S7::new_class(
 #' @param ... A single unnamed list of configuration fields, instead of named
 #'   arguments. All other arguments must be supplied by their full names.
 #' @param r An R executable path, or a list with `enabled`, `executable`,
-#'   `packages`, `resolution`, and `vanilla`. Use `list(enabled = FALSE)` to
-#'   skip R discovery and startup, including on hosts with R installed.
-#'   Resolution is `"implicit"` (prepare packages
+#'   `packages`, `resolution`, and `vanilla`. Set `enabled = FALSE` to skip R
+#'   even when launching from R. Resolution is `"implicit"` (prepare packages
 #'   as needed), `"explicit"` (only on request), `"fixed"` (startup packages
 #'   only), or `"disabled"` (use installed packages). `vanilla = TRUE` skips
 #'   native R startup files.
@@ -248,6 +274,12 @@ SessionsConfig <- S7::new_class(
 #'   resolution = "fixed"))`. Managed Python supports `"implicit"`, `"explicit"`,
 #'   and `"fixed"`. `list(first_available = list(...))` tries existing paths,
 #'   `"active_venv"`, and an optional managed choice, last, in order.
+#'   Use `list(enabled = FALSE)` to skip Python. Setting `enabled = TRUE` on
+#'   its own leaves interpreter selection unchanged. Keep `enabled` beside
+#'   `existing`, `managed`, or `first_available` when combining settings.
+#' @param sql Use `list(enabled = FALSE)` to skip Console's SQL connections,
+#'   helpers, and automatic DuckDB preparation. R, Python, and SQL are enabled
+#'   by default. Keep at least one of R and Python enabled, even for SQL alone.
 #' @param resolver A list with `environment`, `inherit_environment`, and
 #'   `sandbox`, controlling package preparation separately from executed code.
 #'   The resolver can read host files by default.
@@ -272,7 +304,8 @@ SessionsConfig <- S7::new_class(
 #'   [temporary storage](https://posit-dev.github.io/mcp-console/sandbox_configuration/#temporary-storage)
 #'   for R path and directory permission requirements.
 #' @param languages A character vector selecting `"r"`, `"python"`, and/or
-#'   `"sql"`. By default all three are visible to the model.
+#'   `"sql"` for the model. By default all enabled languages are visible.
+#'   SQL can use a hidden interpreter. Keep at least one source field visible.
 #' @param cache `"managed"`, `"host"`, or `list(directory = "/path/to/cache")`
 #'   for package caches. Defaults to managed caches with sandboxing and host
 #'   caches with `sandbox = FALSE`.
@@ -296,6 +329,7 @@ SessionsConfig <- S7::new_class(
 #'   `vignette("configuration", package = "mcp.console")` for settings and examples.
 #' @examples
 #' ConsoleConfig()
+#' ConsoleConfig(python = list(enabled = FALSE), sql = list(enabled = FALSE))
 #' ConsoleConfig(r = list(packages = c("dplyr", "ggplot2")))
 #' ConsoleConfig(sandbox = list(network = c("api.example.com", "*.example.org")))
 #' ConsoleConfig(list(
@@ -309,6 +343,7 @@ ConsoleConfig <- S7::new_class(
   properties = list(
     r = config_property(NULL | RConfig),
     python = config_property(NULL | PythonConfig),
+    sql = config_property(NULL | SqlConfig),
     resolver = config_property(NULL | ResolverConfig),
     sandbox = config_property(
       NULL | S7::class_logical | SandboxPolicy,
@@ -357,6 +392,7 @@ ConsoleConfig <- S7::new_class(
     ...,
     r = NULL,
     python = NULL,
+    sql = NULL,
     resolver = NULL,
     sandbox = NULL,
     languages = NULL,
@@ -370,6 +406,7 @@ ConsoleConfig <- S7::new_class(
     fields <- list(
       r = r,
       python = python,
+      sql = sql,
       resolver = resolver,
       sandbox = sandbox,
       languages = languages,
@@ -404,13 +441,43 @@ ConsoleConfig <- S7::new_class(
     config
   },
   validator = function(self) {
-    if (!is.null(self@r) && identical(self@r@enabled, FALSE)) {
-      if (!is.null(self@startup) && identical(self@startup@language, "r")) {
-        return("R startup source requires r.enabled = TRUE")
+    enabled <- function(node) is.null(node) || !isFALSE(node@enabled)
+    available <- c(
+      r = enabled(self@r),
+      python = enabled(self@python),
+      sql = enabled(self@sql)
+    )
+    if (!available[["r"]] && !available[["python"]]) {
+      return("at least one of R or Python must be enabled")
+    }
+    if (!available[["python"]]) {
+      python <- self@python
+      if (
+        S7::S7_inherits(python, ExistingPython) ||
+          S7::S7_inherits(python, FirstAvailablePython) ||
+          (S7::S7_inherits(python, ManagedPython) &&
+            (!is.null(python@version) || length(python@packages)))
+      ) {
+        return(
+          "disabled Python cannot select an interpreter, version or startup packages"
+        )
       }
-      if (setequal(self@languages, "r")) {
-        return('languages = "r" requires r.enabled = TRUE')
+    }
+    disabled <- names(available)[!available]
+    if (!is.null(self@startup)) {
+      if ("sql" %in% disabled) {
+        return(
+          "startup selects a SQL connection and requires sql.enabled = TRUE"
+        )
       }
+      if (any(self@startup@language %in% disabled)) {
+        return("startup requires its language to be enabled")
+      }
+    }
+    if (
+      !is.null(self@languages) && !length(setdiff(self@languages, disabled))
+    ) {
+      return("languages must include at least one enabled source field")
     }
     if (
       identical(self@sandbox, FALSE) &&
@@ -424,7 +491,11 @@ ConsoleConfig <- S7::new_class(
 
 S7::method(as.list, ManagedPython) <- function(x, ...) {
   S7::validate(x)
-  list(managed = config_mapping(S7::props(x)))
+  fields <- S7::props(x)
+  fields$enabled <- NULL
+  result <- list(managed = config_mapping(fields))
+  result$enabled <- unname(x@enabled)
+  result
 }
 
 S7::method(print, ConsoleConfig) <- function(x, ...) {
@@ -464,15 +535,16 @@ console_cli_arguments <- function(
   config,
   directory,
   files = character(),
-  required_files = character()
+  required_files = character(),
+  calling_r = current_r()
 ) {
   settings <- S7::props(config)
   document <- as.list(config)
   resolver <- if (!is.null(settings$resolver)) S7::props(settings$resolver)
   disabled <- identical(settings$sandbox, FALSE)
   optional_files <- setdiff(files, required_files)
-  # A separate ordinary configuration layer clears complete inherited nodes
-  # before applying replacements. Launching a supplied config has no file layers.
+  # Clear inherited policies and selections before applying replacements.
+  # Launching a supplied config has no file layers.
   if (length(files)) {
     resets <- list()
     if (disabled || !is.null(settings$sandbox)) {
@@ -481,8 +553,13 @@ console_cli_arguments <- function(
     if (disabled || !is.null(resolver$sandbox)) {
       resets$resolver <- list(sandbox = NULL)
     }
-    if (!is.null(settings$python)) {
-      resets["python"] <- list(NULL)
+    if (
+      !is.null(settings$python) &&
+        !identical(S7::S7_class(settings$python), PythonConfig)
+    ) {
+      # A scalar replaces just the selection. The following mapping replaces
+      # this empty path before validation. A null would also clear enabled.
+      resets$python <- ""
     }
     if (length(resets)) {
       file <- file.path(directory, "replace.json")
@@ -511,10 +588,10 @@ console_cli_arguments <- function(
   # An explicit serialized reset must not inspect the calling R installation.
   c(
     if (
-      !identical(document[["r"]][["enabled"]], FALSE) &&
+      !isFALSE(document[["r"]][["enabled"]]) &&
         is.null(document[["r"]][["executable"]])
     ) {
-      c("--default-config", config_override("r.executable", current_r()))
+      c("--default-config", config_override("r.executable", calling_r))
     },
     if (disabled) "--no-sandbox",
     unlist(lapply(c(files, file), function(path) c("--config-file", path))),

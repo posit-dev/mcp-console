@@ -226,17 +226,12 @@ impl QueuedEvent {
         let publishes = matches!(self, Self::Activate | Self::ToolCall { .. });
         #[cfg(not(unix))]
         let publishes = matches!(self, Self::ToolCall { .. });
-        if publishes {
-            let working_directory = state.working_directory.clone()?;
-            let capture = state.capture()?;
-            let published = capture.published;
-            capture.publish(&working_directory)?;
-            if !published {
-                // Receipts issued before publication can now name their files.
-                recorder.writer_changed();
-            }
-        }
         let active = state.capture()?;
+        if publishes && !active.published {
+            active.publish()?;
+            // Receipts issued before publication can now name their files.
+            recorder.writer_changed();
+        }
         let event = match &self {
             Self::Event(_) => {
                 let Self::Event(event) = self else {

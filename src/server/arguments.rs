@@ -7,7 +7,7 @@ impl SendArguments {
     /// Inspect source keys before decoding nullable values or executing any same-call effects.
     pub(super) fn validate_fields(
         arguments: Option<&serde_json::Map<String, serde_json::Value>>,
-        languages: crate::cell::Languages,
+        interface: crate::cell::Interface,
         setting: &str,
     ) -> Result<(), String> {
         let Some(arguments) = arguments else {
@@ -19,7 +19,8 @@ impl SendArguments {
             crate::cell::Language::Sql,
         ] {
             let field = crate::cell::Languages::field(language);
-            if arguments.contains_key(field) && !languages.enables(language) {
+            if arguments.contains_key(field) && !interface.visible.enables(language) {
+                interface.enabled.require(language)?;
                 return Err(if setting == crate::cell::LANGUAGES_ENV {
                     format!("`{field}` cells are disabled by `{setting}`")
                 } else {
@@ -27,7 +28,7 @@ impl SendArguments {
                 });
             }
         }
-        let mut fields = languages.fields();
+        let mut fields = interface.visible.fields();
         fields.extend([
             "note",
             "session",
@@ -82,17 +83,7 @@ pub(super) struct SendArguments {
     pub(super) control: Option<SendControl>,
     #[schemars(description = super::presentation::stdin_description())]
     pub(super) stdin: Option<String>,
-    /// Inspect declarations or prepare dependencies on the execution host without importing,
-    /// attaching, or loading them. Requires host preparation support; bare runtimes use installed
-    /// packages. Alone, performs standalone preparation. With a cell, preparation
-    /// precedes code; without control it also precedes bundled stdin. Failure or a required restart
-    /// withholds the cell.
-    /// Compatible additions preserve live state on an idle worker; other changes need restart.
-    /// With restart, candidate resolution precedes replacement; resolution failure preserves the
-    /// current worker and sends no stdin/code. Standalone preparation rejects nonempty stdin.
-    /// Only add can accompany interrupt, with a following cell; providers without this preparation
-    /// support reject the combination before signaling or input. Otherwise interrupt and stdin
-    /// precede deferred validation/preparation and are not rolled back on failure.
+    #[schemars(description = super::presentation::requirements_description())]
     pub(super) requirements: Option<Requirements>,
 }
 
@@ -150,6 +141,20 @@ pub(super) struct Requirements {
 }
 
 impl Requirements {
+    pub(super) fn validate_enabled(&self, enabled: crate::cell::Languages) -> Result<(), String> {
+        use crate::cell::Language;
+        if self.r.is_some() {
+            enabled.require(Language::R)?;
+        }
+        if self.python.is_some() || self.python_version.is_some() || self.exclude_newer.is_some() {
+            enabled.require(Language::Python)?;
+        }
+        if self.duckdb.is_some() {
+            enabled.require(Language::Sql)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn into_worker(self, call_id: Option<u64>) -> crate::worker_client::Requirements {
         crate::worker_client::Requirements {
             action: self.action,

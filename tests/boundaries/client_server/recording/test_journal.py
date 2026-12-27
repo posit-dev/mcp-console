@@ -90,12 +90,18 @@ def test_materializes_records_only_for_console_use(
         temporary = Path(temporary_directory)
         unused_workspace = temporary / "unused"
         unused_workspace.mkdir()
+        # With no activation, an unusable recording destination stays silent.
         client = McpClient(
             binary,
-            execution.serve("--worker", str(zod)),
-            {**os.environ, "TMPDIR": str(unused_workspace)},
+            execution.serve("--no-config", "--worker", str(zod)),
+            {
+                **os.environ,
+                "TMPDIR": str(unused_workspace),
+                "MCP_CONSOLE_HOME": "relative",
+            },
             current_directory=unused_workspace,
             record_in_project=False,
+            use_home_configuration=True,
         )
         client.initialize_and_list_tools()
         assert not (unused_workspace / ".agents").exists(), unused_workspace
@@ -207,8 +213,17 @@ def test_selects_existing_project_or_home_recording_directory(
             ) as client:
                 client.initialize_and_list_tools()
                 assert not (home / ".agents").exists()
+                assert not (project_console / "sessions").exists()
+                assert not console_home.exists()
+                # Reverse the project choice after launch, before activation.
+                if case == "console home":
+                    project_console.mkdir(parents=True)
+                elif case == "project with console home":
+                    project_console.rmdir()
                 client.send(r="preview huge line")
                 recording_root = project_console if in_project else console_home
+                other = console_home if in_project else project_console
+                assert not (other / "sessions").exists(), other
                 (session,) = (recording_root / "sessions").iterdir()
                 log = session / "capture/sessions/001/cell-001.txt"
                 assert log.is_file(), log
@@ -224,7 +239,7 @@ def test_selects_existing_project_or_home_recording_directory(
                     for block in client.transcript[-1]["result"]["content"]
                     if block["type"] == "text"
                 )
-                assert str(public_path) in text
+                assert f"; raw log: {public_path}]\n" in text
                 if case == "home":
                     assert not (workspace / ".agents").exists()
                 if in_project or "console home" in case:
@@ -249,23 +264,15 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         home = Path(os.fsdecode(os.fsencode(temporary) + b"/home-\xff"))
         workspace = root / "workspace"
         workspace.mkdir()
-        project_console = workspace / ".agents/console"
-        project_console.mkdir(parents=True)
-        (project_console / "config.yaml").write_text("{}\n", encoding="utf-8")
-        environment = os.environ | {"HOME": str(home)}
-        environment.pop("MCP_CONSOLE_HOME", None)
         with McpClient(
             binary,
-            ("serve", "--no-sandbox", "--worker", str(zod)),
-            environment=environment,
+            DIRECT.serve("--no-config", "--worker", str(zod)),
+            environment=os.environ | {"MCP_CONSOLE_HOME": str(home)},
             current_directory=workspace,
             record_in_project=False,
             use_home_configuration=True,
         ) as client:
             client.initialize_and_list_tools()
-            # Configuration was captured at launch; recording is selected on send.
-            (project_console / "config.yaml").unlink()
-            project_console.rmdir()
             client.send(r="echo echo")
             assert client.transcript[-1]["result"] == {
                 "content": [{"type": "text", "text": "zod: echo\n"}],
@@ -275,6 +282,7 @@ def test_rejects_non_utf8_home_recording_path(binary: Path) -> Transcript:
         assert stderr == (
             "mcp-console: transcript recording disabled: recording path must be UTF-8\n"
         ), stderr
+        assert not home.exists()
         assert not (workspace / ".agents/console/sessions").exists()
         transcript.append({"server stderr": stderr.strip()})
         return transcript

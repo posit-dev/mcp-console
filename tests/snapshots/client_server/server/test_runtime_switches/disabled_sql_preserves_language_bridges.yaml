@@ -1,0 +1,124 @@
+---
+!same-as disabled-sql MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(!exists(".console"), !"duckdb" %in% loadedNamespaces())
+    answer <- 42L
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: |
+    import builtins
+    import sys
+
+    assert not hasattr(builtins, "_console") and "duckdb" not in sys.modules
+    shared = r.answer
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: cat(py$shared, '\n', sep = '')
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false
+---
+send:
+  requirements:
+    action: get
+  timeout_ms: 600000
+result:
+  content:
+    - type: text
+      text: |-
+        {
+          "requirements": {
+            "r": [
+              "dplyr",
+              "ggplot2",
+              "reticulate",
+              "tidyverse",
+              "yyjsonr"
+            ],
+            "python": [
+              "numpy",
+              "pandas",
+              "matplotlib",
+              "plotnine"
+            ],
+            "python_version": [],
+            "exclude_newer": null
+          },
+          "prepared": true,
+          "runtime_requirements": {
+            "r": [
+              "jsonlite",
+              "reticulate"
+            ],
+            "python": []
+          }
+        }
+  structuredContent:
+    requirements:
+      r:
+        - dplyr
+        - ggplot2
+        - reticulate
+        - tidyverse
+        - yyjsonr
+      python:
+        - numpy
+        - pandas
+        - matplotlib
+        - plotnine
+      python_version: []
+      exclude_newer: ~
+    prepared: true
+    runtime_requirements:
+      r:
+        - jsonlite
+        - reticulate
+      python: []
+  isError: false
+---
+send:
+  sql: SELECT 1
+result:
+  content:
+    - type: text
+      text: "`sql` is disabled by `sql.enabled=false`"
+  isError: true
+---
+send:
+  requirements:
+    duckdb:
+      - fts
+result:
+  content:
+    - type: text
+      text: "`sql` is disabled by `sql.enabled=false`"
+  isError: true
+---
+send:
+  r: |
+    connection <- DBI::dbConnect(duckdb::duckdb())
+    stopifnot(DBI::dbGetQuery(connection, "SELECT 42 AS answer")$answer == 42)
+    DBI::dbDisconnect(connection)
+  requirements:
+    r:
+      - duckdb
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

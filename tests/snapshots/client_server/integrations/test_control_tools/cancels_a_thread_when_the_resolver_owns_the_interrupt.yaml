@@ -1,0 +1,37 @@
+---
+!same-as automatic MCP initialization for this execution mode
+---
+send:
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: |
+    from concurrent.futures import ThreadPoolExecutor
+
+
+    def read():
+        tools.read("gate")
+        assert tools.read("during") == "ok"
+        tools.read("background")
+
+
+    with ThreadPoolExecutor(1) as pool:
+        background = pool.submit(read)
+        tools.read("ready")
+        try:
+            import yaml12
+        except ModuleNotFoundError as error:
+            assert "fixture Python resolution interrupted" in str(error)
+    assert background.exception().code == "cancelled"
+    print(tools.read("after"))
+result:
+  content:
+    - type: text
+      text: |
+        resumed
+  isError: false

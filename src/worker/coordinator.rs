@@ -44,6 +44,7 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
     let (reader, writer) = crate::sideband::connect_from_env()?;
     let selection = crate::local_runtime::Selection::from_environment()?.unwrap_or(
         crate::local_runtime::WorkerSelection {
+            enabled: crate::cell::Languages::all(),
             r: true,
             installation: None,
             r_settings: Default::default(),
@@ -78,8 +79,9 @@ fn run_session(bootstrap_runtimes: bool) -> Result<(), Box<dyn Error>> {
     }
     crate::python::configure_native_worker_environment(
         managed_tempdir().map(std::path::Path::new),
+        selection.enabled,
     )?;
-    core::initialize(reader, writer.clone())?;
+    core::initialize(reader, writer.clone(), selection.enabled)?;
     let r = Integration::new(r_installation, selection.r_settings.clone())?;
     let python = crate::python::Runtime::new(selection)?;
     let sql = crate::sql::Bridge::new();
@@ -114,7 +116,7 @@ impl Coordinator {
     fn initialize_runtimes(&mut self) -> Result<(), Box<dyn Error>> {
         // Ready connects callbacks before hooks run. Bootstrap uses the same
         // serialized interpreter thread and never enters a user evaluation.
-        let languages = crate::cell::Languages::from_environment()?;
+        let languages = crate::cell::Languages::from_environment()?.intersection(core::enabled());
         core::set_bootstrapping(true);
         // Configured startup runs exactly once. Native R startup mutates
         // process-wide state, so finish it here. Python and the managed SQL
@@ -127,6 +129,7 @@ impl Coordinator {
         let interrupted =
             interrupt::acknowledge_python_interrupt() || core::bootstrap_interrupted();
         core::set_bootstrapping(false);
+        super::tools::runtime_ready()?;
         finish_console_stdin_operation()?;
         if core::is_shutting_down() {
             return Ok(());
@@ -190,8 +193,8 @@ impl Coordinator {
 
         match message {
             ServerMessage::PriorityReady => super::priority::consume_r_wakeup(),
-            ServerMessage::EvaluatePriority { .. } => {
-                unreachable!("priority commands are handled by ingress")
+            ServerMessage::EvaluatePriority { .. } | ServerMessage::Tools { .. } => {
+                unreachable!("concurrent commands are handled by ingress")
             }
             ServerMessage::Evaluate { language, source } => {
                 self.r.check_interrupts();
@@ -291,6 +294,7 @@ fn evaluate_cell(
     // The controller can now admit reentrant R work without it starting idle
     // ahead of this cell and consuming an interrupt addressed to the cell.
     core::send_worker_message(&WorkerMessage::CellStarted)?;
+    super::tools::begin_cell();
     let nul_error = match cell.language {
         Language::R if cell.source.contains('\0') => Some("Error: R source cannot contain NUL\n"),
         Language::Sql if cell.source.contains('\0') => {
@@ -323,6 +327,7 @@ fn evaluate_cell(
         }
         result
     };
+    super::tools::finish_cell()?;
     core::finish_cell();
     finish_console_stdin_operation()?;
     if result.is_ok() && !core::is_shutting_down() {

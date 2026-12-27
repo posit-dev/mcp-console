@@ -9,7 +9,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use serde_json::{Map, Value};
 
 use super::ConsoleServer;
-use crate::cell::Languages;
+use crate::cell::{Interface, Languages};
 use crate::settings::{PythonChoice, Resolution, SandboxSettings};
 
 /// Requested interface and preparation mode, never discovered runtime availability.
@@ -65,7 +65,7 @@ impl PythonSelection {
 
 /// Render editable configuration without creating a server or starting runtimes.
 pub(crate) fn materialized_tool(
-    languages: Languages,
+    interface: Interface,
     python: Option<&PythonChoice>,
     policy: &SandboxSettings,
     no_sandbox: bool,
@@ -74,7 +74,7 @@ pub(crate) fn materialized_tool(
     apply_overrides: bool,
 ) -> crate::settings::Tool {
     let profile = Profile {
-        languages,
+        languages: interface.visible,
         builtin: true,
         timeout: tool.enabled("timeout_ms"),
         uses_client_profile,
@@ -86,15 +86,16 @@ pub(crate) fn materialized_tool(
     } else {
         crate::settings::Tool::default()
     };
-    tool.instructions.get_or_insert_with(|| profile.summary());
+    let summary = profile.summary();
     tool.description
-        .get_or_insert_with(|| profile.description(&profile.summary(), policy, no_sandbox));
-    let mut schema = parameter_schema(languages);
+        .get_or_insert_with(|| profile.description(&summary, policy, no_sandbox));
+    tool.instructions.get_or_insert(summary);
+    let mut schema = parameter_schema(interface);
     let fields = schema
         .get_mut("properties")
         .and_then(Value::as_object_mut)
         .expect("schema properties");
-    profile.configure_fields(fields);
+    profile.configure_fields(fields, interface);
     // Saved selections and policies can change on the next launch. Preserve
     // explicit overrides, but leave generated Python guidance regenerable.
     if let Some(python) = fields.get_mut("python") {
@@ -108,8 +109,20 @@ pub(crate) fn materialized_tool(
 }
 
 impl ConsoleServer {
+    /// MCP and integrator clients share the editable declaration. Keep the
+    /// worker's complete snapshot for recording and generation changes.
+    pub(super) fn present_requirements(&self, mut snapshot: Value) -> Value {
+        retain_requirements(
+            snapshot["requirements"]
+                .as_object_mut()
+                .expect("requirements declaration"),
+            self.interface.enabled,
+        );
+        snapshot
+    }
+
     pub(super) fn configured_presentation(
-        languages: Languages,
+        interface: Interface,
         builtin: bool,
         python: Option<&PythonChoice>,
         policy: &SandboxSettings,
@@ -118,17 +131,15 @@ impl ConsoleServer {
         tool: &crate::settings::Tool,
     ) -> Result<(ToolRouter<Self>, String), String> {
         let profile = Profile {
-            languages,
+            languages: interface.visible,
             builtin,
             timeout: tool.enabled("timeout_ms"),
             uses_client_profile,
             python: PythonSelection::capture(python),
             python_requirements: tool.enabled("requirements.python"),
         };
-        let instructions = tool
-            .instructions
-            .clone()
-            .unwrap_or_else(|| profile.summary());
+        // A launcher can override instructions independently of the tool opening.
+        let summary = profile.summary();
         let mut router = Self::tool_router();
         let send = router
             .map
@@ -138,23 +149,23 @@ impl ConsoleServer {
         send.attr.description = Some(
             tool.description
                 .clone()
-                .unwrap_or_else(|| profile.description(&profile.summary(), policy, no_sandbox))
+                .unwrap_or_else(|| profile.description(&summary, policy, no_sandbox))
                 .into(),
         );
-        let mut schema = parameter_schema(languages);
+        let mut schema = parameter_schema(interface);
         let properties = schema
             .get_mut("properties")
             .and_then(Value::as_object_mut)
             .expect("send schema must have object properties");
-        profile.configure_fields(properties);
+        profile.configure_fields(properties, interface);
         tool.configure_schema(&mut schema)?;
         send.attr.input_schema = Arc::new(schema);
-        Ok((router, instructions))
+        Ok((router, tool.instructions.clone().unwrap_or(summary)))
     }
 }
 
 /// Shared by configuration discovery and MCP presentation so both validate the same fields.
-pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
+pub(crate) fn parameter_schema(interface: Interface) -> Map<String, Value> {
     let mut schema =
         (*rmcp::handler::server::common::schema_for_input::<super::arguments::SendArguments>()
             .expect("send arguments must have a valid input schema"))
@@ -172,13 +183,13 @@ pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
         values.retain(|value| !value.is_null());
     }
     // Omission carries meaning for get/reset. Do not advertise payload defaults.
-    for property in properties
+    let requirements = properties
         .get_mut("requirements")
         .and_then(|requirements| requirements.get_mut("properties"))
         .and_then(Value::as_object_mut)
-        .expect("requirements schema properties")
-        .values_mut()
-    {
+        .expect("requirements schema properties");
+    retain_requirements(requirements, interface.enabled);
+    for property in requirements.values_mut() {
         property
             .as_object_mut()
             .expect("requirement property schema")
@@ -186,15 +197,30 @@ pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
     }
     // Configured fields stay visible even when an interpreter is unavailable.
     for (field, enabled) in [
-        ("r", languages.r),
-        ("python", languages.python),
-        ("sql", languages.sql),
+        ("r", interface.visible.r),
+        ("python", interface.visible.python),
+        ("sql", interface.visible.sql),
     ] {
         if !enabled {
             properties.shift_remove(field);
         }
     }
     schema
+}
+
+/// The complete MCP declaration must also be a valid `set` payload.
+fn retain_requirements(fields: &mut Map<String, Value>, enabled: Languages) {
+    if !enabled.r {
+        fields.shift_remove("r");
+    }
+    if !enabled.python {
+        for field in ["python", "python_version", "exclude_newer"] {
+            fields.shift_remove(field);
+        }
+    }
+    if !enabled.sql {
+        fields.shift_remove("duckdb");
+    }
 }
 
 impl Profile {
@@ -221,115 +247,102 @@ impl Profile {
             > 1
     }
 
-    fn summary(&self) -> String {
-        let names = if self.languages.r && self.languages.python && self.languages.sql {
-            "R, Python, and SQL".to_string()
-        } else {
-            self.languages
-                .fields()
-                .iter()
-                .map(|field| match *field {
-                    "r" => "R",
-                    "python" => "Python",
-                    "sql" => "SQL",
-                    _ => unreachable!(),
-                })
-                .collect::<Vec<_>>()
-                .join(" and ")
-        };
-        if !self.builtin {
-            return format!("Persistent custom-worker {names} REPL. {}", sections::REUSE);
+    fn language_names(&self) -> String {
+        if !self.restricted_guidance() {
+            return "R, Python, and SQL".to_string();
         }
-        format!(
-            "Persistent {names} REPL {} {}",
-            sections::BUILTIN_SCOPE,
-            sections::REUSE
-        )
+        self.languages
+            .fields()
+            .iter()
+            .map(|field| match *field {
+                "r" => "R",
+                "python" => "Python",
+                "sql" => "SQL",
+                _ => unreachable!(),
+            })
+            .collect::<Vec<_>>()
+            .join(" and ")
+    }
+
+    fn summary(&self) -> String {
+        let names = self.language_names();
+        let intro = if self.builtin {
+            sections::builtin_summary(&names)
+        } else {
+            format!("Persistent custom-worker {names} REPL.")
+        };
+        [intro.as_str(), sections::REUSE].join(" ")
     }
 
     fn description(&self, summary: &str, policy: &SandboxSettings, no_sandbox: bool) -> String {
-        let mut description = summary.to_string();
-        description.push_str("\n\nSend one complete ");
-        description.push_str(&self.languages.cell_fields());
-        description.push_str(sections::SEND_WORKFLOW);
+        let cell = format!(
+            "Send one complete {} cell per call.",
+            self.languages.cell_fields()
+        );
+        let mut paragraphs = vec![summary.to_owned()];
         if self.builtin {
-            description.push_str(sections::DISPLAY);
-            description.push_str("\n\n");
-            description.push_str(&self.language_guidance());
+            paragraphs.push([cell.as_str(), sections::DISPLAY].join(" "));
+            paragraphs.push(self.language_guidance());
+            if self.languages.sql {
+                paragraphs.push(sections::SQL_FILES.to_owned());
+            }
         } else {
-            description.push_str("\n\n");
-            description.push_str(if self.restricted_guidance() {
+            paragraphs.push(cell);
+            let mut guidance = vec![if self.restricted_guidance() {
                 sections::CUSTOM_SELECTED_CAPABILITIES
             } else {
                 sections::CUSTOM_CAPABILITIES
-            });
+            }];
             if self.multiple_languages() {
-                description.push_str(sections::CUSTOM_SWITCHING);
+                guidance.push(sections::CUSTOM_SWITCHING);
             }
+            paragraphs.push(guidance.join(" "));
         }
-        description.push_str("\n\n");
-        description.push_str(sections::SEND_ORDERING);
-        description.push(' ');
-        if self.timeout {
-            description.push_str(sections::POLLING);
-            description.push_str(sections::DEFAULTS);
+        let polling = if self.timeout {
+            sections::POLLING
         } else {
-            description.push_str(sections::POLLING_DEFAULT_TIMEOUT);
-        }
-        description.push_str("\n\n");
-        description.push_str(sections::OUTPUT);
-        description.push_str("\n\n");
-        description.push_str(&description_for_launch(
+            sections::POLLING_DEFAULT_TIMEOUT
+        };
+        paragraphs.push([sections::SEND_ORDERING, polling].join(" "));
+        paragraphs.push(sections::OUTPUT.to_owned());
+        paragraphs.push(description_for_launch(
             policy,
             no_sandbox,
             self.uses_client_profile,
         ));
-        description
+        paragraphs.join("\n\n")
     }
 
     fn language_guidance(&self) -> String {
-        let mut guidance = String::new();
+        if self.languages.r && self.languages.python {
+            let workflow = sections::bridge_workflow(&self.language_names());
+            return [sections::SWITCHING, &workflow].join(" ");
+        }
+        let mut parts = Vec::new();
         if self.multiple_languages() {
-            guidance.push_str(sections::SWITCHING);
-            if self.languages.r && self.languages.python {
-                guidance.push_str(if self.languages.sql {
-                    sections::R_PYTHON_SQL_CELLS
-                } else {
-                    sections::R_PYTHON_CELLS
-                });
-                guidance.push_str(sections::R_PYTHON_WORKFLOW);
-            }
-            guidance.push(' ');
+            parts.push(sections::SWITCHING);
         }
-        if !(self.languages.r && self.languages.python) {
-            for (enabled, section) in [
-                (self.languages.sql, sections::SQL_SELECTION),
-                (self.languages.r, sections::R_SELECTION),
-                (self.languages.python, sections::PYTHON_SELECTION),
-            ] {
-                if enabled {
-                    guidance.push_str(section);
-                }
-            }
-        }
-        guidance.truncate(guidance.trim_end().len());
         if self.languages.sql {
-            guidance.push_str("\n\n");
-            guidance.push_str(sections::SQL_FILES);
-            guidance.truncate(guidance.trim_end().len());
+            parts.push(sections::SQL_SELECTION);
         }
-        guidance
+        if self.languages.r {
+            parts.push(sections::R_SELECTION);
+        }
+        if self.languages.python {
+            parts.push(sections::PYTHON_SELECTION);
+        }
+        parts.join(" ")
     }
 
-    fn configure_fields(&self, properties: &mut Map<String, Value>) {
+    fn configure_fields(&self, properties: &mut Map<String, Value>, interface: Interface) {
         if self.builtin {
             for (field, description) in [
-                ("r", r_description_for(self.languages)),
+                ("r", r_description_for(interface)),
                 (
                     "python",
-                    python_description_for(self.languages, &self.python, self.python_requirements),
+                    python_description_for(interface, &self.python, self.python_requirements),
                 ),
-                ("sql", sql_description_for(self.languages)),
+                ("sql", sql_description_for(interface)),
             ] {
                 if let Some(property) = properties.get_mut(field) {
                     property["description"] = description.into();
@@ -347,11 +360,11 @@ impl Profile {
             }
         }
         if self.restricted_guidance() {
-            properties["stdin"]["description"] =
-                format!("{}{}", sections::STDIN_SELECTED, sections::STDIN_ORDERING).into();
-            properties["control"]["description"] = control_description_for(false).into();
+            properties["control"]["description"] = [sections::CONTROL, sections::RESTART_SELECTED]
+                .join(" ")
+                .into();
         }
-        requirements::configure(properties, self.languages, self.builtin);
+        requirements::configure(properties, interface, self.builtin);
     }
 }
 
@@ -361,88 +374,104 @@ pub(super) fn timeout_description() -> String {
 }
 
 pub(super) fn r_description() -> String {
-    r_description_for(Languages::all())
+    r_description_for(Interface::all())
 }
 
-fn r_description_for(languages: Languages) -> String {
-    let mut description = sections::R_RUNTIME.to_string();
+fn r_description_for(interface: Interface) -> String {
+    let languages = interface.visible;
+    let mut parts = vec![sections::R_RUNTIME];
     if languages.python {
-        description.push_str(sections::R_BRIDGE);
+        parts.push(sections::R_BRIDGE);
     }
     if languages.sql {
-        description.push_str(sections::R_SQL);
+        parts.push(if interface.enabled.python {
+            sections::R_SQL
+        } else {
+            sections::R_SQL_NATIVE
+        });
+        parts.push(sections::R_SQL_RESULTS);
     }
-    description.push_str(sections::R_PLOTS);
-    description.push(' ');
-    description.push_str(sections::R_SCRIPT.trim_end());
-    description
+    parts.extend([sections::R_PLOTS, sections::R_SCRIPT]);
+    parts.join(" ")
 }
 
 pub(super) fn python_description() -> String {
     python_description_for(
-        Languages::all(),
+        Interface::all(),
         &PythonSelection::Managed(crate::settings::ManagedPythonSettings::default().resolution),
         true,
     )
 }
 
 fn python_description_for(
-    languages: Languages,
+    interface: Interface,
     python: &PythonSelection,
     requirements_visible: bool,
 ) -> String {
-    let mut description = sections::PYTHON_RUNTIME.to_string();
-    description.push_str(python.guidance(requirements_visible));
+    let languages = interface.visible;
+    let mut parts = vec![
+        sections::PYTHON_RUNTIME,
+        python.guidance(requirements_visible),
+    ];
     if languages.r {
-        description.push_str(sections::PYTHON_BRIDGE);
+        parts.push(sections::PYTHON_BRIDGE);
     }
     if languages.sql {
-        description.push_str(sections::PYTHON_SQL);
-        if languages.r {
-            description.push_str(sections::PYTHON_SQL_R);
-            description.push_str(sections::PYTHON_SQL_CONNECTION);
+        parts.push(if interface.enabled.r {
+            sections::PYTHON_SQL
         } else {
-            description.push_str(sections::PYTHON_SQL_CONNECTION_SELECTED);
+            sections::PYTHON_SQL_NATIVE
+        });
+        parts.push(sections::PYTHON_SQL_RESULTS);
+        if interface.enabled.r {
+            parts.push(if languages.r {
+                sections::PYTHON_SQL_R
+            } else {
+                sections::PYTHON_SQL_BRIDGED
+            });
         }
+        parts.push(sections::PYTHON_SQL_FRAMES);
     }
-    description.push_str(sections::PYTHON_PLOTS);
+    parts.push(sections::PYTHON_PLOTS);
     if languages.r {
-        description.push_str(sections::PYTHON_R_PLOTS);
+        parts.push(sections::PYTHON_R_PLOTS);
     }
-    description
+    parts.join(" ")
 }
 
 pub(super) fn sql_description() -> String {
-    sql_description_for(Languages::all())
+    sql_description_for(Interface::all())
 }
 
-fn sql_description_for(languages: Languages) -> String {
-    let mut description = sections::SQL_RUNTIME.to_string();
-    if languages.r {
-        description.push_str(sections::SQL_R_FRAMES);
+fn sql_description_for(interface: Interface) -> String {
+    let mut parts = vec![sections::SQL_RUNTIME];
+    // With one provider, its source field already explains result retrieval
+    // when visible. SQL alone cannot call the native helper.
+    if interface.enabled.r && interface.enabled.python {
+        parts.extend([
+            sections::SQL_FETCH,
+            sections::SQL_ROWS,
+            sections::SQL_TRANSFER,
+        ]);
     }
-    if languages.r {
-        description.push_str(sections::SQL_R_STATEMENTS);
+    parts.push(sections::SQL_DRIVER);
+    if interface.visible.r {
+        parts.push(sections::SQL_R);
     }
-    description.push_str(sections::SQL_OPERATIONS);
-    description
+    parts.push(sections::SQL_OPERATIONS);
+    parts.join(" ")
 }
 
 pub(super) fn control_description() -> String {
-    control_description_for(true)
+    [sections::CONTROL, sections::RESTART].join(" ")
 }
 
-fn control_description_for(full: bool) -> String {
-    format!(
-        "{}{}{}",
-        sections::CONTROL_START,
-        sections::INTERRUPT,
-        if full {
-            sections::CONTROL_END
-        } else {
-            sections::CONTROL_END_SELECTED
-        }
-    )
+pub(super) fn stdin_description() -> String {
+    sections::STDIN.to_owned()
+}
+
+pub(super) fn requirements_description() -> String {
+    requirements::DESCRIPTION.to_owned()
 }
 
 fn description_for_launch(
@@ -451,10 +480,10 @@ fn description_for_launch(
     uses_client_profile: bool,
 ) -> String {
     if uses_client_profile {
-        return "The sandbox base comes from Codex metadata on the first send, or the configured fallback (default: read_only). Missing metadata is silent; malformed metadata warns on server stderr. Explicit Console permissions apply to the selected base. Full access disables Console's sandbox. Reconnect to change client permissions. Package preparation has separate permissions unless sandboxing is disabled; use only trusted dependencies.".into();
+        return sections::CLIENT_PROFILE.to_owned();
     }
     if no_sandbox {
-        return "Evaluated code runs without a sandbox, with the server's permissions, including filesystem and network access. Package preparation may execute installation or build code; use only trusted dependencies.".into();
+        return sections::NO_SANDBOX.to_owned();
     }
     let network_access = if policy.contains_key("proxy") {
         "can access the network subject to the launcher's proxy settings"
@@ -502,10 +531,9 @@ fn description_for_launch(
         }
     );
     format!(
-        "Evaluated code can read host files subject to configured restrictions and {network_access}. {writable}. Package preparation may execute installation or build code with separate filesystem and network permissions; use only trusted dependencies."
+        "Evaluated code can read host files subject to configured restrictions and {network_access}. \
+         {writable}. \
+         Package preparation may execute installation or build code with separate filesystem \
+         and network permissions; use only trusted dependencies."
     )
-}
-
-pub(super) fn stdin_description() -> String {
-    format!("{}{}", sections::STDIN_START, sections::STDIN_ORDERING)
 }

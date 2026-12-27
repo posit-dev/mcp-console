@@ -535,6 +535,13 @@ impl Client {
                 .runtime
                 .spawn(spec, self.0.output.clone(), on_started, || {
                     on_ready()?;
+                    let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
+                    if lifecycle.generation.is(&generation)
+                        && let Some(handle) = lifecycle.worker_connection()
+                    {
+                        lifecycle.tools.attach(handle.commands())?;
+                    }
+                    drop(lifecycle);
                     if let Some(startup) = startup.as_ref() {
                         startup.transport_ready.store(true, Ordering::Release);
                     }
