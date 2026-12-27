@@ -1459,21 +1459,40 @@ class WindowsConsole(unittest.TestCase):
     def test_incompatible_python_preserves_running_r(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        # This Python can run the inspection, but R cannot load its DLL.
+        # uv exposes both a patch directory and a minor-version junction.
+        # Ask it for the installed interpreter and check the actual process.
+        request = "cpython-3.14-windows-x86-none"
+        env = os.environ | {"UV_PYTHON_INSTALL_DIR": directory.name}
         subprocess.run(
-            [
-                "uv",
-                "python",
-                "install",
-                "cpython-3.14-windows-x86-none",
-                "--install-dir",
-                directory.name,
-                "--no-bin",
-                "--no-registry",
-            ],
+            ["uv", "python", "install", request, "--no-bin", "--no-registry"],
+            env=env,
             check=True,
         )
-        (python,) = Path(directory.name).glob("cpython-*/python.exe")
+        python = Path(
+            subprocess.check_output(
+                [
+                    "uv",
+                    "python",
+                    "find",
+                    "--no-project",
+                    "--managed-python",
+                    "--resolve-links",
+                    request,
+                ],
+                env=env,
+                text=True,
+            ).strip()
+        )
+        self.assertTrue(python.is_relative_to(Path(directory.name).resolve()))
+        platform = subprocess.check_output(
+            [
+                python,
+                "-ISc",
+                "import struct, sysconfig; print(sysconfig.get_platform(), struct.calcsize('P') * 8)",
+            ],
+            text=True,
+        )
+        self.assertEqual(platform.strip(), "win32 32")
         session = Session(
             preinstalled_r_environment(),
             python=python,
