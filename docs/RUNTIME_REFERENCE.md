@@ -214,6 +214,9 @@ In Python, save `connection_handle = _console.sql_connection()` and use that han
 
 User connections remain user-owned.
 Reset does not close them, commit their transactions, or discard the managed catalog.
+This also applies to a connection selected and then reset inside a driver hook.
+If a hook claims the private DuckDB connection R needs to render a result, the statement can succeed while the preview fails.
+Console does not replay the statement.
 Do not disconnect Console's managed connection.
 A closed selected connection remains selected and reports its driver's errors until reset or reselection.
 

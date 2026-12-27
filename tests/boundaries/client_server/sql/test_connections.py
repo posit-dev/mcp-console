@@ -120,39 +120,45 @@ def test_dbi_getter_keeps_selection_made_during_connect(
 ) -> Transcript:
     with McpClient(binary, execution.serve()) as client:
         client.initialize_and_list_tools()
-        client.expect(
-            # fmt: r
-            r=code("""
-                invisible(suppressMessages(trace(
-                  "dbConnect",
-                  where = asNamespace("DBI"),
-                  print = FALSE,
-                  exit = quote({
-                    if (!exists("selected", envir = .GlobalEnv, inherits = FALSE)) {
-                      selected <<- returnValue()
-                      managed <<- .console$sql_connection()
-                      .console$sql_connection(selected)
-                      DBI::dbExecute(selected, "SET enable_progress_bar = true")
-                      pending <<- DBI::dbSendQuery(selected, "SELECT 42 AS answer")
-                    }
-                  })
-                )))
-                stopifnot(
-                  identical(.console$sql_connection(), selected),
-                  DBI::dbIsValid(selected),
-                  identical(as.integer(DBI::dbFetch(pending)$answer), 42L)
-                )
-                invisible(DBI::dbClearResult(pending))
-                setting <- "SELECT current_setting('enable_progress_bar') AS enabled"
-                stopifnot(isTRUE(DBI::dbGetQuery(selected, setting)$enabled))
-                .console$sql_connection(NULL)
-                stopifnot(
-                  identical(.console$sql_connection(), managed),
-                  DBI::dbIsValid(managed),
-                  DBI::dbIsValid(selected)
-                )
-                """),
-        )
+        for session in ("selected", "reset"):
+            client.expect(
+                session=session, r="reset <- " + str(session == "reset").upper()
+            )
+            client.expect(
+                session=session,
+                # fmt: r
+                r=code("""
+                    invisible(suppressMessages(trace(
+                      "dbConnect",
+                      where = asNamespace("DBI"),
+                      print = FALSE,
+                      exit = quote({
+                        if (!exists("selected", envir = .GlobalEnv, inherits = FALSE)) {
+                          selected <<- returnValue()
+                          managed <<- .console$sql_connection()
+                          .console$sql_connection(selected)
+                          DBI::dbExecute(selected, "SET enable_progress_bar = true")
+                          pending <<- DBI::dbSendQuery(selected, "SELECT 42 AS answer")
+                          if (reset) .console$sql_connection(NULL)
+                        }
+                      })
+                    )))
+                    stopifnot(
+                      identical(.console$sql_connection(), if (reset) managed else selected),
+                      DBI::dbIsValid(selected),
+                      identical(as.integer(DBI::dbFetch(pending)$answer), 42L)
+                    )
+                    invisible(DBI::dbClearResult(pending))
+                    setting <- "SELECT current_setting('enable_progress_bar') AS enabled"
+                    stopifnot(isTRUE(DBI::dbGetQuery(selected, setting)$enabled))
+                    .console$sql_connection(NULL)
+                    stopifnot(
+                      identical(.console$sql_connection(), managed),
+                      DBI::dbIsValid(managed),
+                      DBI::dbIsValid(selected)
+                    )
+                    """),
+            )
         return client.finish()
 
 

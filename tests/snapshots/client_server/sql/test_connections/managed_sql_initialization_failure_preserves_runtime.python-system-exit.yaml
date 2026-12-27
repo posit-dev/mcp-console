@@ -13,11 +13,12 @@ result:
     - type: text
       text: |
         Traceback (most recent call last):
-          File "<string>", line 370, in dispatch
+          File "<string>", line 376, in dispatch
           File "<string>", line 802, in _mcp_console_without_automatic_resolution
-          File "<string>", line 360, in _dispatch
-          File "<string>", line 444, in _select_native_connection
-          File "<string>", line 422, in _ensure_native_connection
+          File "<string>", line 366, in _dispatch
+          File "<string>", line 467, in _select_native_connection
+          File "<string>", line 417, in _ensure_native_connection
+          File "<string>", line 446, in _open_native_connection
           File "<workspace>/sitecustomize.py", line 25, in observed_connect
             raise SystemExit("optional SQL warmup failed")
         SystemExit: optional SQL warmup failed

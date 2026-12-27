@@ -3,6 +3,7 @@ base::local(
     managed_connection <- NULL
     rendering_connection <- NULL
     selected_connection <- NULL
+    opening_claims <- NULL
     last_result <- NULL
     result_epoch <- 0
     source <- NULL
@@ -26,12 +27,13 @@ base::local(
       envir = globalenv()
     )
 
-    unclaimed <- function(connection) {
-      !identical(connection, managed_connection) &&
-        !identical(connection, selected_connection)
-    }
-
     open_connection <- function(config = list()) {
+      # A reset changes selection without returning ownership. Nested opens
+      # share these references only until the outer driver call finishes.
+      if (is.null(opening_claims)) {
+        on.exit(opening_claims <<- NULL)
+        opening_claims <<- list(selected_connection)
+      }
       config$extension_directory <- .Call(
         "mcp_console_duckdb_extension_directory"
       )
@@ -48,38 +50,45 @@ base::local(
           environment_scan = TRUE
         )
       )
-      # A dbConnect hook can return a selected or nested managed connection.
-      # Leave its settings and pending results alone. dbExecute can also run
-      # hooks, so check ownership again before adoption or cleanup.
-      if (!unclaimed(connection)) {
-        return(connection)
+      claimed <- function() {
+        identical(connection, managed_connection) ||
+          any(vapply(opening_claims, identical, logical(1L), y = connection))
+      }
+      # Even SET can replace unread results. A driver hook can also claim
+      # the connection during setup, including when setup fails.
+      if (claimed()) {
+        return(NULL)
       }
       complete <- FALSE
-      on.exit({
-        if (!complete && unclaimed(connection)) {
-          tryCatch(
-            DBI::dbDisconnect(connection),
-            error = function(condition) {
-              cat(
-                "Error closing SQL connection: ",
-                conditionMessage(condition),
-                "\n",
-                sep = ""
-              )
-            }
-          )
-        }
-      })
+      on.exit(
+        {
+          if (!complete && !claimed()) {
+            tryCatch(
+              DBI::dbDisconnect(connection),
+              error = function(condition) {
+                cat(
+                  "Error closing SQL connection: ",
+                  conditionMessage(condition),
+                  "\n",
+                  sep = ""
+                )
+              }
+            )
+          }
+        },
+        add = TRUE,
+        after = FALSE
+      )
       DBI::dbExecute(connection, "SET enable_progress_bar = false")
       complete <- TRUE
-      connection
+      if (!claimed()) connection
     }
 
     ensure_managed_connection <- function() {
       if (is.null(managed_connection)) {
         connection <- open_connection()
         # A load hook may already have obtained and used the managed catalog.
-        if (unclaimed(connection)) {
+        if (!is.null(connection)) {
           if (is.null(managed_connection)) {
             managed_connection <<- connection
           } else {
@@ -97,6 +106,9 @@ base::local(
         rendering_connection <<- open_connection(
           config = list(preserve_insertion_order = "true")
         )
+        if (is.null(rendering_connection)) {
+          stop("SQL result rendering requires a private DuckDB connection")
+        }
       }
       rendering_connection
     }
@@ -124,6 +136,9 @@ base::local(
         stop("`connection` must be a valid DBIConnection or NULL")
       }
       if (explicit) {
+        if (!is.null(opening_claims)) {
+          opening_claims[[length(opening_claims) + 1L]] <<- connection
+        }
         close_last_result()
         invisible(.Call("mcp_console_sql_use_r"))
       }

@@ -97,41 +97,49 @@ def test_getter_keeps_selection_made_during_duckdb_connect(
         with sql_client(
             binary, execution, managed_environment(root), root, arguments=DUCKDB_ONLY
         ) as client:
-            client.expect(
-                # fmt: python
-                python=code("""
-                    import duckdb
+            for session in ("selected", "reset"):
+                client.expect(session=session, python=f"reset = {session == 'reset'}")
+                client.expect(
+                    session=session,
+                    # fmt: python
+                    python=code("""
+                        import duckdb
 
-                    connect = duckdb.connect
-
-
-                    def select_during_connect(*args, **kwargs):
-                        global managed, selected
-                        duckdb.connect = connect
-                        managed = _console.sql_connection()
-                        selected = connect(*args, **kwargs)
-                        selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
-                        _console.sql_connection(selected)
-                        selected.execute("SELECT answer FROM chosen")
-                        return selected
+                        connect = duckdb.connect
 
 
-                    duckdb.connect = select_during_connect
-                    assert _console.sql_connection() is selected
-                    assert selected.fetchall() == [(42,)]
-                    """),
-            )
-            client.expect(None, sql="SELECT answer FROM chosen")
-            client.expect(
-                # fmt: python
-                python=code("""
-                    assert _console.sql_connection() is selected
-                    assert _console.sql_last_result()["rows"] == [(42,)]
-                    _console.sql_connection(None)
-                    assert _console.sql_connection() is managed
-                    assert selected.execute("SELECT answer FROM chosen").fetchone() == (42,)
-                    """),
-            )
+                        def select_during_connect(*args, **kwargs):
+                            global managed, selected
+                            duckdb.connect = connect
+                            managed = _console.sql_connection()
+                            selected = connect(*args, **kwargs)
+                            selected.execute("CREATE TABLE chosen AS SELECT 42 AS answer")
+                            _console.sql_connection(selected)
+                            selected.execute("SELECT answer FROM chosen")
+                            if reset:
+                                _console.sql_connection(None)
+                            return selected
+
+
+                        duckdb.connect = select_during_connect
+                        assert _console.sql_connection() is (managed if reset else selected)
+                        assert selected.fetchall() == [(42,)]
+                        if reset:
+                            _console.sql_connection(selected)
+                        """),
+                )
+                client.expect(None, session=session, sql="SELECT answer FROM chosen")
+                client.expect(
+                    session=session,
+                    # fmt: python
+                    python=code("""
+                        assert _console.sql_connection() is selected
+                        assert _console.sql_last_result()["rows"] == [(42,)]
+                        _console.sql_connection(None)
+                        assert _console.sql_connection() is managed
+                        assert selected.execute("SELECT answer FROM chosen").fetchone() == (42,)
+                        """),
+                )
             return client.finish()
 
 
