@@ -234,7 +234,10 @@ An immediate evaluation has no foreground interval, so its gaps use `"omission_a
 When compaction removes an entire interval or prompt, its position and owner stay with the ordered preview.
 A zero-width range marks a gap when its combined notice appears elsewhere in the reply.
 The preview tracks visibility separately for retained logs and images so a shared omission notice can give its totals without exposing a private file path in either document.
-Recovery retains the combined totals and gaps in surviving output without accumulating a history of fully omitted intervals.
+Recovery keeps the combined totals and every gap in surviving output.
+An integrator can restart workers indefinitely without an MCP poll.
+Before response assembly, positions with no surviving content share a 16 KiB allowance per pending preview, in output order.
+Once the response is assembled, cancellation can release these positions because the journal already records them.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.

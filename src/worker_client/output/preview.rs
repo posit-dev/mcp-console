@@ -429,22 +429,44 @@ impl Preview {
         }
     }
 
-    /// Fully compacted intervals are already in the assembled result. A
-    /// retry keeps the combined total and all positions in retained output,
-    /// without accumulating a history of earlier cancelled submissions.
+    /// Integrator operations can keep returning output to MCP without a
+    /// single reply being assembled. Reserve one collection buffer for the
+    /// positions whose entire interval has left the pending preview. Keep
+    /// them in order, independently of the wire totals and visible content.
+    pub(super) fn bound_pending_gaps(&mut self) {
+        self.retain_gaps(COLLECT_BYTES / size_of::<Part>());
+    }
+
+    /// A cancelled delivery has already recorded the fully compacted intervals.
     pub(super) fn prune_replayed_gaps(&mut self) {
+        self.retain_gaps(0);
+    }
+
+    fn retain_gaps(&mut self, limit: usize) {
+        let mut gaps = self
+            .parts
+            .iter()
+            .filter(|part| matches!(part, Part::Boundary(Some(_))));
+        if gaps.nth(limit).is_none() {
+            return;
+        }
         let retained: BTreeSet<_> = self
             .parts
             .iter()
             .filter_map(|part| match part {
                 Part::Source(source) => Some(source.origin()),
                 Part::Summary(summary) => summary.origin,
+                Part::Notice(control) => control.origin,
                 _ => None,
             })
             .chain(self.omitted_image_origin)
             .collect();
+        let mut detached = 0;
         self.parts.retain(|part| match part {
-            Part::Boundary(Some(origin)) => retained.contains(origin),
+            Part::Boundary(Some(origin)) if !retained.contains(origin) => {
+                detached += 1;
+                detached <= limit
+            }
             _ => true,
         });
     }

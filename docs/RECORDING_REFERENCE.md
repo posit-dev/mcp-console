@@ -73,7 +73,9 @@ The paths grant no permission to read the host filesystem.
 It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
 If a worker fails during startup, its report includes the collected failure even when the bundle contains only a note.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
-When one notice covers several omissions, the report marks the gaps in each affected interval and the connection transcript gives the combined totals.
+When one notice covers several omissions, the report marks the gaps in each affected interval of the assembled preview and the connection transcript gives the combined totals.
+If many restarts accumulate before a poll, the pending preview can lose individual markers for notices it has discarded entirely.
+Their counts still contribute to the combined totals.
 Submissions without a numbered cell include immediate evaluations and rejected code.
 A returned image that could not be retained gets a placeholder.
 Console neither runs user code to build the report nor expands the full logs into it.

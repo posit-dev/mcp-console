@@ -754,6 +754,7 @@ impl ResponseDeliveryTarget {
         match self {
             Self::Operation(acknowledgment, changed, output) => {
                 response.preview.bind_call(ResultOrigin::Connection);
+                response.preview.bound_pending_gaps();
                 let _ = acknowledgment.send(ResponseAcknowledgment::Unclaimed(response));
                 changed.notify_waiters();
                 output.notify_observers();

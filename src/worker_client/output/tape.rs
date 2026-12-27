@@ -361,7 +361,7 @@ impl OutputTape {
         if let Some(recovered) = state.recovered.take() {
             prelude.extend_stream(recovered);
         }
-        state.recovered = Some(prelude);
+        state.store_recovery(prelude);
     }
 
     pub(in crate::worker_client) fn take_prelude(&self) -> Response {
@@ -487,10 +487,11 @@ impl OutputTape {
         let mut state = self.change();
         // Cancelled MCP controls can settle while an integrator still owns the
         // active cell. Preserve their order in one bounded response projection.
-        match state.recovered.as_mut() {
-            Some(recovered) => recovered.extend_logical_region(response),
-            None => state.recovered = Some(response),
+        if let Some(mut recovered) = state.recovered.take() {
+            recovered.extend_logical_region(response);
+            response = recovered;
         }
+        state.store_recovery(response);
     }
 }
 
@@ -567,6 +568,11 @@ impl DirectOutput {
 }
 
 impl OutputTapeState {
+    fn store_recovery(&mut self, mut response: Response) {
+        response.preview.bound_pending_gaps();
+        self.recovered = Some(response);
+    }
+
     fn retire_worker_output(&mut self) {
         self.seal(true);
         if let Some(output) = self.cell_output.take() {
