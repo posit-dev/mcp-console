@@ -26,10 +26,10 @@ import unittest
 import zipfile
 
 from windows_gate import Gate
+from support.bundles import bundle_path, extract_bundle_notices
 from support.checkpoints import wait_for_path, wait_for_checkpoint
 from support.installation import native_console
 from support.normalization import code
-from support.bundles import bundle_path, extract_bundle_notices
 from support.r import r_duckdb_snapshot_environment, r_test_environment
 from support.windows_mxc import requires_mxc
 from windows_distribution import NATIVE_SUFFIXES, inspect_artifacts
