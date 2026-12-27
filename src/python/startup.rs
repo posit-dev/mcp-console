@@ -91,11 +91,13 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
     if !site_initialized {
         return Ok(false);
     }
-    if !crate::sql::install_python_runtime()? {
-        return Ok(false);
-    }
-    if !crate::worker::r_available() {
-        super::library::configure_native_sql()?;
+    if crate::worker::enabled().sql {
+        if !crate::sql::install_python_runtime()? {
+            return Ok(false);
+        }
+        if !crate::worker::r_available() {
+            super::library::configure_native_sql()?;
+        }
     }
     if !super::library::configure_environment()? {
         return Err("Python environment setup failed; restart required".into());

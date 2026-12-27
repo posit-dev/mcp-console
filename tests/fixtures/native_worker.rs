@@ -510,7 +510,8 @@ fn native_probe() {
     };
     let (reader, writer) = crate::sideband::connect_from_env().expect("connect sideband");
     interrupt::normalize_signal().expect("normalize worker signal");
-    core::initialize(reader, writer.clone()).expect("initialize sideband");
+    let enabled = crate::cell::Languages::all();
+    core::initialize(reader, writer.clone(), enabled).expect("initialize sideband");
     let integration =
         Integration::new(None, Default::default()).expect("initialize native integration");
     writer
@@ -536,11 +537,13 @@ fn native_probe() {
             .expect("inspect initial environment");
         let candidate = crate::python::inspect_native(Path::new(&executables[1]), |_| Ok(()))
             .expect("inspect candidate environment");
-        crate::python::configure_native_worker_environment(Some(Path::new(
-            &std::env::var("TMPDIR").expect("native storage"),
-        )))
+        crate::python::configure_native_worker_environment(
+            Some(Path::new(&std::env::var("TMPDIR").expect("native storage"))),
+            enabled,
+        )
         .expect("configure native worker environment");
         let mut runtime = crate::python::Runtime::new(crate::local_runtime::WorkerSelection {
+            enabled,
             r_settings: Default::default(),
             automatic_python_resolution: false,
             r: false,

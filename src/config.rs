@@ -9,6 +9,8 @@ mod inline;
 mod yaml;
 
 pub struct Loaded {
+    /// Merged, normalized inputs for settings capture. Capture restores
+    /// the public spelling before exporting any configuration.
     pub value: Option<Value>,
     pub paths: Vec<PathBuf>,
 }
@@ -25,8 +27,7 @@ pub fn load(
     overrides: &[String],
     required: &[PathBuf],
 ) -> Result<Loaded, String> {
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
+    let mut layers = Layers::new(defaults)?;
     let mut sources = Vec::new();
     let mut identities = std::collections::HashSet::new();
     for path in paths {
@@ -63,46 +64,104 @@ pub fn load(
                 }
                 let source = std::fs::read_to_string(&absolute)
                     .map_err(|error| format!("cannot read '{}': {error}", path.display()))?;
-                let mut overlay =
+                let overlay =
                     yaml::load(&source).map_err(|error| format!("{}: {error}", path.display()))?;
-                normalize_layer(&mut overlay);
-                merge(
-                    value.get_or_insert_with(|| Value::Object(Map::new())),
-                    overlay,
-                );
+                layers.merge(normalize_layer(overlay));
                 sources.push(path.clone());
             }
         }
     }
-    apply_values(&mut value, overrides, "override")?;
     Ok(Loaded {
-        value,
+        value: layers.finish(overrides)?,
         paths: sources,
     })
 }
 
-fn apply_values(value: &mut Option<Value>, arguments: &[String], kind: &str) -> Result<(), String> {
-    for argument in arguments {
-        let (key, source) = argument
-            .split_once('=')
-            .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
-        let key = key.trim();
-        let context = |error| format!("invalid configuration {kind} '{key}': {error}");
-        let keys: Vec<_> = key.split('.').map(str::trim).collect();
-        if keys.iter().any(|key| key.is_empty()) {
-            return Err(context("expected a nonempty dotted key".into()));
+#[derive(Default)]
+struct Layers {
+    value: Option<Value>,
+    r_executable: RExecutable,
+}
+
+#[derive(Default)]
+enum RExecutable {
+    #[default]
+    Configured,
+    Caller,
+    Reset,
+}
+
+impl Layers {
+    fn new(defaults: &[String]) -> Result<Self, String> {
+        let mut layers = Self::default();
+        layers.assign(defaults, "default")?;
+        if layers
+            .value
+            .as_ref()
+            .is_some_and(|value| value.pointer("/r/executable").is_some())
+        {
+            layers.r_executable = RExecutable::Caller;
         }
-        let mut overlay = inline::parse(source).map_err(context)?;
-        for key in keys.into_iter().rev() {
-            overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
-        }
-        normalize_layer(&mut overlay);
-        merge(
-            value.get_or_insert_with(|| Value::Object(Map::new())),
-            overlay,
-        );
+        Ok(layers)
     }
-    Ok(())
+
+    fn merge(&mut self, overlay: Value) {
+        let value = self.value.get_or_insert_with(|| Value::Object(Map::new()));
+        if overlay.get("r") == Some(&Value::Null) {
+            self.r_executable = RExecutable::Reset;
+        } else if overlay.pointer("/r/executable").is_some() {
+            self.r_executable = RExecutable::Configured;
+        }
+        merge(value, overlay);
+    }
+
+    fn finish(mut self, overrides: &[String]) -> Result<Option<Value>, String> {
+        self.assign(overrides, "override")?;
+        let Some(mut value) = self.value else {
+            return Ok(None);
+        };
+        // The R adapter's launch preference yields to an opt-out. An
+        // executable explicitly supplied by a file or override must conflict.
+        if value.pointer("/r/enabled") == Some(&Value::Bool(false)) {
+            match self.r_executable {
+                RExecutable::Caller => {
+                    value["r"]
+                        .as_object_mut()
+                        .unwrap()
+                        .shift_remove("executable");
+                }
+                // A later r.enabled assignment replaced the null node. Keep
+                // the reset when an adapter edits and re-enables R.
+                RExecutable::Reset => value["r"]["executable"] = Value::Null,
+                RExecutable::Configured => {}
+            }
+        }
+        Ok(Some(value))
+    }
+
+    fn assign(&mut self, arguments: &[String], kind: &str) -> Result<(), String> {
+        for argument in arguments {
+            self.merge(assignment(argument, kind)?);
+        }
+        Ok(())
+    }
+}
+
+fn assignment(argument: &str, kind: &str) -> Result<Value, String> {
+    let (key, source) = argument
+        .split_once('=')
+        .ok_or_else(|| format!("invalid configuration {kind}: expected KEY=VALUE"))?;
+    let key = key.trim();
+    let context = |error| format!("invalid configuration {kind} '{key}': {error}");
+    let keys: Vec<_> = key.split('.').map(str::trim).collect();
+    if keys.iter().any(|key| key.is_empty()) {
+        return Err(context("expected a nonempty dotted key".into()));
+    }
+    let mut overlay = inline::parse(source).map_err(context)?;
+    for key in keys.into_iter().rev() {
+        overlay = Value::Object(Map::from_iter([(key.to_string(), overlay)]));
+    }
+    Ok(normalize_layer(overlay))
 }
 
 /// Select one public configuration document from the launch environment.
@@ -114,39 +173,24 @@ pub fn load_environment(
 ) -> Result<Value, String> {
     let source = std::env::var(name)
         .map_err(|error| format!("cannot read configuration environment '{name}': {error}"))?;
-    let mut overlay = yaml::load(&source)
+    let overlay = yaml::load(&source)
         .map_err(|error| format!("configuration environment '{name}': {error}"))?;
-    normalize_layer(&mut overlay);
-    let mut value = None;
-    apply_values(&mut value, defaults, "default")?;
-    merge(
-        value.get_or_insert_with(|| Value::Object(Map::new())),
-        overlay,
-    );
-    apply_values(&mut value, overrides, "override")?;
-    Ok(value.expect("selected configuration document"))
+    let mut layers = Layers::new(defaults)?;
+    layers.merge(normalize_layer(overlay));
+    Ok(layers
+        .finish(overrides)?
+        .expect("selected configuration document"))
 }
 
-// Normalize equivalent forms before merging each input layer. Keep canonical
-// mappings for typed capture and exports, so shorthands retain ordinary merging.
-fn normalize_layer(value: &mut Value) {
+// Files, CLI assignments and the saved starter have the same merge semantics.
+fn normalize_layer(mut value: Value) -> Value {
     if let Some(r) = value.get_mut("r")
         && r.is_string()
     {
         *r = serde_json::json!({"executable": r.take()});
     }
-    if let Some(python) = value.get_mut("python")
-        && let Some(mapping) = python.as_object()
-    {
-        let selector = ["existing", "managed", "first_available"]
-            .into_iter()
-            .find(|key| mapping.contains_key(*key));
-        let field = ["packages", "version", "resolution"]
-            .into_iter()
-            .find(|key| mapping.contains_key(*key));
-        if selector.is_none() && (field.is_some() || mapping.is_empty()) {
-            *python = serde_json::json!({"managed": python.take()});
-        }
+    if let Some(python) = value.get_mut("python").filter(|p| !p.is_null()) {
+        *python = python_layer(python.take());
     }
     for path in ["/sandbox", "/resolver/sandbox"] {
         let Some(policy) = value.pointer_mut(path).and_then(Value::as_object_mut) else {
@@ -174,6 +218,32 @@ fn normalize_layer(value: &mut Value) {
             None => {}
         }
     }
+    value
+}
+
+// Internally a path replaces only the selection. A switch alone leaves it
+// untouched, {} selects managed Python, and a whole-node null clears both.
+fn python_layer(mut selection: Value) -> Value {
+    let mut layer = serde_json::json!({});
+    if let Some(fields) = selection.as_object_mut() {
+        if let Some(enabled) = fields.shift_remove("enabled") {
+            layer["enabled"] = enabled;
+            if fields.is_empty() {
+                return layer;
+            }
+        }
+        let selector = ["existing", "managed", "first_available"]
+            .iter()
+            .any(|key| fields.contains_key(*key));
+        let managed = ["packages", "version", "resolution"]
+            .iter()
+            .any(|key| fields.contains_key(*key));
+        if !selector && (managed || fields.is_empty()) {
+            selection = serde_json::json!({"managed": selection});
+        }
+    }
+    layer["selection"] = selection;
+    layer
 }
 
 /// Objects merge recursively; arrays, scalars, and null replace the old value.

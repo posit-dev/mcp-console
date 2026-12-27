@@ -16,7 +16,7 @@ pub(crate) struct Cell {
 // Internal eval configuration; intentionally not exposed through the CLI.
 pub(crate) const LANGUAGES_ENV: &str = "MCP_CONSOLE_LANGUAGES";
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Languages {
     pub(crate) r: bool,
@@ -24,7 +24,51 @@ pub(crate) struct Languages {
     pub(crate) sql: bool,
 }
 
+/// Source visibility can be narrower than the providers available to SQL,
+/// the language bridges, requirements and integrator control.
+#[derive(Clone, Copy)]
+pub(crate) struct Interface {
+    pub(crate) visible: Languages,
+    pub(crate) enabled: Languages,
+}
+
+impl Interface {
+    pub(crate) fn all() -> Self {
+        Self {
+            visible: Languages::all(),
+            enabled: Languages::all(),
+        }
+    }
+
+    pub(crate) fn new(selected: Option<Languages>, enabled: Languages) -> Result<Self, String> {
+        let selected = selected
+            .map(Ok)
+            .unwrap_or_else(Languages::from_environment)?;
+        let visible = selected.intersection(enabled);
+        if visible == Languages::default() {
+            return Err("languages must include at least one enabled source field".into());
+        }
+        Ok(Self { visible, enabled })
+    }
+}
+
 impl Languages {
+    pub(crate) fn intersection(self, other: Self) -> Self {
+        Self {
+            r: self.r && other.r,
+            python: self.python && other.python,
+            sql: self.sql && other.sql,
+        }
+    }
+
+    pub(crate) fn require(self, language: Language) -> Result<(), String> {
+        if self.enables(language) {
+            return Ok(());
+        }
+        let field = Self::field(language);
+        Err(format!("`{field}` is disabled by `{field}.enabled=false`"))
+    }
+
     pub(crate) fn fields(self) -> Vec<&'static str> {
         [Language::R, Language::Python, Language::Sql]
             .into_iter()

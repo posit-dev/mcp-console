@@ -1,0 +1,65 @@
+languages:
+  - python
+  - sql
+requirement_fields:
+  - action
+  - python_version
+  - exclude_newer
+  - duckdb
+  - python
+opening: >-
+  Persistent Python and SQL REPL for calculations, data exploration and
+  analysis, database queries, debugging, simulations, and plots. Reuse objects
+  across calls to inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `python` or `sql` cell per call. Results display
+  automatically; supported plots return as images.
+
+
+  Choose whichever language makes each step easiest to express, even when
+  earlier steps used another language. For databases and structured files,
+  consider DuckDB SQL first for inspection, joins, and aggregation. Use Python
+  when its libraries or format-specific parsing simplify the task.
+
+
+  DuckDB can query CSV, Parquet, JSON/JSONL file globs, and databases via
+  extensions.
+python: >-
+  Evaluate one complete Python cell in persistent `__main__` state. The
+  final visible expression autoprints; leave the primary result last. Use
+  installed packages in the selected environment; `requirements.python` is
+  unavailable. `_console.sql_connection()` returns the active native
+  Python connection. Select a DB-API connection with
+  `_console.sql_connection(connection)`. Restore managed DuckDB with
+  `_console.sql_connection(None)`. After Python-owned SQL, `data =
+  _console.sql_last_result(n=100)` retrieves up to n successive native
+  rows, including the original preview first, without re-executing SQL;
+  omit n to materialize all remaining rows. It returns a dictionary with
+  `rows` and ordered `columns`, without requiring pandas. Optional
+  `pandas.DataFrame(data["rows"], columns=data["columns"])` conversion
+  follows pandas' type rules. Cleanup is automatic on exhaustion,
+  replacement, or retrieval failure; connections stay open. To query
+  frames on Python-owned DuckDB, register them with
+  `_console.sql_connection().register(name, frame)` (globals are not
+  scanned). `matplotlib.pyplot.show()` returns open figures as PNGs
+  immediately and closes them. At cell end, even after errors, remaining
+  open figures return as PNGs and close; `show()` is optional. Closing an
+  unshown figure suppresses capture.
+sql: >-
+  Evaluate one complete SQL cell through the active connection. Managed
+  DuckDB keeps a persistent catalog. Results are bounded table previews
+  that abbreviate long text cells; query focused subsets or aggregates.
+  The selected driver supplies its own SQL dialect and types. Managed
+  conveniences/extensions apply only to DuckDB. Read JSON/JSONL file globs
+  as tables, including nested fields, with `read_json('data/*.json*')`.
+  Read SQLite with `ATTACH 'path' AS name (TYPE sqlite, READ_ONLY)`. With
+  a sandbox, attach existing DuckDB databases outside writable paths using
+  `ATTACH 'path' AS name (READ_ONLY)`. Use `SHOW TABLES`, `DESCRIBE`,
+  `SUMMARIZE`, or `EXPLAIN`; CLI dot commands are not supported.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.

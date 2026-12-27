@@ -4,6 +4,7 @@ Choose an R installation or Python environment, control native R startup, and se
 [Sessions and languages](BUILTIN_RUNTIME.md) introduces the shared session.
 [Package settings](PACKAGE_CONFIGURATION.md) covers startup packages and preparation policies; [Tool settings](TOOL_CONFIGURATION.md#model-visible-languages) controls which languages the model can use.
 
+- [Disable R, Python, or SQL](#disable-languages).
 - [Choose a Python environment](#python-environment-selection).
 - [Choose an R installation](#r-executable-selection).
 - [Control R startup files](#native-r-startup).
@@ -14,6 +15,53 @@ Put these settings in a [configuration file](CONFIGURATION.md).
 Relative interpreter paths use Console's launch directory, including when written in a global file; a leading `~` follows the shared [path rules](CONFIGURATION.md#paths).
 Settings are captured when the server starts.
 Open a new server connection to change them; restarting the runtime does not reload YAML.
+
+## Disable R, Python, or SQL {#disable-languages}
+
+All three are enabled by default.
+Set `r.enabled`, `python.enabled`, or `sql.enabled` to `false` to skip that part of Console in every session, including after a restart.
+
+For R alone, use
+
+```yaml
+python:
+  enabled: false
+sql:
+  enabled: false
+```
+
+For Python alone, disable R and SQL instead.
+You can also set the switches on the command line.
+
+```sh
+mcp-console serve -c r.enabled=false -c sql.enabled=false
+```
+
+SQL needs an enabled interpreter, even when SQL is the only visible source field.
+This configuration runs SQL through Python even on a machine with R installed.
+
+```yaml
+languages: [sql]
+r:
+  enabled: false
+```
+
+With Python disabled, SQL uses R.
+With both interpreters enabled, the [usual provider selection](RUNTIME_REFERENCE.md#sql-and-duckdb) applies.
+With SQL disabled, Console skips its connection helpers, managed connections, and automatic DuckDB preparation.
+You can still request and use database libraries directly from R or Python.
+
+Console skips discovery, package preparation, and startup for a disabled interpreter.
+It ignores installation hints such as `R_HOME`, the calling R installation, and `RETICULATE_PYTHON` for that interpreter.
+Remove any explicit executable, Python candidate list or version constraint, and nonempty startup package list for it.
+The [startup program](#session-startup-source) needs both SQL and its selected interpreter.
+[Warmup](CLI.md#check-your-installation) reports `SKIP (disabled)` for each omitted check.
+
+Use [`languages`](TOOL_CONFIGURATION.md#model-visible-languages) to hide a source field while keeping the provider available.
+Use [package resolution](PACKAGE_CONFIGURATION.md#dependency-resolution-policies) to control how an enabled interpreter gets its packages.
+For example, `r: {resolution: disabled}` runs R with its installed libraries.
+These switches leave [sandbox permissions](SANDBOX.md) unchanged.
+Submitted code can still run programs and use libraries within those permissions.
 
 ## Limit concurrent sessions {#session-limits}
 
@@ -42,6 +90,8 @@ Use an existing environment when you want to manage its packages yourself, or ma
 The [Python field reference](CONFIGURATION.md#python-environment-selection) lists selection forms and defaults.
 
 By default, Console uses the existing Python interpreter named by `RETICULATE_PYTHON` at launch or prepares managed Python.
+Setting only `python: {enabled: true}` leaves the interpreter choice unchanged.
+When specifying an environment, put `enabled` alongside `existing`, `managed`, or `first_available`.
 With `languages: [r]` and no Python selection, Console skips Python preparation, even when `uv` is on `PATH`.
 Python startup code (`startup.language: python`) still requests Python.
 R package preparation can still use `uv` to run `ir`.

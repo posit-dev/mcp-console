@@ -114,6 +114,9 @@ base::local(
     }
 
     python_sql <- function() {
+      if (!python_enabled) {
+        stop("Python connections require python.enabled=true", call. = FALSE)
+      }
       # The lazy py binding is NULL until the beforeInitialized callback returns.
       if (is.null(reticulate::py)) {
         stop(
@@ -222,9 +225,7 @@ base::local(
       1L
     }
     tools <- base::as.environment("tools:mcp-console")
-    # Match reticulate's getter-only `py` binding. Attribute assignment such as
-    # `py$name <- value` already writes through the returned Python module proxy.
-    base::makeActiveBinding("py", function() reticulate::py, tools)
+    python_enabled <- base::exists("py", envir = tools, inherits = FALSE)
     console <- new.env(parent = emptyenv())
     console$sql_connection <- sql_connection
     console$sql_last_result <- function(n = NULL) fetch_last_result(n)

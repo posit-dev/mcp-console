@@ -35,7 +35,7 @@ use tokio::sync::oneshot;
 
 use crate::worker_client::WORKER_SHUTDOWN_GRACE;
 
-use crate::cell::{LANGUAGES_ENV, Languages};
+use crate::cell::{Interface, LANGUAGES_ENV};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 
 #[derive(Clone)]
@@ -46,7 +46,7 @@ struct ConsoleServer {
     startup: startup::Startup,
     sessions: sessions::Sessions,
     deliveries: crate::server_transport::ResponseDeliveries,
-    languages: Languages,
+    interface: Interface,
     language_setting: &'static str,
     tool_router: ToolRouter<Self>,
     instructions: String,
@@ -55,31 +55,29 @@ struct ConsoleServer {
 }
 
 impl ConsoleServer {
-    #[allow(clippy::too_many_arguments)]
     fn new(
         input_closed: InputClosed,
         worker: Option<PathBuf>,
         relay: Option<PathBuf>,
         sandbox: SandboxConfiguration,
-        python: Option<crate::settings::PythonChoice>,
-        r: crate::settings::R,
-        startup: Option<crate::settings::startup::Startup>,
-        visibility: Option<Languages>,
+        builtin: crate::worker_client::BuiltinSettings,
         tool_settings: crate::settings::Tool,
         session_settings: crate::settings::Sessions,
     ) -> Result<Self, String> {
-        let (languages, language_setting) = match visibility {
-            Some(languages) => (languages, "languages"),
-            None => (Languages::from_environment()?, LANGUAGES_ENV),
+        let interface = Interface::new(builtin.languages, builtin.enabled)?;
+        let language_setting = if builtin.languages.is_some() {
+            "languages"
+        } else {
+            LANGUAGES_ENV
         };
         if worker.is_none() && relay.is_some() {
             return Err("a custom relay requires a custom worker".into());
         }
         // Presentation has no dependency on the client or its discovered capabilities.
         let (tool_router, instructions) = Self::configured_presentation(
-            languages,
+            interface,
             worker.is_none(),
-            python.as_ref(),
+            builtin.python.as_ref(),
             &sandbox.policy,
             sandbox.no_sandbox,
             sandbox
@@ -115,11 +113,11 @@ impl ConsoleServer {
                     // of conditional paths. Leave failed configuration retryable.
                     let mut selected = inherited_sandbox.lock().expect("inherited sandbox lock");
                     if selected.is_none() {
-                        *selected = Some(
-                            sandbox
-                                .clone()
-                                .configure(startup_inheritance.policy(), python.as_ref())?,
-                        );
+                        *selected = Some(sandbox.clone().configure(
+                            startup_inheritance.policy(),
+                            builtin.python.as_ref(),
+                            builtin.enabled,
+                        )?);
                     }
                     selected.as_ref().expect("configured sandbox").clone()
                 } else {
@@ -137,12 +135,7 @@ impl ConsoleServer {
                     crate::worker_client::ClientConfiguration::builtin(
                         sandbox.no_sandbox,
                         sandbox.policy,
-                        crate::worker_client::BuiltinSettings {
-                            python: python.clone(),
-                            r: r.clone(),
-                            startup: startup.clone(),
-                            languages: visibility,
-                        },
+                        builtin.clone(),
                         sandbox.resolver,
                         &discovery,
                         diagnostics,
@@ -158,7 +151,7 @@ impl ConsoleServer {
             sessions: sessions::Sessions::new(startup.clone()),
             startup,
             deliveries: crate::server_transport::ResponseDeliveries::default(),
-            languages,
+            interface,
             language_setting,
             tool_router,
             instructions,
@@ -221,11 +214,12 @@ impl ConsoleServer {
             _ => {
                 return Err(format!(
                     "only one of {} may be supplied",
-                    self.languages.cell_fields()
+                    self.interface.visible.cell_fields()
                 ));
             }
         };
         if let Some(requirements) = &requirements {
+            requirements.validate_enabled(self.interface.enabled)?;
             use crate::worker_client::RequirementsAction::{Get, Reset};
             if matches!(requirements.action, Get | Reset)
                 && (requirements.r.is_some()
@@ -336,7 +330,7 @@ impl ConsoleServer {
                     .await);
                 }
             }
-            let snapshot = runtime.worker.inspect_requirements();
+            let snapshot = self.present_requirements(runtime.worker.inspect_requirements());
             let json = serde_json::to_string_pretty(&snapshot).expect("requirements JSON");
             let text = if json.len() <= 8 * 1024 {
                 json
@@ -669,7 +663,7 @@ impl ServerHandler for ConsoleServer {
             .and_then(|()| {
                 SendArguments::validate_fields(
                     request.arguments.as_ref(),
-                    self.languages,
+                    self.interface,
                     self.language_setting,
                 )
             })
@@ -735,10 +729,7 @@ pub async fn run(
     worker: Option<PathBuf>,
     relay: Option<PathBuf>,
     sandbox: SandboxConfiguration,
-    python: Option<crate::settings::PythonChoice>,
-    r: crate::settings::R,
-    startup: Option<crate::settings::startup::Startup>,
-    visibility: Option<Languages>,
+    builtin: crate::worker_client::BuiltinSettings,
     tool_settings: crate::settings::Tool,
     session_settings: crate::settings::Sessions,
     control_socket: Option<PathBuf>,
@@ -760,10 +751,7 @@ pub async fn run(
         worker,
         relay,
         sandbox,
-        python,
-        r,
-        startup,
-        visibility,
+        builtin,
         tool_settings,
         session_settings,
     )

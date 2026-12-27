@@ -99,8 +99,7 @@ def install_services() -> None:
 
 install_services()
 
-# Attachment retains the real proxy even when a workspace variable hides r.
-_r_proxy = None
+_r_proxy = None  # Retain the real proxy even when the workspace shadows r.
 
 
 class _LazyR:
@@ -124,7 +123,8 @@ class _LazyR:
         self._bridge()[name] = value
 
 
-builtins.r = _LazyR()
+def install_r() -> None:
+    builtins.r = _LazyR()
 
 
 # Import while no_site is set, keeping site processing explicit and retryable.
@@ -221,5 +221,10 @@ _tools = _Tools()
 def install_tools() -> bool:
     if vars(sys.modules["__main__"]).setdefault("tools", _tools) is not _tools:
         return False
+    # SQL normally creates this namespace before tools are installed.
+    if not hasattr(builtins, "_console"):
+        from types import SimpleNamespace
+
+        builtins._console = SimpleNamespace()
     builtins._console.ToolError = ToolError
     return True

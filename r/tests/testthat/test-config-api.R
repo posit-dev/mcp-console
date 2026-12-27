@@ -5,6 +5,7 @@ test_that("ConsoleConfig exposes named configuration fields in its signature", {
       "...",
       "r",
       "python",
+      "sql",
       "resolver",
       "sandbox",
       "languages",
@@ -394,6 +395,10 @@ test_that("runtime shorthands and fallback selections use the YAML schema", {
   expect_error(ConsoleConfig(
     python = list(existing = ".venv", packages = "pandas")
   ))
+  for (selector in c("existing", "managed", "first_available")) {
+    selection <- setNames(list(NULL), selector)
+    expect_error(ConsoleConfig(python = selection), selector)
+  }
 })
 
 test_that("load_console_config reads sources once and honors explicit overrides", {

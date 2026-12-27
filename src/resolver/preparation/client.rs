@@ -11,7 +11,7 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Discovery, Input, Mode, Operation, Output, Snapshot};
+use super::{Discovery, Input, Launch, Mode, Operation, Output, Snapshot};
 #[cfg(unix)]
 use crate::process_io::Io;
 use crate::resolver::{ResolverControl, ResolverControlOutcome, ResolverStopHandle};
@@ -204,16 +204,16 @@ impl Preparation {
     /// policy on Windows, and the worker policy on Unix.
     pub(crate) fn inspect<T: serde::de::DeserializeOwned>(
         operation: Operation,
-        mut settings: crate::settings::SandboxSettings,
-        no_sandbox: bool,
+        launch: Launch<'_>,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<T, String> {
+        let mut settings = launch.settings.clone();
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
         let mut command = std::process::Command::new(&executable);
         // Windows inspection uses the resolver launcher below, including its
         // platform environment during trusted installation warmup.
-        if no_sandbox || (cfg!(unix) && crate::warmup::trusted_preparation()) {
+        if launch.no_sandbox || (cfg!(unix) && crate::warmup::trusted_preparation()) {
             crate::settings::configure_environment(&mut command, &settings);
         } else {
             crate::settings::preserve_environment(
@@ -222,7 +222,11 @@ impl Preparation {
             )?;
             #[cfg(windows)]
             {
-                command = crate::resolver::sandbox::command(settings, std::process::id())?;
+                command = crate::resolver::sandbox::command(
+                    settings,
+                    std::process::id(),
+                    launch.enabled,
+                )?;
             }
             #[cfg(unix)]
             command
@@ -270,14 +274,13 @@ impl Preparation {
 
     pub(crate) fn open_local(
         mode: Mode,
-        settings: crate::settings::SandboxSettings,
-        no_sandbox: bool,
+        launch: Launch<'_>,
         python: Option<&std::ffi::OsStr>,
         installation: Option<crate::local_runtime::RInstallation>,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<(Self, Snapshot), String> {
-        let command = Self::local_command(settings, no_sandbox, python)?;
+        let command = Self::local_command(launch, python)?;
         let open = Input::Open {
             mode,
             installation,
@@ -288,13 +291,12 @@ impl Preparation {
 
     pub(crate) fn resume_local(
         snapshot: &Snapshot,
-        settings: crate::settings::SandboxSettings,
-        no_sandbox: bool,
+        launch: Launch<'_>,
         python: Option<&std::ffi::OsStr>,
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let command = Self::local_command(settings, no_sandbox, python)?;
+        let command = Self::local_command(launch, python)?;
         let open = Input::Resume {
             context: snapshot.context.clone(),
         };
@@ -303,23 +305,23 @@ impl Preparation {
     }
 
     fn local_command(
-        mut settings: crate::settings::SandboxSettings,
-        no_sandbox: bool,
+        launch: Launch<'_>,
         python: Option<&std::ffi::OsStr>,
     ) -> Result<std::process::Command, String> {
-        let mut command = if !no_sandbox {
+        let mut command = if !launch.no_sandbox {
+            let mut settings = launch.settings.clone();
             // Preparation and the retained worker must agree on whether Python
             // is managed, including with an isolated resolver environment.
             crate::settings::preserve_environment(
                 &mut settings,
                 [("RETICULATE_PYTHON".as_ref(), python)],
             )?;
-            crate::resolver::sandbox::command(settings, std::process::id())?
+            crate::resolver::sandbox::command(settings, std::process::id(), launch.enabled)?
         } else {
             let mut command = std::process::Command::new(
                 std::env::current_exe().map_err(|error| error.to_string())?,
             );
-            crate::settings::configure_environment(&mut command, &settings);
+            crate::settings::configure_environment(&mut command, launch.settings);
             command
         };
         if let Some(python) = python {

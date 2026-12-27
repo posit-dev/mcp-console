@@ -1,22 +1,25 @@
 //! Requirement keys retain hidden-provider capability; their prose follows visibility.
 use serde_json::{Map, Value};
 
-use crate::cell::Languages;
+use crate::cell::Interface;
 
-pub(super) fn configure(properties: &mut Map<String, Value>, languages: Languages, builtin: bool) {
+pub(super) fn configure(properties: &mut Map<String, Value>, interface: Interface, builtin: bool) {
+    let languages = interface.visible;
     let requirements = &mut properties["requirements"];
     let fields = requirements["properties"]
         .as_object_mut()
         .expect("requirements schema properties");
-    if !languages.r || !builtin {
+    if interface.enabled.r && (!languages.r || !builtin) {
         fields["r"]["description"] = HIDDEN_HOST_PACKAGES.into();
     }
-    if !languages.python || !builtin {
+    if interface.enabled.python && (!languages.python || !builtin) {
         fields["python"]["description"] = HIDDEN_REGISTRY_PACKAGES.into();
     }
-    if !languages.python {
+    if interface.enabled.python && !languages.python {
         fields["python_version"]["description"] = HIDDEN_VERSION.into();
         fields["exclude_newer"]["description"] = HIDDEN_CUTOFF.into();
+    }
+    if !languages.python {
         fields["action"]["description"] = ACTION.into();
     }
 }

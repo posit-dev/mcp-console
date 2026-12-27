@@ -53,7 +53,7 @@ setting: resolution=implicit
 stderr: >
   configuration with CLI overrides: resolution: unknown field
   `resolution`, expected one of `tool`, `sessions`, `startup`, `cache`,
-  `python`, `r`, `languages`, `inherit_environment`, `environment`,
+  `python`, `r`, `sql`, `languages`, `inherit_environment`, `environment`,
   `sandbox`, `resolver`; see docs/CONFIGURATION.md for the public format
 ---
 setting: >-

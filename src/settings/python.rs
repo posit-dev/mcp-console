@@ -1,6 +1,6 @@
 //! A captured existing path or a bounded Python-only candidate list.
 
-use serde::{Deserialize, de::Error as _};
+use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
@@ -54,9 +54,9 @@ impl Managed {
 
     pub(crate) fn manifest(
         &self,
-        native: bool,
+        python_sql: bool,
     ) -> crate::worker_protocol::PythonRequirementManifest {
-        let mut manifest = if native {
+        let mut manifest = if python_sql {
             crate::worker_protocol::default_native_python_requirement_manifest()
         } else {
             crate::worker_protocol::default_python_requirement_manifest()
@@ -69,19 +69,14 @@ impl Managed {
     }
 }
 
-pub(super) struct Python(Value);
-
-impl<'de> Deserialize<'de> for Python {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        if value.is_string() || value.is_object() {
-            Ok(Self(value))
-        } else {
-            Err(D::Error::custom(
-                "python: expected an existing path or a selection mapping",
-            ))
-        }
-    }
+// config::python_layer separates these before merging. Absence of a
+// selection preserves ambient discovery, including with enabled = true.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Python {
+    #[serde(deserialize_with = "super::sandbox::supplied")]
+    pub enabled: Option<bool>,
+    selection: Value,
 }
 
 enum Candidate {
@@ -91,16 +86,51 @@ enum Candidate {
 }
 
 impl Python {
-    pub(super) fn capture(mut self) -> Result<(PythonChoice, Value), String> {
-        let choice = self.select()?;
-        Ok((choice, self.0))
+    pub(super) fn capture(mut self) -> Result<(Option<PythonChoice>, Value), String> {
+        // Only a mapping can carry the switch in the public document.
+        if self.enabled.is_some() && self.selection.is_string() {
+            self.selection = serde_json::json!({"existing": self.selection});
+        }
+        let choice = if self.selection.is_null() {
+            None
+        } else if !self.selection.is_string() && !self.selection.is_object() {
+            return Err("python: expected an existing path or a selection mapping".into());
+        } else if self.enabled == Some(false) {
+            // Reject selections before inspecting paths or active_venv.
+            let conflict = match mapping(self.selection.clone())? {
+                Mapping::Existing(_) => Some("python.existing"),
+                Mapping::FirstAvailable(_) => Some("python.first_available"),
+                Mapping::Managed(settings) if settings.version.is_some() => {
+                    Some("python.managed.version")
+                }
+                Mapping::Managed(settings)
+                    if settings
+                        .packages
+                        .as_ref()
+                        .is_some_and(|packages| !packages.is_empty()) =>
+                {
+                    Some("nonempty python.managed.packages")
+                }
+                Mapping::Managed(_) => None,
+            };
+            if let Some(field) = conflict {
+                return Err(format!("{field} requires python.enabled=true"));
+            }
+            None
+        } else {
+            Some(self.select()?)
+        };
+        if let Some(enabled) = self.enabled {
+            self.selection["enabled"] = enabled.into();
+        }
+        Ok((choice, self.selection))
     }
 
     fn select(&mut self) -> Result<PythonChoice, String> {
-        if let Some(path) = self.0.as_str() {
+        if let Some(path) = self.selection.as_str() {
             return existing(&capture_path(Path::new(path))?);
         }
-        match mapping(self.0.clone())? {
+        match mapping(self.selection.clone())? {
             Mapping::Existing(path) => existing(&capture_path(&path)?),
             Mapping::Managed(managed) => Ok(PythonChoice {
                 executable: None,
@@ -123,14 +153,14 @@ impl Python {
                                 let path = crate::console_paths::expand_home(&path)?;
                                 // Retain the candidate list as policy while exporting
                                 // home paths captured from this launch environment.
-                                self.0["first_available"][index]["existing"] =
+                                self.selection["first_available"][index]["existing"] =
                                     serde_json::to_value(&path).map_err(|error| {
                                         format!("cannot export python.first_available[{index}].existing: {error}")
                                     })?;
                                 Candidate::Existing(capture_path(&path)?)
                             },
                             Mapping::Managed(managed) if index + 1 == count => {
-                                self.0["first_available"][index]["managed"]["resolution"] =
+                                self.selection["first_available"][index]["managed"]["resolution"] =
                                     managed.resolution.name().into();
                                 Candidate::Managed(managed)
                             },

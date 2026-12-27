@@ -137,14 +137,46 @@ config_environment_value <- function(value, path) {
   )
 }
 
+config_supplied_fields <- function(fields, optional = names(fields)) {
+  fields[!names(fields) %in% optional | !vapply(fields, is.null, logical(1))]
+}
+
 config_python <- function(value, path = "python") {
   if (is.null(value) || S7::S7_inherits(value, PythonConfig)) {
+    # Clearing the only switch restores omission. An empty mapping would
+    # select managed Python, which has its own ManagedPython node.
+    if (
+      identical(S7::S7_class(value), PythonConfig) && is.null(value@enabled)
+    ) {
+      return(NULL)
+    }
     return(value)
   }
   if (is.character(value)) {
-    return(ExistingPython(value))
+    return(ExistingPython(existing = value))
   }
   value <- config_mapping_fields(value, path)
+  has_switch <- "enabled" %in% names(value)
+  if (has_switch && path != "python") {
+    stop("Only python.enabled controls Python startup.", call. = FALSE)
+  }
+  enabled <- value[["enabled"]]
+  value[["enabled"]] <- NULL
+  # Omit optional fields just as serialization does. Selectors still need
+  # their values, since an empty mapping would select managed Python.
+  selection <- config_supplied_fields(value, names(ManagedPython@properties))
+  if (has_switch && !length(selection)) {
+    return(if (!is.null(enabled)) PythonConfig(enabled = enabled))
+  }
+  python <- config_python_selection(selection, path)
+  if (!is.null(python@enabled)) {
+    stop("Only python.enabled controls Python startup.", call. = FALSE)
+  }
+  python@enabled <- enabled
+  python
+}
+
+config_python_selection <- function(value, path) {
   selectors <- intersect(
     names(value),
     c("existing", "managed", "first_available")
@@ -163,13 +195,8 @@ config_python <- function(value, path = "python") {
   }
   switch(
     selectors[[1L]],
-    existing = config_node(ExistingPython, value, path),
-    managed = {
-      if (is.null(value$managed)) {
-        stop(sprintf("`%s.managed` must be a mapping.", path), call. = FALSE)
-      }
-      config_node(ManagedPython, value$managed, paste0(path, ".managed"))
-    },
+    existing = ExistingPython(existing = value$existing),
+    managed = config_tagged_node(ManagedPython, "managed", value, path),
     first_available = {
       candidates <- value$first_available
       if (is.character(candidates)) {
@@ -193,7 +220,7 @@ config_python <- function(value, path = "python") {
           config_python(candidate, sprintf("%s.first_available[%s]", path, i))
         }
       })
-      FirstAvailablePython(candidates)
+      FirstAvailablePython(first_available = candidates)
     }
   )
 }
@@ -245,6 +272,7 @@ config_coerce_value <- function(class, name, value, path) {
     ConsoleConfig = switch(
       name,
       r = RConfig,
+      sql = SqlConfig,
       resolver = ResolverConfig,
       sandbox = SandboxPolicy,
       tool = ToolConfig,

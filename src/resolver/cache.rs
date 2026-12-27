@@ -4,10 +4,24 @@ use crate::settings::{Cache, SandboxSettings, environment_path};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+// uv can also run ir for R-only sessions. Its cache and the shared XDG
+// locations remain available independently of interpreter selection.
+fn uses_cache(name: &str, enabled: crate::cell::Languages) -> bool {
+    match name {
+        "IR_CACHE_DIR" | "IR_LIBRARY_ROOT" | "R_USER_CACHE_DIR" | "R_USER_DATA_DIR"
+        | "RENV_PATHS_ROOT" | "RENV_PATHS_CACHE" | "RENV_PATHS_SOURCE" | "RENV_PATHS_BINARY"
+        | "PKG_CACHE_DIR" | "R_PKG_CACHE_DIR" => enabled.r,
+        "MPLCONFIGDIR" | "PYTHONPYCACHEPREFIX" | "PYTHONUSERBASE" => enabled.python,
+        crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY => enabled.sql,
+        _ => true,
+    }
+}
+
 pub(crate) fn configure(
     selection: Option<Cache>,
     no_sandbox: bool,
     python: Option<&crate::settings::PythonChoice>,
+    enabled: crate::cell::Languages,
     resolver: &mut SandboxSettings,
     worker: &mut SandboxSettings,
 ) -> Result<(), String> {
@@ -31,13 +45,14 @@ pub(crate) fn configure(
         Cache::Directory(path) => path,
     }
     .join("dependencies");
-    let explicit_python = python.map_or_else(
-        || {
-            std::env::var_os("RETICULATE_PYTHON")
-                .is_some_and(|python| !python.is_empty() && python != "managed")
-        },
-        |python| python.executable.is_some(),
-    );
+    let explicit_python = enabled.python
+        && python.map_or_else(
+            || {
+                std::env::var_os("RETICULATE_PYTHON")
+                    .is_some_and(|python| !python.is_empty() && python != "managed")
+            },
+            |python| python.executable.is_some(),
+        );
     let path = |relative: &str| -> Result<Value, String> {
         root.join(relative)
             .to_str()
@@ -74,6 +89,7 @@ pub(crate) fn configure(
     // Explicit Python keeps its preinstalled user-site packages without adding
     // resolver write grants for their host locations.
     .filter(|(name, _)| *name != "PYTHONUSERBASE" || !explicit_python)
+    .filter(|(name, _)| uses_cache(name, enabled))
     .map(|(name, relative)| Ok((name.to_owned(), path(relative)?)))
     .collect::<Result<SandboxSettings, String>>()?;
     for settings in [&mut *resolver, worker] {
@@ -156,7 +172,10 @@ pub(crate) fn duckdb_extension_directory(
 }
 
 #[cfg(any(unix, windows))]
-pub(crate) fn writable_roots(settings: &SandboxSettings) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn writable_roots(
+    settings: &SandboxSettings,
+    enabled: crate::cell::Languages,
+) -> Result<Vec<PathBuf>, String> {
     // Cache selection uses the resolver's effective environment, including its
     // own trusted YAML overrides. Worker environment settings do not reach here.
     // Config-file cache paths need explicit resolver grants; this covers only
@@ -215,22 +234,33 @@ pub(crate) fn writable_roots(settings: &SandboxSettings) -> Result<Vec<PathBuf>,
             .unwrap_or_else(|| uv_cache_base.join(if cfg!(windows) { "cache" } else { "uv" })),
         env("UV_PYTHON_INSTALL_DIR").unwrap_or_else(|| xdg_data.join("uv/python")),
         env("UV_TOOL_DIR").unwrap_or_else(|| xdg_data.join("uv/tools")),
-        env("IR_CACHE_DIR").unwrap_or_else(|| r_cache.join("R/ir")),
+    ];
+    if enabled.r {
+        caches.push(env("IR_CACHE_DIR").unwrap_or_else(|| r_cache.join("R/ir")));
+        // R can bootstrap uv through reticulate to run ir even without Python.
         // tools::R_user_dir appends R/<package> even to R_USER_CACHE_DIR.
-        r_cache.join("R/reticulate"),
+        caches.push(r_cache.join("R/reticulate"));
+    }
+    if enabled.sql {
         // Keep configured cache roots relative until policy capture checks them.
-        env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY)
-            .unwrap_or_else(|| home.join(".duckdb/extensions")),
-        env("MPLCONFIGDIR").unwrap_or_else(|| {
+        caches.push(
+            env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY)
+                .unwrap_or_else(|| home.join(".duckdb/extensions")),
+        );
+    }
+    if enabled.python {
+        caches.push(env("MPLCONFIGDIR").unwrap_or_else(|| {
             if cfg!(any(target_os = "macos", windows)) {
                 home.join(".matplotlib")
             } else {
                 xdg_cache.join("matplotlib")
             }
-        }),
-        env("RENV_PATHS_ROOT").unwrap_or_else(|| r_cache.join("R/renv")),
-        r_cache.join("R/pkgcache"),
-    ];
+        }));
+    }
+    if enabled.r {
+        caches.push(env("RENV_PATHS_ROOT").unwrap_or_else(|| r_cache.join("R/renv")));
+        caches.push(r_cache.join("R/pkgcache"));
+    }
     if cfg!(target_os = "macos")
         && ["UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_TOOL_DIR"]
             .into_iter()
@@ -254,7 +284,9 @@ pub(crate) fn writable_roots(settings: &SandboxSettings) -> Result<Vec<PathBuf>,
         "PYTHONPYCACHEPREFIX",
         "PYTHONUSERBASE",
     ] {
-        if let Some(path) = env(name) {
+        if uses_cache(name, enabled)
+            && let Some(path) = env(name)
+        {
             caches.push(path);
         }
     }

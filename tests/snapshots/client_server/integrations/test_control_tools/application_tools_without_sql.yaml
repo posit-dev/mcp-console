@@ -1,0 +1,24 @@
+---
+!same-as only-python-existing MCP initialization for this execution mode
+---
+send:
+  python: "1"
+result:
+  content:
+    - type: text
+      text: |
+        1
+  isError: false
+---
+send:
+  python: |
+    try:
+        tools.read("file")
+    except _console.ToolError as error:
+        print(error.code, hasattr(_console, "sql_connection"))
+result:
+  content:
+    - type: text
+      text: |
+        denied False
+  isError: false

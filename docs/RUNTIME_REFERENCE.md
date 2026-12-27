@@ -10,7 +10,8 @@ Submit one complete cell at a time and collect its result before submitting the 
 The [`send` reference](API.md) owns polling, input, controls, and session lifetime.
 
 [Languages and startup](RUNTIME_CONFIGURATION.md) covers interpreter selection, and [Package settings](PACKAGE_CONFIGURATION.md) covers preparation.
-Language visibility changes tool fields, not the availability of a SQL provider.
+Hiding a source field leaves that SQL provider available.
+[Disabling a language](RUNTIME_CONFIGURATION.md#disable-languages) also removes its Console helpers and bridges.
 
 ## R
 

@@ -79,6 +79,11 @@ def profile_changes(base: dict, tool: dict) -> dict:
     languages = [key for key in properties if key in LANGUAGES]
     if tuple(languages) != LANGUAGES:
         changes["languages"] = languages
+    requirements = list(properties["requirements"]["properties"])
+    if requirements != list(
+        base["inputSchema"]["properties"]["requirements"]["properties"]
+    ):
+        changes["requirement_fields"] = requirements
     if tool["title"] != base["title"]:
         changes["title"] = tool["title"]
     if tool["description"] != base["description"]:
@@ -99,6 +104,12 @@ def direct_profile(base: Transcript, changes: dict) -> Transcript:
             del schema["properties"][field]
     for key, value in changes.items():
         if key == "languages":
+            continue
+        if key == "requirement_fields":
+            requirements = schema["properties"]["requirements"]["properties"]
+            for field in list(requirements):
+                if field not in value:
+                    del requirements[field]
             continue
         if key == "title":
             tool["title"] = value

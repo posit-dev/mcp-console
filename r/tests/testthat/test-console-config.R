@@ -183,6 +183,204 @@ test_that("every explicit config bypasses file discovery", {
   })
 })
 
+test_that("R-only tools expose only R requirements", {
+  with_sandbox_directory({
+    send <- console_tools(
+      path = sandbox_test_binary(),
+      config = ConsoleConfig(
+        r = list(resolution = "disabled"),
+        python = list(enabled = FALSE),
+        sql = list(enabled = FALSE),
+        sandbox = FALSE
+      )
+    )$send
+    fields <- send@arguments@properties
+    expect_setequal(
+      names(fields$requirements@json$properties),
+      c("action", "r")
+    )
+    expect_identical(result_text(send(r = "6 * 7")), "[1] 42\n")
+    rm(send)
+    invisible(gc())
+  })
+})
+
+test_that("disabling R suppresses the calling installation at launch and load", {
+  with_console_config_probe(function(path, record) {
+    config <- ConsoleConfig(
+      r = list(enabled = FALSE),
+      sql = list(enabled = FALSE)
+    )
+    tools <- console_tools(config, path = path)
+    expect_false("--default-config" %in% readLines(record, warn = FALSE))
+    expect_identical(
+      jsonlite::fromJSON(
+        paste0(record, ".config.json"),
+        simplifyVector = FALSE
+      ),
+      as.list(config)
+    )
+    rm(tools)
+    invisible(gc())
+  })
+  with_sandbox_directory({
+    writeLines("r: {enabled: false}", "project.yaml")
+    config <- load_console_config(
+      global_file = NULL,
+      project_file = "project.yaml",
+      overrides = list(python = list(enabled = TRUE)),
+      path = sandbox_test_binary()
+    )
+    expect_false(config@r@enabled)
+    expect_null(config@r@executable)
+    expect_identical(as.list(config)$python, list(enabled = TRUE))
+    expect_identical(config@languages, c("python", "sql"))
+    config@r@enabled <- TRUE
+    expect_false("executable" %in% names(as.list(config)$r))
+    for (reset in c("r: null", "r: {executable: null}")) {
+      writeLines(reset, "project.yaml")
+      config <- load_console_config(
+        global_file = NULL,
+        project_file = "project.yaml",
+        overrides = list(r = list(enabled = FALSE)),
+        path = sandbox_test_binary()
+      )
+      config@r@enabled <- TRUE
+      expect_identical(
+        as.list(config)$r$executable,
+        jsonlite::unbox(NA_character_)
+      )
+    }
+  })
+})
+
+test_that("only an explicit Python selection replaces inherited settings", {
+  with_sandbox_directory({
+    writeLines('python: {version: "3.13"}', "global.yaml")
+    load_python <- function(python) {
+      load_console_config(
+        global_file = "global.yaml",
+        project_file = NULL,
+        overrides = list(python = python),
+        path = sandbox_test_binary()
+      )@python
+    }
+    enabled <- load_python(list(enabled = TRUE))
+    expect_identical(enabled@version, "3.13")
+    expect_identical(
+      load_python(list(enabled = TRUE, packages = NULL)),
+      enabled
+    )
+    expect_identical(
+      load_python(list(existing = sandbox_test_python(), packages = NULL)),
+      load_python(sandbox_test_python())
+    )
+    expect_null(load_python(list())@version)
+    expect_identical(
+      load_python(list(packages = character()))@packages,
+      character()
+    )
+
+    writeLines("python: {enabled: false}", "global.yaml")
+    expect_false(load_python(list(packages = character()))@enabled)
+    path <- sandbox_test_python()
+    expect_error(
+      load_python(path),
+      "python.existing requires python.enabled=true",
+      fixed = TRUE
+    )
+    expect_true(load_python(list(existing = path, enabled = TRUE))@enabled)
+  })
+})
+
+test_that("disabling R after loading drops only the calling preference", {
+  with_sandbox_directory({
+    binary <- sandbox_test_binary()
+    config <- load_console_config(path = binary)
+    caller <- config@r@executable
+    expect_identical(
+      normalizePath(caller, mustWork = TRUE),
+      normalizePath(sandbox_test_r(), mustWork = TRUE)
+    )
+    config@r@enabled <- FALSE
+    expect_null(config@r@executable)
+    expect_false("executable" %in% names(as.list(config)$r))
+    config@r@enabled <- TRUE
+    config@r@executable <- caller
+    expect_error(config@r@enabled <- FALSE, "executable")
+
+    selected <- load_console_config(overrides = list(r = caller), path = binary)
+    expect_error(selected@r@enabled <- FALSE, "executable")
+  })
+})
+
+test_that("managed Python settings can be reused in a selector or candidate", {
+  managed <- ConsoleConfig(python = list(version = "3.13"))@python
+  flags <- c(python = TRUE)
+  config <- ConsoleConfig(
+    python = list(managed = managed, enabled = flags["python"])
+  )
+  expect_identical(
+    as.list(config)$python,
+    list(
+      managed = list(version = "3.13"),
+      enabled = TRUE
+    )
+  )
+  config@python <- list(first_available = list(list(managed = managed)))
+  expect_identical(config@python@first_available[[1L]], managed)
+})
+
+test_that("runtime switches are independent of Python environment settings", {
+  config <- ConsoleConfig(
+    python = list(enabled = FALSE),
+    sql = list(enabled = FALSE)
+  )
+  expect_identical(as.list(config)$python, list(enabled = FALSE))
+  expect_false(config@sql@enabled)
+  config@python@enabled <- NULL
+  expect_false("python" %in% names(as.list(config)))
+  config@python <- list(first_available = list(list(managed = list())))
+  expect_error(config@python@first_available[[1]]@enabled <- FALSE, "enabled")
+  for (selection in list(
+    list(existing = ".venv"),
+    list(managed = list(version = "3.14")),
+    list(first_available = list("active_venv", list(managed = list())))
+  )) {
+    document <- as.list(ConsoleConfig(python = c(selection, enabled = TRUE)))
+    expect_true(document$python$enabled)
+    document$python$enabled <- NULL
+    expect_identical(document, as.list(ConsoleConfig(python = selection)))
+  }
+  flags <- c(r = FALSE, python = FALSE)
+  expect_error(
+    ConsoleConfig(r = list(enabled = flags["r"], executable = "R")),
+    "executable"
+  )
+  expect_error(
+    ConsoleConfig(python = list(enabled = FALSE, packages = "numpy")),
+    "packages"
+  )
+  expect_error(
+    ConsoleConfig(
+      r = list(enabled = flags["r"]),
+      python = list(enabled = flags["python"])
+    ),
+    "R or Python"
+  )
+  expect_error(
+    ConsoleConfig(sql = list(enabled = FALSE), languages = "sql"),
+    "languages"
+  )
+  expect_error(
+    ConsoleConfig(
+      sql = list(enabled = FALSE),
+      startup = list(language = "r", code = "1")
+    ),
+    "startup"
+  )
+})
+
 test_that("loaded R resets launch without a calling-R default", {
   with_console_config_probe(function(path, record) {
     with_sandbox_directory({
