@@ -19,6 +19,7 @@ from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import code
 from support.previews import cell_output_path
 from support.python import write_test_wheel
+from support.r import r_test_environment
 from support.records import Transcript
 from support.snapshots import execution_snapshots, platform_snapshots
 from support.requirements import (
@@ -151,15 +152,7 @@ def test_preserves_empty_python_environment(
     return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
-@requires(OLD_PYTHON)
-@platform_snapshots(
-    "win32",
-    reason="Windows rejects an old explicit Python before interpreter startup",
-)
-def test_rejects_python_older_than_3_10(
-    binary: Path, execution: Execution
-) -> Transcript:
+def old_python() -> str:
     # Resolve Apple's dispatcher before entering the sandbox; its Xcode probes
     # can emit unrelated diagnostics even when Python itself starts correctly.
     probe = subprocess.run(
@@ -176,9 +169,60 @@ def test_rejects_python_older_than_3_10(
     interpreter, version = json.loads(probe.stdout)
     assert version == [3, 9], version
     assert Path(interpreter).is_absolute()
+    return interpreter
 
+
+@requires(POSIX, R, OLD_PYTHON)
+@executions(RUNTIME)
+def test_rejects_old_python_started_in_r_profile(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        workspace = Path(directory)
+        profile = workspace / "profile.R"
+        profile.write_text('reticulate::py_run_string("from_profile = 41")\n')
+        environment, _ = r_test_environment()
+        environment["R_PROFILE_USER"] = str(profile)
+        with McpClient(
+            binary,
+            execution.serve("--no-config", "-c", "python=" + json.dumps(old_python())),
+            environment,
+            workspace,
+            use_r_startup_files=True,
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code("""
+                    stopifnot(reticulate::py_available(initialize = FALSE))
+                    retained <- 41L
+                    """),
+            )
+            diagnostic = (
+                "MCP Console requires Python 3.10 or later; "
+                "selected interpreter reports Python 3.9"
+            )
+            client.expect(f"Error: {diagnostic}\n", python="from_profile + 1")
+            client.expect(
+                diagnostic,
+                r='tryCatch(reticulate::py_eval("from_profile + 1"), error = function(e) cat(conditionMessage(e)))',
+            )
+            client.expect("[1] 42\n", r="retained + 1L")
+            return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
+@requires(OLD_PYTHON)
+@platform_snapshots(
+    "win32",
+    reason="Windows rejects an old explicit Python before interpreter startup",
+)
+def test_rejects_python_older_than_3_10(
+    binary: Path, execution: Execution
+) -> Transcript:
+    interpreter = old_python()
     environment = os.environ.copy()
-    environment["RETICULATE_PYTHON"] = str(interpreter)
+    environment["RETICULATE_PYTHON"] = interpreter
     client = McpClient(binary, execution.serve(), environment)
     client.initialize_and_list_tools()
     if os.name == "nt":

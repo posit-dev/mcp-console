@@ -7,6 +7,7 @@ base::local(
     selection_callback <- NULL
     initializing <- FALSE
     incomplete_attachment <- FALSE
+    startup_error <- NULL
 
     inspection_error <- function(error) {
       class(error) <- c("console_python_inspection_error", class(error))
@@ -25,6 +26,34 @@ base::local(
           normalizePath(requested, mustWork = FALSE),
           normalizePath(running, mustWork = FALSE)
         )
+    }
+
+    # Validate before attaching to a profile's live Python or loading a
+    # selected library. Neither can be replaced once Console adopts it.
+    selection_error <- function(config) {
+      if (is.null(config)) {
+        message <- "Installation of Python not found, Python bindings not loaded."
+      } else if (reticulate:::is_incompatible_arch(config)) {
+        message <- sprintf(
+          "Python at '%s' (%s) is incompatible with this build of R (%s).",
+          config$python,
+          paste(c(config$platform, config$architecture), collapse = ", "),
+          R.version$arch
+        )
+      } else if (config$version < numeric_version("3.10")) {
+        return(paste0(
+          "MCP Console requires Python 3.10 or later; selected ",
+          "interpreter reports Python ",
+          as.character(config$version)
+        ))
+      } else {
+        return(NULL)
+      }
+      paste0(
+        message,
+        '\nSee the Python "Order of Discovery" here: ',
+        'https://rstudio.github.io/reticulate/articles/versions.html#order-of-discovery.'
+      )
     }
 
     select_python <- function(
@@ -173,34 +202,13 @@ base::local(
           py_discover_config(required_module, use_environment)
         })
       }
-      # A successful inspection in a child does not imply that R can load
-      # its Python library. Reject incompatible selections before attachment.
-      python_not_found <- function(message) {
-        hint <- paste0(
-          'See the Python "Order of Discovery" here: ',
-          'https://rstudio.github.io/reticulate/articles/versions.html#order-of-discovery.'
-        )
-        stop(paste(message, hint, sep = "\n"), call. = FALSE)
+      if (is.null(config) && optional) {
+        return(FALSE)
       }
-      if (is.null(config)) {
-        # Background initialization may finish with R alone. Explicit hints,
-        # incompatible interpreters, and discovery errors still fail normally.
-        if (optional) {
-          return(FALSE)
-        }
-        python_not_found(
-          "Installation of Python not found, Python bindings not loaded."
-        )
-      } else if (reticulate:::is_incompatible_arch(config)) {
-        message <- sprintf(
-          "Python at '%s' (%s) is incompatible with this build of R (%s).",
-          config$python,
-          paste(c(config$platform, config$architecture), collapse = ", "),
-          R.version$arch
-        )
-        python_not_found(message)
+      error <- selection_error(config)
+      if (!is.null(error)) {
+        stop(error, call. = FALSE)
       }
-      state$check_python_version(config)
       if (is.null(captured)) {
         # Preserve reticulate's discovery metadata. Console owns the embedding
         # fields for both native startup and reticulate's later attachment.
@@ -241,10 +249,7 @@ base::local(
           if (optional) {
             return("null")
           }
-          message(
-            "Error: R startup initialized Python with an incompatible version of reticulate. ",
-            "Restart without initializing Python in R startup."
-          )
+          message("Error: ", startup_error)
           return("")
         }
         return("adapter_unavailable")
@@ -437,11 +442,23 @@ base::local(
       }
       bindings <- names(candidate)
       compatible <- all(hooks %in% bindings) && bindingIsActive("py", candidate)
+      if (!compatible) {
+        bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
+        startup_error <<- paste0(
+          "R startup initialized Python with an incompatible version of reticulate. ",
+          "Restart without initializing Python in R startup."
+        )
+      } else if (candidate$is_python_initialized()) {
+        # Keep R usable, but reject both bridge and cell access to an
+        # incompatible interpreter before installing any Python services.
+        bridge_error <- selection_error(candidate$.globals$py_config)
+        startup_error <<- bridge_error
+        compatible <- is.null(bridge_error)
+      }
       if (!is.na(state$managed)) {
         state$install_managed_python(replace_binding, compatible)
       }
       if (!compatible) {
-        bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
         unavailable <- function(...) {
           stop(bridge_error, call. = FALSE)
         }
@@ -545,7 +562,7 @@ base::local(
           }
           result <- original_ensure_initialized(required_module)
           if (!is.null(state$pending_python_setup)) {
-            state$initialize_python_runtime(strict = TRUE)
+            state$initialize_python_runtime()
           }
           completed <- TRUE
           invisible(result)

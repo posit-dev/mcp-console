@@ -1,8 +1,6 @@
 base::local(
   {
     managed <- Sys.getenv("MCP_CONSOLE_MANAGED_PYTHON", unset = NA_character_)
-    # Python 3.9 and older are intentionally outside the bridge contract.
-    minimum_python <- base::numeric_version("3.10")
     requirements_adapter <- NULL
     pending_python_setup <- NULL
     `%||%` <- function(x, y) if (is.null(x)) y else x
@@ -459,23 +457,6 @@ base::local(
       reticulate::py_config()
     }
 
-    check_python_version <- function(python_config, strict = TRUE) {
-      if (python_config$version < minimum_python) {
-        if (!strict) {
-          return(invisible(FALSE))
-        }
-        stop(
-          paste0(
-            "MCP Console requires Python 3.10 or later; selected ",
-            "interpreter reports Python ",
-            as.character(python_config$version)
-          ),
-          call. = FALSE
-        )
-      }
-      TRUE
-    }
-
     bridge_sql_connection <- function(connection) {
       # R startup can initialize reticulate before installing the SQL helper.
       if (!missing(connection)) {
@@ -509,7 +490,7 @@ base::local(
       invisible()
     }
 
-    initialize_python_runtime <- function(strict = FALSE) {
+    initialize_python_runtime <- function() {
       if (.Call("mcp_console_python_setup_in_progress")) {
         # A site hook explicitly requested conversion. Its outer setup still
         # owns site processing, defaults, and publication of runtime completion.
@@ -518,9 +499,6 @@ base::local(
       pending <- pending_python_setup
       pending_python_setup <<- NULL
       python_config <- attached_python_config()
-      if (!check_python_version(python_config, strict)) {
-        return(invisible(FALSE))
-      }
       if (!is.null(pending)) {
         # Fresh selection already ran setup before conversion attachment.
         # R can now rethrow its retained exception without replaying hooks.
@@ -550,18 +528,15 @@ base::local(
     }
 
     install_python_hooks <- function(...) {
-      on_python_init <- function() {
-        initialize_python_runtime(strict = FALSE)
-      }
       base::setHook(
         "reticulate.onPyInit",
-        on_python_init,
+        initialize_python_runtime,
         action = "append"
       )
       if (reticulate:::is_python_initialized()) {
         # The initializer has registered the already-running identity before
         # installing these hooks. Its original onPyInit event has already run.
-        on_python_init()
+        initialize_python_runtime()
       }
       invisible()
     }
@@ -586,7 +561,7 @@ base::local(
         return(invisible())
       }
       stopifnot(identical(source, "setup"))
-      initialize_python_runtime(strict = TRUE)
+      initialize_python_runtime()
       invisible()
     }
 
