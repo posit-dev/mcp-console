@@ -4,6 +4,7 @@
 send:
   r: |
     options(reticulate.python.afterInitialized = function() {
+      py_run_string("saved = r")
       stop("attachment failed")
     })
     failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
@@ -17,16 +18,25 @@ result:
   isError: false
 ---
 send:
-  python: caught and "ran" not in globals()
+  python: |
+    assert "ran" not in globals() and saved is r
+    print(assignment_error)
+    try:
+        saved["marker <- 42L"]
+    except RuntimeError as error:
+        print(error)
 result:
   content:
     - type: text
       text: |
-        True
+        R/Python attachment is incomplete; restart required
+        R/Python attachment is incomplete; restart required
   isError: false
 ---
 send:
-  r: tryCatch(reticulate::py_config(), error = conditionMessage)
+  r: |
+    stopifnot(!exists("marker", envir = .GlobalEnv, inherits = FALSE))
+    tryCatch(reticulate::py_config(), error = conditionMessage)
 result:
   content:
     - type: text

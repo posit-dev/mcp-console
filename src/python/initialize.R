@@ -6,7 +6,7 @@ base::local(
     inspected <- NULL
     selection_callback <- NULL
     initializing <- FALSE
-    incomplete_attachment <- FALSE
+    attachment_error <- NULL
     startup_error <- NULL
 
     inspection_error <- function(error) {
@@ -536,11 +536,8 @@ base::local(
           }
           # Site code can catch a nested attachment failure. The waiting
           # call must honor it just like any later user of the bridge.
-          if (incomplete_attachment) {
-            stop(
-              "R/Python attachment is incomplete; restart required",
-              call. = FALSE
-            )
+          if (!is.null(attachment_error)) {
+            stop(attachment_error, call. = FALSE)
           }
           attached <- !is.null(globals$py_config)
           completed <- FALSE
@@ -549,7 +546,7 @@ base::local(
               # Only a failed attachment that published py_config can
               # leave arbitrary partial hook effects.
               if (!completed && !attached && !is.null(globals$py_config)) {
-                incomplete_attachment <<- TRUE
+                attachment_error <<- "R/Python attachment is incomplete; restart required"
               }
             },
             add = TRUE
@@ -591,8 +588,8 @@ base::local(
       # setup finishes, including when the outer setup is interrupted.
       ensure_setup <- function() {
         if (
-          !initializing &&
-            (!is.null(state$pending_python_setup) || incomplete_attachment)
+          !is.null(attachment_error) ||
+            (!initializing && !is.null(state$pending_python_setup))
         ) {
           namespace$ensure_python_initialized()
         }
@@ -651,6 +648,14 @@ base::local(
         environment(inject) <- list2env(
           list(
             import_main = function(convert) module,
+            # A hook can retain r before a later hook fails. Both getters
+            # and setters resolve the environment before touching R state.
+            py_resolve_envir = function() {
+              if (!is.null(attachment_error)) {
+                invokeRestart("raise_py_exception", attachment_error)
+              }
+              namespace$py_resolve_envir()
+            },
             py_run_string = function(code) {
               builtins$exec(code, module$`__dict__`)
             }

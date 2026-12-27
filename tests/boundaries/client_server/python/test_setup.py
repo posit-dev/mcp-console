@@ -1989,7 +1989,10 @@ def test_nested_attachment_failure_withholds_waiting_r_call(
             try:
                 builtins.r["1L"]
             except RuntimeError:
-                caught = True
+                try:
+                    r.marker = 41
+                except RuntimeError as error:
+                    assignment_error = str(error)
         """)
     with startup_client(
         binary, execution, source, selected_python=sys.executable
@@ -2000,16 +2003,32 @@ def test_nested_attachment_failure_withholds_waiting_r_call(
             # fmt: r
             r=code("""
                 options(reticulate.python.afterInitialized = function() {
+                  py_run_string("saved = r")
                   stop("attachment failed")
                 })
                 failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
                 print(failure)
                 """),
         )
-        client.expect("True\n", python='caught and "ran" not in globals()')
+        client.expect(
+            "R/Python attachment is incomplete; restart required\n" * 2,
+            # fmt: python
+            python=code("""
+                assert "ran" not in globals() and saved is r
+                print(assignment_error)
+                try:
+                    saved["marker <- 42L"]
+                except RuntimeError as error:
+                    print(error)
+                """),
+        )
         client.expect(
             '[1] "R/Python attachment is incomplete; restart required"\n',
-            r="tryCatch(reticulate::py_config(), error = conditionMessage)",
+            # fmt: r
+            r=code("""
+                stopifnot(!exists("marker", envir = .GlobalEnv, inherits = FALSE))
+                tryCatch(reticulate::py_config(), error = conditionMessage)
+                """),
         )
         return client.finish()
 
