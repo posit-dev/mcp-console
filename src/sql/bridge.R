@@ -850,7 +850,13 @@ base::local(
       on.exit(if (!complete) close_last_result())
       tryCatch(
         {
-          if (!select_r_connection()) {
+          selected <- select_r_connection()
+          # A hook can return normally after retirement delivered EOF.
+          # Withhold the statement even when the hook changed providers.
+          if (.Call("mcp_console_is_shutting_down")) {
+            return(TRUE)
+          }
+          if (!selected) {
             # Let the router dispatch to the hook's selection before sending
             # the statement to any driver.
             complete <- TRUE

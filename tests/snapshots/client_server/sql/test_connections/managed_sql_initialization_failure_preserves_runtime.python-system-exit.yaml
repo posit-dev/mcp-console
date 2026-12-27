@@ -18,7 +18,7 @@ result:
           File "<string>", line 360, in _dispatch
           File "<string>", line 444, in _select_native_connection
           File "<string>", line 422, in _ensure_native_connection
-          File "<workspace>/sitecustomize.py", line 22, in observed_connect
+          File "<workspace>/sitecustomize.py", line 25, in observed_connect
             raise SystemExit("optional SQL warmup failed")
         SystemExit: optional SQL warmup failed
   isError: false

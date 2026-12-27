@@ -447,7 +447,7 @@ def _select_native_connection():
         _services.report_execution_error(error, str(rendered))
         print(f"Error: {rendered}")
         return False
-    return True
+    return not _services.is_shutting_down()  # A hook may have handled EOF.
 
 
 def initialize_connection(source: str) -> int:

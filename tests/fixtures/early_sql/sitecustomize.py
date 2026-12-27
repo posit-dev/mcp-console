@@ -15,7 +15,10 @@ def observed_connect(*args, **kwargs):
     if not observed:
         observed = True
         if behavior == "interrupt":
-            input("SQL warmup> ")
+            try:
+                input("SQL warmup> ")
+            except EOFError:
+                pass
         elif behavior == "error":
             raise RuntimeError("optional SQL warmup failed")
         elif behavior == "system-exit":

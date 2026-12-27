@@ -1544,6 +1544,43 @@ def display_width(text: str) -> int:
 
 @requires(R, POSIX, SQL)
 @executions(DIRECT, SANDBOXED)
+def test_restart_during_connection_setup_withholds_statement(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    transcripts: dict[str, McpTranscript] = {}
+    for with_r in (False, True):
+        with startup_sql_client(binary, execution, with_r, "interrupt") as (
+            client,
+            _,
+            release,
+        ):
+            root = release.path.parent
+            pending = root / "pending.csv"
+            statement = "COPY (SELECT 42 AS answer) TO 'pending.csv' (HEADER)"
+            prompt = '[input requested: "SQL warmup> "]\n[waiting for stdin]'
+            client.expect(prompt, sql=statement)
+            client.expect(
+                "[active evaluation stopped by session restart request]\n"
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
+            assert not pending.exists(), pending.read_text()
+            client.expect(prompt, sql=statement)
+            client.expect(
+                "[done]" if with_r else "Count\n-----\n1\n", stdin="continue\n"
+            )
+            assert pending.read_text() == "answer\n42\n"
+            provider = "r" if with_r else "python"
+            transcripts[f"{provider}.yaml"] = McpTranscript(
+                normalize_recording(client.finish(), root)
+            )
+    return TranscriptWithCompanions(
+        transcripts.pop("python.yaml").transcript, transcripts
+    )
+
+
+@requires(R, POSIX, SQL)
+@executions(DIRECT, SANDBOXED)
 def test_interrupts_managed_sql_initialization_without_losing_worker(
     binary: Path, execution: Execution
 ) -> TranscriptWithCompanions:

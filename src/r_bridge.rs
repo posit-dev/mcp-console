@@ -2,6 +2,14 @@ use std::ffi::{CStr, c_int};
 
 type TryEval = unsafe extern "C-unwind" fn(libr::SEXP, libr::SEXP, *mut c_int) -> libr::SEXP;
 
+// A first-use hook can return normally after retirement delivered EOF.
+// The R adapters check this before releasing the waiting operation.
+#[allow(clippy::result_large_err)]
+#[harp::register]
+pub extern "C-unwind" fn mcp_console_is_shutting_down() -> harp::Result<libr::SEXP> {
+    Ok(harp::object::RObject::from(crate::worker::is_shutting_down()).sexp)
+}
+
 /// A language outcome, separate from failures of the adapter itself.
 pub(crate) enum EvaluationOutcome {
     Complete,

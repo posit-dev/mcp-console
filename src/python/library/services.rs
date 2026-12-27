@@ -98,6 +98,7 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
             method(c"publish_plot", publish_plot, 8),
             method(c"resolve_import_request", resolve_import_request, 8),
             method(c"attach_r", attach_r, 4),
+            method(c"is_shutting_down", is_shutting_down, 4),
             method(c"close_r_sql_result", close_r_sql_result, 4),
             method(c"duckdb_extension_directory", duckdb_extension_directory, 4),
             method(c"managed_duckdb_directory", managed_duckdb_directory, 4),
@@ -309,6 +310,12 @@ unsafe extern "C" fn attach_r(_: *mut PyObject, _: *mut PyObject) -> *mut PyObje
         }
         services.without_gil(crate::worker::ensure_bridge)?;
         Ok(services.none())
+    })
+}
+
+unsafe extern "C" fn is_shutting_down(_: *mut PyObject, _: *mut PyObject) -> *mut PyObject {
+    callback(|services| {
+        Ok(unsafe { (services.api.long_from_long)(worker::is_shutting_down().into()) })
     })
 }
 
