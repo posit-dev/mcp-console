@@ -136,16 +136,19 @@ impl Writers {
         self.bundles = storage.bundles()?;
         Ok(())
     }
-    pub(super) fn retire_worker(&mut self, session: u64) {
+    pub(super) fn retire_worker(&mut self, session: u64, has_bundle: bool) {
         self.documents.current.retain(|_, id| *id != session);
-        self.pending_images.remove(&session);
+        // A note can claim this worker at receipt and reach the writer after
+        // retirement. Its startup images still belong in the planned bundle.
+        if !has_bundle {
+            self.pending_images.remove(&session);
+        }
     }
 
     pub(super) fn append(&mut self, event: &Envelope<'_>) -> Result<(), String> {
         // Capture remains complete. Only these derived documents honor the
         // integrator's choice, including output observed after its result.
         match &event.event {
-            Event::WorkerEnded { session_id, .. } => self.retire_worker(*session_id),
             Event::ToolCall {
                 omit_from_projections: true,
                 ..

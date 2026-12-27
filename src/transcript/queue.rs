@@ -159,9 +159,6 @@ pub(super) enum QueuedEvent {
         startup_requirements: crate::worker_client::Declaration,
     },
     WorkerStarting,
-    WorkerRetired {
-        session_id: u64,
-    },
     WorkerStarted {
         session: String,
         session_id: u64,
@@ -171,9 +168,10 @@ pub(super) enum QueuedEvent {
     WorkerReady {
         session_id: u64,
     },
-    WorkerEnded {
+    WorkerRetired {
         session_id: u64,
-        outcome: String,
+        outcome: Option<String>,
+        has_bundle: bool,
     },
     CellStarted {
         call_id: u64,
@@ -335,12 +333,6 @@ impl QueuedEvent {
                 );
             }
             Self::WorkerStarting => return Ok(()),
-            Self::WorkerRetired { session_id } => {
-                if let Some(projections) = &mut active.projections {
-                    projections.retire_worker(*session_id);
-                }
-                return Ok(());
-            }
             Self::WorkerStarted {
                 session,
                 session_id,
@@ -355,13 +347,23 @@ impl QueuedEvent {
             Self::WorkerReady { session_id } => Event::WorkerReady {
                 session_id: *session_id,
             },
-            Self::WorkerEnded {
+            Self::WorkerRetired {
                 session_id,
                 outcome,
-            } => Event::WorkerEnded {
-                session_id: *session_id,
-                outcome,
-            },
+                has_bundle,
+            } => {
+                if let Some(projections) = &mut active.projections {
+                    projections.retire_worker(*session_id, *has_bundle);
+                }
+                // A lost relay can retire without reporting a worker exit.
+                let Some(outcome) = outcome else {
+                    return Ok(());
+                };
+                Event::WorkerEnded {
+                    session_id: *session_id,
+                    outcome,
+                }
+            }
             Self::CellStarted { call_id, owner } => Event::CellStarted {
                 call_id: *call_id,
                 owner: *owner,
@@ -1164,26 +1166,20 @@ impl Transcript {
             ))
         });
     }
-    pub(crate) fn worker_ended(&self, outcome: &str) {
-        self.observe(|events| {
-            Some((
-                QueuedEvent::WorkerEnded {
-                    session_id: events.workers.get_mut(&self.4)?.owner.take()?.session_id,
-                    outcome: outcome.to_owned(),
-                },
-                (),
-            ))
-        });
-    }
-    pub(crate) fn worker_retired(&self) {
+    pub(crate) fn worker_retired(&self, outcome: Option<&str>) {
         self.observe(|events| {
             let worker = events.workers.get_mut(&self.4)?;
             // Startup failure can be reported after retirement and still owns
             // the acquired worker's starting_session identity.
             worker.cell_call = None;
-            // A lost relay can retire without sending WorkerEnded.
-            let session_id = worker.owner.take()?.session_id;
-            Some((QueuedEvent::WorkerRetired { session_id }, ()))
+            Some((
+                QueuedEvent::WorkerRetired {
+                    session_id: worker.owner.take()?.session_id,
+                    outcome: outcome.map(str::to_owned),
+                    has_bundle: worker.has_bundle,
+                },
+                (),
+            ))
         });
     }
     pub(super) fn start_cell(

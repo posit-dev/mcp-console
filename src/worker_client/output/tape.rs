@@ -144,7 +144,7 @@ impl OutputTape {
         let mut state = self.change();
         state.retire_worker_output();
         if let Some(transcript) = &state.session_recording {
-            transcript.worker_retired();
+            transcript.worker_retired(None);
         }
         // EOF need not poll completed output. Retained response receipts must
         // reach the journal before its owner emits recording_ended.
@@ -187,7 +187,7 @@ impl OutputTape {
         let mut state = self.change();
         state.retire_worker_output();
         if let Some(transcript) = &state.session_recording {
-            transcript.worker_ended(outcome);
+            transcript.worker_retired(Some(outcome));
         }
     }
 
