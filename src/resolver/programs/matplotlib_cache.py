@@ -1,4 +1,4 @@
-"""Report uv's selected interpreter and prepare its optional plotting cache."""
+"""Warm the optional font cache in the selected interpreter."""
 
 import hashlib
 import importlib.metadata
@@ -34,7 +34,7 @@ def warm_matplotlib() -> None:
     # interpreter, package directory, or filesystem grant. Managed package
     # replacement and edited font-manager code invalidate its identity.
     identity = [
-        sys.argv[-2],
+        os.environ["MCP_CONSOLE_MATPLOTLIB_RECIPE"],
         sys.version,
         sys.prefix,
         file_identity(Path(sys.executable)),
@@ -74,10 +74,4 @@ def warm_matplotlib() -> None:
                     temporary.unlink(missing_ok=True)
 
 
-with open(sys.argv[-1], "w", encoding="utf-8") as stream:
-    stream.write(sys.executable)
-
-# Unavailable Matplotlib and unwritable font caches have never made managed
-# Python resolution fail. Only a completed warmup can publish a receipt.
-with suppress(Exception, SystemExit):
-    warm_matplotlib()
+warm_matplotlib()

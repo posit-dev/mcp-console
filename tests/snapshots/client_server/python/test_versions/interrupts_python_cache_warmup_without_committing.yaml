@@ -17,7 +17,7 @@ send:
 result:
   content:
     - type: text
-      text: managed Python resolution interrupted
+      text: managed Python cache warmup interrupted
   isError: true
 ---
 send:

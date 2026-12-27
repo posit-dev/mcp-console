@@ -7,7 +7,13 @@ use super::ManagedPython;
 
 use super::process::{ResolverOutput, ResolverProcess, ResolverStopHandle, resolver_command};
 
-const PYTHON_ENVIRONMENT_SOURCE: &str = include_str!("programs/python_environment.py");
+const MATPLOTLIB_SOURCE: &str = include_str!("programs/matplotlib_cache.py");
+const PYTHON_PATH_SOURCE: &str = r#"
+import sys
+
+with open(sys.argv[-1], "w", encoding="utf-8") as stream:
+    stream.write(sys.executable)
+"#;
 
 #[derive(Serialize)]
 struct ResolverInput<'a> {
@@ -113,6 +119,7 @@ uv output:
             python.display()
         ));
     }
+    warm_matplotlib(&python, resolver, &mut on_started)?;
     Ok(ManagedPython {
         python,
         requirements,
@@ -233,8 +240,9 @@ where
         command.arg("--with").arg(package);
     }
     command
-        .args(["--", "python", "-I", "-c", PYTHON_ENVIRONMENT_SOURCE])
-        .arg(super::recipe_digest(PYTHON_ENVIRONMENT_SOURCE))
+        // Interpreter selection needs only sys.executable. Leave site hooks
+        // and optional imports to the separate preparation process.
+        .args(["--", "python", "-I", "-S", "-c", PYTHON_PATH_SOURCE])
         .arg(output_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -244,11 +252,43 @@ where
     // A no-cache tool environment is deleted when `uv tool run` exits,
     // so it cannot back a retained MCP Console session.
     command.env_remove("UV_NO_CACHE");
-    // Warm the worker's optional font cache in uv's selected interpreter.
+    run_resolver_command(command, resolver, on_started, program, "managed Python")
+}
+
+fn warm_matplotlib<F>(
+    python: &Path,
+    resolver: &ResolverProcess,
+    on_started: &mut Option<F>,
+) -> Result<(), String>
+where
+    F: FnOnce(ResolverStopHandle) -> Result<(), String>,
+{
+    let mut command = resolver_command(python);
+    // Matplotlib checks its config directory before its separate Linux cache.
+    // A read-only host config must not redirect warmup to private temporary data.
     if let Some(cache) = crate::python::matplotlib_cache_directory() {
         command.env("MPLCONFIGDIR", cache);
     }
-    run_resolver_command(command, resolver, on_started, program, "managed Python")
+    command
+        .args(["-I", "-c", MATPLOTLIB_SOURCE])
+        .env(
+            "MCP_CONSOLE_MATPLOTLIB_RECIPE",
+            super::recipe_digest(MATPLOTLIB_SOURCE),
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // A failed or crashing optional import must not reject the selected
+    // interpreter. Cancellation and confirmed cleanup still apply.
+    run_resolver_command(
+        command,
+        resolver,
+        on_started,
+        python,
+        "managed Python cache warmup",
+    )?;
+    resolver.check_control("managed Python cache warmup")?;
+    Ok(())
 }
 
 fn resolver_error(output: &ResolverOutput) -> String {

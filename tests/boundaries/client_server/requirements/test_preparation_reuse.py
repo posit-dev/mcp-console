@@ -88,6 +88,8 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
                     raise RuntimeError("fixture font preparation failed")
                 if (cache / "exit").exists():
                     raise SystemExit(1)
+                if (cache / "crash").exists():
+                    os._exit(1)
                 (cache / "fontlist-v1.json").write_text("{}")
                 """),
             encoding="utf-8",
@@ -114,7 +116,8 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
             ("package_changed", 4),
             ("failed", 5),
             ("exit", 6),
-            ("retry", 7),
+            ("crash", 7),
+            ("retry", 8),
         ):
             if scenario == "malformed":
                 receipts = list(cache.glob(".mcp-console-fonts-*.json"))
@@ -132,8 +135,11 @@ def test_reuses_matplotlib_preparation_and_rebuilds_changed_cache(
             if scenario == "exit":
                 (cache / "fail").unlink()
                 (cache / "exit").touch()
-            if scenario == "retry":
+            if scenario == "crash":
                 (cache / "exit").unlink()
+                (cache / "crash").touch()
+            if scenario == "retry":
+                (cache / "crash").unlink()
             transcripts[scenario] = preparation_session(
                 binary,
                 env,
