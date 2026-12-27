@@ -78,8 +78,6 @@ impl Section {
 struct Pending {
     section: Option<Section>,
     target: Option<(u64, SectionId)>,
-    admitted: bool,
-    settled: bool,
     result: bool,
 }
 struct PublishedSection {
@@ -136,6 +134,9 @@ impl Reports {
         self.order.remove(&(session, section.sequence, id));
         self.dirty.insert((session, section.sequence, id));
         Some(section)
+    }
+    pub(super) fn discard_source(&mut self, call_id: u64) {
+        self.pending.remove(&call_id);
     }
     pub(super) fn worker_notice(
         &mut self,
@@ -204,8 +205,6 @@ impl Reports {
                         Pending {
                             section,
                             target: None,
-                            admitted: false,
-                            settled: false,
                             result: false,
                         },
                     );
@@ -222,11 +221,6 @@ impl Reports {
                         .insert(*call_id, section);
                 }
             }
-            Event::SourceAdmitted { call_id } => {
-                if let Some(pending) = self.pending.get_mut(call_id) {
-                    pending.admitted = true;
-                }
-            }
             Event::SourceAssociated {
                 call_id,
                 session_id,
@@ -234,8 +228,12 @@ impl Reports {
                 if let Some(pending) = self.pending.get_mut(call_id) {
                     let key = (*session_id, SectionId::Submission(*call_id));
                     pending.target = Some(key);
+                    let result = pending.result;
                     if let Some(section) = pending.section.take() {
                         self.insert_section(key.0, key.1, section);
+                    }
+                    if result {
+                        self.pending.remove(call_id);
                     }
                     changed.push(*session_id);
                 }
@@ -269,11 +267,12 @@ impl Reports {
                 );
             }
             Event::SourceFinished { call_id } => {
-                if let Some(pending) = self.pending.get_mut(call_id) {
-                    pending.settled = true;
-                    if pending.result {
-                        self.pending.remove(call_id);
-                    }
+                if self
+                    .pending
+                    .get(call_id)
+                    .is_some_and(|p| p.target.is_none())
+                {
+                    self.pending.remove(call_id);
                 }
             }
             Event::ToolResult {
@@ -412,14 +411,17 @@ impl Reports {
                         }
                     }
                 }
+                // Association and the first reply can arrive in either order.
+                // Only the source owner can discard an unassigned submission.
                 if let Some(pending) = self.pending.get_mut(call_id) {
                     pending.result = true;
-                    if pending.settled || !pending.admitted {
+                    if pending.target.is_some() {
                         self.pending.remove(call_id);
                     }
                 }
             }
-            Event::RecordingStarted { .. }
+            Event::SourceAdmitted { .. }
+            | Event::RecordingStarted { .. }
             | Event::RecordingActivated
             | Event::RecordingEnded
             | Event::Protocol { .. }

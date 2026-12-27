@@ -218,9 +218,11 @@ impl Client {
             Ok(activation) => activation,
             Err(error) => return output::direct_failure(error),
         };
+        let source = transcript.blocking_admission(call_id);
         let client = self.clone();
         let admission = tokio::task::spawn_blocking(move || {
             let _activation = activation;
+            let _source = source;
             client.prepare_and_start_evaluation(cell, stdin, requirements, transcript, call_id)
         })
         .await;

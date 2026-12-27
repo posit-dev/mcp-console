@@ -34,16 +34,12 @@ struct ProjectionWriter {
 /// Retain only source and notes awaiting association and each worker's document.
 #[derive(Default)]
 struct Documents {
-    calls: BTreeMap<u64, PendingSource>,
+    calls: BTreeMap<u64, QuartoEntry>,
     pending_notes: BTreeMap<String, BTreeMap<u64, QuartoEntry>>,
     sessions: BTreeMap<u64, QuartoWriter>,
     metadata: Metadata,
     session_metadata: BTreeMap<String, Metadata>,
     current: BTreeMap<String, u64>,
-}
-struct PendingSource {
-    admitted: bool,
-    entry: QuartoEntry,
 }
 #[derive(Clone, Default)]
 struct Metadata {
@@ -143,6 +139,11 @@ impl Writers {
         if !has_bundle {
             self.pending_images.remove(&session);
         }
+    }
+
+    pub(super) fn discard_source(&mut self, call_id: u64) {
+        self.documents.calls.remove(&call_id);
+        self.reports.discard_source(call_id);
     }
 
     pub(super) fn append(&mut self, event: &Envelope<'_>) -> Result<(), String> {
@@ -353,13 +354,7 @@ impl Documents {
                     }
                 }
                 if !entry.sources.is_empty() {
-                    self.calls.insert(
-                        *call_id,
-                        PendingSource {
-                            admitted: false,
-                            entry,
-                        },
-                    );
+                    self.calls.insert(*call_id, entry);
                 } else if entry.note.is_some() {
                     // Journal I/O can lag retirement or replacement. Use the
                     // receipt's target, including a retained retired document.
@@ -400,11 +395,6 @@ impl Documents {
                     return Ok(Some(session_id));
                 }
             }
-            Event::SourceAdmitted { call_id } => {
-                if let Some(pending) = self.calls.get_mut(call_id) {
-                    pending.admitted = true;
-                }
-            }
             Event::SourceFinished { call_id } => {
                 self.calls.remove(call_id);
             }
@@ -412,24 +402,13 @@ impl Documents {
                 call_id,
                 session_id,
             } => {
-                if let Some(pending) = self.calls.remove(call_id) {
+                if let Some(entry) = self.calls.remove(call_id) {
                     self.sessions
                         .get_mut(session_id)
                         .ok_or("associated source has no session")?
                         .entries
-                        .insert(*call_id, pending.entry);
+                        .insert(*call_id, entry);
                     return Ok(Some(*session_id));
-                }
-            }
-            Event::ToolResult { call_id, .. } => {
-                // Response assembly can precede the admitted cell's worker.
-                // Keep that source until association or actual settlement.
-                if self
-                    .calls
-                    .get(call_id)
-                    .is_some_and(|pending| !pending.admitted)
-                {
-                    self.calls.remove(call_id);
                 }
             }
             Event::RequirementsAccepted {
@@ -443,6 +422,8 @@ impl Documents {
             // before the old worker retires. Only live commits and actual
             // acquisition update session metadata.
             Event::RequirementsSelected { .. }
+            | Event::SourceAdmitted { .. }
+            | Event::ToolResult { .. }
             | Event::PythonEnvironmentAccepted { .. }
             | Event::RecordingStarted { .. }
             | Event::RecordingActivated

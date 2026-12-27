@@ -103,8 +103,29 @@ struct PendingNote {
 
 struct PendingSource {
     addressed: Option<u64>,
-    admitted: bool,
+    owner: SourceOwner,
     omit_from_projections: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceOwner {
+    Request,
+    BlockingAdmission,
+    Evaluation,
+}
+
+/// A blocking admission can outlive the response observer. It either hands
+/// the source to the evaluation or settles it when the decision returns.
+pub(crate) struct BlockingAdmission {
+    transcript: Transcript,
+    call_id: u64,
+}
+
+impl Drop for BlockingAdmission {
+    fn drop(&mut self) {
+        self.transcript
+            .settle_source(self.call_id, SourceOwner::BlockingAdmission);
+    }
 }
 
 /// A cancelled or failed response returns only the claimed location notices.
@@ -159,6 +180,8 @@ pub(super) enum QueuedEvent {
         response: Result<CallToolResult, ErrorData>,
         omit_from_projections: bool,
     },
+    /// Release an unadmitted submission without adding a journal event.
+    DiscardSource(u64),
     Configure {
         session: String,
         dynamic_resolution: bool,
@@ -316,6 +339,12 @@ impl QueuedEvent {
                     *omit_from_projections,
                     at,
                 );
+            }
+            Self::DiscardSource(call_id) => {
+                if let Some(projections) = &mut active.projections {
+                    projections.discard_source(*call_id);
+                }
+                return Ok(());
             }
             Self::Configure {
                 session,
@@ -996,7 +1025,7 @@ impl Transcript {
                     call_id,
                     PendingSource {
                         addressed,
-                        admitted: false,
+                        owner: SourceOwner::Request,
                         omit_from_projections,
                     },
                 );
@@ -1005,10 +1034,20 @@ impl Transcript {
         })
     }
 
+    pub(crate) fn blocking_admission(&self, call_id: Option<u64>) -> Option<BlockingAdmission> {
+        let call_id = call_id?;
+        let mut events = self.1.lock().expect("protocol capture lock");
+        events.sources.get_mut(&call_id)?.owner = SourceOwner::BlockingAdmission;
+        Some(BlockingAdmission {
+            transcript: self.clone(),
+            call_id,
+        })
+    }
+
     pub(crate) fn source_admitted(&self, call_id: Option<u64>) {
         self.observe(|events| {
             let call_id = call_id?;
-            events.sources.get_mut(&call_id)?.admitted = true;
+            events.sources.get_mut(&call_id)?.owner = SourceOwner::Evaluation;
             Some((QueuedEvent::Event(Event::SourceAdmitted { call_id }), ()))
         });
     }
@@ -1061,15 +1100,22 @@ impl Transcript {
     /// originally addressed only if that worker still owns this session. An
     /// early reply to admitted source cannot choose its eventual worker.
     pub(super) fn finish_source(&self, call_id: u64) {
+        self.settle_source(call_id, SourceOwner::Request);
+    }
+
+    fn settle_source(&self, call_id: u64, owner: SourceOwner) {
         self.observe(|events| {
-            if events.sources.get(&call_id)?.admitted {
+            if events.sources.get(&call_id)?.owner != owner {
                 return None;
             }
             let source = events.sources.remove(&call_id)?;
-            let session_id = source.addressed?;
-            if events.workers.get(&self.4)?.owner?.session_id != session_id {
-                return None;
-            }
+            let current = events.workers.get(&self.4).and_then(|worker| worker.owner);
+            let Some(session_id) = source
+                .addressed
+                .filter(|id| current.is_some_and(|worker| worker.session_id == *id))
+            else {
+                return Some((QueuedEvent::DiscardSource(call_id), ()));
+            };
             if !source.omit_from_projections {
                 events.plan_bundle(&self.4, session_id);
             }

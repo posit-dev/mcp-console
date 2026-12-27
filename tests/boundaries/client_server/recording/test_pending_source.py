@@ -118,6 +118,42 @@ def test_retains_source_after_an_early_response(
                 report
             )
             assert diagnostics not in source.with_suffix(".md").read_text()
+
+            # A blocking restart can admit its cell after cancellation has
+            # finished the MCP response. Hold the relay until that result.
+            startup.write_text("ready")
+            try:
+                pending = client.start_send(
+                    session="late", control="restart", r="echo admitted later"
+                )
+                reached.wait("restart before worker acquisition", client=client)
+                client.notify("notifications/cancelled", requestId=pending["id"])
+                client.request("ping")
+                cancelled = await_event(
+                    client, workspace, "tool_result", lambda event: "error" in event
+                )
+                assert "request cancelled" in cancelled["error"]["message"], cancelled
+            finally:
+                release.release()
+            await_event(
+                client,
+                workspace,
+                "cell_ended",
+                lambda event: event["call_id"] == cancelled["call_id"],
+            )
+            client.expect(
+                "[starting new worker]\nzod: admitted later\n[done]", session="late"
+            )
+            _, _, late = client.bundle_notices
+            bundle = bundle_path(late)
+            assert (bundle / "session.qmd").read_text().count(
+                "echo admitted later"
+            ) == 1
+            report = (bundle / "session.md").read_text()
+            assert report.count("echo admitted later") == 1, report
+            assert report.index("echo admitted later") < report.index(
+                "zod: admitted later"
+            ), report
             return client.finish()
 
 

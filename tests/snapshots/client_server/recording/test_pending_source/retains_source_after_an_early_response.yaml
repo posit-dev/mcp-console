@@ -85,3 +85,29 @@ result:
         [worker sideband read failed: worker sideband closed]
         [worker exited with status 86]
   isError: true
+---
+send:
+  session: late
+  control: restart
+  r: echo admitted later
+id: <cancelled request 1>
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+send:
+  session: late
+result:
+  content:
+    - type: text
+      text: |-
+        [starting new worker]
+        zod: admitted later
+        [done]
+  isError: false
