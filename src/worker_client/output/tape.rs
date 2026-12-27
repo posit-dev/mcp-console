@@ -356,7 +356,7 @@ impl OutputTape {
     /// Return output held aside by an integrator evaluation to the front of
     /// the MCP stream, preserving any response recovered in the meantime.
     pub(in crate::worker_client) fn restore_prelude(&self, mut prelude: Response) {
-        prelude.preview.bind_call(ResultOrigin::Connection);
+        prelude.bind_call(ResultOrigin::Connection);
         let mut state = self.change();
         if let Some(recovered) = state.recovered.take() {
             prelude.extend_stream(recovered);
@@ -483,7 +483,7 @@ impl OutputTape {
         mut response: Response,
         origin: ResultOrigin,
     ) {
-        response.preview.bind_call(origin);
+        response.bind_call(origin);
         let mut state = self.change();
         // Cancelled MCP controls can settle while an integrator still owns the
         // active cell. Preserve their order in one bounded response projection.

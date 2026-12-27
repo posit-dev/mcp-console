@@ -1106,13 +1106,10 @@ impl Client {
         // Capture this boundary before delivery can return a response or a
         // following worker can contribute another receipt to the same reply.
         let worker_notice = self.0.output.worker_origin().worker_notice();
-        let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
-            || (self.0.output.take(), Response::default()),
+        let (old_output, post_completion_output, interrupted) = evaluation.as_mut().map_or_else(
+            || (self.0.output.take(), Response::default(), None),
             |evaluation| evaluation.take_output(&self.0.output),
         );
-        let interrupted = evaluation
-            .as_ref()
-            .and_then(EvaluationReservation::interrupted_origin);
 
         if evaluation
             .as_ref()

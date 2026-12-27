@@ -460,6 +460,10 @@ impl Response {
         self.with_builder(|builder| builder.notice(message));
     }
 
+    pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
+        self.preview.bind_call(origin);
+    }
+
     // The control channel can recover lifecycle status directly. It belongs
     // to the connection even when a new cell collects the response.
     pub(super) fn push_connection_notice(&mut self, message: impl Into<String>) {
@@ -481,10 +485,13 @@ impl Response {
     ) {
         self.with_builder(|builder| {
             let silence = if no_new_output { "; no new output" } else { "" };
-            builder.state_banner(&format!(
-                "elapsed: {:.1}s since admission{silence}",
-                elapsed.as_secs_f64()
-            ));
+            builder.state_banner(
+                &format!(
+                    "elapsed: {:.1}s since admission{silence}",
+                    elapsed.as_secs_f64()
+                ),
+                ResultOrigin::Call,
+            );
         });
     }
 
@@ -627,7 +634,9 @@ impl ResponseBuilder {
                     self.notice("done");
                 }
             }
-            TerminalState::Running => self.state_banner("running; poll with an empty send"),
+            TerminalState::Running => {
+                self.state_banner("running; poll with an empty send", ResultOrigin::Call)
+            }
             TerminalState::StdinNeeded => {
                 let prefix = if self.response.preview.ends_with_newline() {
                     ""
@@ -638,14 +647,21 @@ impl ResponseBuilder {
                     .preview
                     .notice(format!("{prefix}{}", render_notice("waiting for stdin")));
             }
+            // Worker status describes the connection after the evaluation.
+            // A replacement can already be running when a failure is returned.
             TerminalState::Idle => {
                 if !self.response.is_error() {
-                    self.state_banner(WORKER_IDLE_NOTICE);
+                    self.state_banner(WORKER_IDLE_NOTICE, ResultOrigin::Connection);
                 }
             }
-            TerminalState::Stopped => self.state_banner("stopped"),
-            TerminalState::WorkerStarting => self.notice(WORKER_STARTING_STATE),
-            TerminalState::ReplacementReady => self.notice(WORKER_IDLE_NOTICE),
+            TerminalState::Stopped => self.state_banner("stopped", ResultOrigin::Connection),
+            TerminalState::WorkerStarting => self.control_at(
+                render_notice(WORKER_STARTING_STATE),
+                ResultOrigin::Connection,
+            ),
+            TerminalState::ReplacementReady => {
+                self.control_at(render_notice(WORKER_IDLE_NOTICE), ResultOrigin::Connection)
+            }
         }
     }
 
@@ -653,10 +669,10 @@ impl ResponseBuilder {
         self.response.is_error = true;
     }
 
-    fn state_banner(&mut self, state: &str) {
+    fn state_banner(&mut self, state: &str, origin: ResultOrigin) {
         self.response
             .preview
-            .notice(format!("\n{}", render_notice(state)));
+            .notice_at(format!("\n{}", render_notice(state)), origin);
     }
 
     /// Whether output appended next continues a partial line of this stream.
@@ -753,7 +769,7 @@ impl ResponseDeliveryTarget {
     fn unclaimed(self, mut response: Response) {
         match self {
             Self::Operation(acknowledgment, changed, output) => {
-                response.preview.bind_call(ResultOrigin::Connection);
+                response.bind_call(ResultOrigin::Connection);
                 response.preview.bound_pending_gaps();
                 let _ = acknowledgment.send(ResponseAcknowledgment::Unclaimed(response));
                 changed.notify_waiters();

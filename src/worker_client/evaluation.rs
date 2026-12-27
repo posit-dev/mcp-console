@@ -1142,22 +1142,6 @@ impl EvaluationReservation {
         self.evaluation.is_integrator()
     }
 
-    /// Retirement can observe cell entry after reserving the evaluation.
-    /// Until then the interrupted submission can follow a private interval.
-    pub(super) fn interrupted_origin(&self) -> Option<ResultOrigin> {
-        if !self.unfinished {
-            return None;
-        }
-        let state = self.evaluation.state.lock().expect("evaluation state");
-        Some(if state.cell_entered {
-            state
-                .output_owner
-                .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
-        } else {
-            self.evaluation.submission_origin(state.output_owner)
-        })
-    }
-
     fn project_response(&self, response: Response) -> Response {
         if !self.project_completion {
             return response;
@@ -1178,13 +1162,17 @@ impl EvaluationReservation {
         }
     }
 
-    pub(super) fn take_output(&mut self, output: &OutputTape) -> (Response, Response) {
+    pub(super) fn take_output(
+        &mut self,
+        output: &OutputTape,
+    ) -> (Response, Response, Option<ResultOrigin>) {
         if self.is_integrator() && !self.unfinished && self.completion.is_none() {
             // The private collector already owns the completed cell's cut.
             // Later intervals and recovered MCP replies stay with MCP.
             return (
                 self.reclaimed.take().unwrap_or_default(),
                 Response::default(),
+                None,
             );
         }
         let cut = self
@@ -1196,16 +1184,32 @@ impl EvaluationReservation {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current_output = take_owned_response(&mut state, output, cut);
+        // Retirement can observe entry after reserving the evaluation. Until
+        // then the submission can follow another cell's private interval.
+        let origin = if state.cell_entered {
+            state
+                .output_owner
+                .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
+        } else {
+            self.evaluation.submission_origin(state.output_owner)
+        };
         drop(state);
         let post_completion = if self.completion_cut.is_some() && !self.is_integrator() {
             output.take()
         } else {
             Response::default()
         };
-        let current_output = self.project_response(current_output);
+        // Completion and interruption both belong to the retiring evaluation,
+        // even when another call collects the result alongside its own cell.
+        let mut current_output = self.project_response(current_output);
+        current_output.bind_call(origin);
         let mut old_output = self.reclaimed.take().unwrap_or_default();
         old_output.extend_logical_region(current_output);
-        (old_output, post_completion)
+        (
+            old_output,
+            post_completion,
+            self.unfinished.then_some(origin),
+        )
     }
 
     /// Transfers an already assembled response's delivery claim to restart.
@@ -1357,7 +1361,7 @@ mod tests {
     async fn restart_claims_an_assembled_response_until_delivery_resolves() {
         let (evaluation, response) = completed_response().await;
         let mut restart = evaluation.reserve_for_restart().unwrap();
-        let (_, post_completion) = restart.take_output(&evaluation.output);
+        let (_, post_completion, _) = restart.take_output(&evaluation.output);
         let (post_completion, is_error, delivery, _) = post_completion.into_parts();
         assert!(post_completion.is_empty());
         assert!(!is_error);

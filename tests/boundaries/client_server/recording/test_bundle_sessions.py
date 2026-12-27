@@ -378,6 +378,43 @@ def test_aggregate_poll_marks_an_omitted_prompt(
 
 @requires(POSIX)
 @executions(DIRECT)
+def test_restart_collects_a_silent_completion_for_its_original_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with python_control(binary, execution) as (root, client, _):
+        client.expect("original\n", python="print('original')")
+        with closing(FifoCheckpoint.create(root / "finish")) as gate:
+            client.send(
+                # fmt: python
+                python=code("""
+                    with open("finish", "rb", buffering=0) as gate:
+                        assert gate.read(1) == b"1"
+                    """),
+                timeout_ms=0,
+            )
+            gate.release()
+            await_event(
+                client, root, "cell_ended", lambda e: e["owner"]["cell_id"] == 2
+            )
+        client.expect(
+            "[done]\n[worker stopped: in-memory state lost]\n"
+            "[starting new worker]\nreplacement\n[done]",
+            control="restart",
+            python="print('replacement')",
+        )
+        transcript = client.finish()
+        original, replacement = [
+            (bundle_path(notice) / "session.md").read_text()
+            for notice in client.bundle_notices
+        ]
+        cell = original.split("## Cell 002")[1].split("## ")[0]
+        assert cell.count("[done]") == 1, original
+        assert replacement.count("[done]") == 1, replacement
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT)
 def test_running_immediate_submission_is_announced_before_restart(
     binary: Path, execution: Execution
 ) -> Transcript:

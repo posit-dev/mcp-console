@@ -172,6 +172,10 @@ def test_automatic_replacement_separates_source_and_failed_cells(
         assert not (recording / "transcript.qmd").exists()
         markdown = (recording / "transcript.md").read_text()
         assert "ValueError: retained failure" in markdown
+        failed_report = documents[0].with_name("session.md").read_text()
+        assert "[worker exited with status 17]" in failed_report, failed_report
+        for status in ("[starting new worker]", "[idle]"):
+            assert status in markdown and status not in failed_report, failed_report
         for id in (1, 2):
             assert f"## Session {id:03} started" in markdown
             assert f"sessions/session-{id:03}/session.qmd" in markdown

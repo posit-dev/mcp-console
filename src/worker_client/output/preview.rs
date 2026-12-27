@@ -197,7 +197,10 @@ impl Preview {
             unreachable!("a phase response has a terminal banner");
         };
         let prefix = if self.ends_with_newline() { "" } else { "\n" };
-        self.notice(format!("{prefix}[phase: {phase}]"));
+        self.notice_at(
+            format!("{prefix}[phase: {phase}]"),
+            ResultOrigin::Connection,
+        );
         self.control(terminal);
     }
 
