@@ -1040,7 +1040,7 @@ impl Client {
             .startup_permitted
             .store(true, std::sync::atomic::Ordering::Release);
         if matches!(launch, RestartLaunch::OnNextSend) {
-            response.push_notice("stopped");
+            response.push_connection_notice("stopped");
             return Ok(WorkerReplacement {
                 response,
                 ready: true,
@@ -1086,7 +1086,7 @@ impl Client {
         }
         response.extend(self.0.output.take());
         if matches!(launch, RestartLaunch::Idle) {
-            response.push_notice(super::output::WORKER_IDLE_NOTICE);
+            response.push_connection_notice(super::output::WORKER_IDLE_NOTICE);
         }
         Ok(WorkerReplacement {
             response,

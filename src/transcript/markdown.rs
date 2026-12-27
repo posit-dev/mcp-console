@@ -146,17 +146,50 @@ impl Writers {
     }
 
     pub(super) fn append(&mut self, event: &Envelope<'_>) -> Result<(), String> {
+        let mut fragment = String::new();
         // Capture remains complete. Only these derived documents honor the
         // integrator's choice, including output observed after its result.
         match &event.event {
             Event::ToolCall {
                 omit_from_projections: true,
                 ..
-            }
-            | Event::ToolResult {
-                omit_from_projections: true,
-                ..
             } => return Ok(()),
+            Event::ToolResult {
+                call_id,
+                parts,
+                outcome,
+                omit_from_projections: true,
+            } => {
+                // A private call can deliver the retiring worker's public
+                // process status. Only those fixed ranges enter either
+                // document, without a call heading or any other result data.
+                let Outcome::Result { result } = outcome else {
+                    return Ok(());
+                };
+                let mut changed = Vec::new();
+                for part in *parts {
+                    let super::ResultOrigin::WorkerNotice(owner) = part.origin else {
+                        continue;
+                    };
+                    let Some(RecordedContent::Text(block)) = result.content.get(part.block) else {
+                        return Err("worker notice text unavailable".into());
+                    };
+                    let text = block
+                        .text
+                        .get(part.start..part.end)
+                        .ok_or("worker notice range unavailable")?;
+                    let session = owner.session_id;
+                    writeln!(fragment, "## Session {session:03} worker notice\n").unwrap();
+                    push_fence(&mut fragment, "text", text);
+                    self.reports
+                        .worker_notice(session, *call_id, event.sequence, text)?;
+                    changed.push(session);
+                }
+                if changed.is_empty() {
+                    return Ok(());
+                }
+                return self.publish(changed, None, fragment);
+            }
             Event::ImageRetained {
                 owner,
                 artifact_id,
@@ -194,7 +227,6 @@ impl Writers {
             }
             _ => {}
         }
-        let mut fragment = String::new();
         render_event(&mut fragment, event)?;
         let source_changed = self.documents.observe(&event.event)?;
         // Standalone notes use the same receipt target in both documents.
@@ -210,7 +242,16 @@ impl Writers {
             Event::ToolCall { session, .. } => self.documents.current.get(*session).copied(),
             _ => None,
         };
-        let mut changed = self.reports.observe(event, addressed)?;
+        let changed = self.reports.observe(event, addressed)?;
+        self.publish(changed, source_changed, fragment)
+    }
+
+    fn publish(
+        &mut self,
+        mut changed: Vec<u64>,
+        source_changed: Option<u64>,
+        mut fragment: String,
+    ) -> Result<(), String> {
         if let Some(id) = source_changed {
             changed.push(id);
         }

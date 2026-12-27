@@ -411,6 +411,33 @@ def test_control_created_bundle_is_announced_to_mcp(
 
 @requires(POSIX)
 @executions(DIRECT)
+def test_named_bundle_after_integrator_close(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with python_control(binary, execution) as (root, client, endpoint):
+        client.expect("original\n", python="print('original')", session="alpha")
+        with ControlClient(endpoint) as control:
+            assert control.request(op="close", session="alpha")["result"]["accepted"]
+        stopped = "[worker stopped: in-memory state lost]"
+        client.expect(
+            f"{stopped}\n[stopped]\n[output produced while idle]\n"
+            "[starting new worker]\nreplacement\n",
+            python="print('replacement')",
+            session="alpha",
+        )
+        transcript = client.finish()
+        original, replacement = map(bundle_path, client.bundle_notices)
+        assert (original / "session.md").read_text().count(stopped) == 1
+        report = (replacement / "session.md").read_text()
+        assert "print('replacement')" in report, report
+        assert (
+            "stopped" not in report and "[output produced while idle]" not in report
+        ), report
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT)
 def test_hidden_integrator_cells_stay_out_of_bundles(
     binary: Path, execution: Execution
 ) -> Transcript:
@@ -482,6 +509,48 @@ def test_restart_reports_idle_exit_after_private_cell(
             text = path.read_text()
             assert "private result" not in text, text
             assert text.count(diagnostic) == 1, text
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT)
+def test_private_worker_exit_keeps_only_public_diagnostics(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with python_control(binary, execution) as (root, client, endpoint):
+        client.expect("visible\n", python="print('visible')")
+        with ControlClient(endpoint) as control:
+            hidden = control.request(
+                op="evaluate",
+                language="python",
+                # fmt: python
+                code=code("""
+                    import os
+
+                    print("private sample", flush=True)
+                    os._exit(17)
+                    """),
+                record=False,
+                busy="wait",
+                wait_ms=30000,
+            )["result"]
+            assert (
+                hidden["isError"] and "private sample" in hidden["content"][0]["text"]
+            )
+        client.expect("replacement\n", python="print('replacement')")
+        transcript = client.finish()
+        original, replacement = map(bundle_path, client.bundle_notices)
+        diagnostics = (
+            "[worker exited with status 17]\n[worker stopped: in-memory state lost]"
+        )
+        for path in (original / "session.md", original.parents[1] / "transcript.md"):
+            text = path.read_text()
+            assert text.count(diagnostics) == 1, text
+            assert "private sample" not in text and "os._exit" not in text, text
+            assert "worker sideband read failed" not in text, text
+        assert "os._exit" not in (original / "session.qmd").read_text()
+        report = (replacement / "session.md").read_text()
+        assert all(line not in report for line in diagnostics.splitlines()), report
         return normalize_recording(transcript, root)
 
 

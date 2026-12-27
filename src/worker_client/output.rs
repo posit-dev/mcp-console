@@ -449,8 +449,10 @@ impl Response {
         self.is_error
     }
 
-    pub(crate) fn push_notice(&mut self, message: impl Into<String>) {
-        self.with_builder(|builder| builder.notice(message));
+    // Lifecycle and preparation receipts can be recovered directly by the
+    // control channel. No collecting call owns those status messages.
+    pub(super) fn push_connection_notice(&mut self, message: impl Into<String>) {
+        self.push_notice_at(message, ResultOrigin::Connection);
     }
 
     pub(super) fn push_notice_at(&mut self, message: impl Into<String>, origin: ResultOrigin) {
@@ -547,7 +549,9 @@ impl ResponseBuilder {
         ) && !self.response.preview.ends_with_newline()
             && other.preview.starts_with_text()
         {
-            self.response.preview.notice("\n".to_owned());
+            self.response
+                .preview
+                .notice_at("\n".to_owned(), ResultOrigin::Connection);
         }
         self.append_response(&mut other);
     }
@@ -557,14 +561,16 @@ impl ResponseBuilder {
             && !self.response.preview.ends_with_newline()
             && other.preview.starts_with_text()
         {
-            self.response.preview.notice("\n".to_owned());
+            self.response
+                .preview
+                .notice_at("\n".to_owned(), ResultOrigin::Connection);
         }
         self.append_response(&mut other);
     }
 
     pub(super) fn append_cell_after_idle_prelude(&mut self, mut cell: Response) {
         if !self.response.is_empty() && !cell.is_empty() {
-            self.notice_line("output produced while idle", ResultOrigin::Call);
+            self.notice_line("output produced while idle", ResultOrigin::Connection);
         }
         self.append_response(&mut cell);
     }

@@ -137,6 +137,16 @@ impl Reports {
         self.dirty.insert((session, section.sequence, id));
         Some(section)
     }
+    pub(super) fn worker_notice(
+        &mut self,
+        session: u64,
+        call_id: u64,
+        sequence: u64,
+        text: &str,
+    ) -> Result<(), String> {
+        self.section(session, SectionId::Notices(call_id), sequence)
+            .fence("text", text)
+    }
     pub(super) fn observe(
         &mut self,
         envelope: &Envelope<'_>,
