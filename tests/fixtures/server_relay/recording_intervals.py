@@ -41,6 +41,9 @@ try:
     )
     if command["kind"] == "shutdown":
         relay.retire(command)
+    elif mode == "lost_named_owner":
+        # Retire the named session without sending a worker exit receipt.
+        assert command["kind"] == "evaluate", command
     elif mode == "missing_entry":
         gate("release")
         relay.send({"kind": "completed"})

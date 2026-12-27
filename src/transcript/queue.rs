@@ -88,9 +88,6 @@ struct WorkerEvents {
     owner: Option<Owner>,
     pending_note: bool,
     has_bundle: bool,
-    // A worker can retire before the writer sees its note. Only the queue
-    // knows whether the startup images still have a bundle to wait for.
-    unclaimed_images: Option<u64>,
     cell_call: Option<u64>,
     starting_session: Option<u64>,
     images: ImageBudget,
@@ -162,7 +159,7 @@ pub(super) enum QueuedEvent {
         startup_requirements: crate::worker_client::Declaration,
     },
     WorkerStarting,
-    DiscardPendingImages {
+    WorkerRetired {
         session_id: u64,
     },
     WorkerStarted {
@@ -338,9 +335,9 @@ impl QueuedEvent {
                 );
             }
             Self::WorkerStarting => return Ok(()),
-            Self::DiscardPendingImages { session_id } => {
+            Self::WorkerRetired { session_id } => {
                 if let Some(projections) = &mut active.projections {
-                    projections.discard_images(*session_id);
+                    projections.retire_worker(*session_id);
                 }
                 return Ok(());
             }
@@ -568,7 +565,6 @@ impl ProtocolEvents {
         let worker = self.workers.get_mut(name).expect("acquired worker");
         if !worker.has_bundle {
             worker.has_bundle = true;
-            worker.unclaimed_images = None;
             self.notices.insert(session_id, name.clone());
         }
     }
@@ -1184,10 +1180,10 @@ impl Transcript {
             let worker = events.workers.get_mut(&self.4)?;
             // Startup failure can be reported after retirement and still owns
             // the acquired worker's starting_session identity.
-            worker.owner = None;
             worker.cell_call = None;
-            let session_id = worker.unclaimed_images.take()?;
-            Some((QueuedEvent::DiscardPendingImages { session_id }, ()))
+            // A lost relay can retire without sending WorkerEnded.
+            let session_id = worker.owner.take()?.session_id;
+            Some((QueuedEvent::WorkerRetired { session_id }, ()))
         });
     }
     pub(super) fn start_cell(
@@ -1255,9 +1251,6 @@ impl Transcript {
             self.start_drain(events);
             return None;
         };
-        if !worker.has_bundle && !owner.omit_from_projections {
-            worker.unclaimed_images = Some(owner.session_id);
-        }
         events.next_artifact_id += 1;
         Some((
             events.next_artifact_id,

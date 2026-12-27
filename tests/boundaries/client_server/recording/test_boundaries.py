@@ -236,6 +236,27 @@ def test_relay_loss_finalizes_post_cell_before_replacement(binary: Path) -> Tran
     return outcome_less_retirement(binary, interval="post")
 
 
+@requires(POSIX)
+def test_relay_loss_retires_named_report(binary: Path) -> Transcript:
+    # The relay vanishes without sending the usual worker exit event.
+    with capture_relay(binary, "lost_named_owner") as (client, root, _):
+        failed = client.send(session="analysis", r="lose relay", timeout_ms=60000)
+        assert failed["isError"], failed
+        invalid = client.send(
+            session="analysis", requirements={"action": "get", "r": []}
+        )
+        assert invalid["isError"], invalid
+        transcript = client.finish()
+        retained = recording(root)
+        (report,) = (retained / "sessions").glob("session-*/session.md")
+        text = report.read_text()
+        assert "lose relay" in text, text
+        error = invalid["content"][0]["text"]
+        assert error in (retained / "transcript.md").read_text()
+        assert error not in text, text
+        return normalize_recording(transcript, root)
+
+
 @requires(NATIVE_FIXTURES, POSIX)
 def test_cell_entry_during_retirement_retains_ownership(binary: Path) -> Transcript:
     return late_cell_entry(binary, early_reply=False)

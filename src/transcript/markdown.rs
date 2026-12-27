@@ -136,7 +136,8 @@ impl Writers {
         self.bundles = storage.bundles()?;
         Ok(())
     }
-    pub(super) fn discard_images(&mut self, session: u64) {
+    pub(super) fn retire_worker(&mut self, session: u64) {
+        self.documents.current.retain(|_, id| *id != session);
         self.pending_images.remove(&session);
     }
 
@@ -144,6 +145,7 @@ impl Writers {
         // Capture remains complete. Only these derived documents honor the
         // integrator's choice, including output observed after its result.
         match &event.event {
+            Event::WorkerEnded { session_id, .. } => self.retire_worker(*session_id),
             Event::ToolCall {
                 omit_from_projections: true,
                 ..
@@ -278,9 +280,6 @@ impl Documents {
                 );
                 return Ok(Some(*session_id));
             }
-            Event::WorkerEnded { session_id, .. } => {
-                self.current.retain(|_, current| current != session_id);
-            }
             Event::ToolCall {
                 call_id,
                 note_target,
@@ -405,6 +404,7 @@ impl Documents {
             | Event::Protocol { .. }
             | Event::Delivery { .. }
             | Event::WorkerReady { .. }
+            | Event::WorkerEnded { .. }
             | Event::CellStarted { .. }
             | Event::CellEnded { .. }
             | Event::OutputText { .. }
