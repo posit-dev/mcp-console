@@ -179,26 +179,30 @@ def test_report_publication_writes_only_changed_content(
                         "result:" + "x" * 2048 + "\n",
                         python='print("result:" + "x" * 2048)',
                     )
-                result = client.send(
+                request = {
                     # fmt: python
-                    python=code("""
+                    "python": code("""
                         for index in range(24):
                             print("polled:" + "y" * 2048)
-                            input("next> ")
+                            input(f"next {index}> ")
                         """)
-                )
-                for _ in range(24):
-                    assert result["content"][0]["text"].endswith(
-                        "[waiting for stdin]"
-                    ), result
-                    result = client.send(stdin="\n")
-                assert result["content"][0]["text"] == "[done]", result
+                }
+                # Queuing stdin can return the previous wait before the worker
+                # consumes the line. Answer each new prompt exactly once.
+                polled = "polled:" + "y" * 2048
+                for index in range(24):
+                    client.expect(
+                        f'{polled}\n[input requested: "next {index}> "]\n[waiting for stdin]',
+                        **request,
+                    )
+                    request = {"stdin": "\n"}
+                client.expect(stdin="\n")
                 transcript, diagnostics = client.finish_with_standard_error()
                 assert diagnostics == "", diagnostics
             (recording,) = (root / ".agents/console/sessions").iterdir()
             report = (recording / "sessions/session-001/session.md").read_text()
             assert report.count("result:" + "x" * 2048) == 24, report
-            assert report.count("polled:" + "y" * 2048) == 24, report
+            assert report.count(polled) == 24, report
             assert report.count("_Execution ended; completion confirmed._") == 25, (
                 report
             )
