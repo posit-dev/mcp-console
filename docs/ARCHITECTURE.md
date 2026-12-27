@@ -251,7 +251,10 @@ This avoids reopening raw paths that submitted code could replace.
 The writer releases the file when it publishes the bundle or the worker retires without one.
 Bundle writes and final permission changes use a pinned recording directory.
 An anonymous spool holds preview text by output interval so a late result can update an earlier section.
-The writer keeps a handle for the last report, rewrites only the affected suffix, and rebuilds a different worker's report from the spool when switching sessions.
+The writer keeps a report handle per active worker and resumes at the last copied byte of each section, even when different sessions interleave their output.
+It rewrites only the affected suffix when earlier sections change.
+Retirement releases the handle.
+A late result for a retired worker rebuilds its report from the spool without reopening the managed file.
 It replaces QMDs atomically.
 Live report updates can be visible in progress.
 Reported capture failures disable recording without stopping computation; projection failures can leave the journal and raw files usable.

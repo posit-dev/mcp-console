@@ -11,8 +11,8 @@
 
 static _Atomic uint64_t *written;
 static pid_t owner;
-static _Atomic dev_t device;
-static _Atomic ino_t inode;
+static _Atomic dev_t device[2];
+static _Atomic ino_t inode[2];
 
 __attribute__((constructor)) static void initialize(void) {
     owner = getpid();
@@ -38,11 +38,17 @@ static ssize_t observed_write(int descriptor, const void *buffer, size_t length)
     if (fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)) return result;
     const char header[] = "# MCP Console session ";
     if ((size_t)result >= sizeof(header) - 1 && memcmp(buffer, header, sizeof(header) - 1) == 0) {
-        device = status.st_dev;
-        inode = status.st_ino;
+        // The recording writer interleaves appends to two live reports.
+        device[1] = device[0];
+        inode[1] = inode[0];
+        device[0] = status.st_dev;
+        inode[0] = status.st_ino;
     }
-    if (inode != 0 && device == status.st_dev && inode == status.st_ino) {
-        atomic_fetch_add(written, (uint64_t)result);
+    for (int i = 0; i < 2; i++) {
+        if (inode[i] != 0 && device[i] == status.st_dev && inode[i] == status.st_ino) {
+            atomic_fetch_add(written, (uint64_t)result);
+            break;
+        }
     }
     return result;
 }

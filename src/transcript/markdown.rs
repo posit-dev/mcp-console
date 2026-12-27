@@ -134,6 +134,7 @@ impl Writers {
     }
     pub(super) fn retire_worker(&mut self, session: u64, has_bundle: bool) {
         self.documents.current.retain(|_, id| *id != session);
+        self.reports.retire_worker(session);
         // A note can claim this worker at receipt and reach the writer after
         // retirement. Its startup images still belong in the planned bundle.
         if !has_bundle {

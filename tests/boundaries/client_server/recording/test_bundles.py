@@ -174,11 +174,14 @@ def test_report_publication_writes_only_changed_content(
                 current_directory=root,
             ) as client:
                 client.initialize_and_list_tools()
+                sessions = ("default", "second")
                 for _ in range(24):
-                    client.expect(
-                        "result:" + "x" * 2048 + "\n",
-                        python='print("result:" + "x" * 2048)',
-                    )
+                    for session in sessions:
+                        client.expect(
+                            "result:" + "x" * 2048 + "\n",
+                            session=session,
+                            python='print("result:" + "x" * 2048)',
+                        )
                 request = {
                     # fmt: python
                     "python": code("""
@@ -191,30 +194,36 @@ def test_report_publication_writes_only_changed_content(
                 # consumes the line. Answer each new prompt exactly once.
                 polled = "polled:" + "y" * 2048
                 for index in range(24):
-                    client.expect(
-                        f'{polled}\n[input requested: "next {index}> "]\n[waiting for stdin]',
-                        **request,
-                    )
+                    for session in sessions:
+                        client.expect(
+                            f'{polled}\n[input requested: "next {index}> "]\n[waiting for stdin]',
+                            session=session,
+                            **request,
+                        )
                     request = {"stdin": "\n"}
-                client.expect(stdin="\n")
+                for session in sessions:
+                    client.expect(session=session, stdin="\n")
                 transcript, diagnostics = client.finish_with_standard_error()
                 assert diagnostics == "", diagnostics
-            (recording,) = (root / ".agents/console/sessions").iterdir()
-            report = (recording / "sessions/session-001/session.md").read_text()
-            assert report.count("result:" + "x" * 2048) == 24, report
-            assert report.count(polled) == 24, report
-            assert report.count("_Execution ended; completion confirmed._") == 25, (
-                report
-            )
-            assert "## Submission\n" not in report, report
+            bundles = {bundle_path(notice) for notice in client.bundle_notices}
+            assert len(bundles) == len(sessions), bundles
+            total = 0
+            for bundle in bundles:
+                report = (bundle / "session.md").read_text()
+                assert report.count("result:" + "x" * 2048) == 24, report
+                assert report.count(polled) == 24, report
+                assert report.count("_Execution ended; completion confirmed._") == 25, (
+                    report
+                )
+                assert "## Submission\n" not in report, report
+                total += len(report.encode())
             written = struct.unpack_from("=Q", counts)[0]
-            assert 0 < written < len(report.encode()) * 4, (
-                written,
-                len(report.encode()),
-            )
+            assert total <= written < total * 4, (written, total)
             return [
                 *transcript[:3],
-                {"report publication": "bounded writes across cells and polls"},
+                {
+                    "report publication": "bounded writes across alternating sessions and polls"
+                },
             ]
 
 

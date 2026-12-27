@@ -40,7 +40,6 @@ struct Section {
     ranges: Vec<(u64, u64)>,
     sequence: u64,
     completion: Option<bool>,
-    length: u64,
 }
 impl Section {
     fn new(sequence: u64, spool: Arc<Mutex<std::fs::File>>) -> Self {
@@ -49,7 +48,6 @@ impl Section {
             ranges: Vec::new(),
             sequence,
             completion: None,
-            length: 0,
         }
     }
     fn append(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -59,7 +57,6 @@ impl Section {
             .map_err(|_| "report spool lock poisoned")?;
         let offset = spool.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
         spool.write_all(bytes).map_err(|e| e.to_string())?;
-        self.length += bytes.len() as u64;
         if let Some((previous, length)) = self.ranges.last_mut()
             && *previous + *length == offset
         {
@@ -83,7 +80,9 @@ struct Pending {
 struct PublishedSection {
     start: u64,
     content_end: u64,
-    length: u64,
+    // Last spool range and the bytes already copied from it. A later
+    // append can extend that range or start another after a different cell.
+    resume: (usize, u64),
 }
 struct Published {
     file: std::fs::File,
@@ -96,7 +95,7 @@ pub(super) struct Reports {
     sections: BTreeMap<(u64, SectionId), Section>,
     order: BTreeSet<(u64, u64, SectionId)>,
     dirty: BTreeSet<(u64, u64, SectionId)>,
-    published: Option<(u64, Published)>,
+    active: BTreeMap<u64, Option<Published>>,
     call_workers: BTreeMap<u64, u64>,
     pending_notes: BTreeMap<String, BTreeMap<u64, Section>>,
 }
@@ -110,7 +109,7 @@ impl Reports {
             sections: BTreeMap::new(),
             order: BTreeSet::new(),
             dirty: BTreeSet::new(),
-            published: None,
+            active: BTreeMap::new(),
             call_workers: BTreeMap::new(),
             pending_notes: BTreeMap::new(),
         })
@@ -138,6 +137,9 @@ impl Reports {
     pub(super) fn discard_source(&mut self, call_id: u64) {
         self.pending.remove(&call_id);
     }
+    pub(super) fn retire_worker(&mut self, session: u64) {
+        self.active.remove(&session);
+    }
     pub(super) fn worker_notice(
         &mut self,
         session: u64,
@@ -161,6 +163,7 @@ impl Reports {
                 session_id,
                 ..
             } => {
+                self.active.insert(*session_id, None);
                 // Startup output precedes the first cell even when its source
                 // was submitted before acquisition.
                 self.section(*session_id, SectionId::Startup, 0);
@@ -457,31 +460,28 @@ impl Reports {
             return Ok(());
         };
         self.dirty.retain(|(id, _, _)| *id != session);
-        let fresh = self.published.as_ref().map(|(id, _)| *id) != Some(session);
+        // A late result for a retired worker rebuilds from the spool into a
+        // private replacement. Never reopen its managed file or keep it alive.
+        let mut retired = None;
+        let slot = self.active.get_mut(&session).unwrap_or(&mut retired);
+        let fresh = slot.is_none();
         if fresh {
-            // Only the most recently updated report keeps a handle. Late
-            // results for an evicted session rebuild from the existing spool
-            // into a private replacement; never reopen its managed file.
-            self.published = None;
             let mut file = super::bundle::create_file(directory, ".session.md.tmp")
                 .map_err(|e| e.to_string())?;
             writeln!(file, "# MCP Console session {session:03}\n\nRecorded source and assembled response previews.\nA transport write does not confirm that the client or model read a response.\nOmission notices are preserved; supplementary raw logs remain in Console capture and are not expanded here.\nThis live report may change while the recording is active.\n").map_err(|e| e.to_string())?;
             let end = file.stream_position().map_err(|e| e.to_string())?;
-            self.published = Some((
-                session,
-                Published {
-                    file,
-                    sections: BTreeMap::new(),
-                    end,
-                },
-            ));
+            *slot = Some(Published {
+                file,
+                sections: BTreeMap::new(),
+                end,
+            });
             first = *self
                 .order
                 .range((session, 0, SectionId::Startup)..)
                 .next()
                 .expect("session report sections");
         }
-        let published = &mut self.published.as_mut().unwrap().1;
+        let published = slot.as_mut().unwrap();
         let key = (first.1, first.2);
         let previous = published.sections.split_off(&key);
         let anchor = previous.first_key_value();
@@ -503,9 +503,9 @@ impl Reports {
                 break;
             }
             let section = &self.sections[&(id, section_id)];
-            if section.length == 0 {
+            let Some(&(_, last_length)) = section.ranges.last() else {
                 continue;
-            }
+            };
             let prior = resume
                 .filter(|(id, _)| **id == (sequence, section_id))
                 .map(|(_, s)| s);
@@ -520,14 +520,13 @@ impl Reports {
                     .map_err(|e| e.to_string())?;
                 start
             };
-            let mut skip = prior.map_or(0, |s| s.length);
+            let (range, mut skip) = prior.map_or((0, 0), |s| s.resume);
             let mut spool = section
                 .spool
                 .lock()
                 .map_err(|_| "report spool lock poisoned")?;
-            for &(offset, length) in &section.ranges {
-                let consumed = skip.min(length);
-                skip -= consumed;
+            for &(offset, length) in &section.ranges[range..] {
+                let consumed = std::mem::take(&mut skip);
                 if consumed == length {
                     continue;
                 }
@@ -560,7 +559,7 @@ impl Reports {
                 PublishedSection {
                     start,
                     content_end,
-                    length: section.length,
+                    resume: (section.ranges.len() - 1, last_length),
                 },
             );
         }
