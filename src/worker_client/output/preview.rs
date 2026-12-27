@@ -1,7 +1,7 @@
 //! Bounded ordered text projection, independent of raw-file retention.
 
 use super::{Content, utf8_prefix_length};
-use crate::transcript::{Owner, ResultOrigin};
+use crate::transcript::{Owner, ResultFragment, ResultOrigin};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -30,7 +30,7 @@ pub(super) enum Part {
     ImageGap,
     /// A gap in the report, independent of the combined wire marker. Images
     /// follow the enclosing receipt until it is sealed.
-    Boundary(Option<Owner>),
+    Boundary(Option<ResultOrigin>),
     Source(Source),
     Summary(Summary),
 }
@@ -290,8 +290,10 @@ impl Preview {
                 if !control.trim(remaining.min(each)) {
                     self.omitted_controls += 1;
                     self.omitted_control_bytes += control.bytes();
-                    if let Some(ResultOrigin::Interval(owner)) = control.origin {
-                        *part = Part::Boundary(Some(owner));
+                    if let Some(origin) = control.origin
+                        && origin.owner().is_some()
+                    {
+                        *part = Part::Boundary(Some(origin));
                         continue;
                     }
                     control.head.clear();
@@ -309,13 +311,13 @@ impl Preview {
     }
 
     // Trimming can join gaps, even across receipt boundaries. Keep one
-    // position per affected interval between surviving fragments.
+    // position per affected submission or interval between surviving fragments.
     fn coalesce_boundaries(&mut self) {
-        let mut owners = BTreeSet::new();
+        let mut origins = BTreeSet::new();
         self.parts.retain(|part| match part {
-            Part::Boundary(owner) => owners.insert(*owner),
+            Part::Boundary(origin) => origins.insert(*origin),
             Part::Text(_) | Part::Information(_) | Part::Image(_) | Part::Notice(_) => {
-                owners.clear();
+                origins.clear();
                 true
             }
             _ => true,
@@ -389,7 +391,7 @@ impl Preview {
                 Part::Source(_) => break,
                 Part::Text(_) | Part::Gap(_) | Part::Information(_) => has_text = true,
                 Part::Image(_) | Part::Notice(_) => has_content = true,
-                Part::Boundary(None) => *part = Part::Boundary(source.owner),
+                Part::Boundary(None) => *part = Part::Boundary(Some(source.origin())),
                 Part::Boundary(Some(_)) | Part::Summary(_) | Part::ImageGap => {}
             }
         }
@@ -423,14 +425,14 @@ impl Preview {
             .parts
             .iter()
             .filter_map(|part| match part {
-                Part::Source(source) => source.owner,
-                Part::Summary(summary) => summary.origin.and_then(ResultOrigin::owner),
+                Part::Source(source) => Some(source.origin()),
+                Part::Summary(summary) => summary.origin,
                 _ => None,
             })
-            .chain(self.omitted_image_origin.and_then(ResultOrigin::owner))
+            .chain(self.omitted_image_origin)
             .collect();
         self.parts.retain_mut(|part| match part {
-            Part::Boundary(Some(owner)) => retained.contains(owner),
+            Part::Boundary(Some(origin)) => retained.contains(origin),
             // Keep replayed status on the wire without letting another call adopt it.
             Part::Notice(control) if control.origin == Some(ResultOrigin::Call) => {
                 control.origin = Some(ResultOrigin::Connection);
@@ -447,7 +449,7 @@ impl Preview {
                 Part::Gap(gap) => self.omitted(gap),
                 Part::Notice(control) => self.control(control),
                 Part::Information(text) => self.information(text),
-                Part::Boundary(owner) => self.parts.push(Part::Boundary(owner)),
+                Part::Boundary(origin) => self.parts.push(Part::Boundary(origin)),
                 Part::ImageGap => {
                     if let Some(origin) = other.omitted_image_origin {
                         self.attribute_image_omissions(other.attributed_omitted_images, origin);
@@ -619,11 +621,12 @@ impl Preview {
                         gap.notices += omitted.notices;
                     }
                 }
-                let owner = source.owner;
+                let origin = source.origin();
                 let mut summary = Summary::new(source, gap);
                 for part in &mut self.parts[start..=end] {
-                    if matches!(part, Part::Source(_)) && gap.bytes != 0 && owner.is_some() {
-                        *part = Part::Boundary(owner);
+                    if matches!(part, Part::Source(_)) && gap.bytes != 0 && origin.owner().is_some()
+                    {
+                        *part = Part::Boundary(Some(origin));
                     } else if matches!(part, Part::Gap(_) | Part::Source(_)) {
                         *part = Part::Summary(std::mem::take(&mut summary));
                     }
@@ -822,7 +825,9 @@ impl Preview {
                                 block: content.len(),
                                 start: 0,
                                 end: 0,
-                                origin: owner.map_or(ResultOrigin::Call, ResultOrigin::Interval),
+                                fragment: ResultFragment::Content(
+                                    owner.map_or(ResultOrigin::Call, ResultOrigin::Interval),
+                                ),
                             });
                             content.push(image.as_ref().clone());
                         }
@@ -835,8 +840,8 @@ impl Preview {
                         }
                         image_marker = false;
                     }
-                    Part::Boundary(owner) => {
-                        let origin = owner.map_or_else(|| source.origin(), ResultOrigin::Interval);
+                    Part::Boundary(origin) => {
+                        let origin = origin.unwrap_or_else(|| source.origin());
                         if account && (marker_origin != origin || !at_gap) {
                             projection.record_gap(origin);
                         }
@@ -889,12 +894,11 @@ impl Projection {
             }
             return;
         }
-        let origin = if shared {
-            at.map_or(origin, |owner| ResultOrigin::OmissionAt(Some(owner)))
-        } else {
-            origin
+        let fragment = match (shared, at) {
+            (true, Some(owner)) => ResultFragment::OmissionAt(ResultOrigin::Interval(owner)),
+            _ => ResultFragment::Content(origin),
         };
-        self.text(marker.as_ref().map_or("\n[…]\n", |m| &m.text), origin);
+        self.fragment(marker.as_ref().map_or("\n[…]\n", |m| &m.text), fragment);
     }
 
     /// A zero-width range preserves a gap after retained text or an image
@@ -904,12 +908,16 @@ impl Projection {
             return;
         }
         let previous = self.parts.last().expect("later gap follows its marker");
-        if previous.origin != ResultOrigin::OmissionAt(origin.owner()) {
-            self.parts.push(previous.gap_after(origin.owner()));
+        if previous.fragment != ResultFragment::OmissionAt(origin) {
+            self.parts.push(previous.gap_after(origin));
         }
     }
 
     fn text(&mut self, text: &str, origin: ResultOrigin) {
+        self.fragment(text, ResultFragment::Content(origin));
+    }
+
+    fn fragment(&mut self, text: &str, fragment: ResultFragment) {
         self.text_bytes += text.len();
         if let Some(content) = &mut self.content {
             if text.is_empty() {
@@ -926,7 +934,7 @@ impl Projection {
             if let Some(previous) = self.parts.last_mut()
                 && previous.block == block
                 && previous.end == start
-                && previous.origin == origin
+                && previous.fragment == fragment
             {
                 previous.end += text.len();
             } else {
@@ -934,7 +942,7 @@ impl Projection {
                     block,
                     start,
                     end: start + text.len(),
-                    origin,
+                    fragment,
                 });
             }
         }

@@ -338,16 +338,15 @@ impl Reports {
                                 }
                             }
                             for part in ranges {
-                                let key = match part.origin {
+                                let key = match part.fragment.origin() {
                                     ResultOrigin::Connection | ResultOrigin::PrivatePath => {
                                         continue;
                                     }
-                                    ResultOrigin::Call | ResultOrigin::OmissionAt(None) => target,
+                                    ResultOrigin::Call => target,
                                     ResultOrigin::WorkerNotice(owner) => {
                                         Some((owner.session_id, SectionId::Notices(*call_id)))
                                     }
-                                    ResultOrigin::Interval(owner)
-                                    | ResultOrigin::OmissionAt(Some(owner)) => {
+                                    ResultOrigin::Interval(owner) => {
                                         if owner.omit_from_projections {
                                             continue;
                                         }
@@ -374,7 +373,7 @@ impl Reports {
                                 } else {
                                     continue;
                                 };
-                                if matches!(part.origin, ResultOrigin::OmissionAt(_)) {
+                                if matches!(part.fragment, super::ResultFragment::OmissionAt(_)) {
                                     section.append(b"_Output omitted here. Totals apply to the combined response in the connection transcript._\n\n")?;
                                     if part.start == part.end {
                                         continue;

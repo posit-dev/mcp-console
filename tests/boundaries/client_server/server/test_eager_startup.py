@@ -6,7 +6,8 @@ import signal
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -241,16 +242,11 @@ def retains_failed_preparation(binary: Path, *, retry_on_close: bool) -> Transcr
                     kill_processes([identity])
 
 
-@requires(POSIX)
-@executions(DIRECT, SANDBOXED)
-def test_invalid_early_cell_does_not_poison_default_startup(
-    binary: Path, execution: Execution
-) -> Transcript:
-    with (
-        tempfile.TemporaryDirectory() as temporary,
-        ExitStack() as resources,
-    ):
-        root = Path(temporary).resolve()
+@contextmanager
+def gated_python_inspection(
+    binary: Path, execution: Execution, root: Path, *args: str
+) -> Iterator[tuple[McpClient, FifoCheckpoint]]:
+    with ExitStack() as resources:
         python, site = isolated_python(root)
         reached = resources.enter_context(
             closing(FifoCheckpoint.create(root / "probe"))
@@ -280,6 +276,7 @@ def test_invalid_early_cell_does_not_poison_default_startup(
             execution.serve(
                 "-c",
                 "cache=host",
+                *args,
                 *(("--writable-root", str(root)) if execution == SANDBOXED else ()),
             ),
             environment,
@@ -287,39 +284,46 @@ def test_invalid_early_cell_does_not_poison_default_startup(
         ) as client:
             try:
                 reached.wait("selected Python inspection is blocked")
+                # Gate only the first inspection, even if named workers follow.
+                (site / "sitecustomize.py").unlink()
                 client.initialize_and_list_tools()
-                client.send(
-                    r="stop('must not execute')",
-                    requirements={"python": ["six"]},
-                    timeout_ms=0,
-                )
-                assert without_elapsed(last_result_text(client)) == RUNNING
-                assert (
-                    phase_progress(last_result_text(client)) == "dependency preparation"
-                )
-                release.release()
-                failure = client.send()
-                assert failure["isError"]
-                rejection = last_result_text(client)
-                assert (
-                    rejection == "R cells are unavailable in Python sessions without R"
-                )
-                client.send(python="answer = 42; answer")
-                assert last_result_text(client) == "42\n", client.transcript[-1]
-                (notice,) = client.bundle_notices
-                report = (bundle_path(notice) / "session.md").read_text()
-                submission, cell = report.split("## Cell 001")
-                assert submission.count(rejection) == 1 and rejection not in cell, (
-                    report
-                )
-                assert (
-                    submission.index("stop('must not execute')")
-                    < submission.index(RUNNING)
-                    < submission.index(rejection)
-                ), report
-                return client.finish()
+                yield client, release
             finally:
                 release.release()
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_invalid_early_cell_does_not_poison_default_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        with gated_python_inspection(binary, execution, root) as (client, release):
+            client.send(
+                r="stop('must not execute')",
+                requirements={"python": ["six"]},
+                timeout_ms=0,
+            )
+            assert without_elapsed(last_result_text(client)) == RUNNING
+            assert phase_progress(last_result_text(client)) == "dependency preparation"
+            release.release()
+            failure = client.send()
+            assert failure["isError"]
+            rejection = last_result_text(client)
+            assert rejection == "R cells are unavailable in Python sessions without R"
+            client.send(python="answer = 42; answer")
+            assert last_result_text(client) == "42\n", client.transcript[-1]
+            (notice,) = client.bundle_notices
+            report = (bundle_path(notice) / "session.md").read_text()
+            submission, cell = report.split("## Cell 001")
+            assert submission.count(rejection) == 1 and rejection not in cell, report
+            assert (
+                submission.index("stop('must not execute')")
+                < submission.index(RUNNING)
+                < submission.index(rejection)
+            ), report
+            return client.finish()
 
 
 @requires(command("rustc"), R)

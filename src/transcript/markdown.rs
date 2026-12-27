@@ -168,7 +168,9 @@ impl Writers {
                 };
                 let mut changed = Vec::new();
                 for part in *parts {
-                    let super::ResultOrigin::WorkerNotice(owner) = part.origin else {
+                    let super::ResultFragment::Content(super::ResultOrigin::WorkerNotice(owner)) =
+                        part.fragment
+                    else {
                         continue;
                     };
                     let Some(RecordedContent::Text(block)) = result.content.get(part.block) else {
@@ -1112,7 +1114,7 @@ fn render_result(
         let omitted = || {
             parts
                 .iter()
-                .filter(|part| part.block == index && part.origin.omit_from_projections())
+                .filter(|part| part.block == index && part.fragment.omit_from_transcript())
         };
         match block {
             RecordedContent::Text(text) => {

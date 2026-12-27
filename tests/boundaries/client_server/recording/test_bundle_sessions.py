@@ -15,6 +15,7 @@ from boundaries.client_server.integrations.test_control import wait_for_pending_
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.recording.test_intervals import events
+from boundaries.client_server.server.test_eager_startup import gated_python_inspection
 from support.assertions import wait_for_worker_ready
 from support.checkpoints import FifoCheckpoint
 from support.bundles import bundle_path, normalize_bundle_locations
@@ -296,9 +297,20 @@ def python_control(
 def test_aggregate_poll_marks_an_omitted_prompt(
     binary: Path, execution: Execution
 ) -> Transcript:
-    with python_control(binary, execution) as (root, client, endpoint):
-        names = ("alpha", "beta", "default")
-        with closing(FifoCheckpoint.create(root / "release")) as gate:
+    with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+        root = Path(temporary).resolve()
+        endpoint = root / "control.sock"
+        names = ("one", "two", "zeta")
+        with gated_python_inspection(
+            binary, execution, root, "--control-socket", str(endpoint)
+        ) as (client, gate):
+            client.send(
+                r="stop('must not execute')",
+                requirements={"python": ["six"]},
+                timeout_ms=0,
+            )
+            gate.release()
+            await_event(client, root, "source_finished")
             for name in names:
                 client.expect(session=name, python="pass")
                 client.send(
@@ -313,18 +325,28 @@ def test_aggregate_poll_marks_an_omitted_prompt(
                 )
                 gate.release()
                 wait_for_pending_text(endpoint, "input requested:", session=name)
-        result = client.send(timeout_ms=0)
-        text = result["content"][0]["text"]
-        assert text.count("[control preview: omitted") == 1, text
-        assert text.count("input requested:") == 2, text
-        for name in names:
-            client.expect(session=name, stdin="done\n")
-        transcript = client.finish()
-        for name, notice in zip(names, client.bundle_notices, strict=True):
+            result = client.send(timeout_ms=0)
+            text = result["content"][0]["text"]
+            assert result["isError"] and "R cells are unavailable" not in text, text
+            assert text.count("[control preview: omitted") == 1, text
+            assert text.count("input requested:") == 2, text
+            for name in names:
+                client.expect(session=name, stdin="done\n")
+            transcript = client.finish()
+        *prompts, rejected = client.bundle_notices
+        for name, notice in zip(names, prompts, strict=True):
             report = (bundle_path(notice) / "session.md").read_text()
             cell = report.split("## Cell 002")[1]
-            assert cell.count("input requested:") == int(name != "alpha"), cell
-            assert cell.count("_Output omitted here.") == int(name == "alpha"), cell
+            assert cell.count("input requested:") == int(name != "one"), cell
+            assert cell.count("_Output omitted here.") == int(name == "one"), cell
+        report = (bundle_path(rejected) / "session.md").read_text()
+        submission = report.split("## Submission")[1]
+        assert submission.count("_Output omitted here.") == 1, report
+        assert (
+            submission.index("stop('must not execute')")
+            < submission.index(RUNNING)
+            < submission.index("_Output omitted here.")
+        ), report
         compact_previews(client, "x")
         return transcript
 

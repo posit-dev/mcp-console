@@ -157,7 +157,7 @@ pub(crate) struct CallImages {
 
 /// An unowned interval is ambiguous after composition. Only call-specific
 /// content (including immediate evaluations) follows the collecting call.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ResultOrigin {
     Connection,
     /// A reference in a combined omission belongs to the captured response
@@ -173,18 +173,9 @@ pub(crate) enum ResultOrigin {
         owner: Owner,
         call_id: u64,
     },
-    /// An immediate call has a preview but no foreground output interval.
-    OmissionAt(Option<Owner>),
 }
 
 impl ResultOrigin {
-    fn omit_from_projections(self) -> bool {
-        self == Self::PrivatePath
-            || self
-                .owner()
-                .is_some_and(|owner| owner.omit_from_projections)
-    }
-
     pub(crate) fn worker_notice(self) -> Self {
         match self {
             Self::Interval(owner) if owner.omit_from_projections => Self::WorkerNotice(owner),
@@ -192,40 +183,72 @@ impl ResultOrigin {
         }
     }
 
-    /// The output interval whose visibility this fragment inherits.
     pub(crate) fn owner(self) -> Option<Owner> {
         match self {
-            Self::Interval(owner) | Self::Submission { owner, .. } => Some(owner),
-            Self::Connection
-            | Self::PrivatePath
-            | Self::Call
-            | Self::WorkerNotice(_)
-            | Self::OmissionAt(_) => None,
+            Self::Interval(owner) | Self::WorkerNotice(owner) | Self::Submission { owner, .. } => {
+                Some(owner)
+            }
+            Self::Connection | Self::PrivatePath | Self::Call => None,
+        }
+    }
+}
+
+/// Compaction changes what is visible, never which submission or interval
+/// it belongs to. A gap can carry the combined marker or be zero-width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultFragment {
+    Content(ResultOrigin),
+    OmissionAt(ResultOrigin),
+}
+
+impl ResultFragment {
+    fn origin(self) -> ResultOrigin {
+        match self {
+            Self::Content(origin) | Self::OmissionAt(origin) => origin,
+        }
+    }
+
+    fn omit_from_transcript(self) -> bool {
+        match self {
+            Self::Content(ResultOrigin::PrivatePath) => true,
+            Self::Content(
+                ResultOrigin::Interval(owner) | ResultOrigin::Submission { owner, .. },
+            ) => owner.omit_from_projections,
+            // Shared totals and public process notices are independent of
+            // the interval's visibility. Private paths have their own range.
+            Self::Content(
+                ResultOrigin::Connection | ResultOrigin::Call | ResultOrigin::WorkerNotice(_),
+            )
+            | Self::OmissionAt(_) => false,
         }
     }
 }
 
 // Preserve the journal's nullable interval owner. A combined omission
 // belongs to no single interval, even when it marks a gap in one.
-impl Serialize for ResultOrigin {
+impl Serialize for ResultFragment {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap as _;
         let mut fields = serializer.serialize_map(None)?;
-        let interval = match self {
-            Self::WorkerNotice(owner) => Some(*owner),
-            _ => self.owner(),
-        };
-        fields.serialize_entry("owner", &interval)?;
+        let origin = self.origin();
         match self {
-            Self::Connection | Self::PrivatePath => {
+            Self::Content(_) => fields.serialize_entry("owner", &origin.owner())?,
+            Self::OmissionAt(_) => {
+                fields.serialize_entry("owner", &None::<Owner>)?;
+                match origin.owner() {
+                    Some(owner) => fields.serialize_entry("omission_at", &owner)?,
+                    None => fields.serialize_entry("omission_at", "call")?,
+                }
+            }
+        }
+        match origin {
+            ResultOrigin::Connection | ResultOrigin::PrivatePath => {
                 fields.serialize_entry("connection_only", &true)?
             }
-            Self::Submission { call_id, .. } => {
-                fields.serialize_entry("submission_call_id", call_id)?
+            ResultOrigin::Submission { call_id, .. } => {
+                fields.serialize_entry("submission_call_id", &call_id)?
             }
-            Self::OmissionAt(Some(owner)) => fields.serialize_entry("omission_at", owner)?,
-            Self::OmissionAt(None) => fields.serialize_entry("omission_at", "call")?,
-            Self::Call | Self::Interval(_) | Self::WorkerNotice(_) => {}
+            ResultOrigin::Call | ResultOrigin::Interval(_) | ResultOrigin::WorkerNotice(_) => {}
         }
         fields.end()
     }
@@ -238,16 +261,16 @@ pub(crate) struct ResultPart {
     pub start: usize,
     pub end: usize,
     #[serde(flatten)]
-    pub origin: ResultOrigin,
+    pub fragment: ResultFragment,
 }
 
 impl ResultPart {
-    pub(crate) fn gap_after(&self, owner: Option<Owner>) -> Self {
+    pub(crate) fn gap_after(&self, origin: ResultOrigin) -> Self {
         Self {
             block: self.block,
             start: self.end,
             end: self.end,
-            origin: ResultOrigin::OmissionAt(owner),
+            fragment: ResultFragment::OmissionAt(origin),
         }
     }
 }

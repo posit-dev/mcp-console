@@ -2,7 +2,22 @@
 !same-as python-only MCP initialization for this execution mode
 ---
 send:
-  session: alpha
+  r: stop('must not execute')
+  requirements:
+    python:
+      - six
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: one
   python: pass
 result:
   content:
@@ -11,7 +26,7 @@ result:
   isError: false
 ---
 send:
-  session: alpha
+  session: one
   timeout_ms: 0
   python: |
     with open("release", "rb", buffering=0) as gate:
@@ -27,7 +42,7 @@ result:
   isError: false
 ---
 send:
-  session: beta
+  session: two
   python: pass
 result:
   content:
@@ -36,7 +51,7 @@ result:
   isError: false
 ---
 send:
-  session: beta
+  session: two
   timeout_ms: 0
   python: |
     with open("release", "rb", buffering=0) as gate:
@@ -52,7 +67,7 @@ result:
   isError: false
 ---
 send:
-  session: default
+  session: zeta
   python: pass
 result:
   content:
@@ -61,7 +76,7 @@ result:
   isError: false
 ---
 send:
-  session: default
+  session: zeta
   timeout_ms: 0
   python: |
     with open("release", "rb", buffering=0) as gate:
@@ -82,10 +97,10 @@ result:
   content:
     - type: text
       text:
-        text_bytes: 2223
+        text_bytes: 2220
         concat:
           - |-
-            [control preview: omitted 4 earlier notices (12135 rendered UTF-8 bytes); not retained]
+            [control preview: omitted 6 earlier notices (12220 rendered UTF-8 bytes); not retained]
             [input requested: "
           - repeat: x
             count: 464
@@ -95,7 +110,7 @@ result:
           - |-
             > "]
             [waiting for stdin]
-            [session: "default"; status: waiting_for_stdin]
+            [session: "zeta"; status: waiting_for_stdin]
             [input requested: "
           - repeat: x
             count: 464
@@ -105,10 +120,10 @@ result:
           - |-
             > "]
             [waiting for stdin]
-  isError: false
+  isError: true
 ---
 send:
-  session: alpha
+  session: one
   stdin: |
     done
 result:
@@ -118,7 +133,7 @@ result:
   isError: false
 ---
 send:
-  session: beta
+  session: two
   stdin: |
     done
 result:
@@ -128,7 +143,7 @@ result:
   isError: false
 ---
 send:
-  session: default
+  session: zeta
   stdin: |
     done
 result:
