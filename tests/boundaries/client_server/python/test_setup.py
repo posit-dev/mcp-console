@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -1747,14 +1747,9 @@ def test_preserves_setup_after_r_initialization(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
-def test_retries_managed_import_setup_after_interrupt(
+def managed_import_setup_client(
     binary: Path, execution: Execution
-) -> Transcript:
-    thread_line = runtime_source_line("self._thread = self._threading.get_ident()")
-    input_line = runtime_source_line(
-        "return readline(str(prompt))", filename="services.py"
-    )
+) -> AbstractContextManager[McpClient]:
     # The import finder captures its configuring thread after module defaults.
     # Interrupt that public threading call once, then retry without bootstrap.
     source = code("""
@@ -1774,24 +1769,74 @@ def test_retries_managed_import_setup_after_interrupt(
             return original_get_printoptions()
         np.get_printoptions = configure_thread_checkpoint
         """)
-    with startup_client(
+    return startup_client(
         binary, execution, source, "-c", "python.managed.resolution=implicit"
-    ) as client:
+    )
+
+
+def interrupt_managed_import_setup(client: McpClient) -> None:
+    thread_line = runtime_source_line("self._thread = self._threading.get_ident()")
+    input_line = runtime_source_line(
+        "return readline(str(prompt))", filename="services.py"
+    )
+    client.expect(
+        '[input requested: "Managed import setup> "]\n[waiting for stdin]',
+        python="raise AssertionError('interrupted setup ran the cell')",
+        timeout_ms=0,
+    )
+    wait_for_evaluation_output(
+        client,
+        "Traceback (most recent call last):\n"
+        f'  File "<string>", line {thread_line}, in configure\n'
+        '  File "<setup checkpoint>", line 9, in configuring_thread\n'
+        f'  File "<string>", line {input_line}, in _console_input\n'
+        "KeyboardInterrupt\n",
+        "managed import setup interruption",
+        control="interrupt",
+    )
+
+
+@requires(R, SQL, command("uv"))
+@executions(RUNTIME)
+def test_retries_managed_setup_after_reverting_prepared_packages(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with managed_import_setup_client(binary, execution) as client:
+        client.expect(r="worker <- Sys.getpid(); original <- py_require()$packages")
+        client.expect(sql="CREATE TEMP TABLE retained AS SELECT 42 AS answer")
+        client.expect("[prepared]", requirements={"python": ["six"]})
         client.expect(
-            '[input requested: "Managed import setup> "]\n[waiting for stdin]',
-            python="raise AssertionError('interrupted setup ran the cell')",
-            timeout_ms=0,
+            # fmt: r
+            r=code("""
+                stopifnot("six" %in% py_require()$packages)
+                py_require("six", action = "remove")
+                stopifnot(identical(py_require()$packages, original))
+                """),
         )
-        wait_for_evaluation_output(
-            client,
-            "Traceback (most recent call last):\n"
-            f'  File "<string>", line {thread_line}, in configure\n'
-            '  File "<setup checkpoint>", line 9, in configuring_thread\n'
-            f'  File "<string>", line {input_line}, in _console_input\n'
-            "KeyboardInterrupt\n",
-            "managed import setup interruption",
-            control="interrupt",
+        interrupt_managed_import_setup(client)
+        client.expect(python="assert id(runtime_identity) == runtime_identity_id")
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(
+                  identical(worker, Sys.getpid()),
+                  identical(py_require()$packages, original)
+                )
+                """),
         )
+        client.expect(
+            "# A tibble: 1 × 1\n   answer\n  <int32>\n1      42\n",
+            sql="SELECT * FROM retained",
+        )
+        return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
+def test_retries_managed_import_setup_after_interrupt(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with managed_import_setup_client(binary, execution) as client:
+        interrupt_managed_import_setup(client)
         client.expect(
             "Retry Python package changes after Python initialization completes",
             expected_error=True,

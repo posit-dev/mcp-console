@@ -1,0 +1,95 @@
+---
+!same-as automatic MCP initialization for this execution mode
+---
+send:
+  r: worker <- Sys.getpid(); original <- py_require()$packages
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: CREATE TEMP TABLE retained AS SELECT 42 AS answer
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  requirements:
+    python:
+      - six
+result:
+  content:
+    - type: text
+      text: "[prepared]"
+  isError: false
+---
+send:
+  r: |
+    stopifnot("six" %in% py_require()$packages)
+    py_require("six", action = "remove")
+    stopifnot(identical(py_require()$packages, original))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: raise AssertionError('interrupted setup ran the cell')
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "Managed import setup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: interrupt
+result:
+  content:
+    - type: text
+      text: |
+        Traceback (most recent call last):
+          File "<string>", line 146, in configure
+          File "<setup checkpoint>", line 9, in configuring_thread
+          File "<string>", line 54, in _console_input
+        KeyboardInterrupt
+  isError: false
+---
+send:
+  python: assert id(runtime_identity) == runtime_identity_id
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: |
+    stopifnot(
+      identical(worker, Sys.getpid()),
+      identical(py_require()$packages, original)
+    )
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  sql: SELECT * FROM retained
+result:
+  content:
+    - type: text
+      text: |
+        # A tibble: 1 × 1
+           answer
+          <int32>
+        1      42
+  isError: false

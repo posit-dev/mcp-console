@@ -327,11 +327,10 @@ pub(super) fn interrupt_initialization() {
 pub(super) fn initialize() -> Result<(), String> {
     let selected = super::library::selected_configuration()?;
     let requirements = declaration()?.normalized();
-    if STATE.with_borrow(|state| state.retry_initialization)
-        && INITIAL_MANIFEST.get().and_then(Option::as_ref) != Some(&requirements)
-    {
-        // The server discards unpublished candidates when a cell ends. Renew
-        // the declaration for the running Python before reporting activation.
+    if STATE.with_borrow(|state| state.retry_initialization) {
+        // The server discards unpublished candidates when a cell ends. MCP
+        // preparation may have changed the accepted declaration since launch.
+        // Let the server reuse it or renew it for the running interpreter.
         let mut request = requirements.clone();
         request.python_version.push(super::environment::version()?);
         let candidate = crate::worker::resolve_python(PythonResolveRequest {
