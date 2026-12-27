@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from boundaries.client_server.python.test_without_r import selected_environment
 from boundaries.client_server.recording.test_intervals import events
 from support.assertions import last_result_text, wait_for_worker_ready
+from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, RUNTIME, Execution, executions
@@ -157,22 +158,43 @@ def test_notes_keep_request_order_while_source_waits_for_discovery(
                 )
                 discovery.wait("runtime discovery is blocked before worker acquisition")
                 client.initialize_and_list_tools()
-                client.expect(note=before)
+                first = client.start_send(note=before)
+                client.receive(first, raw=True)
+                notice, done = first["result"]["content"]
+                assert done == {"type": "text", "text": "[done]"}
+                assert notice["_meta"] == {"mcp-console/session-bundle": True}
+                bundle = bundle_path(notice["text"])
+                notice["text"] = normalize_bundle_locations(notice["text"])
+                # The second probe can acquire a worker before the first one.
+                client.expect("[1] 21\n", r="21L", session="alpha")
+                (alpha_notice,) = client.bundle_notices
+                assert not bundle.exists()
                 pending = client.send(r="42L", note=accompanying, timeout_ms=0)
                 assert not pending.get("isError"), pending
                 assert last_result_text(client).endswith(
                     "[running; poll with an empty send]"
                 ), pending
                 client.expect(note=after)
-                assert not client.bundle_notices
                 discovery.release()
                 client.expect("[1] 42\n")
                 transcript = client.finish()
+                assert client.bundle_notices == [alpha_notice]
             finally:
                 discovery.release()
 
         (recording,) = (workspace / ".agents/console/sessions").iterdir()
         capture = events(recording)
+        workers = [e for e in capture if e["event"] == "worker_started"]
+        assert [(e.get("session", "default"), e["session_id"]) for e in workers] == [
+            ("alpha", 2),
+            ("default", 1),
+        ]
+        alpha = bundle_path(alpha_notice)
+        assert alpha == recording.resolve() / "sessions/session-002"
+        for name in ("session.qmd", "session.md"):
+            document = (alpha / name).read_text()
+            assert "21L" in document and before not in document, document
+            assert "21L" not in (bundle / name).read_text()
         calls = [event for event in capture if event["event"] == "tool_call"]
         source_call = next(
             event for event in calls if event["request"]["arguments"].get("r") == "42L"
@@ -189,14 +211,13 @@ def test_notes_keep_request_order_while_source_waits_for_discovery(
             and event["call_id"] == source_call["call_id"]
         )
         assert later_note["sequence"] < association["sequence"], capture
-        quarto = (recording / "sessions/session-001/session.qmd").read_text(
-            encoding="utf-8"
-        )
+        assert bundle == recording.resolve() / "sessions/session-001"
+        quarto = (bundle / "session.qmd").read_text(encoding="utf-8")
         parts = [before, accompanying, "```{r}\n#| error: true\n42L\n```", after]
         assert all(quarto.count(part) == 1 for part in parts), quarto
         positions = [quarto.index(part) for part in parts]
         assert positions == sorted(positions), quarto
-        report = (recording / "sessions/session-001/session.md").read_text()
+        report = (bundle / "session.md").read_text()
         fragments = [before, accompanying, "42L", after]
         assert all(report.count(part) == 1 for part in fragments), report
         offsets = [report.index(part) for part in fragments]

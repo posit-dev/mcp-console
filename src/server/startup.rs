@@ -94,6 +94,9 @@ impl Startup {
                 return Ok(());
             }
             let activation = self.runtime.worker.activate_session()?;
+            if self.prelaunch {
+                self.runtime.transcript.prelaunch_scheduled();
+            }
             control.started = true;
             activation
         };

@@ -214,8 +214,11 @@ On timeout the recording queue starts disabled.
 A separate thread writes the diagnostic through its own stderr handle to avoid holding the shared stderr lock.
 Only the writer publishes the temporary capture on the first activating request.
 
-The queue assigns a bundle to an acquired worker when visible source or a note first belongs to it.
+The queue assigns a bundle when visible source or a note first belongs to a worker.
 A standalone note without a worker retains its logical name and acquisition boundary.
+When the built-in default worker is already scheduled, the first reply can reserve a recording number for the pending note under the queue lock.
+Only that name's next actual worker takes the reservation, even across failed discovery and retry.
+Acquisition still owns the worker event and document creation.
 The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
 Notice claims share response delivery and cancellation with output claims but recover independently.
 The journal includes the marked blocks and offsets output references past them.

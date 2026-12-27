@@ -86,11 +86,19 @@ pub(super) struct ProtocolEvents {
 #[derive(Default)]
 struct WorkerEvents {
     owner: Option<Owner>,
-    pending_note: bool,
+    prelaunching: bool,
+    pending_note: Option<PendingNote>,
     has_bundle: bool,
     cell_call: Option<u64>,
     starting_session: Option<u64>,
     images: ImageBudget,
+}
+
+struct PendingNote {
+    // All notes waiting for this name share the same acquisition boundary,
+    // even after a reply has reserved the next worker's recording number.
+    after_session_id: u64,
+    reserved: Option<u64>,
 }
 
 struct PendingSource {
@@ -558,6 +566,21 @@ impl ProtocolEvents {
     pub(super) fn stop_projections(&mut self) {
         self.projections_failed = true;
         self.notices.clear();
+    }
+
+    /// A built-in prelaunch already owns a startup slot. Reserve a number
+    /// only if a reply needs to announce a note before acquisition. Neither
+    /// an unopened name nor source awaiting worker selection has this claim.
+    fn reserve_prelaunch_note(&mut self, name: &Arc<str>) {
+        if let Some(worker) = self.workers.get_mut(name)
+            && worker.prelaunching
+            && let Some(note) = &mut worker.pending_note
+            && note.reserved.is_none()
+        {
+            self.next_session_id += 1;
+            note.reserved = Some(self.next_session_id);
+            self.notices.insert(self.next_session_id, name.clone());
+        }
     }
 
     fn plan_bundle(&mut self, name: &Arc<str>, session_id: u64) {
@@ -1068,6 +1091,10 @@ impl Transcript {
         let paths = self.3.paths.as_ref().ok()?;
         let directory = &paths.destination.as_ref().ok()?.directory;
         let mut events = self.1.lock().expect("protocol capture lock");
+        if events.projections_failed {
+            return None;
+        }
+        events.reserve_prelaunch_note(&self.4);
         if events.notices.is_empty() || directory.to_str().is_none() {
             return None;
         }
@@ -1108,20 +1135,28 @@ impl Transcript {
                 session_id: owner.session_id,
             }
         } else {
-            // Record a boundary, never a speculative ID. Another named
-            // session can acquire the next physical worker first.
+            let mut after_session_id = events.next_session_id;
             if !events.projections_failed {
-                events
-                    .workers
-                    .entry(self.4.clone())
-                    .or_default()
-                    .pending_note = true;
+                let worker = events.workers.entry(self.4.clone()).or_default();
+                let note = worker.pending_note.get_or_insert(PendingNote {
+                    after_session_id,
+                    reserved: None,
+                });
+                after_session_id = note.after_session_id;
             }
             super::NoteTarget::NextWorker {
                 session: self.4.to_string(),
-                after_session_id: events.next_session_id,
+                after_session_id,
             }
         }
+    }
+    pub(crate) fn prelaunch_scheduled(&self) {
+        let mut events = self.1.lock().expect("protocol capture lock");
+        events
+            .workers
+            .entry(self.4.clone())
+            .or_default()
+            .prelaunching = true;
     }
     pub(crate) fn worker_starting(&self) {
         self.observe(|events| {
@@ -1135,14 +1170,19 @@ impl Transcript {
     }
     pub(crate) fn worker_started(&self, pid: u32, requirements: &Value) {
         self.observe(|events| {
-            events.next_session_id += 1;
-            let session_id = events.next_session_id;
             let worker = events.workers.entry(self.4.clone()).or_default();
+            let pending = worker.pending_note.take();
+            let reserved = pending.as_ref().and_then(|note| note.reserved);
+            let session_id = reserved.unwrap_or_else(|| {
+                events.next_session_id += 1;
+                events.next_session_id
+            });
+            worker.prelaunching = false;
             worker.owner = Some(Owner::startup(session_id));
             worker.images = ImageBudget::default();
             worker.starting_session = Some(session_id);
-            worker.has_bundle = false;
-            if std::mem::take(&mut worker.pending_note) {
+            worker.has_bundle = reserved.is_some();
+            if pending.is_some() {
                 events.plan_bundle(&self.4, session_id);
             }
             Some((
@@ -1311,10 +1351,10 @@ impl Transcript {
     /// even when the worker has already retired.
     pub(crate) fn startup_failed(&self, message: &str) -> Option<Owner> {
         self.observe(|events| {
-            let session_id = events
-                .workers
-                .get_mut(&self.4)
-                .and_then(|worker| worker.starting_session.take());
+            let session_id = events.workers.get_mut(&self.4).and_then(|worker| {
+                worker.prelaunching = false;
+                worker.starting_session.take()
+            });
             Some((
                 QueuedEvent::StartupFailed {
                     session_id,

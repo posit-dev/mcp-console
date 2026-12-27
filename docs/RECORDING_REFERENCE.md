@@ -52,9 +52,12 @@ Results describe response assembly; local transport delivery is recorded separat
 
 A worker's first recorded source or note starts its bundle.
 If a worker produces images but never gets a recorded source or note, its retained images stay in raw capture only.
-The first `send` reply for that session once the worker is known includes the planned absolute host paths for the directory, source, and report.
-If a note arrives before acquisition, it waits for the selected session's next worker without starting one.
-An early reply can therefore precede the notice.
+The first applicable `send` reply includes the planned absolute host paths for the directory, source, and report.
+A standalone note to the default session receives these paths even while Console is preparing its built-in worker.
+Console reserves the number for that session's next actual worker, so another session can start first with a different number.
+If the worker never starts, the planned files never appear.
+A note to an unopened named session waits for its next worker without starting one.
+Its notice comes with a later reply, as does the notice for source still awaiting worker selection.
 A recorded immediate integrator evaluation already has a worker at dispatch.
 An MCP poll for that session can announce the bundle while the evaluation is still running.
 A poll across sessions can carry several notices, each with its session name.
