@@ -1,5 +1,6 @@
 """Install validated extension names with the selected managed Python DuckDB."""
 
+import importlib.util
 import json
 import os
 import re
@@ -11,8 +12,6 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 request = json.load(sys.stdin)
 if request.get("check_available"):
-    import importlib.util
-
     print(json.dumps(importlib.util.find_spec("duckdb") is not None))
     sys.exit(0)
 
@@ -31,7 +30,7 @@ def file_identity(path: Path) -> list[str | int]:
     return [str(path.resolve()), info.st_size, info.st_mtime_ns, info.st_ctime_ns]
 
 
-def extension_files(directory: Path) -> list[Path]:
+def inventory(directory: Path) -> list[Path]:
     # Recursive globbing silently skips linked or unreadable directories.
     # An incomplete inventory cannot prove that preparation is still valid.
     pending = [directory]
@@ -43,33 +42,48 @@ def extension_files(directory: Path) -> list[Path]:
                 os.name == "nt"
                 and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
             ):
-                raise OSError("linked DuckDB cache entry")
+                raise OSError("linked DuckDB inventory entry")
             if stat.S_ISDIR(info.st_mode):
                 pending.append(path)
-            elif ".duckdb_extension" in path.name:
+            else:
                 files.append(path)
     return sorted(files)
 
 
-def preparation_identity(directory: Path) -> str:
+def package_identity() -> list:
     distribution = importlib.metadata.distribution("duckdb")
-    package_files = sorted(distribution.files or [])
-    if not package_files:
-        raise FileNotFoundError("DuckDB package file inventory is unavailable")
+    files = {Path(distribution.locate_file(p)) for p in distribution.files or ()}
+    # A truncated RECORD can still parse. Check the actual import locations
+    # without loading DuckDB. Older wheels keep the engine inside the package,
+    # newer ones install a separate top-level _duckdb module.
+    package = importlib.util.find_spec("duckdb")
+    if package is None or not package.origin:
+        raise FileNotFoundError("DuckDB package location is unavailable")
+    required = {Path(package.origin)}
+    for directory in package.submodule_search_locations or ():
+        required.update(
+            p for p in inventory(Path(directory)) if "__pycache__" not in p.parts
+        )
+    native = importlib.util.find_spec("_duckdb")
+    if native is not None:
+        required.add(Path(native.origin))
+    if not required.issubset(files):
+        raise FileNotFoundError("DuckDB package file inventory is incomplete")
+    return [distribution.version, [file_identity(p) for p in sorted(files)]]
+
+
+def preparation_identity(directory: Path) -> str:
     identity = {
         "recipe": request["recipe"],
         "extensions": sorted(extensions),
         "runtime": [sys.version, sys.prefix, file_identity(Path(sys.executable))],
-        "package": [
-            distribution.version,
-            [
-                file_identity(Path(distribution.locate_file(path)))
-                for path in package_files
-                if Path(distribution.locate_file(path)).is_file()
-            ],
-        ],
+        "package": package_identity(),
         "cache": str(directory.resolve()),
-        "artifacts": [file_identity(path) for path in extension_files(directory)],
+        "artifacts": [
+            file_identity(path)
+            for path in inventory(directory)
+            if ".duckdb_extension" in path.name
+        ],
     }
     return json.dumps(identity)
 

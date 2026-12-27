@@ -242,6 +242,8 @@ def test_reuses_python_duckdb_preparation_and_rebuilds_changed_cache(
             ("package_changed", 4),
             ("invalid_record", 5),
             ("invalid_record_retry", 6),
+            ("truncated_record", 7),
+            ("unlisted_provider_changed", 8),
         ),
     )
 
@@ -264,7 +266,8 @@ def python_duckdb_preparation(
         python, site = isolated_python(root)
         package = site / "duckdb"
         package.mkdir()
-        engine = package / "__init__.py"
+        (package / "__init__.py").write_text("from _duckdb import connect\n")
+        engine = site / "_duckdb.py"
         engine.write_text(
             # fmt: python
             code("""
@@ -308,7 +311,9 @@ def python_duckdb_preparation(
             "Metadata-Version: 2.3\nName: duckdb\nVersion: 1.0\n",
             encoding="utf-8",
         )
-        (metadata / "RECORD").write_text("duckdb/__init__.py,,\n", encoding="utf-8")
+        (metadata / "RECORD").write_text(
+            "duckdb/__init__.py,,\n_duckdb.py,,\n", encoding="utf-8"
+        )
         probing_uv(root, python, "")
         cache = root / "extensions"
         record = root / "preparations"
@@ -329,11 +334,16 @@ def python_duckdb_preparation(
                     receipt.write_bytes(b"\xff")
             if scenario == "removed":
                 extension.unlink()
-            if scenario == "package_changed":
+            if scenario in ("package_changed", "unlisted_provider_changed"):
                 engine.write_text(engine.read_text() + "\n# changed fixture engine\n")
             if scenario == "invalid_record":
                 (metadata / "RECORD").write_text(
                     "duckdb/__init__.py,,invalid-size\n", encoding="utf-8"
+                )
+            if scenario == "truncated_record":
+                (metadata / "RECORD").write_text(
+                    "duckdb-1.0.dist-info/METADATA,,\nduckdb/__init__.py,,\n",
+                    encoding="utf-8",
                 )
             transcripts[scenario] = preparation_session(
                 binary,
