@@ -95,10 +95,7 @@ CACHE_ENVIRONMENT = (
 
 
 def probe(command: list[str], **kwargs: object) -> str:
-    result = subprocess.run(
-        command, capture_output=True, text=True, check=True, **kwargs
-    )
-    return (result.stdout + result.stderr).strip()
+    return subprocess.check_output(command, text=True, **kwargs).strip()
 
 
 def plain(command: list[str], env: dict[str, str], workspace: Path) -> dict:

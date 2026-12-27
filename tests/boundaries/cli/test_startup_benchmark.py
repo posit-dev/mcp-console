@@ -36,7 +36,7 @@ def test_repeated_samples_leave_the_selected_library_untouched(
         env.pop("PYTHONPATH", None)
         output = root / "samples.json"
 
-        def measure(variant: str) -> dict:
+        def measure(variant: str, *args: str) -> tuple[dict, str]:
             result = subprocess.run(
                 [
                     sys.executable,
@@ -44,7 +44,7 @@ def test_repeated_samples_leave_the_selected_library_untouched(
                     f"--binary={binary}",
                     f"--variant={variant}",
                     f"--python={python}",
-                    f"--r-library={library.name}",
+                    *args,
                     "--warmup=0",
                     "--runs=2",
                     "--warm-calls=1",
@@ -57,10 +57,14 @@ def test_repeated_samples_leave_the_selected_library_untouched(
                 timeout=90,
             )
             assert result.returncode == 0, result.stderr
-            return json.loads(output.read_text())
+            return json.loads(output.read_text()), result.stderr
 
-        report = measure("r-existing-no-uv")
-        skipped = measure("python-sql-existing")
+        report, _ = measure("r-existing-no-uv", f"--r-library={library.name}")
+        env["R_LIBS_USER"] = str(library)
+        env["R_DEFAULT_PACKAGES"] = "methods,consoleAbsentPackage"
+        skipped, diagnostics = measure("python-sql-existing")
+        assert "consoleAbsentPackage" in diagnostics
+        assert skipped["runtimes"]["r_library"] == str(library)
         assert skipped["variants"] == {
             "python-sql-existing": {"skipped": "selected existing Python has no DuckDB"}
         }
