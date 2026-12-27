@@ -55,6 +55,18 @@ try:
         relay.send({"kind": "cell_started"})
         relay.complete()
         relay.retire()
+    elif mode == "private_image":
+        relay.send({"kind": "completed"})
+        assert relay.receive()["kind"] == "evaluate"
+        relay.send({"kind": "completed"})
+        gate("release")
+        relay.send(
+            {"kind": "image", "data": "AAAA" * (2**21 + 1), "mime_type": "image/png"}
+        )
+        assert relay.receive()["kind"] == "evaluate"
+        relay.send({"kind": "console_output", "data": "x" * 20000 + "\npublic tail\n"})
+        relay.complete()
+        relay.retire()
     elif mode == "missing_entry":
         gate("release")
         relay.send({"kind": "completed"})

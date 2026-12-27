@@ -67,11 +67,13 @@ pub(super) fn include_origin(combined: &mut Option<ResultOrigin>, next: ResultOr
 pub(super) struct Location {
     path: Option<String>,
     directory: bool,
+    private: bool,
     public_directory: Option<Arc<Mutex<PathBuf>>>,
 }
 
 impl Location {
     pub(super) fn extend(&mut self, other: Self) {
+        self.private |= other.private;
         if self.public_directory.is_none() {
             self.public_directory = other.public_directory.clone();
         }
@@ -81,6 +83,9 @@ impl Location {
     }
 
     pub(super) fn add_artifact(&mut self, artifact: &crate::transcript::Artifact) {
+        self.private |= artifact
+            .owner
+            .is_some_and(|owner| owner.omit_from_projections);
         self.public_directory = Some(artifact.public_directory.clone());
         self.add(&artifact.path, false);
     }
@@ -144,31 +149,49 @@ impl Location {
         })
     }
 
-    fn shared_recording(&self, images: &Self) -> Option<String> {
+    fn shared_recording(&self, images: &Self) -> Option<[String; 3]> {
         let logs = self.resolved_path()?;
         let images_path = images.resolved_path()?;
         let recording = recording_root(&logs);
-        Some(format!(
-            "retained output: {}; logs: {}{}; images: {}{}",
-            recording_location(recording, recording, true),
-            logs.strip_prefix(recording)
-                .expect("recording-owned logs")
-                .display(),
-            if self.directory {
+        let relative = |path: &Path, directory: bool| {
+            let path = path.strip_prefix(recording).expect("recording-owned path");
+            let suffix = if directory {
                 std::path::MAIN_SEPARATOR_STR
             } else {
                 ""
-            },
-            images_path
-                .strip_prefix(recording)
-                .expect("recording-owned images")
-                .display(),
-            if images.directory {
-                std::path::MAIN_SEPARATOR_STR
-            } else {
-                ""
-            },
-        ))
+            };
+            format!("{}{suffix}", path.display())
+        };
+        Some([
+            format!(
+                "retained output: {}",
+                recording_location(recording, recording, true)
+            ),
+            format!("logs: {}", relative(&logs, self.directory)),
+            format!("images: {}", relative(&images_path, images.directory)),
+        ])
+    }
+}
+
+/// The wire notice stays intact. File references are adjacent and carry
+/// their own visibility even when the totals span several intervals.
+pub(super) struct Marker {
+    pub(super) text: String,
+    pub(super) private_paths: Option<std::ops::Range<usize>>,
+}
+
+impl Marker {
+    fn push(&mut self, detail: String) {
+        self.text.push_str("; ");
+        self.text.push_str(&detail);
+    }
+
+    fn location(&mut self, detail: String, location: &Location) {
+        let start = self.text.len();
+        self.push(detail);
+        if location.private {
+            self.private_paths.get_or_insert(start..start).end = self.text.len();
+        }
     }
 }
 
@@ -214,6 +237,9 @@ impl Summary {
         include_origin(&mut self.origin, source.origin());
         if let Some(file) = &source.file {
             if source.retained_bytes != 0 {
+                self.logs.private |= source
+                    .owner
+                    .is_some_and(|owner| owner.omit_from_projections);
                 self.logs.public_directory = Some(file.public_directory.clone());
                 self.logs.add(&file.path, false);
             }
@@ -259,7 +285,7 @@ impl Summary {
         recorded_images: u64,
         artifacts: &Location,
         writer: crate::transcript::WriterState,
-    ) -> String {
+    ) -> Marker {
         let mut details = Vec::new();
         if self.gap.bytes != 0 {
             details.push(format!("{} UTF-8 bytes", self.gap.bytes));
@@ -271,7 +297,10 @@ impl Summary {
             ));
         }
         let omitted = details.join(", ");
-        details.clear();
+        let mut details = Marker {
+            text: format!("\n[output omitted: {omitted}"),
+            private_paths: None,
+        };
         // Until the writer publishes the recording, its receipts have no path
         // to give. Their output is queued, not lost, unless recording stopped.
         let recording = writer != crate::transcript::WriterState::Stopped;
@@ -283,8 +312,10 @@ impl Summary {
         let shared_location = shared.is_some();
         // Whether this marker names a retained file.
         let mut cited = shared_location;
-        if let Some(location) = shared {
-            details.push(location);
+        if let Some([root, logs, images]) = shared {
+            details.push(root);
+            details.location(logs, &self.logs);
+            details.location(images, artifacts);
         }
         if self.gap.bytes != 0 {
             let journal = self
@@ -293,7 +324,7 @@ impl Summary {
                 .and_then(|journal| journal.describe("capture journal", "capture journals"));
             if !shared_location {
                 if let Some(logs) = self.logs.describe("raw log", "retained logs") {
-                    details.push(logs);
+                    details.location(logs, &self.logs);
                     cited = true;
                 } else if journal.is_none() && !pending_text {
                     details.push("no retained log; omitted text unavailable".to_owned());
@@ -326,7 +357,7 @@ impl Summary {
         if !shared_location
             && let Some(location) = artifacts.describe("retained image", "retained images")
         {
-            details.push(location);
+            details.location(location, artifacts);
             cited = true;
         }
         let unretained_images = images
@@ -370,6 +401,7 @@ impl Summary {
                 "{qualifier}; retained files may be missing or incomplete"
             ));
         }
-        format!("\n[output omitted: {omitted}; {}]\n", details.join("; "))
+        details.text.push_str("]\n");
+        details
     }
 }

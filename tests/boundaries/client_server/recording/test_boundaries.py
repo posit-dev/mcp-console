@@ -16,6 +16,8 @@ from support.normalization import normalize_recording
 from support.assertions import tool_text
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
 from support.client import McpClient
+from support.control import ControlClient
+from support.evidence import compact_text
 from support.execution import DIRECT
 from support.native import LOADER_VARIABLE, build_interposer
 from support.records import Transcript
@@ -25,7 +27,9 @@ from support.suites import run_this_suite
 
 @contextmanager
 def capture_relay(binary: Path, mode: str):
-    with tempfile.TemporaryDirectory() as directory, ExitStack() as stack:
+    # Keep the control socket within the platform's address limit.
+    parent = "/tmp" if mode == "private_image" else None
+    with tempfile.TemporaryDirectory(dir=parent) as directory, ExitStack() as stack:
         root = Path(directory)
         gates = {
             name: stack.enter_context(closing(FifoCheckpoint.create(root / name)))
@@ -61,9 +65,14 @@ def capture_relay(binary: Path, mode: str):
                     "MCP_CONSOLE_TEST_WRITER_MODE": "aborted_frame",
                 }
             )
+        control = (
+            ("--control-socket", str(root / "control.sock"))
+            if mode == "private_image"
+            else ()
+        )
         with McpClient(
             binary,
-            DIRECT.serve("--worker", str(binary), "--relay", str(fixture)),
+            DIRECT.serve("--worker", str(binary), "--relay", str(fixture), *control),
             environment,
             root,
         ) as client:
@@ -253,6 +262,48 @@ def test_report_marks_idle_image_gaps_across_admission(binary: Path) -> Transcri
         assert prior.count("[output omitted: 2 images") == 1, prior
         assert later.index("_Output omitted here.") < later.index("## Cell 002"), later
         return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+def test_shared_omission_excludes_private_post_cell_image(binary: Path) -> Transcript:
+    # The relay emits a large image after private completion and before
+    # the next public cell. Both intervals contribute to one wire notice.
+    with capture_relay(binary, "private_image") as (client, root, gates):
+        client.expect(r="first")
+        with ControlClient(root / "control.sock") as control:
+            hidden = control.request(
+                op="evaluate",
+                language="r",
+                code="private plot",
+                record=False,
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert hidden["result"]["execution_error"] is None, hidden
+        gates["release"].release()
+        image = await_event(client, root, "image_retained")
+        assert (
+            image["owner"]["interval"] == "post"
+            and image["owner"]["omit_from_projections"]
+        ), image
+        text = tool_text(client.send(r="second"))
+        assert text.count("[output omitted:") == 1 and image["path"] in text, text
+        transcript = normalize_recording(client.finish(), root)
+        retained = recording(root)
+        assert (retained / image["path"]).stat().st_size == image["bytes"]
+        bundle = retained / "sessions/session-001"
+        assert not list(bundle.rglob("*.png"))
+        connection = (retained / "transcript.md").read_text()
+        assert connection.count("[output omitted:") == 1, connection
+        assert "logs: capture/sessions/001/cell-003.txt]" in connection, connection
+        report = (bundle / "session.md").read_text()
+        assert report.count("_Output omitted here.") == 1, report
+        for doc in (connection, report):
+            assert "public tail" in doc and "private plot" not in doc, doc
+            assert image["path"] not in doc, doc
+        block = transcript[-1]["result"]["content"][0]
+        block["text"] = compact_text(block["text"], "x")
+        return transcript
 
 
 @requires(POSIX)

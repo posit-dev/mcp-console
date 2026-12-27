@@ -227,6 +227,7 @@ Console records each gap between retained fragments, including gaps on both side
 An immediate evaluation has no foreground interval, so its gaps use `"omission_at": "call"`.
 When compaction removes an entire interval or prompt, its position and owner stay with the ordered preview.
 A zero-width range marks a gap when its combined notice appears elsewhere in the reply.
+The preview tracks visibility separately for retained logs and images so a shared omission notice can give its totals without exposing a private file path in either document.
 Recovery retains the combined totals and gaps in surviving output without accumulating a history of fully omitted intervals.
 
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.

@@ -329,7 +329,9 @@ impl Reports {
                             }
                             for part in ranges {
                                 let key = match part.origin {
-                                    ResultOrigin::Connection => continue,
+                                    ResultOrigin::Connection | ResultOrigin::PrivatePath => {
+                                        continue;
+                                    }
                                     ResultOrigin::Call | ResultOrigin::OmissionAt(None) => target,
                                     ResultOrigin::WorkerNotice(owner) => {
                                         Some((owner.session_id, SectionId::Notices(*call_id)))

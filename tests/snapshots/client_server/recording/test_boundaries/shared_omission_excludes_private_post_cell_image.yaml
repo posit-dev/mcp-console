@@ -1,0 +1,37 @@
+---
+fixture: "Gated relay: private image."
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
+---
+send:
+  r: first
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: second
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8067
+        concat:
+          - |
+
+            [output omitted: 12205 UTF-8 bytes, 1 image (8388612 encoded bytes); retained output: .agents/console/sessions/<recording ID>/; logs: capture/sessions/001/cell-003.txt; images: capture/sessions/001/cell-002-post-001.png]
+
+            [output produced while idle]
+          - repeat: x
+            count: 3904
+          - |
+
+            […]
+          - repeat: x
+            count: 3891
+          - |
+
+            public tail
+  isError: false

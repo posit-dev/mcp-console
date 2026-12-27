@@ -160,6 +160,9 @@ pub(crate) struct CallImages {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResultOrigin {
     Connection,
+    /// A reference in a combined omission belongs to the captured response
+    /// but can name private output. Neither document may include it.
+    PrivatePath,
     Call,
     Interval(Owner),
     /// The interval identifies the retiring worker in capture, but its
@@ -175,6 +178,13 @@ pub(crate) enum ResultOrigin {
 }
 
 impl ResultOrigin {
+    fn omit_from_projections(self) -> bool {
+        self == Self::PrivatePath
+            || self
+                .owner()
+                .is_some_and(|owner| owner.omit_from_projections)
+    }
+
     pub(crate) fn worker_notice(self) -> Self {
         match self {
             Self::Interval(owner) if owner.omit_from_projections => Self::WorkerNotice(owner),
@@ -186,7 +196,11 @@ impl ResultOrigin {
     pub(crate) fn owner(self) -> Option<Owner> {
         match self {
             Self::Interval(owner) | Self::Submission { owner, .. } => Some(owner),
-            Self::Connection | Self::Call | Self::WorkerNotice(_) | Self::OmissionAt(_) => None,
+            Self::Connection
+            | Self::PrivatePath
+            | Self::Call
+            | Self::WorkerNotice(_)
+            | Self::OmissionAt(_) => None,
         }
     }
 }
@@ -203,7 +217,9 @@ impl Serialize for ResultOrigin {
         };
         fields.serialize_entry("owner", &interval)?;
         match self {
-            Self::Connection => fields.serialize_entry("connection_only", &true)?,
+            Self::Connection | Self::PrivatePath => {
+                fields.serialize_entry("connection_only", &true)?
+            }
             Self::Submission { call_id, .. } => {
                 fields.serialize_entry("submission_call_id", call_id)?
             }

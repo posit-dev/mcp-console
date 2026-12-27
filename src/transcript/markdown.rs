@@ -1066,13 +1066,9 @@ fn render_result(
     }
     for (index, block) in result.content.iter().enumerate() {
         let omitted = || {
-            parts.iter().filter(|part| {
-                part.block == index
-                    && part
-                        .origin
-                        .owner()
-                        .is_some_and(|owner| owner.omit_from_projections)
-            })
+            parts
+                .iter()
+                .filter(|part| part.block == index && part.origin.omit_from_projections())
         };
         match block {
             RecordedContent::Text(text) => {

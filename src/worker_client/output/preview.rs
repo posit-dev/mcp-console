@@ -865,15 +865,36 @@ struct Projection {
 }
 
 impl Projection {
-    fn omission(&mut self, marker: &mut Option<String>, origin: ResultOrigin, at: Option<Owner>) {
-        let text = marker.take();
+    fn omission(
+        &mut self,
+        marker: &mut Option<source::Marker>,
+        origin: ResultOrigin,
+        at: Option<Owner>,
+    ) {
+        let marker = marker.take();
         let shared = origin == ResultOrigin::Connection;
+        if shared
+            && let Some(source::Marker {
+                text,
+                private_paths: Some(paths),
+            }) = &marker
+        {
+            self.text(&text[..paths.start], ResultOrigin::Connection);
+            self.text(&text[paths.clone()], ResultOrigin::PrivatePath);
+            self.text(&text[paths.end..], ResultOrigin::Connection);
+            if self.content.is_some()
+                && let Some(owner) = at
+            {
+                self.record_gap(ResultOrigin::Interval(owner));
+            }
+            return;
+        }
         let origin = if shared {
             at.map_or(origin, |owner| ResultOrigin::OmissionAt(Some(owner)))
         } else {
             origin
         };
-        self.text(text.as_deref().unwrap_or("\n[…]\n"), origin);
+        self.text(marker.as_ref().map_or("\n[…]\n", |m| &m.text), origin);
     }
 
     /// A zero-width range preserves a gap after retained text or an image
