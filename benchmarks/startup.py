@@ -22,6 +22,7 @@ the native host-cache default. Dependency caches are shared across both binaries
 """
 
 import argparse
+from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 import json
@@ -94,29 +95,43 @@ CACHE_ENVIRONMENT = (
 )
 
 
-def probe(command: list[str], **kwargs: object) -> str:
-    return subprocess.check_output(command, text=True, **kwargs).strip()
+def probe(command: list[str], *, env: dict[str, str] | None = None) -> str:
+    # The timed sessions cannot import modules from the caller's directory.
+    with tempfile.TemporaryDirectory(prefix="startup-probe-") as workspace:
+        return subprocess.check_output(
+            command, cwd=workspace, env=env, text=True
+        ).strip()
 
 
 def plain(command: list[str], env: dict[str, str], workspace: Path) -> dict:
-    started = time.perf_counter()
-    with subprocess.Popen(
-        command,
-        env=env,
-        cwd=workspace,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    ) as process:
-        assert process.stdout is not None
-        output = TextReader(process.stdout).readline(timeout=60)
-        elapsed = time.perf_counter() - started
-        rest, error = process.communicate(timeout=60)
-        assert process.returncode == 0 and output.strip() in {"2", "[1] 2", "done"}, (
-            output,
-            rest,
-            error,
-        )
+    # A full stderr pipe would block the interpreter before its first answer.
+    with tempfile.TemporaryFile(mode="w+") as diagnostics:
+        started = time.perf_counter()
+        with subprocess.Popen(
+            command,
+            env=env,
+            cwd=workspace,
+            stdout=subprocess.PIPE,
+            stderr=diagnostics,
+            text=True,
+        ) as process:
+            assert process.stdout is not None
+            with closing(TextReader(process.stdout)) as reader:
+                try:
+                    output = reader.readline(timeout=60)
+                    elapsed = time.perf_counter() - started
+                    rest = reader.read(timeout=60)
+                    process.wait(timeout=60)
+                except (TimeoutError, subprocess.TimeoutExpired):
+                    process.kill()
+                    raise
+        diagnostics.seek(0)
+        error = diagnostics.read()
+    assert process.returncode == 0 and output.strip() in {"2", "[1] 2", "done"}, (
+        output,
+        rest,
+        error,
+    )
     return {
         "command": command,
         "first_seconds": elapsed,
@@ -355,8 +370,8 @@ def main() -> None:
             "cpus": os.cpu_count(),
         },
         "checkout": {
-            "revision": probe(["git", "rev-parse", "HEAD"], cwd=ROOT),
-            "status": probe(["git", "status", "--short"], cwd=ROOT),
+            "revision": probe(["git", "-C", str(ROOT), "rev-parse", "HEAD"]),
+            "status": probe(["git", "-C", str(ROOT), "status", "--short"]),
         },
         "binaries": {
             label: {

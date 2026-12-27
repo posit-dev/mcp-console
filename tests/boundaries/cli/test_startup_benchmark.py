@@ -32,7 +32,7 @@ def test_repeated_samples_leave_the_selected_library_untouched(
         env["MCP_CONSOLE_HOME"] = str(root / "console-home")
         for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
             env[name] = str(root / "unused")
-        python, _ = isolated_python(root)
+        python, site = isolated_python(root)
         env.pop("PYTHONPATH", None)
         output = root / "samples.json"
 
@@ -62,9 +62,17 @@ def test_repeated_samples_leave_the_selected_library_untouched(
         report, _ = measure("r-existing-no-uv", f"--r-library={library.name}")
         env["R_LIBS_USER"] = str(library)
         env["R_DEFAULT_PACKAGES"] = "methods,consoleAbsentPackage"
+        # Samples start outside the caller's import path. Enough startup
+        # output to fill a pipe must still reach the plain interpreter report.
+        (root / "duckdb.py").touch()
+        (site / "sitecustomize.py").write_text(
+            'import sys\nprint("!" * 262144, file=sys.stderr)\n'
+        )
         skipped, diagnostics = measure("python-sql-existing")
         assert "consoleAbsentPackage" in diagnostics
         assert skipped["runtimes"]["r_library"] == str(library)
+        for row in skipped["plain"]["python-visible"]:
+            assert row["stderr"] == "!" * 262144 + "\n"
         assert skipped["variants"] == {
             "python-sql-existing": {"skipped": "selected existing Python has no DuckDB"}
         }
