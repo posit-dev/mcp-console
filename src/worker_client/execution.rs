@@ -294,11 +294,7 @@ impl Client {
                 return Ok(());
             }
             if let Some(requirements) = requirements {
-                let prepared = self.prepare_cell_requirements(requirements, &generation);
-                // A surviving worker keeps rejected source. If it was retired,
-                // the replacement's acquisition will associate the source.
-                evaluation.associate_waiting_session();
-                prepared?;
+                self.prepare_cell_requirements(requirements, &generation, &evaluation)?;
             }
             let mut worker = self
                 .0

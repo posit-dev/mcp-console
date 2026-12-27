@@ -417,10 +417,22 @@ impl Preview {
         self.attributed_omitted_images += count;
     }
 
+    /// Bind call-specific controls before another operation can collect the
+    /// response. Interval and submission receipts already have an owner.
+    pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
+        for part in &mut self.parts {
+            if let Part::Notice(control) = part
+                && control.origin == Some(ResultOrigin::Call)
+            {
+                control.origin = Some(origin);
+            }
+        }
+    }
+
     /// Fully compacted intervals are already in the assembled result. A
     /// retry keeps the combined total and all positions in retained output,
     /// without accumulating a history of earlier cancelled submissions.
-    pub(super) fn prepare_recovery(&mut self) {
+    pub(super) fn prune_replayed_gaps(&mut self) {
         let retained: BTreeSet<_> = self
             .parts
             .iter()
@@ -431,13 +443,8 @@ impl Preview {
             })
             .chain(self.omitted_image_origin)
             .collect();
-        self.parts.retain_mut(|part| match part {
+        self.parts.retain(|part| match part {
             Part::Boundary(Some(origin)) => retained.contains(origin),
-            // Keep replayed status on the wire without letting another call adopt it.
-            Part::Notice(control) if control.origin == Some(ResultOrigin::Call) => {
-                control.origin = Some(ResultOrigin::Connection);
-                true
-            }
             _ => true,
         });
     }
@@ -721,7 +728,9 @@ impl Preview {
                 "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
                 self.omitted_controls, self.omitted_control_bytes,
             );
-            projection.text(&notice, ResultOrigin::Call);
+            // This total can combine controls from earlier operations. The
+            // ordered boundaries below mark their individual report gaps.
+            projection.text(&notice, ResultOrigin::Connection);
         }
         // Recompute after each trim. Sizing and delivery use exactly the same
         // combined notice, without retaining a list of omitted source paths.

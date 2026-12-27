@@ -205,7 +205,10 @@ The output tape closes the worker's interval at exit and keeps its identity for 
 Later relay output belongs to the connection.
 Each control notice carries its origin through composition and delivery recovery.
 For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
-An early validation error carries the submission's call ID and worker through polling and delivery recovery.
+Only fixed exit and state-loss notices can pass through a private result to either readable document.
+An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
+A blocking admission owns the pending source even if its observer cancels.
+It hands the source to the evaluation on admission or settles the rejected submission when the operation returns.
 A source admission is not evidence that the worker entered the cell.
 
 Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.
@@ -223,7 +226,7 @@ The next applicable MCP reply claims the planned paths without opening files or 
 Notice claims share response delivery and cancellation with output claims but recover independently.
 The journal includes the marked blocks and offsets output references past them.
 Result ranges distinguish call status from process output and from diagnostics with their own worker or submission.
-The journal marks process output and replayed status from earlier calls as `connection_only`.
+The journal marks process output, combined control totals and replayed status from earlier calls as `connection_only`.
 These ranges and unowned aggregate errors stay in the connection transcript.
 When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
 Console records each gap between retained fragments, including gaps on both sides of a retained image.

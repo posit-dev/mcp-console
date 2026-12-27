@@ -211,6 +211,43 @@ def test_early_requirements_record_source_only_on_the_executing_worker(
         return transcript
 
 
+@requires(POSIX, command("uv"))
+@executions(DIRECT)
+def test_early_dependency_rejection_stays_with_its_submission(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary)
+        fixture, started, release = checkpoint_uv_environment(root, "packaging")
+        env = configured_python_environment(root, fixture)
+        with (
+            closing(started),
+            closing(release),
+            McpClient(binary, execution.serve(), env, root) as client,
+        ):
+            client.initialize_and_list_tools()
+            try:
+                started.wait("preparing the default worker", client=client)
+                client.send(
+                    python="import six", requirements={"python": ["six"]}, timeout_ms=0
+                )
+                running = without_elapsed(last_result_text(client))
+                assert running == "\n[running; poll with an empty send]"
+            finally:
+                release.release()
+            failed = client.send()
+            rejection = last_result_text(client)
+            assert failed["isError"] and "python.managed.resolution=fixed" in rejection
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        report = (bundle_path(notice) / "session.md").read_text()
+        assert report.count(rejection) == 1 and "## Cell" not in report, report
+        assert (
+            report.index("import six") < report.index(running) < report.index(rejection)
+        ), report
+        return transcript
+
+
 @requires(NATIVE_FIXTURES, command("uv"))
 @executions(DIRECT)
 def test_restart_retires_pending_source(

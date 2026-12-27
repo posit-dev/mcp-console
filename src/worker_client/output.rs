@@ -157,6 +157,13 @@ impl SendFailure {
         self
     }
 
+    pub(super) fn for_submission(message: String, origin: ResultOrigin) -> Self {
+        Self {
+            origin: Some(origin),
+            ..Self::from(message)
+        }
+    }
+
     pub(super) fn worker_stopped(mut self) -> Self {
         self.worker_stopped = true;
         self
@@ -693,7 +700,7 @@ impl ResponseDelivery {
         // aggregate poll was dropped during the writer wait, its copies
         // still need the original gaps for their first result.
         if let Some(response) = self.unclaimed.as_mut() {
-            response.preview.prepare_recovery();
+            response.preview.prune_replayed_gaps();
         }
         self.return_unclaimed();
     }
@@ -743,9 +750,10 @@ impl ResponseDeliveryTarget {
         }
     }
 
-    fn unclaimed(self, response: Response) {
+    fn unclaimed(self, mut response: Response) {
         match self {
             Self::Operation(acknowledgment, changed, output) => {
+                response.preview.bind_call(ResultOrigin::Connection);
                 let _ = acknowledgment.send(ResponseAcknowledgment::Unclaimed(response));
                 changed.notify_waiters();
                 output.notify_observers();

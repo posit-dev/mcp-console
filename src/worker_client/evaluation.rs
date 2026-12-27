@@ -6,6 +6,7 @@ use super::output::{
     OutputCut, OutputTape, Response, ResponseAcknowledgment, SendFailure, project_completed,
     project_controlled_completed, project_replacement_ready,
 };
+use crate::transcript::{Owner, ResultOrigin};
 
 const INPUT_REQUEST_GRACE: Duration = Duration::from_millis(10);
 const CELL_COMPLETION_GRACE: Duration = Duration::from_millis(1);
@@ -54,7 +55,7 @@ struct EvaluationState {
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
     /// The interval at source association, then at entry, survives retirement.
-    output_owner: Option<crate::transcript::Owner>,
+    output_owner: Option<Owner>,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
     waiting: bool,
@@ -512,7 +513,15 @@ impl Evaluation {
         Ok(())
     }
 
-    pub(super) fn associate_waiting_session(&self) -> Option<crate::transcript::Owner> {
+    fn submission_origin(&self, owner: Option<Owner>) -> ResultOrigin {
+        self.call_id
+            .zip(owner)
+            .map_or(ResultOrigin::Connection, |(call_id, owner)| {
+                ResultOrigin::Submission { call_id, owner }
+            })
+    }
+
+    pub(super) fn associate_waiting_session(&self) -> ResultOrigin {
         // Restart retires the evaluation under this lock before changing
         // workers. Keep it held while selecting the pending source's owner.
         let mut state = self.state.lock().expect("evaluation state");
@@ -522,7 +531,7 @@ impl Evaluation {
             // Startup may fail before the operation can attach to the tape.
             state.output_owner = Some(owner);
         }
-        state.output_owner
+        self.submission_origin(state.output_owner)
     }
 
     pub(super) fn associate_session(&self) {
@@ -530,8 +539,8 @@ impl Evaluation {
     }
 
     pub(super) fn reject_initial_cell(&self, error: String) {
-        let owner = self.associate_waiting_session();
-        self.output.recover_validation(error, self.call_id, owner);
+        let origin = self.associate_waiting_session();
+        self.output.recover_validation(error, origin);
     }
 
     /// Queues text and briefly defers any outstanding input report for its receipt.
@@ -822,7 +831,7 @@ impl Evaluation {
         }
         if let Some(error) = validation {
             self.output
-                .recover_validation(error, self.call_id, state.output_owner);
+                .recover_validation(error, self.submission_origin(state.output_owner));
         }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
