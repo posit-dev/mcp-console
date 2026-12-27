@@ -187,13 +187,14 @@ def test_note_before_restart_keeps_failed_worker_diagnostics(
     binary: Path, execution: Execution
 ) -> Transcript:
     worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
-    with tempfile.TemporaryDirectory() as directory:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory)
         control = root / "startup"
         control.write_text("fail")
+        endpoint = root / "control.sock"
         with McpClient(
             binary,
-            execution.serve("--worker", str(worker)),
+            execution.serve("--worker", str(worker), "--control-socket", str(endpoint)),
             os.environ | {"ZOD_STARTUP_CONTROL": str(control)},
             root,
         ) as client:
@@ -207,11 +208,35 @@ def test_note_before_restart_keeps_failed_worker_diagnostics(
                 "[worker exited with status 86]"
             )
             assert failed["isError"] and diagnostics in failed["content"][0]["text"]
+            client.expect(note="Check the named worker.", session="alpha")
+            with ControlClient(endpoint) as integrator:
+                hidden = integrator.request(
+                    op="evaluate",
+                    session="alpha",
+                    language="r",
+                    code="echo private startup",
+                    record=False,
+                    busy="wait",
+                    wait_ms=30000,
+                )["result"]
+                assert hidden["isError"] and diagnostics in hidden["content"][0]["text"]
+            client.expect("\n[stopped]", session="alpha")
             transcript = client.finish()
-        (notice,) = client.bundle_notices
+        notice, named = client.bundle_notices
         report = (bundle_path(notice) / "session.md").read_text()
         assert report.count(note) == 1 and report.count(diagnostics) == 1, report
         assert "## Startup output" in report and "## Cell" not in report, report
+        exit_status = "[worker exited with status 86]"
+        bundle = bundle_path(named)
+        for path, count in (
+            (bundle / "session.md", 1),
+            (bundle.parents[1] / "transcript.md", 2),
+        ):
+            text = path.read_text()
+            assert text.count(exit_status) == count and "private startup" not in text, (
+                text
+            )
+        assert "private startup" not in (bundle / "session.qmd").read_text()
         return normalize_recording(transcript, root)
 
 

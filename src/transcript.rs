@@ -165,8 +165,8 @@ pub(crate) enum ResultOrigin {
     PrivatePath,
     Call,
     Interval(Owner),
-    /// The interval identifies the retiring worker in capture, but its
-    /// private output does not own the public process diagnostic.
+    /// Fixed process diagnostics are public even if the delivering call
+    /// or the worker's last interval was private.
     WorkerNotice(Owner),
     /// Validation can fail before cell entry and be collected by a later poll.
     Submission {
@@ -177,10 +177,7 @@ pub(crate) enum ResultOrigin {
 
 impl ResultOrigin {
     pub(crate) fn worker_notice(self) -> Self {
-        match self {
-            Self::Interval(owner) if owner.omit_from_projections => Self::WorkerNotice(owner),
-            _ => self,
-        }
+        self.owner().map_or(self, Self::WorkerNotice)
     }
 
     pub(crate) fn owner(self) -> Option<Owner> {
@@ -1015,10 +1012,30 @@ impl Call {
             .take()
             .unwrap_or_default())
     }
-}
 
-impl Call {
-    pub(crate) fn record_result_parts(&self, parts: Vec<ResultPart>) {
+    pub(crate) fn record_result_parts(&self, mut parts: Vec<ResultPart>) {
+        // A process notice can join the surrounding diagnostics only once
+        // both the collecting call and the interval are known to be public.
+        if !self.omit_from_projections {
+            for part in &mut parts {
+                if let ResultFragment::Content(ResultOrigin::WorkerNotice(owner)) = part.fragment
+                    && !owner.omit_from_projections
+                {
+                    part.fragment = ResultFragment::Content(ResultOrigin::Interval(owner));
+                }
+            }
+        }
+        parts.dedup_by(|next, previous| {
+            if previous.block == next.block
+                && previous.end == next.start
+                && previous.fragment == next.fragment
+            {
+                previous.end = next.end;
+                true
+            } else {
+                false
+            }
+        });
         *self.parts.lock().expect("tool result association lock") = parts;
     }
 }

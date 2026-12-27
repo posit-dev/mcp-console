@@ -931,20 +931,12 @@ impl Projection {
                 content.push(Content::Text(text.to_owned()));
                 (content.len() - 1, 0)
             };
-            if let Some(previous) = self.parts.last_mut()
-                && previous.block == block
-                && previous.end == start
-                && previous.fragment == fragment
-            {
-                previous.end += text.len();
-            } else {
-                self.parts.push(crate::transcript::ResultPart {
-                    block,
-                    start,
-                    end: start + text.len(),
-                    fragment,
-                });
-            }
+            self.parts.push(crate::transcript::ResultPart {
+                block,
+                start,
+                end: start + text.len(),
+                fragment,
+            });
         }
     }
 }
