@@ -754,9 +754,8 @@ impl Preview {
             include_origin(&mut summary.origin, images);
         }
         let marker_origin = summary.origin.unwrap_or(ResultOrigin::Connection);
-        let mut image_marker = true;
-        // Capture boundaries can split one interval into several receipts.
-        // Coalesce adjacent gaps only when their interval ownership agrees.
+        // These track wire markers only. Compaction can leave adjacent gaps
+        // from different owners sharing a single marker in the rendered text.
         let mut at_gap = false;
         let mut gap_owner = None;
         let mut start = 0;
@@ -782,6 +781,7 @@ impl Preview {
                 .owner
                 .map_or(ResultOrigin::Call, ResultOrigin::Interval);
             for part in parts {
+                let mut position = None;
                 match part {
                     Part::Text(text) => {
                         // A process receipt can share its block with status
@@ -798,17 +798,12 @@ impl Preview {
                         at_gap = false;
                     }
                     Part::Gap(_) => {
-                        if !at_gap || gap_owner != source.owner {
-                            if text_marker {
-                                projection.omission(&mut marker, marker_origin, source.owner);
-                                at_gap = true;
-                                gap_owner = source.owner;
-                            } else if account {
-                                // A retained image or notice can separate two
-                                // gaps within one receipt. Only the first has
-                                // a wire marker, but both interrupt the report.
-                                projection.record_gap(source.origin());
-                            }
+                        if text_marker && (!at_gap || gap_owner != source.owner) {
+                            projection.omission(&mut marker, marker_origin, source.owner);
+                            at_gap = true;
+                            gap_owner = source.owner;
+                        } else {
+                            position = Some(source.origin());
                         }
                         text_marker = false;
                     }
@@ -842,20 +837,25 @@ impl Preview {
                         }
                     }
                     Part::ImageGap => {
-                        if image_marker && (!at_gap || gap_owner != source.owner) {
+                        if !at_gap || gap_owner != source.owner {
                             projection.omission(&mut marker, marker_origin, None);
                             at_gap = true;
                             gap_owner = source.owner;
                         }
-                        image_marker = false;
                     }
                     Part::Boundary(origin) => {
-                        let origin = origin.unwrap_or_else(|| source.origin());
-                        if account && (marker_origin != origin || !at_gap) {
-                            projection.record_gap(origin);
-                        }
+                        position = Some(origin.unwrap_or_else(|| source.origin()));
                     }
                     Part::Source(_) => unreachable!(),
+                }
+                // Image-only intervals keep their position on the boundary
+                // even after releasing their source. A neighboring text gap
+                // still belongs to its own receipt, with or without wire text.
+                if account
+                    && let Some(origin) = position
+                    && (marker_origin != origin || !at_gap)
+                {
+                    projection.record_gap(origin);
                 }
             }
             if account && let Some(file) = &source.file {

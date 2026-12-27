@@ -20,6 +20,8 @@ def notify(name: str) -> None:
 mode = os.environ["CAPTURE_SCENARIO"]
 if mode == "late_entry":
     gate("acquire")
+elif mode == "startup_omission":
+    gate("release")
 lost_owner = mode in {"lost_startup_owner", "lost_post_owner"}
 if lost_owner:
     marker = Path(os.environ["CAPTURE_GATES"]) / "relay-launched"
@@ -37,7 +39,8 @@ try:
         relay.send({"kind": "worker_started", "pid": 42})
     relay.ready()
     command = relay.receive(
-        cell_started=mode not in {"late_entry", "missing_entry", "lost_startup_owner"}
+        cell_started=mode
+        not in {"late_entry", "missing_entry", "lost_startup_owner", "startup_omission"}
     )
     if command["kind"] == "shutdown":
         relay.retire(command)
@@ -48,6 +51,13 @@ try:
         relay.send({"kind": "completed"})
         assert relay.receive(cell_started=False)["kind"] == "evaluate"
         notify("evaluating")
+        relay.retire()
+    elif mode == "startup_omission":
+        if command["source"] == "tail":
+            relay.send({"kind": "image", "data": "AAAA", "mime_type": "m" * 65537})
+        relay.send({"kind": "cell_started"})
+        relay.send({"kind": "console_output", "data": command["source"] * 8192})
+        relay.complete()
         relay.retire()
     elif mode == "idle_images":
         relay.send({"kind": "completed"})

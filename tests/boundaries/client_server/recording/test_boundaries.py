@@ -278,6 +278,33 @@ def test_restart_before_entry_after_a_private_cell(binary: Path) -> Transcript:
 
 
 @requires(POSIX)
+def test_omitted_startup_image_before_a_trimmed_cell(binary: Path) -> Transcript:
+    # Hold both workers before entry until each initial response has returned.
+    with capture_relay(binary, "startup_omission") as (client, root, gates):
+        for number, source in enumerate(("head", "tail"), 1):
+            client.send(session=source, r=source, timeout_ms=0)
+            gates["release"].release()
+            await_event(
+                client,
+                root,
+                "cell_ended",
+                lambda event, n=number: event["owner"]["session_id"] == n,
+            )
+        text = tool_text(client.send())
+        assert text.count("[output omitted:") == 1 and "1 image" in text, text
+        assert "head" * 32 in text and "tail" * 32 in text, text
+        transcript = normalize_recording(client.finish(), root)
+        report = (recording(root) / "sessions/session-002/session.md").read_text()
+        startup, cell = report.split("## Cell 001")
+        assert startup.count("_Output omitted here.") == 1, report
+        assert cell.count("_Output omitted here.") == 1, report
+        assert cell.index("_Output omitted here.") < cell.index("tail" * 32), report
+        block = transcript[-1]["result"]["content"][0]
+        block["text"] = compact_text(block["text"], "head", "tail")
+        return transcript
+
+
+@requires(POSIX)
 def test_report_marks_idle_image_gaps_across_admission(binary: Path) -> Transcript:
     # Split one idle interval exactly at admission, before the next cell enters.
     with capture_relay(binary, "idle_images") as (client, root, gates):
