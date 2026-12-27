@@ -44,6 +44,11 @@ try:
     elif mode == "lost_named_owner":
         # Retire the named session without sending a worker exit receipt.
         assert command["kind"] == "evaluate", command
+    elif mode == "private_before_entry":
+        relay.send({"kind": "completed"})
+        assert relay.receive(cell_started=False)["kind"] == "evaluate"
+        notify("evaluating")
+        relay.retire()
     elif mode == "idle_images":
         relay.send({"kind": "completed"})
         gate("release")

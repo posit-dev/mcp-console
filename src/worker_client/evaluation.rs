@@ -1141,8 +1141,21 @@ impl EvaluationReservation {
     pub(super) fn is_integrator(&self) -> bool {
         self.evaluation.is_integrator()
     }
-    pub(super) fn unfinished(&self) -> bool {
-        self.unfinished
+
+    /// Retirement can observe cell entry after reserving the evaluation.
+    /// Until then the interrupted submission can follow a private interval.
+    pub(super) fn interrupted_origin(&self) -> Option<ResultOrigin> {
+        if !self.unfinished {
+            return None;
+        }
+        let state = self.evaluation.state.lock().expect("evaluation state");
+        Some(if state.cell_entered {
+            state
+                .output_owner
+                .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
+        } else {
+            self.evaluation.submission_origin(state.output_owner)
+        })
     }
 
     fn project_response(&self, response: Response) -> Response {
@@ -1200,14 +1213,6 @@ impl EvaluationReservation {
         &mut self,
     ) -> Option<mpsc::Receiver<ResponseAcknowledgment>> {
         self.delivery.take()
-    }
-
-    pub(super) fn stopped_notice(&self) -> &'static str {
-        super::output::EVALUATION_STOPPED_BY_RESTART_NOTICE
-    }
-
-    pub(super) fn active_stopped_notice(&self) -> &'static str {
-        super::output::ACTIVE_EVALUATION_STOPPED_NOTICE
     }
 
     pub(super) fn deliver(

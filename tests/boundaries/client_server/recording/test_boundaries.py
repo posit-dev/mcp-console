@@ -28,7 +28,8 @@ from support.suites import run_this_suite
 @contextmanager
 def capture_relay(binary: Path, mode: str):
     # Keep the control socket within the platform's address limit.
-    parent = "/tmp" if mode == "private_image" else None
+    private = mode in {"private_image", "private_before_entry"}
+    parent = "/tmp" if private else None
     with tempfile.TemporaryDirectory(dir=parent) as directory, ExitStack() as stack:
         root = Path(directory)
         gates = {
@@ -65,11 +66,7 @@ def capture_relay(binary: Path, mode: str):
                     "MCP_CONSOLE_TEST_WRITER_MODE": "aborted_frame",
                 }
             )
-        control = (
-            ("--control-socket", str(root / "control.sock"))
-            if mode == "private_image"
-            else ()
-        )
+        control = ("--control-socket", str(root / "control.sock")) if private else ()
         with McpClient(
             binary,
             DIRECT.serve("--worker", str(binary), "--relay", str(fixture), *control),
@@ -243,6 +240,41 @@ def test_relay_loss_finalizes_startup_before_replacement(binary: Path) -> Transc
 @requires(POSIX)
 def test_relay_loss_finalizes_post_cell_before_replacement(binary: Path) -> Transcript:
     return outcome_less_retirement(binary, interval="post")
+
+
+@requires(POSIX)
+def test_restart_before_entry_after_a_private_cell(binary: Path) -> Transcript:
+    # Hold the next public Evaluate before CellStarted so the last output
+    # interval still belongs to the private evaluation when restart arrives.
+    with capture_relay(binary, "private_before_entry") as (client, root, gates):
+        with ControlClient(root / "control.sock") as control:
+            hidden = control.request(
+                op="evaluate",
+                language="r",
+                code="private sample",
+                record=False,
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert hidden["result"]["execution_error"] is None, hidden
+        pending = client.start_send(r="public submission", timeout_ms=60000)
+        gates["evaluating"].wait("public command received before entry", client=client)
+        restart = client.start_send(control="restart", timeout_ms=60000)
+        client.receive_many([pending, restart])
+        interrupted = "[stopped by session restart request before evaluation finished]"
+        active = "[active evaluation stopped by session restart request]"
+        assert pending["result"]["isError"], pending
+        assert interrupted in pending["result"]["content"][0]["text"], pending
+        assert active in tool_text(restart["result"]), restart
+        transcript = client.finish()
+        retained = recording(root)
+        report = (retained / "sessions/session-001/session.md").read_text()
+        assert "## Submission" in report and "## Cell" not in report, report
+        for text in (report, (retained / "transcript.md").read_text()):
+            assert "private sample" not in text, text
+            assert text.count(interrupted) == text.count(active) == 1, text
+            assert text.index("public submission") < text.index(interrupted), text
+        return normalize_recording(transcript, root)
 
 
 @requires(POSIX)

@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::environment::Environment;
 use super::evaluation::{EvaluationReservation, RestartDelivery};
-use super::output::{Response, ResponseAcknowledgment, SendFailure};
+use super::output::{
+    ACTIVE_EVALUATION_STOPPED_NOTICE, EVALUATION_STOPPED_BY_RESTART_NOTICE, Response,
+    ResponseAcknowledgment, SendFailure,
+};
 use super::{Client, WorkerRetirement, WorkerRetirementFailure, WorkerState, platform};
 
 /// Identifies admitted work and retains incomplete R startup across automatic
@@ -1102,12 +1105,14 @@ impl Client {
     ) -> Result<Response, Box<RestartFailure>> {
         // Capture this boundary before delivery can return a response or a
         // following worker can contribute another receipt to the same reply.
-        let origin = self.0.output.worker_origin();
-        let worker_notice = origin.worker_notice();
+        let worker_notice = self.0.output.worker_origin().worker_notice();
         let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
             || (self.0.output.take(), Response::default()),
             |evaluation| evaluation.take_output(&self.0.output),
         );
+        let interrupted = evaluation
+            .as_ref()
+            .and_then(EvaluationReservation::interrupted_origin);
 
         if evaluation
             .as_ref()
@@ -1116,8 +1121,8 @@ impl Client {
             let mut evaluation = evaluation.expect("integrator reservation");
             let mut response = post_completion_output;
             let mut sideband = old_output;
-            if evaluation.unfinished() {
-                sideband.push_notice_at(evaluation.stopped_notice(), origin);
+            if let Some(origin) = interrupted {
+                sideband.push_notice_at(EVALUATION_STOPPED_BY_RESTART_NOTICE, origin);
                 sideband.mark_error();
             }
             let delivery = if let Some(delivery) = evaluation.take_pending_delivery() {
@@ -1153,20 +1158,15 @@ impl Client {
         let mut output_after_delivery = Response::default();
         let mut waiting_response_includes_stopped = false;
         let mut reclaimed_worker_stopped = false;
-        let mut interrupted_notice = None;
         let mut settlement_error = None;
         if let Some(mut evaluation) = evaluation {
-            let unfinished = evaluation.unfinished();
-            if unfinished {
-                interrupted_notice = Some(evaluation.active_stopped_notice());
-            }
             if let Some(delivery) = evaluation.take_pending_delivery() {
                 wait_for_send = Some(delivery);
                 output_after_delivery = old_output;
             } else if evaluation.waiting {
                 let mut send_output = old_output;
-                if unfinished {
-                    send_output.push_notice_at(evaluation.stopped_notice(), origin);
+                if let Some(origin) = interrupted {
+                    send_output.push_notice_at(EVALUATION_STOPPED_BY_RESTART_NOTICE, origin);
                     if retired_worker {
                         send_output
                             .push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
@@ -1207,8 +1207,8 @@ impl Client {
         }
         response.extend_logical_region(output_after_delivery);
         response.extend_logical_region(post_completion_output);
-        if let Some(notice) = interrupted_notice {
-            response.push_notice_at(notice, origin);
+        if let Some(origin) = interrupted {
+            response.push_notice_at(ACTIVE_EVALUATION_STOPPED_NOTICE, origin);
         }
         if retired_worker && !reclaimed_worker_stopped {
             response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
