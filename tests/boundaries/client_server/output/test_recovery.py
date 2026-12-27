@@ -610,6 +610,38 @@ def test_recovered_named_failure_stays_out_of_default_report(
 
 
 @requires(NATIVE_FIXTURES)
+def test_recovered_output_excludes_replacement_status(binary: Path) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        profile.pause_results(False)
+        client.expect("zod: other\n", r="echo other", session="alpha")
+        profile.pause_results(True)
+        # Hold the complete reply until automatic replacement has finished.
+        pending = client.start_send(r="exit after output")
+        cancel_result(client, pending, reached, release)
+        failed = pending["result"]["content"][0]["text"]
+        assert failed.startswith("zod output before exit\n") and "[idle]" in failed, (
+            failed
+        )
+        pending = client.start_send(timeout_ms=0)
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        heading = '[session: "default"; status: idle]\n'
+        retried = client.send(timeout_ms=0)
+        for result in (pending["result"], retried):
+            assert (
+                result["isError"] and heading + failed in result["content"][0]["text"]
+            ), result
+        default, alpha = map(bundle_path, client.bundle_notices)
+        original = (default / "session.md").read_text()
+        assert "zod output before exit" in original and heading not in original, (
+            original
+        )
+        assert "zod output before exit" not in (alpha / "session.md").read_text()
+        assert heading + failed in (default.parents[1] / "transcript.md").read_text()
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
 def test_empty_poll_retains_stopped_session_output(
     binary: Path,
 ) -> Transcript:

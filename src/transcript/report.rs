@@ -39,6 +39,7 @@ struct Section {
     spool: Arc<Mutex<std::fs::File>>,
     ranges: Vec<(u64, u64)>,
     sequence: u64,
+    source_call: Option<u64>,
     completion: Option<bool>,
 }
 impl Section {
@@ -47,6 +48,7 @@ impl Section {
             spool,
             ranges: Vec::new(),
             sequence,
+            source_call: None,
             completion: None,
         }
     }
@@ -133,6 +135,22 @@ impl Reports {
         self.order.remove(&(session, section.sequence, id));
         self.dirty.insert((session, section.sequence, id));
         Some(section)
+    }
+    fn submission(&self, owner: Option<Owner>, call_id: u64) -> Option<(u64, SectionId)> {
+        if let Some(pending) = self.pending.get(&call_id) {
+            return pending.target;
+        }
+        let session = owner?.session_id;
+        let key = (session, SectionId::Submission(call_id));
+        if self.sections.contains_key(&key) {
+            return Some(key);
+        }
+        // Cell entry can overtake the assembly of a pre-entry observation.
+        // The promoted section retains its source identity across that race.
+        self.sections
+            .range((session, SectionId::Cell(0))..=(session, SectionId::Cell(u64::MAX)))
+            .rev()
+            .find_map(|(key, section)| (section.source_call == Some(call_id)).then_some(*key))
     }
     pub(super) fn discard_source(&mut self, call_id: u64) {
         self.pending.remove(&call_id);
@@ -252,7 +270,7 @@ impl Reports {
                 if let Some(section) = self.remove_section(key.0, SectionId::Submission(*call_id)) {
                     self.insert_section(key.0, key.1, section);
                 }
-                self.section(key.0, key.1, sequence);
+                self.section(key.0, key.1, sequence).source_call = Some(*call_id);
                 changed.push(owner.session_id);
             }
             Event::CellEnded {
@@ -340,6 +358,7 @@ impl Reports {
                                 }
                             }
                             for part in ranges {
+                                let mut source_call = *call_id;
                                 let key = match part.fragment.origin() {
                                     ResultOrigin::Connection | ResultOrigin::PrivatePath => {
                                         continue;
@@ -355,10 +374,11 @@ impl Reports {
                                         Some((owner.session_id, SectionId::owner(owner)))
                                     }
                                     ResultOrigin::Submission { owner, call_id } => {
-                                        if owner.omit_from_projections {
+                                        if owner.is_some_and(|owner| owner.omit_from_projections) {
                                             continue;
                                         }
-                                        Some((owner.session_id, SectionId::Submission(call_id)))
+                                        source_call = call_id;
+                                        self.submission(owner, call_id)
                                     }
                                 };
                                 let section = if let Some((session, id)) = key {
@@ -366,7 +386,7 @@ impl Reports {
                                     self.section(session, id, sequence)
                                 } else if let Some(section) = self
                                     .pending
-                                    .get_mut(call_id)
+                                    .get_mut(&source_call)
                                     .and_then(|p| p.section.as_mut())
                                 {
                                     // A running reply can precede worker acquisition.

@@ -6,7 +6,7 @@ use super::output::{
     OutputCut, OutputTape, Response, ResponseAcknowledgment, SendFailure, project_completed,
     project_controlled_completed, project_replacement_ready,
 };
-use crate::transcript::{Owner, ResultOrigin};
+use crate::transcript::ResultOrigin;
 
 const INPUT_REQUEST_GRACE: Duration = Duration::from_millis(10);
 const CELL_COMPLETION_GRACE: Duration = Duration::from_millis(1);
@@ -54,8 +54,9 @@ struct EvaluationState {
     input_request: Option<InputRequest>,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
-    /// The interval at source association, then at entry, survives retirement.
-    output_owner: Option<Owner>,
+    /// Status follows this submission from admission through worker assignment
+    /// to cell entry, independently of any earlier output in the same reply.
+    status_origin: ResultOrigin,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
     waiting: bool,
@@ -176,7 +177,12 @@ impl Evaluation {
                 controlled_completion,
                 input_request: None,
                 cell_entered: false,
-                output_owner: None,
+                status_origin: call_id.map_or(ResultOrigin::Connection, |call_id| {
+                    ResultOrigin::Submission {
+                        call_id,
+                        owner: None,
+                    }
+                }),
                 execution_error: None,
                 waiting: false,
                 retired: false,
@@ -460,10 +466,10 @@ impl Evaluation {
             .state
             .lock()
             .map_err(|_| "worker evaluation state lock poisoned".to_string())?;
-        let (additional, owner) = self
+        let additional = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
-        state.output_owner = state.output_owner.or(owner);
+        self.associate_session(&mut state);
         state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
             prelude.extend_stream(additional);
@@ -494,7 +500,7 @@ impl Evaluation {
             None => state.idle_prelude = Some(idle),
         }
         state.cell_entered = true;
-        state.output_owner = owner;
+        state.status_origin = owner.map_or(ResultOrigin::Connection, ResultOrigin::Interval);
         Ok(())
     }
 
@@ -513,29 +519,22 @@ impl Evaluation {
         Ok(())
     }
 
-    fn submission_origin(&self, owner: Option<Owner>) -> ResultOrigin {
-        self.call_id
-            .zip(owner)
-            .map_or(ResultOrigin::Connection, |(call_id, owner)| {
-                ResultOrigin::Submission { call_id, owner }
-            })
+    fn associate_session(&self, state: &mut EvaluationState) {
+        if let ResultOrigin::Submission { owner, .. } = &mut state.status_origin
+            && owner.is_none()
+        {
+            *owner = self.transcript.associate_current_call(self.call_id);
+        }
     }
 
     pub(super) fn associate_waiting_session(&self) -> ResultOrigin {
         // Restart retires the evaluation under this lock before changing
         // workers. Keep it held while selecting the pending source's owner.
         let mut state = self.state.lock().expect("evaluation state");
-        if !state.retired
-            && let Some(owner) = self.transcript.associate_current_call(self.call_id)
-        {
-            // Startup may fail before the operation can attach to the tape.
-            state.output_owner = Some(owner);
+        if !state.retired {
+            self.associate_session(&mut state);
         }
-        self.submission_origin(state.output_owner)
-    }
-
-    pub(super) fn associate_session(&self) {
-        self.transcript.associate_current_call(self.call_id);
+        state.status_origin
     }
 
     pub(super) fn reject_initial_cell(&self, error: String) {
@@ -802,7 +801,7 @@ impl Evaluation {
         state.completion_cut = None;
         self.finish_cell_output();
         self.output
-            .push_failure(failure.for_evaluation(state.output_owner.take()));
+            .push_failure(failure.for_evaluation(std::mem::take(&mut state.status_origin).owner()));
         state.phase = EvaluationPhase::ReplacementStarting;
         self.changed.notify_one();
     }
@@ -830,14 +829,14 @@ impl Evaluation {
             self.admission.finish(super::admission::CellOutcome::Failed);
         }
         if let Some(error) = validation {
-            self.output
-                .recover_validation(error, self.submission_origin(state.output_owner));
+            self.output.recover_validation(error, state.status_origin);
         }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
         {
-            self.output
-                .push_failure(failure.for_evaluation(state.output_owner.take()));
+            self.output.push_failure(
+                failure.for_evaluation(std::mem::take(&mut state.status_origin).owner()),
+            );
         }
         state.phase = EvaluationPhase::Complete(completion);
         state.completion_cut = Some(self.finish_cell_output());
@@ -875,6 +874,7 @@ impl Evaluation {
     /// A control response without output ownership cannot claim a silent interval.
     pub(super) fn unobserved_progress(&self) -> Response {
         let mut response = Response::default();
+        response.set_status_origin(self.state.lock().expect("evaluation state").status_origin);
         response.evaluation_progress(self.admitted_at.elapsed(), false);
         response
     }
@@ -1184,15 +1184,7 @@ impl EvaluationReservation {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current_output = take_owned_response(&mut state, output, cut);
-        // Retirement can observe entry after reserving the evaluation. Until
-        // then the submission can follow another cell's private interval.
-        let origin = if state.cell_entered {
-            state
-                .output_owner
-                .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
-        } else {
-            self.evaluation.submission_origin(state.output_owner)
-        };
+        let origin = state.status_origin;
         drop(state);
         let post_completion = if self.completion_cut.is_some() && !self.is_integrator() {
             output.take()
@@ -1268,9 +1260,7 @@ fn take_owned_response(
         control.extend_logical_region(cell);
         cell = control;
     }
-    // An interrupt can collect progress alongside a rejected submission.
-    // Before cell entry the submitting call still owns the pending source.
-    cell.set_status_owner(state.output_owner.filter(|_| state.cell_entered));
+    cell.set_status_origin(state.status_origin);
     cell
 }
 

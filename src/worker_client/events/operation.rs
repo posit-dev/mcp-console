@@ -196,10 +196,7 @@ impl WorkerOperationState {
                 .map_err(|_| "worker operation state lock poisoned".to_string())?;
         }
         assert!(!matches!(state.bootstrap, Bootstrap::Running));
-        evaluation.admission.dispatch(|| {
-            evaluation.associate_session();
-            enqueue()
-        })
+        evaluation.admission.dispatch(enqueue)
     }
 
     pub(in crate::worker_client) fn dispatch_r_priority(
@@ -397,7 +394,6 @@ impl WorkerOperationState {
         evaluation.capture_prelude_before(capture_idle_prelude, entry_gap, || {
             state.operation = operation.take();
         })?;
-        evaluation.associate_session();
         Ok(receiver)
     }
 

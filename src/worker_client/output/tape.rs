@@ -383,14 +383,14 @@ impl OutputTape {
         &self,
         boundary: impl FnOnce(),
     ) -> Response {
-        self.adopt_prelude_before(true, boundary).0
+        self.adopt_prelude_before(true, boundary)
     }
 
     pub(in crate::worker_client) fn adopt_prelude_before(
         &self,
         capture: bool,
         boundary: impl FnOnce(),
-    ) -> (Response, Option<crate::transcript::Owner>) {
+    ) -> Response {
         let mut state = self.change();
         let cut = state.seal(true);
         let response = if capture {
@@ -399,7 +399,7 @@ impl OutputTape {
             Response::default()
         };
         boundary();
-        (response, state.owner)
+        response
     }
 
     /// Begins raw cell capture at the worker's ordered cell entry.
@@ -569,6 +569,9 @@ impl DirectOutput {
 
 impl OutputTapeState {
     fn store_recovery(&mut self, mut response: Response) {
+        // Returning to the shared tape ends the evaluation's status. Its
+        // rendered notices retain their own origins through later polls.
+        response.set_status_origin(ResultOrigin::Connection);
         response.preview.bound_pending_gaps();
         self.recovered = Some(response);
     }

@@ -52,7 +52,7 @@ pub(super) struct Preview {
     pub(super) parts: Vec<Part>,
     /// Owner of the next evaluation status, independent of the other parts.
     /// Composition and recovery carry the rendered controls themselves.
-    pub(super) status_owner: Option<Owner>,
+    pub(super) status_origin: ResultOrigin,
     collected_bytes: usize,
     image_bytes: usize,
     image_metadata_bytes: usize,
@@ -259,25 +259,23 @@ impl Preview {
     }
 
     pub(super) fn notice_at(&mut self, message: String, origin: ResultOrigin) {
-        self.control(Control::new(message, Some(origin)));
+        self.control(Control::new(message, origin, ControlKind::Notice));
     }
 
     pub(super) fn evaluation_status(&mut self, text: String) {
-        let origin = self
-            .status_owner
-            .map_or(ResultOrigin::Call, ResultOrigin::Interval);
-        let mut status = Control::new(text, Some(origin));
-        status.evaluation_status = true;
-        self.control(status);
+        self.control(Control::new(
+            text,
+            self.status_origin,
+            ControlKind::Evaluation,
+        ));
     }
 
-    /// A poll heading is part of the interval it introduces. The enclosing
-    /// session section always ends with a receipt, even for an empty poll.
-    pub(super) fn session_heading(&mut self, name: &str, status: &str) {
+    pub(super) fn session_heading(&mut self, name: &str, status: super::SessionStatus) {
         let name = serde_json::json!(name);
         self.control(Control::new(
-            format!("[session: {name}; status: {status}]\n"),
-            None,
+            format!("[session: {name}; status: {}]\n", status.label),
+            status.origin,
+            ControlKind::Heading,
         ));
     }
 
@@ -301,10 +299,12 @@ impl Preview {
                 if !control.trim(remaining.min(each)) {
                     self.omitted_controls += 1;
                     self.omitted_control_bytes += control.bytes();
-                    if let Some(origin) = control.origin
-                        && origin.owner().is_some()
+                    // Trimming a poll heading costs wire bytes but does not
+                    // remove any of the session's own output.
+                    if !matches!(control.kind, ControlKind::Heading)
+                        && control.origin.owner().is_some()
                     {
-                        *part = Part::Boundary(Some(origin));
+                        *part = Part::Boundary(Some(control.origin));
                         continue;
                     }
                     control.head.clear();
@@ -431,12 +431,11 @@ impl Preview {
     /// Bind call-specific controls before another operation can collect the
     /// response. Interval and submission receipts already have an owner.
     pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
-        self.status_owner = None;
         for part in &mut self.parts {
             if let Part::Notice(control) = part
-                && control.origin == Some(ResultOrigin::Call)
+                && control.origin == ResultOrigin::Call
             {
-                control.origin = Some(origin);
+                control.origin = origin;
             }
         }
     }
@@ -454,9 +453,9 @@ impl Preview {
     pub(super) fn prepare_replay(&mut self) {
         for part in &mut self.parts {
             if let Part::Notice(control) = part
-                && control.evaluation_status
+                && matches!(control.kind, ControlKind::Evaluation)
             {
-                control.origin = Some(ResultOrigin::Connection);
+                control.origin = ResultOrigin::Connection;
             }
         }
         self.retain_gaps(0);
@@ -476,7 +475,7 @@ impl Preview {
             .filter_map(|part| match part {
                 Part::Source(source) => Some(source.origin()),
                 Part::Summary(summary) => summary.origin,
-                Part::Notice(control) => control.origin,
+                Part::Notice(control) => Some(control.origin),
                 _ => None,
             })
             .chain(self.omitted_image_origin)
@@ -836,7 +835,7 @@ impl Preview {
                         at_gap = false;
                     }
                     Part::Notice(control) => {
-                        projection.text(&control.render(), control.origin.unwrap_or(status));
+                        projection.text(&control.render(), control.origin);
                         at_gap = false;
                     }
                     Part::Gap(_) => {
@@ -1000,25 +999,32 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
     start
 }
 
+#[derive(Clone, Copy)]
+enum ControlKind {
+    Notice,
+    Evaluation,
+    Heading,
+}
+
 /// Retain the two ends of dynamic control details without losing omission
 /// accounting when an unclaimed response is composed and bounded again.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Control {
-    // Only a session heading belongs to its enclosing receipt. Independent
-    // notices keep the origin assigned by their producer through composition.
-    origin: Option<ResultOrigin>,
-    evaluation_status: bool,
+    origin: ResultOrigin,
+    kind: ControlKind,
     head: String,
     tail: String,
     omitted: u64,
 }
 
 impl Control {
-    fn new(text: String, origin: Option<ResultOrigin>) -> Self {
+    fn new(text: String, origin: ResultOrigin, kind: ControlKind) -> Self {
         let mut control = Self {
             head: text,
             origin,
-            ..Self::default()
+            kind,
+            tail: String::new(),
+            omitted: 0,
         };
         control.trim(TEXT_BYTES);
         control

@@ -73,6 +73,7 @@ The paths grant no permission to read the host filesystem.
 
 `session.md` groups response previews by the worker and interval that produced the output, even when a later poll collected it.
 It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
+If an interrupt rejects new code while an earlier submission is still running, progress stays with the earlier submission and the rejection appears under the new code.
 If a worker fails during startup, its report includes the collected failure even when the bundle contains only a note.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
 Worker status such as a replacement's `[idle]` stays in the connection transcript.

@@ -157,8 +157,9 @@ pub(crate) struct CallImages {
 
 /// An unowned interval is ambiguous after composition. Only call-specific
 /// content (including immediate evaluations) follows the collecting call.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ResultOrigin {
+    #[default]
     Connection,
     /// A reference in a combined omission belongs to the captured response
     /// but can name private output. Neither document may include it.
@@ -168,9 +169,10 @@ pub(crate) enum ResultOrigin {
     /// Fixed process diagnostics are public even if the delivering call
     /// or the worker's last interval was private.
     WorkerNotice(Owner),
-    /// Validation can fail before cell entry and be collected by a later poll.
+    /// A submission can report progress before acquisition or fail validation
+    /// before cell entry. Neither observation belongs to a later collector.
     Submission {
-        owner: Owner,
+        owner: Option<Owner>,
         call_id: u64,
     },
 }
@@ -182,9 +184,8 @@ impl ResultOrigin {
 
     pub(crate) fn owner(self) -> Option<Owner> {
         match self {
-            Self::Interval(owner) | Self::WorkerNotice(owner) | Self::Submission { owner, .. } => {
-                Some(owner)
-            }
+            Self::Interval(owner) | Self::WorkerNotice(owner) => Some(owner),
+            Self::Submission { owner, .. } => owner,
             Self::Connection | Self::PrivatePath | Self::Call => None,
         }
     }
@@ -209,12 +210,18 @@ impl ResultFragment {
         match self {
             Self::Content(ResultOrigin::PrivatePath) => true,
             Self::Content(
-                ResultOrigin::Interval(owner) | ResultOrigin::Submission { owner, .. },
+                ResultOrigin::Interval(owner)
+                | ResultOrigin::Submission {
+                    owner: Some(owner), ..
+                },
             ) => owner.omit_from_projections,
             // Shared totals and public process notices are independent of
             // the interval's visibility. Private paths have their own range.
             Self::Content(
-                ResultOrigin::Connection | ResultOrigin::Call | ResultOrigin::WorkerNotice(_),
+                ResultOrigin::Connection
+                | ResultOrigin::Call
+                | ResultOrigin::WorkerNotice(_)
+                | ResultOrigin::Submission { owner: None, .. },
             )
             | Self::OmissionAt(_) => false,
         }

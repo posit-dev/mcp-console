@@ -109,6 +109,11 @@ pub(super) enum TerminalState {
     ReplacementReady,
 }
 
+pub(crate) struct SessionStatus {
+    label: &'static str,
+    origin: ResultOrigin,
+}
+
 pub(super) enum SendResponse {
     Idle(Response),
     Stopped(Response),
@@ -203,7 +208,7 @@ impl Response {
     pub(crate) fn append_session(
         &mut self,
         name: &str,
-        status: &str,
+        status: SessionStatus,
         mut response: Self,
     ) -> Option<ResponseDelivery> {
         let phase = response.observed_phase();
@@ -227,14 +232,33 @@ impl Response {
                 .phase_before_terminal(phase, response.phase_joins_cell_clock());
         }
         self.extend(response);
-        // A section with only a heading and status has no output interval.
-        // Close it here so a following session can never own its heading.
-        self.preview.source(preview::Source::default());
         delivery
     }
 
-    /// The same observation used by the text response, without parsing notices.
-    pub(crate) fn session_status(&self) -> Option<&'static str> {
+    /// A poll can collect output from a retired worker. Only the evaluation
+    /// that supplied the observed status can own its heading.
+    pub(crate) fn session_status(
+        &self,
+        current: &'static str,
+        worker: Option<Owner>,
+    ) -> SessionStatus {
+        let observed = self.terminal_status().filter(|_| current != "stopped");
+        let origin = self.preview.status_origin;
+        let same_worker = origin
+            .owner()
+            .zip(worker)
+            .is_some_and(|(source, live)| source.session_id == live.session_id);
+        SessionStatus {
+            label: observed.unwrap_or(current),
+            origin: if observed.is_some() && same_worker {
+                origin
+            } else {
+                ResultOrigin::Connection
+            },
+        }
+    }
+
+    fn terminal_status(&self) -> Option<&'static str> {
         let terminal = self.terminal?;
         if matches!(
             terminal,
@@ -464,8 +488,8 @@ impl Response {
         self.preview.bind_call(origin);
     }
 
-    pub(super) fn set_status_owner(&mut self, owner: Option<Owner>) {
-        self.preview.status_owner = owner;
+    pub(super) fn set_status_origin(&mut self, origin: ResultOrigin) {
+        self.preview.status_origin = origin;
     }
 
     // The control channel can recover lifecycle status directly. It belongs

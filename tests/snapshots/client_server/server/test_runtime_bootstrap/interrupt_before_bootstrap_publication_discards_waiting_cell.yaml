@@ -1,4 +1,6 @@
 ---
+!same-as existing-python MCP initialization for this execution mode
+---
 send:
   python: discarded_cell = True
   timeout_ms: 0
@@ -24,6 +26,20 @@ result:
   isError: false
 ---
 send:
+  control: interrupt
+  python: rejected_cell = True
+  timeout_ms: 1000
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        interrupted evaluation is still active; cell was not run
+        [running; poll with an empty send]
+  isError: true
+---
+send:
   session: default
 result:
   content:
@@ -32,7 +48,7 @@ result:
   isError: false
 ---
 send:
-  python: assert 'discarded_cell' not in globals(); 42
+  python: assert not {'discarded_cell', 'rejected_cell'} & globals().keys(); 42
 result:
   content:
     - type: text

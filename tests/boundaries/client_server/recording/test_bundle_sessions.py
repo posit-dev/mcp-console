@@ -369,6 +369,7 @@ def test_aggregate_poll_marks_an_omitted_prompt(
         assert submission.count("_Output omitted here.") == 1, report
         assert (
             submission.index("stop('must not execute')")
+            < submission.index("phase: dependency preparation")
             < submission.index(RUNNING)
             < submission.index("_Output omitted here.")
         ), report

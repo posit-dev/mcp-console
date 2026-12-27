@@ -204,6 +204,9 @@ Failure diagnostics keep that interval even if the worker retires before Console
 The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
 Later relay output belongs to the connection.
 Each control notice carries its origin through composition and delivery recovery.
+Progress follows the submitting call until cell entry supplies its interval.
+An aggregate heading can share an evaluation's range only while the same worker owns the session.
+The heading stays with the connection when a replacement supplies the status.
 For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
 Only fixed exit and state-loss notices can pass through a private result to either readable document.
 An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
