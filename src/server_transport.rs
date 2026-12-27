@@ -1334,7 +1334,7 @@ mod tests {
         let mut transport = ServerTransport::new(read, tokio::io::sink(), deliveries);
 
         let first = {
-            let mut receive = Box::pin(transport.receive());
+            let mut receive = std::pin::pin!(transport.receive());
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             match std::future::Future::poll(receive.as_mut(), &mut context) {
                 std::task::Poll::Ready(Some(message)) => message,
@@ -1344,7 +1344,7 @@ mod tests {
         assert!(matches!(first, JsonRpcMessage::Request(_)));
 
         let second = {
-            let mut receive = Box::pin(transport.receive());
+            let mut receive = std::pin::pin!(transport.receive());
             let mut context = std::task::Context::from_waker(std::task::Waker::noop());
             match std::future::Future::poll(receive.as_mut(), &mut context) {
                 std::task::Poll::Ready(Some(message)) => message,
@@ -1370,9 +1370,9 @@ mod tests {
         let cancelled_id = request_id(9);
         let cancelled = deliveries.reserve(cancelled_id.clone()).unwrap();
         let second = deliveries.reserve(request_id(2)).unwrap();
-        let mut first = Box::pin(first.admit());
+        let mut first = std::pin::pin!(first.admit());
         let mut cancelled = Box::pin(cancelled.admit());
-        let mut second = Box::pin(second.admit());
+        let mut second = std::pin::pin!(second.admit());
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
 
         assert!(std::future::Future::poll(second.as_mut(), &mut context).is_pending());
@@ -1410,8 +1410,8 @@ mod tests {
         let cancelled_id = request_id(1);
         let cancelled = deliveries.reserve(cancelled_id.clone()).unwrap();
         let successor = deliveries.reserve(request_id(2)).unwrap();
-        let mut cancelled = Box::pin(cancelled.admit());
-        let mut successor = Box::pin(successor.admit());
+        let mut cancelled = std::pin::pin!(cancelled.admit());
+        let mut successor = std::pin::pin!(successor.admit());
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
 
         deliveries.settle_write();
@@ -1448,7 +1448,7 @@ mod tests {
         assert!(current_call(&deliveries, &first_id).is_some_and(|current| current.is(&call)));
         assert!(call.blocks_new_admissions());
         let successor = deliveries.reserve(request_id(2)).unwrap();
-        let mut successor = Box::pin(successor.admit());
+        let mut successor = std::pin::pin!(successor.admit());
         let mut context = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(std::future::Future::poll(successor.as_mut(), &mut context).is_pending());
 
