@@ -1,0 +1,70 @@
+languages:
+  - r
+requirement_fields:
+  - action
+  - python_version
+  - exclude_newer
+  - r
+  - python
+title: Run R code
+opening: >-
+  Persistent R REPL for calculations, data exploration and analysis, database
+  queries, debugging, simulations, and plots. Reuse objects across calls to
+  inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `r` cell per call. Results display automatically; supported
+  plots return as images.
+
+
+  Use R for vectorized data and string operations, statistics, and plots.
+r: >-
+  Evaluate one complete R cell in persistent global state. Visible
+  top-level expressions autoprint; leave the primary result last. Load
+  CRAN packages normally through `library()`, `require()`,
+  `requireNamespace()`, `loadNamespace()`, `::`, or `:::`; managed
+  sessions prepare missing packages on first use. Avoid availability
+  probes or `install.packages()`. `?pkg::topic` and `help.search()` print
+  installed help; `vignette()` prints rendered HTML text or labeled
+  UTF-8/ASCII source for other formats. Capture long documentation with
+  `text <- capture.output(print(?pkg::topic))`, then print line ranges
+  with `writeLines()`. Default-device plots return as PNGs and finalize at
+  cell end, including after errors; draw each plot in one cell. Explicit
+  devices are not captured. Set persistent dimensions in inches and DPI
+  with `options(console.plot.width_in = ..., console.plot.height_in = ...,
+  console.plot.dpi = ...)`. For a reusable R script, include imports, data
+  inputs, and `#| packages:`/`#| r-version:` metadata for `ir run
+  script.R`, which starts without live Console objects.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.
+requirements.action: >-
+  get reads the retained declaration, not an installed-package inventory,
+  without starting a worker or consuming output; use it alone, without
+  code, stdin, control, or payload fields. The complete declaration is in
+  structuredContent.requirements. add (default) accumulates up to 64
+  entries per language per call; bare {} is invalid. set replaces the
+  whole declaration without defaults; omitted lists/constraints are empty,
+  even with only action supplied. reset restores startup defaults and
+  rejects payload fields. Changed set/reset with a live worker require
+  control="restart". Repeating a prepared declaration is a no-op. An
+  initial set prepares its entries even when they match startup defaults.
+  set accepts the complete accumulated manifest without add's per-list
+  limit.
+requirements.python_version: >-
+  Runtime version numbers or ==, !=, <, <=, >, >= constraints (e.g.
+  >=3.11). add appends; changes with a live worker require
+  control="restart".
+requirements.exclude_newer: >-
+  Package publication cutoff accepted by uv, e.g. "2026-01-01". set clears
+  an omitted/null cutoff; add preserves omission and cannot replace an
+  existing one.
+requirements.python: >-
+  Named PEP 508 registry requirements for dependency preparation, e.g.
+  duckdb>=1, with versions, extras, or markers. Paths, URLs, editable
+  requirements, direct references, and local sources are rejected. Bare or
+  user-selected environments and custom workers disable managed registry
+  requirements.

@@ -39,6 +39,7 @@ pub(crate) const LIVE_PREPARATION_DISABLED: &str = "changed requirements other t
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selection {
+    pub(crate) enabled: crate::cell::Languages,
     pub(crate) r_home: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installation: Option<RInstallation>,
@@ -63,6 +64,7 @@ pub(crate) struct Python {
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WorkerSelection {
+    pub(crate) enabled: crate::cell::Languages,
     pub(crate) r: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) installation: Option<RInstallation>,
@@ -82,6 +84,10 @@ impl Selection {
 
     pub(crate) fn python_only(&self) -> bool {
         self.r_home.is_none()
+    }
+
+    pub(crate) fn python_sql(&self) -> bool {
+        self.enabled.sql && self.python_only()
     }
 
     #[cfg(any(unix, windows))]
@@ -130,6 +136,7 @@ impl Selection {
         command.env(
             ENVIRONMENT,
             serde_json::to_string(&WorkerSelection {
+                enabled: self.enabled,
                 r: self.r_home.is_some(),
                 installation: self.installation.clone(),
                 r_settings: self.r_settings.clone(),

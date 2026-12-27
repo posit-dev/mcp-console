@@ -497,6 +497,9 @@ base::local(
       # before Console's onPyInit hook runs.
       services <- reticulate::import("_mcp_console_services", convert = FALSE)
       services$`_r_proxy` <- r_module$r
+      if (!sql_enabled) {
+        return(invisible())
+      }
       services$r_capsule_type <- reticulate:::py_capsule(NULL)$`__class__`
       # Keep the capsule intact through reticulate's do.call(). Converting
       # first could evaluate a quoted expression before SQL validates it.
@@ -586,12 +589,10 @@ base::local(
       )
     }
 
-    tools <- base::attach(
-      NULL,
-      pos = 2L,
-      name = "tools:mcp-console",
-      warn.conflicts = FALSE
-    )
+    tools <- base::as.environment("tools:mcp-console")
+    # Match reticulate's getter-only `py` binding. Attribute assignment such as
+    # `py$name <- value` already writes through the returned Python module proxy.
+    base::makeActiveBinding("py", function() reticulate::py, tools)
     # Resolve the actual exports lazily, preserving reticulate's arguments and
     # caller provenance without loading its namespace just to install names.
     base::delayedAssign("py_import", reticulate::import, assign.env = tools)

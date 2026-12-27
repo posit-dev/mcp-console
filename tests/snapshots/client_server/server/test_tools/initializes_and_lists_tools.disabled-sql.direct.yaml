@@ -1,0 +1,61 @@
+languages:
+  - r
+  - python
+requirement_fields:
+  - action
+  - python_version
+  - exclude_newer
+  - r
+  - python
+opening: >-
+  Persistent R and Python REPL for calculations, data exploration and analysis,
+  database queries, debugging, simulations, and plots. Reuse objects across
+  calls to inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `r` or `python` cell per call. Results display
+  automatically; supported plots return as images.
+
+
+  Choose whichever language makes each step easiest to express, even when
+  earlier steps used another language. Switch between R and Python cells,
+  reusing results through the language bridges, or use reticulate within an R
+  cell to combine R expressions with Python objects and function calls. For
+  example, read a specialized format with a Python library, then continue with
+  an R data frame to transform or summarize the data, fit a statistical model,
+  or make a plot.
+r: >-
+  Evaluate one complete R cell in persistent global state. Visible
+  top-level expressions autoprint; leave the primary result last. Load
+  CRAN packages normally through `library()`, `require()`,
+  `requireNamespace()`, `loadNamespace()`, `::`, or `:::`; managed
+  sessions prepare missing packages on first use. Avoid availability
+  probes or `install.packages()`. `?pkg::topic` and `help.search()` print
+  installed help; `vignette()` prints rendered HTML text or labeled
+  UTF-8/ASCII source for other formats. Capture long documentation with
+  `text <- capture.output(print(?pkg::topic))`, then print line ranges
+  with `writeLines()`. Access Python globals through `py$name`.
+  Default-device plots return as PNGs and finalize at cell end, including
+  after errors; draw each plot in one cell. Explicit devices are not
+  captured. Set persistent dimensions in inches and DPI with
+  `options(console.plot.width_in = ..., console.plot.height_in = ...,
+  console.plot.dpi = ...)`. For a reusable R script, include imports, data
+  inputs, and `#| packages:`/`#| r-version:` metadata for `ir run
+  script.R`, which starts without live Console objects.
+python: >-
+  Evaluate one complete Python cell in persistent `__main__` state. The
+  final visible expression autoprints; leave the primary result last.
+  Declare dependencies with `requirements.python` before importing them;
+  preparation can accompany the cell. Import names may differ from
+  distribution names. Access R globals and call functions through
+  `r.name`. `matplotlib.pyplot.show()` returns open figures as PNGs
+  immediately and closes them. At cell end, even after errors, remaining
+  open figures return as PNGs and close; `show()` is optional. Closing an
+  unshown figure suppresses capture. R plots through `r` follow the R plot
+  rules.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.

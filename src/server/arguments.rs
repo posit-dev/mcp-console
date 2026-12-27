@@ -7,7 +7,7 @@ impl SendArguments {
     /// Inspect source keys before decoding nullable values or executing any same-call effects.
     pub(super) fn validate_fields(
         arguments: Option<&serde_json::Map<String, serde_json::Value>>,
-        languages: crate::cell::Languages,
+        interface: crate::cell::Interface,
         setting: &str,
     ) -> Result<(), String> {
         let Some(arguments) = arguments else {
@@ -19,7 +19,8 @@ impl SendArguments {
             crate::cell::Language::Sql,
         ] {
             let field = crate::cell::Languages::field(language);
-            if arguments.contains_key(field) && !languages.enables(language) {
+            if arguments.contains_key(field) && !interface.visible.enables(language) {
+                interface.enabled.require(language)?;
                 return Err(if setting == crate::cell::LANGUAGES_ENV {
                     format!("`{field}` cells are disabled by `{setting}`")
                 } else {
@@ -27,7 +28,7 @@ impl SendArguments {
                 });
             }
         }
-        let mut fields = languages.fields();
+        let mut fields = interface.visible.fields();
         fields.extend([
             "note",
             "session",
@@ -140,6 +141,20 @@ pub(super) struct Requirements {
 }
 
 impl Requirements {
+    pub(super) fn validate_enabled(&self, enabled: crate::cell::Languages) -> Result<(), String> {
+        use crate::cell::Language;
+        if self.r.is_some() {
+            enabled.require(Language::R)?;
+        }
+        if self.python.is_some() || self.python_version.is_some() || self.exclude_newer.is_some() {
+            enabled.require(Language::Python)?;
+        }
+        if self.duckdb.is_some() {
+            enabled.require(Language::Sql)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn into_worker(self, call_id: Option<u64>) -> crate::worker_client::Requirements {
         crate::worker_client::Requirements {
             action: self.action,

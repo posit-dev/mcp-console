@@ -184,6 +184,10 @@ def test_ordered_settings_are_saved_without_copying_discovered_values(
             "-c",
             "r.vanilla=false",
             "-c",
+            "python.enabled=false",
+            "-c",
+            "sql.enabled=false",
+            "-c",
             "startup=null",
         )
         assert result.returncode == 0 and not result.stderr, result
@@ -191,9 +195,15 @@ def test_ordered_settings_are_saved_without_copying_discovered_values(
         expected = WORKSPACE_CONFIGURATION | {
             "environment": {"KEEP": "explicit", "VALUE": "last"},
             "r": {"packages": [], "vanilla": False},
+            "python": {"enabled": False},
+            "sql": {"enabled": False},
             "startup": None,
         }
         assert read_yaml(path) == expected
+        assert (
+            "The enabled switch alone leaves Python environment selection unchanged."
+            in result.stdout
+        )
         # The new file remains one layer: normal launch discovery still merges
         # the global defaults rather than freezing them into the project file.
         resolved = invoke(
@@ -203,9 +213,56 @@ def test_ordered_settings_are_saved_without_copying_discovered_values(
         value = json.loads(resolved.stdout)
         assert value["environment"] == expected["environment"] | {"INHERITED": "global"}
         assert value["r"]["packages"] == [] and value["r"]["vanilla"] is False
+        assert value["languages"] == ["r"]
     return [
         {"saved": expected, "global_values": "remain a separate configuration layer"}
     ]
+
+
+def test_interpreter_resets_survive_a_saved_layer(binary: Path) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        home = root / "console-home"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            "python: {enabled: false}\nr: {executable: inherited}\n", encoding="utf-8"
+        )
+        path = root / ".agents/console/config.yaml"
+        resolve = ("config", "resolve", "--full", "--format", "json")
+        python = f"python={json.dumps(sys.executable)}"
+        replace = ("-c", "python=null", "-c", python)
+        direct = invoke(binary, root, root, *resolve, *replace)
+        assert direct.returncode == 0, direct
+        assert json.loads(direct.stdout)["python"] == {"existing": sys.executable}
+        rejected = invoke(binary, root, root, "config", "init", *replace)
+        assert rejected.returncode == 1 and "python=null" in rejected.stderr, rejected
+        assert not path.parent.exists()
+
+        # Reversing the assignments leaves a complete reset. An explicit
+        # executable reset can also share a mapping with an R switch.
+        settings = (
+            "-c",
+            python,
+            "-c",
+            "python=null",
+            "-c",
+            "r.executable=null",
+            "-c",
+            "r.enabled=false",
+        )
+        created = invoke(binary, root, root, "config", "init", *settings)
+        assert created.returncode == 0 and not created.stderr, created
+        saved = read_yaml(path)
+        assert saved == WORKSPACE_CONFIGURATION | {
+            "python": None,
+            "r": {"executable": None, "enabled": False},
+        }
+        loaded = invoke(binary, root, root, *resolve)
+        assert loaded.returncode == 0, loaded
+        value = json.loads(loaded.stdout)
+        assert value["python"] is None and value["languages"] == ["python", "sql"]
+        assert value["r"]["executable"] is None and value["r"]["enabled"] is False
+        return [{"rejected": rejected.stderr}, {"saved": saved}]
 
 
 def test_dry_run_previews_the_created_contents(binary: Path) -> Transcript:
@@ -497,6 +554,40 @@ def test_invalid_settings_and_destinations_do_not_create_files(
                 "environment",
             ),
             ("unknown profile", ("-c", "sandbox.profile=unknown"), 1, "profile"),
+            (
+                "scalar Python path with an explicit switch",
+                (
+                    "-c",
+                    f"python={json.dumps(sys.executable)}",
+                    "-c",
+                    "python.enabled=true",
+                ),
+                1,
+                "python.existing=PATH",
+            ),
+            (
+                "reset then disable Python",
+                ("-c", "python=null", "-c", "python.enabled=false"),
+                1,
+                "python=null",
+            ),
+            (
+                "replace managed settings while disabling Python",
+                (
+                    "-c",
+                    "python.managed=null",
+                    "-c",
+                    "python={packages: [], enabled: false}",
+                ),
+                1,
+                "python.managed=null",
+            ),
+            (
+                "reset then disable R",
+                ("-c", "r=null", "-c", "r.enabled=false"),
+                1,
+                "r=null",
+            ),
             ("directory is a file", ("--directory", str(file)), 1, "directory"),
             (
                 "missing directory",

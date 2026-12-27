@@ -96,6 +96,12 @@ pub(super) fn render(value: Value, profile: Option<&ProfileSelection>) -> Result
         }
     };
     let python_help = match value.get("python") {
+        Some(python) if python.get("enabled").is_some() => {
+            "\
+## The enabled switch alone leaves Python environment selection unchanged.
+## Disable Python to skip discovery, package preparation, and startup.
+"
+        }
         Some(python) if python.is_string() || python.get("existing").is_some() => {
             "\
 ## Use an existing Python environment without managing its packages.
@@ -205,6 +211,10 @@ pub(super) fn render(value: Value, profile: Option<&ProfileSelection>) -> Result
         Field::new(
             "r",
             "\
+## R, Python, and SQL are enabled by default.
+## Set enabled: false under r, python, or sql to skip that language.
+## Keep R or Python enabled, even when exposing only SQL.
+##
 ## Package preparation policies for R and managed Python:
 ## R defaults to implicit; managed Python defaults to explicit.
 ## implicit: startup packages, explicit requests, and missing loads/imports.

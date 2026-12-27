@@ -19,6 +19,9 @@ Choose a nonempty subset of `r`, `python`, and `sql`.
 A later list replaces the whole list.
 This controls the tool schema and accepted source fields.
 SQL can use a hidden R or Python provider.
+Use the [runtime switches](RUNTIME_CONFIGURATION.md#disable-languages) to skip a provider entirely.
+Disabled languages and their requirement fields are omitted from the default schema.
+When disabling a language, leave at least one enabled source field visible after applying `languages` and `tool.parameters`.
 Notes, requirements, polling, input, and controls remain available unless hidden through `tool.parameters`.
 
 With `languages: [r]`, the built-in worker requires R and [skips automatic Python preparation](RUNTIME_CONFIGURATION.md#python-environment-selection) unless you select a Python environment or supply Python startup code.

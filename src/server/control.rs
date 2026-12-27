@@ -577,6 +577,16 @@ async fn handle(
 ) -> (Value, Option<u64>) {
     let id = Value::String(request.id().to_string());
     let session = request.session().to_owned();
+    // Control may use hidden providers, but cannot enable a disabled one.
+    let enabled = server.interface.enabled;
+    let admission = match &request {
+        Request::Evaluate { language, .. } => enabled.require(*language),
+        Request::Prepare { requirements, .. } => requirements.validate_enabled(enabled),
+        _ => Ok(()),
+    };
+    if let Err(error) = admission {
+        return (failure(id, "invalid_request", error), None);
+    }
     // Reject invalid admission policy before a new name can reserve capacity.
     let wait = match &request {
         Request::Evaluate { busy, wait_ms, .. } => match (busy, wait_ms) {
@@ -743,11 +753,12 @@ async fn handle(
                 if server.inheritance.enabled() && !server.inheritance.captured() {
                     return Err(("not_ready", "waiting for MCP client permissions".into()));
                 }
+                let snapshot = runtime
+                    .worker
+                    .integrator_prepare(requirements.into_worker(operation_call.id()))
+                    .await;
                 Ok(CallToolResult::structured(
-                    runtime
-                        .worker
-                        .integrator_prepare(requirements.into_worker(operation_call.id()))
-                        .await,
+                    server.present_requirements(snapshot),
                 ))
             }
             Request::Recording { .. } => {
@@ -779,12 +790,14 @@ async fn handle(
                     "runtime configuration is not ready".to_string(),
                 ))
             }
-            Request::Requirements { .. } => Ok(CallToolResult::structured(
-                runtime.worker.inspect_requirements(),
-            )),
-            Request::Manifest { .. } => Ok(CallToolResult::structured(
-                runtime.worker.inspect_requirements()["requirements"].clone(),
-            )),
+            Request::Requirements { .. } | Request::Manifest { .. } => {
+                let mut snapshot =
+                    server.present_requirements(runtime.worker.inspect_requirements());
+                if matches!(request, Request::Manifest { .. }) {
+                    snapshot = snapshot["requirements"].take();
+                }
+                Ok(CallToolResult::structured(snapshot))
+            }
             Request::Evaluate {
                 language,
                 code,

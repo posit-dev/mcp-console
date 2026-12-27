@@ -37,6 +37,7 @@ impl Configuration {
         mut self,
         inherited: Option<Policy>,
         python: Option<&crate::settings::PythonChoice>,
+        enabled: crate::cell::Languages,
     ) -> Result<Self, String> {
         let selected = self
             .profile
@@ -99,6 +100,7 @@ impl Configuration {
             self.cache.clone(),
             self.no_sandbox,
             python,
+            enabled,
             &mut self.resolver,
             &mut self.policy,
         )?;

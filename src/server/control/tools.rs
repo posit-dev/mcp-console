@@ -142,6 +142,13 @@ impl Connection {
         command: Command,
         target: Target,
     ) -> Value {
+        if let Err(error) = server
+            .interface
+            .enabled
+            .require(crate::cell::Language::Python)
+        {
+            return failure(json!(command.id), "invalid_request", error);
+        }
         if server.inheritance.enabled() && !server.inheritance.captured() {
             return failure(
                 json!(command.id),

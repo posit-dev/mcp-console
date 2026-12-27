@@ -21,7 +21,7 @@ case: .agents/console/config.yaml
 command: serve
 stderr: >
   .agents/console/config.yaml: unknown: unknown field `unknown`, expected
-  one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
+  one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`, `sql`,
   `languages`, `inherit_environment`, `environment`, `sandbox`,
   `resolver`; see docs/CONFIGURATION.md for the public format
 ---
@@ -29,7 +29,7 @@ case: .agents/console/config.yaml
 command: sandbox
 stderr: >
   .agents/console/config.yaml: unknown: unknown field `unknown`, expected
-  one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
+  one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`, `sql`,
   `languages`, `inherit_environment`, `environment`, `sandbox`,
   `resolver`; see docs/CONFIGURATION.md for the public format
 ---

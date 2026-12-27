@@ -92,6 +92,8 @@ Except for `sessions`, operations accept a `session` string, defaulting to `defa
 | `remove_tool`  | `name`                                                                                  | Withdraw a tool from Python.                                                |
 
 `language` is `r`, `python`, or `sql`; `code` is a string.
+Control can use interpreters hidden by `languages`.
+The [runtime switches](RUNTIME_CONFIGURATION.md#disable-languages) apply to both modes of `evaluate` and to `prepare`.
 Evaluation and preview results contain `resultType: "complete"`, `content`, and `isError`.
 Language diagnostics remain in content; `isError` marks server/worker operation failures.
 Evaluations also return `execution_error`: null or a bounded object containing `ename`, `evalue`, and `traceback`, with `truncated: true` when shortened.
@@ -135,6 +137,7 @@ Failure messages are bounded and mark truncation.
 Replace/reset remain MCP operations.
 
 `requirements` and `manifest` do not prepare packages or run code.
+Their declarations and the one returned by `prepare` omit disabled fields just like [MCP inspection](API.md#requirements).
 They return `not_ready` before configuration is available.
 Declarations are not package inventories or lockfiles.
 Control receipts do not collect pending MCP output or shared preparation diagnostics.
@@ -166,6 +169,8 @@ The first successful `add_tool` dedicates this connection to tool commands and r
 Only this connection can update, remove, or answer calls to its tools.
 Use another connection for other control operations.
 Registration does not start Python.
+With `python.enabled=false`, Console rejects registration with `invalid_request` and leaves the connection available for other requests.
+Hiding Python with `languages` or disabling SQL leaves application tools available.
 If Python is running, Console installs `tools` before replying and rejects a conflict with an existing user variable.
 If a Python startup hook defines `tools` after registration, Console preserves the variable and reports a warning in the session output.
 To install the registered tools, move or delete that variable and send `update_tool` for one of them.

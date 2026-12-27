@@ -129,6 +129,9 @@ pub(super) fn install(api: &PythonApi, installed: bool) -> Result<(), String> {
     if !MODULE_INSTALLED.load(Ordering::Acquire) {
         let source = CString::new(include_str!("../services.py")).unwrap();
         unsafe { api.run_module(c"_mcp_console_services", &source)? };
+        if worker::enabled().r {
+            api.call_unit(c"_mcp_console_services", c"install_r")?;
+        }
         MODULE_INSTALLED.store(true, Ordering::Release);
         // signal.signal in install_interrupt() sets CPython's handler. Install the
         // worker's native handler afterwards so R and managed input also wake.

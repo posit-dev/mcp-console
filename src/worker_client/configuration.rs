@@ -5,10 +5,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use super::environment::StartupPackages;
 use super::{Environment, PythonEnvironment, WorkerState, platform};
-use crate::resolver::preparation::{Mode, Preparation, Snapshot};
+use crate::resolver::preparation::{Launch, Mode, Preparation, Snapshot};
 use crate::settings::startup::{Language, Startup};
 
+#[derive(Clone)]
 pub(crate) struct BuiltinSettings {
+    pub enabled: crate::cell::Languages,
     pub r: crate::settings::R,
     pub python: Option<crate::settings::PythonChoice>,
     pub startup: Option<Startup>,
@@ -112,9 +114,13 @@ impl ClientConfiguration {
         diagnostics: crate::process_output::Diagnostics,
         on_started: &dyn Fn(crate::resolver::ResolverStopHandle) -> Result<(), String>,
     ) -> Result<Self, String> {
-        let duckdb_extension_directory =
-            crate::resolver::cache::duckdb_extension_directory(&resolver_settings)?;
+        let duckdb_extension_directory = if settings.enabled.sql {
+            crate::resolver::cache::duckdb_extension_directory(&resolver_settings)?
+        } else {
+            None
+        };
         let BuiltinSettings {
+            enabled,
             r: r_settings,
             python,
             startup: startup_source,
@@ -140,7 +146,7 @@ impl ClientConfiguration {
                     .map(PathBuf::into_os_string)
                     .unwrap_or_else(|| "managed".into())
             })
-            .or_else(|| std::env::var_os("RETICULATE_PYTHON"));
+            .or_else(|| std::env::var_os("RETICULATE_PYTHON").filter(|_| enabled.python));
         let existing_python = configured_python
             .clone()
             .filter(|value| !value.is_empty() && value != "managed");
@@ -149,11 +155,12 @@ impl ClientConfiguration {
             || startup_source
                 .as_ref()
                 .is_some_and(|source| matches!(source.language, Language::Python));
-        // Only the public R-only setting opts out of preparation. The internal
-        // language mask independently controls eager interpreter initialization.
-        let skip_python = !python_requested
-            && visibility
-                .is_some_and(|languages| languages.r && !languages.python && !languages.sql);
+        // Preserve the R-only interface's preparation shortcut. A hidden
+        // provider is otherwise still available to bridges and SQL.
+        let skip_python = !enabled.python
+            || (!python_requested
+                && visibility
+                    .is_some_and(|selected| selected.r && !selected.python && !selected.sql));
         let mut languages = crate::cell::Languages::from_environment()?;
         if skip_python {
             languages.r = true;
@@ -166,12 +173,20 @@ impl ClientConfiguration {
         let inspect_explicit = python_configured || (cfg!(windows) && !skip_python);
         let program = std::env::current_exe()
             .map_err(|error| format!("failed to locate the R worker executable: {error}"))?;
+        let launch = Launch {
+            settings: &resolver_settings,
+            no_sandbox,
+            enabled,
+        };
         // Windows discovery executes inside the same boundary as preparation;
         // runtime write/network grants must not widen resolver permissions.
-        let inspection_settings = if cfg!(windows) {
-            &resolver_settings
-        } else {
-            &sandbox_settings
+        let inspection = Launch {
+            settings: if cfg!(windows) {
+                &resolver_settings
+            } else {
+                &sandbox_settings
+            },
+            ..launch
         };
         // A cold start owns its whole attempt, even if another session publishes
         // a result while this one is probing the host.
@@ -180,8 +195,7 @@ impl ClientConfiguration {
         let (preparation, discovery, installation) = if let Some(cached) = cached {
             let preparation = Preparation::resume_local(
                 &cached.resolver,
-                resolver_settings.clone(),
-                no_sandbox,
+                launch,
                 configured_python.as_deref(),
                 diagnostics.clone(),
                 on_started,
@@ -200,17 +214,21 @@ impl ClientConfiguration {
                         crate::resolver::preparation::Operation::InspectR {
                             executable: executable.clone(),
                         },
-                        inspection_settings.clone(),
-                        no_sandbox,
+                        inspection,
                         diagnostics.clone(),
                         on_started,
                     )
                 })
                 .transpose()?;
             let (preparation, snapshot) = Preparation::open_local(
-                if skip_python { Mode::ROnly } else { Mode::Auto },
-                resolver_settings.clone(),
-                no_sandbox,
+                if !enabled.r {
+                    Mode::PythonOnly
+                } else if skip_python {
+                    Mode::ROnly
+                } else {
+                    Mode::Auto
+                },
+                launch,
                 configured_python.as_deref(),
                 installation.clone(),
                 diagnostics.clone(),
@@ -286,7 +304,7 @@ impl ClientConfiguration {
                     .map_err(|cleanup| format!("{error}; {cleanup}"))?;
                 return Err(error.into());
             }
-            if python_only && startup.python.packages.is_none() {
+            if enabled.sql && python_only && startup.python.packages.is_none() {
                 startup.native_duckdb = crate::local_runtime::DEFAULT_DUCKDB_EXTENSIONS
                     .iter()
                     .map(|extension| (*extension).into())
@@ -314,6 +332,7 @@ impl ClientConfiguration {
             (Some(bare_python), RResolver::Disabled)
         };
         let mut runtime = crate::local_runtime::Selection {
+            enabled,
             r_home,
             installation,
             r_settings,
@@ -337,8 +356,7 @@ impl ClientConfiguration {
                     .and_then(|executable| {
                         Preparation::inspect(
                             crate::resolver::preparation::Operation::InspectPython { executable },
-                            inspection_settings.clone(),
-                            no_sandbox,
+                            inspection,
                             diagnostics.clone(),
                             on_started,
                         )
@@ -428,11 +446,7 @@ impl ClientConfiguration {
             duckdb_extension_directory: None,
             worker: Mutex::new(WorkerState::Initial),
             requirements_snapshot: Mutex::new(environment.inspection()),
-            runtime_r_requirements: environment
-                .runtime_r_requirements()
-                .iter()
-                .map(|s| (*s).into())
-                .collect(),
+            runtime_r_requirements: environment.runtime_r_requirements(),
             r_resolution: environment.startup.r_resolution,
             environment: Some(Mutex::new(environment)),
             startup_packages,

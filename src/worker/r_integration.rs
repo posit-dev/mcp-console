@@ -88,7 +88,10 @@ fn initialize(installation: &RInstallation) -> Result<(), String> {
     // started native threads. Owning-thread affinity and the GIL do not serialize
     // foreign getenv/setenv calls; see RT-1 in docs/TODO.md for this remaining
     // embedding constraint. Moving R to another thread would not remove it.
-    crate::python::configure_r_environment().map_err(|error| error.to_string())?;
+    let enabled = super::enabled();
+    if enabled.python {
+        crate::python::configure_r_environment().map_err(|error| error.to_string())?;
+    }
     embedded_r::initialize_r(installation, R_SETTINGS.get().unwrap().vanilla)
         .map_err(|error| error.to_string())?;
     let runtime = Rc::new(embedded_r::Runtime::initialize().map_err(|error| error.to_string())?);
@@ -99,8 +102,12 @@ fn initialize(installation: &RInstallation) -> Result<(), String> {
     {
         runtime.begin_graphics()?;
     }
-    crate::python::attach_r_adapter()?;
-    crate::sql::attach_r()?;
+    if enabled.python {
+        crate::python::attach_r_adapter()?;
+    }
+    if enabled.sql {
+        crate::sql::attach_r()?;
+    }
     interrupt::reinstall().map_err(|error| error.to_string())?;
     crate::python::reinstall_services()?;
     Ok(())

@@ -1,0 +1,12 @@
+---
+rejected: >
+  config init cannot preserve python=null with these overrides in one
+  file. Clear individual fields or supply the ordered overrides at launch
+---
+saved:
+  sandbox:
+    profile: workspace
+  r:
+    executable: ~
+    enabled: false
+  python: ~

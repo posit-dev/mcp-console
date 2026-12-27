@@ -390,6 +390,100 @@ def configuration_failure(
 
 @requires(SQL)
 @executions(RUNTIME)
+def test_skips_disabled_r_and_checks_python_sql(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        result = warmup(
+            binary,
+            workspace,
+            execution,
+            "-c",
+            "r.enabled=false",
+            "-c",
+            "python={}",
+            environment=os.environ | {"R_HOME": str(workspace / "missing")},
+        )
+        assert result.returncode == 0 and not result.stderr, result
+        assert "R: SKIP (disabled)\n" in result.stdout, result
+        assert "Python: OK\n" in result.stdout and "SQL: OK\n" in result.stdout, result
+        return [{"stdout": result.stdout}]
+
+
+@requires(R)
+@executions(RUNTIME)
+def test_warms_only_r(binary: Path, execution: Execution) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        workspace = Path(temporary)
+        unused = workspace / "unused-python-cache"
+        result = warmup(
+            binary,
+            workspace,
+            execution,
+            "-c",
+            "python.enabled=false",
+            "-c",
+            "sql.enabled=false",
+            "-c",
+            "r.resolution=disabled",
+            "-c",
+            "cache=host",
+            "-c",
+            "resolver.environment=" + json.dumps({"MPLCONFIGDIR": str(unused)}),
+            environment=os.environ | {"RETICULATE_PYTHON": str(workspace / "missing")},
+        )
+        assert result.returncode == 0 and not result.stderr, result
+        assert (
+            "R: OK\nPython: SKIP (disabled)\nSQL: SKIP (disabled)\n" in result.stdout
+        ), result
+        assert not unused.exists()
+        return [{"stdout": result.stdout}]
+
+
+@requires(POSIX)
+@executions(SANDBOXED)
+def test_warms_installed_python_without_duckdb_cache(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with TemporaryDirectory() as temporary:
+        workspace = Path(temporary).resolve()
+        unused = workspace / "unused"
+        caches = {
+            "HOME": str(workspace),
+            "R_USER_CACHE_DIR": str(unused / "R"),
+            "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY": str(unused / "duckdb"),
+        }
+        results = []
+        for label, setting in (
+            ("no_home", "resolver.sandbox.filesystem.read_only=[/]"),
+            ("default_grants", "resolver.environment=" + json.dumps(caches)),
+        ):
+            result = warmup(
+                binary,
+                workspace,
+                execution,
+                "-c",
+                "r.enabled=false",
+                "-c",
+                "sql.enabled=false",
+                "-c",
+                "cache=host",
+                "-c",
+                "resolver.inherit_environment=false",
+                "-c",
+                setting,
+                environment=os.environ | {"RETICULATE_PYTHON": sys.executable},
+            )
+            assert result.returncode == 0 and not result.stderr, result
+            assert "Python: OK\nSQL: SKIP (disabled)\n" in result.stdout, result
+            assert not unused.exists()
+            results.append({label: result.stdout})
+        return results
+
+
+@requires(SQL)
+@executions(RUNTIME)
 def test_reports_missing_r_and_checks_python_and_sql(
     binary: Path, execution: Execution
 ) -> Transcript:

@@ -83,7 +83,12 @@ struct SetupCompletion {
 
 impl SetupCompletion {
     fn mark_configured(&mut self) -> Result<(), String> {
-        if !self.services || !self.evaluator || !self.site || !self.sql || !self.environment {
+        if !self.services
+            || !self.evaluator
+            || !self.site
+            || (!self.sql && crate::worker::enabled().sql)
+            || !self.environment
+        {
             return Err("Python runtime configuration preceded installation".to_string());
         }
         self.configured = true;

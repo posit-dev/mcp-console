@@ -1,0 +1,85 @@
+languages:
+  - r
+  - sql
+requirement_fields:
+  - action
+  - duckdb
+  - r
+opening: >-
+  Persistent R and SQL REPL for calculations, data exploration and analysis,
+  database queries, debugging, simulations, and plots. Reuse objects across
+  calls to inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `r` or `sql` cell per call. Results display automatically;
+  supported plots return as images.
+
+
+  Choose whichever language makes each step easiest to express, even when
+  earlier steps used another language. For databases and structured files,
+  consider DuckDB SQL first for inspection, joins, and aggregation. Use R for
+  vectorized data and string operations, statistics, and plots.
+
+
+  DuckDB can query CSV, Parquet, JSON/JSONL file globs, and databases via
+  extensions.
+r: >-
+  Evaluate one complete R cell in persistent global state. Visible
+  top-level expressions autoprint; leave the primary result last. Load
+  CRAN packages normally through `library()`, `require()`,
+  `requireNamespace()`, `loadNamespace()`, `::`, or `:::`; managed
+  sessions prepare missing packages on first use. Avoid availability
+  probes or `install.packages()`. `?pkg::topic` and `help.search()` print
+  installed help; `vignette()` prints rendered HTML text or labeled
+  UTF-8/ASCII source for other formats. Capture long documentation with
+  `text <- capture.output(print(?pkg::topic))`, then print line ranges
+  with `writeLines()`. `.console$sql_connection()` returns the active DBI
+  connection. Select a DBI connection with
+  `.console$sql_connection(connection)`. Restore managed DuckDB with
+  `.console$sql_connection(NULL)`. Never disconnect the managed
+  connection; restore it before disconnecting a selection. After R-owned
+  SQL, `.console$sql_last_result(n = 100)` returns a data frame of up to n
+  successive rows, including the original preview first, without
+  re-executing SQL; omit n to materialize all remaining rows. Column types
+  and precision follow the database driver. Cleanup is automatic on
+  exhaustion, replacement, or retrieval failure. Default-device plots
+  return as PNGs and finalize at cell end, including after errors; draw
+  each plot in one cell. Explicit devices are not captured. Set persistent
+  dimensions in inches and DPI with `options(console.plot.width_in = ...,
+  console.plot.height_in = ..., console.plot.dpi = ...)`. For a reusable R
+  script, include imports, data inputs, and `#| packages:`/`#| r-version:`
+  metadata for `ir run script.R`, which starts without live Console
+  objects.
+sql: >-
+  Evaluate one complete SQL cell through the active connection. Managed
+  DuckDB keeps a persistent catalog. Results are bounded table previews
+  that abbreviate long text cells; query focused subsets or aggregates.
+  The selected driver supplies its own SQL dialect and types. With R-owned
+  managed DuckDB, query R data frames by name; DuckDB tables/views take
+  precedence. Use DBI from an R cell for commands requiring the statement
+  interface. Managed conveniences/extensions apply only to DuckDB. Read
+  JSON/JSONL file globs as tables, including nested fields, with
+  `read_json('data/*.json*')`. Read SQLite with `ATTACH 'path' AS name
+  (TYPE sqlite, READ_ONLY)`. With a sandbox, attach existing DuckDB
+  databases outside writable paths using `ATTACH 'path' AS name
+  (READ_ONLY)`. Use `SHOW TABLES`, `DESCRIBE`, `SUMMARIZE`, or `EXPLAIN`;
+  CLI dot commands are not supported.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.
+requirements.action: >-
+  get reads the retained declaration, not an installed-package inventory,
+  without starting a worker or consuming output; use it alone, without
+  code, stdin, control, or payload fields. The complete declaration is in
+  structuredContent.requirements. add (default) accumulates up to 64
+  entries per language per call; bare {} is invalid. set replaces the
+  whole declaration without defaults; omitted lists/constraints are empty,
+  even with only action supplied. reset restores startup defaults and
+  rejects payload fields. Changed set/reset with a live worker require
+  control="restart". Repeating a prepared declaration is a no-op. An
+  initial set prepares its entries even when they match startup defaults.
+  set accepts the complete accumulated manifest without add's per-list
+  limit.

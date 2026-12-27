@@ -185,6 +185,12 @@ pub(crate) fn ensure_initialized() -> Result<bool, String> {
 
 impl Runtime {
     pub(crate) fn new(selection: crate::local_runtime::WorkerSelection) -> Result<Self, String> {
+        let runtime = Self {
+            next_evaluation_id: 1,
+        };
+        if !selection.enabled.python {
+            return Ok(runtime);
+        }
         requirements::configure()?;
         // Capture the explicit interpreter before native R startup can change
         // RETICULATE_PYTHON, PATH, or the working directory. Inspect it on use.
@@ -202,9 +208,7 @@ impl Runtime {
                 automatic_python_resolution: selection.automatic_python_resolution,
             })
             .map_err(|_| "runtime capabilities already configured")?;
-        Ok(Self {
-            next_evaluation_id: 1,
-        })
+        Ok(runtime)
     }
 
     pub(crate) fn evaluate(&mut self, source: &str) -> Result<(), String> {
@@ -314,14 +318,24 @@ mod platform {
 
     pub(crate) fn configure_worker_environment(
         temporary_directory: Option<&Path>,
+        enabled: crate::cell::Languages,
     ) -> io::Result<()> {
-        for (name, value, overwrite) in [
-            (c"COLUMNS", c"200", true),
-            (c"UV_OFFLINE", c"1", true),
-            (c"MPLBACKEND", c"agg", false),
-        ] {
-            set_environment(name, value, overwrite)?;
+        // These defaults also apply to R and its subprocesses.
+        set_environment(c"COLUMNS", c"200", true)?;
+        set_environment(c"UV_OFFLINE", c"1", true)?;
+        if enabled.python {
+            configure_matplotlib(temporary_directory)?;
         }
+        if let Some(directory) = temporary_directory {
+            let cache = path_cstring(&directory.join("cache"))
+                .expect("temporary directory should not contain NUL");
+            set_environment(c"XDG_CACHE_HOME", &cache, true)?;
+        }
+        Ok(())
+    }
+
+    fn configure_matplotlib(temporary_directory: Option<&Path>) -> io::Result<()> {
+        set_environment(c"MPLBACKEND", c"agg", false)?;
         // Unmanaged modes retain the libraries' normal cache selection; no
         // fixed shared subdirectory may masquerade as Console-owned scratch.
         let Some(temporary_directory) = temporary_directory else {
@@ -349,15 +363,9 @@ mod platform {
         }
         link_matplotlib_caches();
 
-        for (name, directory) in [
-            (c"MPLCONFIGDIR", matplotlib_directory),
-            (c"XDG_CACHE_HOME", temporary_directory.join("cache")),
-        ] {
-            let directory =
-                path_cstring(&directory).expect("temporary directory should not contain NUL");
-            set_environment(name, &directory, true)?;
-        }
-        Ok(())
+        let directory = path_cstring(&matplotlib_directory)
+            .expect("temporary directory should not contain NUL");
+        set_environment(c"MPLCONFIGDIR", &directory, true)
     }
 
     pub(crate) fn link_matplotlib_caches() {
