@@ -88,18 +88,33 @@ base::local(
       rendering_connection
     }
 
-    select_r_connection <- function() {
-      if (is.null(selected_connection)) {
-        # Every selection or reset in either language invalidates the result.
-        # If a load hook did that, consult the router again before using the
-        # default. The managed connection is now open, so this happens once.
+    select_r_connection <- function(connection) {
+      explicit <- !missing(connection)
+      if (!explicit && !is.null(selected_connection)) {
+        return(TRUE)
+      }
+      if (!explicit || is.null(connection)) {
+        # A load hook can select or reset either provider. A newer selection
+        # wins even when an explicit reset triggered the first open.
         epoch <- result_epoch
         connection <- ensure_managed_connection()
         if (epoch != result_epoch) {
           return(FALSE)
         }
-        selected_connection <<- connection
+      } else if (
+        !inherits(connection, "DBIConnection") ||
+          !isTRUE(tryCatch(
+            DBI::dbIsValid(connection),
+            error = function(...) FALSE
+          ))
+      ) {
+        stop("`connection` must be a valid DBIConnection or NULL")
       }
+      if (explicit) {
+        close_last_result()
+        invisible(.Call("mcp_console_sql_use_r"))
+      }
+      selected_connection <<- connection
       TRUE
     }
 
@@ -150,22 +165,7 @@ base::local(
         }
         connection <- reticulate::py_to_r(connection)
       }
-      if (is.null(connection)) {
-        connection <- ensure_managed_connection()
-      } else {
-        if (
-          !inherits(connection, "DBIConnection") ||
-            !isTRUE(tryCatch(
-              DBI::dbIsValid(connection),
-              error = function(...) FALSE
-            ))
-        ) {
-          stop("`connection` must be a valid DBIConnection or NULL")
-        }
-      }
-      close_last_result()
-      invisible(.Call("mcp_console_sql_use_r"))
-      selected_connection <<- connection
+      select_r_connection(connection)
       invisible(NULL)
     }
 

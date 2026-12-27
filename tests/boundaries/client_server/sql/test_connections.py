@@ -120,7 +120,7 @@ def test_duckdb_load_hook_can_switch_to_python_before_first_use(
 ) -> Transcript:
     with McpClient(binary, execution.serve()) as client:
         client.initialize_and_list_tools()
-        for session in ("query", "getter"):
+        for session in ("query", "getter", "reset"):
             client.expect(
                 session=session,
                 # fmt: python
@@ -140,12 +140,16 @@ def test_duckdb_load_hook_can_switch_to_python_before_first_use(
                     })
                     """),
             )
+            if session == "reset":
+                client.expect(session=session, r=".console$sql_connection(NULL)")
             if session == "getter":
                 client.expect(
                     session=session,
                     r='stopifnot(inherits(.console$sql_connection(), "sqlite3.Connection"))',
                 )
-            client.expect(None, session=session, sql="SELECT answer FROM chosen")
+            client.expect(
+                "answer\n------\n42\n", session=session, sql="SELECT answer FROM chosen"
+            )
             client.expect(
                 session=session,
                 # fmt: python
