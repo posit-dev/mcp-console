@@ -235,6 +235,11 @@ def recovered_recorded_cells(
             if silent:
                 assert text == "\n".join(["[done]"] * count)
                 assert "output preview" not in text
+                # Retries replay the statuses on the wire. Each recorded cell
+                # still has just its own completion.
+                report = session_directory(client) / "sessions/session-001/session.md"
+                cells = report.read_text().split("## Cell ")[2:]
+                assert [cell.count("[done]") for cell in cells] == [1] * count
             else:
                 assert "cell 0 head\n" in text and f"cell {count - 1} tail\n" in text
                 assert text.count("[output omitted:") == 1, text

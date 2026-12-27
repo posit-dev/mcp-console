@@ -50,6 +50,9 @@ pub(super) struct Gap {
 #[derive(Clone, Default)]
 pub(super) struct Preview {
     pub(super) parts: Vec<Part>,
+    /// Owner of the next evaluation status, independent of the other parts.
+    /// Composition and recovery carry the rendered controls themselves.
+    pub(super) status_owner: Option<Owner>,
     collected_bytes: usize,
     image_bytes: usize,
     image_metadata_bytes: usize,
@@ -255,12 +258,17 @@ impl Preview {
         }
     }
 
-    pub(super) fn notice(&mut self, text: String) {
-        self.notice_at(text, ResultOrigin::Call);
-    }
-
     pub(super) fn notice_at(&mut self, message: String, origin: ResultOrigin) {
         self.control(Control::new(message, Some(origin)));
+    }
+
+    pub(super) fn evaluation_status(&mut self, text: String) {
+        let origin = self
+            .status_owner
+            .map_or(ResultOrigin::Call, ResultOrigin::Interval);
+        let mut status = Control::new(text, Some(origin));
+        status.evaluation_status = true;
+        self.control(status);
     }
 
     /// A poll heading is part of the interval it introduces. The enclosing
@@ -423,6 +431,7 @@ impl Preview {
     /// Bind call-specific controls before another operation can collect the
     /// response. Interval and submission receipts already have an owner.
     pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
+        self.status_owner = None;
         for part in &mut self.parts {
             if let Part::Notice(control) = part
                 && control.origin == Some(ResultOrigin::Call)
@@ -440,8 +449,16 @@ impl Preview {
         self.retain_gaps(COLLECT_BYTES / size_of::<Part>());
     }
 
-    /// A cancelled delivery has already recorded the fully compacted intervals.
-    pub(super) fn prune_replayed_gaps(&mut self) {
+    /// The first assembly already recorded each cell's status. Retry the
+    /// banners on the wire without appending them to those cells again.
+    pub(super) fn prepare_replay(&mut self) {
+        for part in &mut self.parts {
+            if let Part::Notice(control) = part
+                && control.evaluation_status
+            {
+                control.origin = Some(ResultOrigin::Connection);
+            }
+        }
         self.retain_gaps(0);
     }
 
@@ -990,6 +1007,7 @@ pub(super) struct Control {
     // Only a session heading belongs to its enclosing receipt. Independent
     // notices keep the origin assigned by their producer through composition.
     origin: Option<ResultOrigin>,
+    evaluation_status: bool,
     head: String,
     tail: String,
     omitted: u64,

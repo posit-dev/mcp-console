@@ -457,11 +457,15 @@ impl Response {
     }
 
     pub(super) fn push_notice(&mut self, message: impl Into<String>) {
-        self.with_builder(|builder| builder.notice(message));
+        self.push_notice_at(message, ResultOrigin::Call);
     }
 
     pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
         self.preview.bind_call(origin);
+    }
+
+    pub(super) fn set_status_owner(&mut self, owner: Option<Owner>) {
+        self.preview.status_owner = owner;
     }
 
     // The control channel can recover lifecycle status directly. It belongs
@@ -483,16 +487,11 @@ impl Response {
         elapsed: std::time::Duration,
         no_new_output: bool,
     ) {
-        self.with_builder(|builder| {
-            let silence = if no_new_output { "; no new output" } else { "" };
-            builder.state_banner(
-                &format!(
-                    "elapsed: {:.1}s since admission{silence}",
-                    elapsed.as_secs_f64()
-                ),
-                ResultOrigin::Call,
-            );
-        });
+        let silence = if no_new_output { "; no new output" } else { "" };
+        self.preview.evaluation_status(format!(
+            "\n[elapsed: {:.1}s since admission{silence}]",
+            elapsed.as_secs_f64()
+        ));
     }
 
     pub(super) fn push_tool_error(&mut self, message: impl Into<String>) {
@@ -593,10 +592,6 @@ impl ResponseBuilder {
         self.append_response(&mut cell);
     }
 
-    pub(super) fn notice(&mut self, message: impl Into<String>) {
-        self.control_at(render_notice(message), ResultOrigin::Call);
-    }
-
     fn notice_line(&mut self, message: impl Into<String>, origin: ResultOrigin) {
         self.control_at(format!("{}\n", render_notice(message)), origin);
     }
@@ -631,12 +626,15 @@ impl ResponseBuilder {
         match state {
             TerminalState::Completed => {
                 if self.response.is_empty() {
-                    self.notice("done");
+                    self.response
+                        .preview
+                        .evaluation_status(render_notice("done"));
                 }
             }
-            TerminalState::Running => {
-                self.state_banner("running; poll with an empty send", ResultOrigin::Call)
-            }
+            TerminalState::Running => self
+                .response
+                .preview
+                .evaluation_status("\n[running; poll with an empty send]".into()),
             TerminalState::StdinNeeded => {
                 let prefix = if self.response.preview.ends_with_newline() {
                     ""
@@ -645,16 +643,16 @@ impl ResponseBuilder {
                 };
                 self.response
                     .preview
-                    .notice(format!("{prefix}{}", render_notice("waiting for stdin")));
+                    .evaluation_status(format!("{prefix}[waiting for stdin]"));
             }
             // Worker status describes the connection after the evaluation.
             // A replacement can already be running when a failure is returned.
             TerminalState::Idle => {
                 if !self.response.is_error() {
-                    self.state_banner(WORKER_IDLE_NOTICE, ResultOrigin::Connection);
+                    self.worker_banner(WORKER_IDLE_NOTICE);
                 }
             }
-            TerminalState::Stopped => self.state_banner("stopped", ResultOrigin::Connection),
+            TerminalState::Stopped => self.worker_banner("stopped"),
             TerminalState::WorkerStarting => self.control_at(
                 render_notice(WORKER_STARTING_STATE),
                 ResultOrigin::Connection,
@@ -669,10 +667,11 @@ impl ResponseBuilder {
         self.response.is_error = true;
     }
 
-    fn state_banner(&mut self, state: &str, origin: ResultOrigin) {
-        self.response
-            .preview
-            .notice_at(format!("\n{}", render_notice(state)), origin);
+    fn worker_banner(&mut self, state: &str) {
+        self.response.preview.notice_at(
+            format!("\n{}", render_notice(state)),
+            ResultOrigin::Connection,
+        );
     }
 
     /// Whether output appended next continues a partial line of this stream.
@@ -716,7 +715,7 @@ impl ResponseDelivery {
         // aggregate poll was dropped during the writer wait, its copies
         // still need the original gaps for their first result.
         if let Some(response) = self.unclaimed.as_mut() {
-            response.preview.prune_replayed_gaps();
+            response.preview.prepare_replay();
         }
         self.return_unclaimed();
     }
@@ -784,13 +783,11 @@ pub(super) fn project_completed(output: Response) -> Response {
     project_terminal(output, TerminalState::Completed)
 }
 
-pub(super) fn project_controlled_completed(output: Response) -> Response {
-    if output.is_error() {
-        return output;
+pub(super) fn project_controlled_completed(mut output: Response) -> Response {
+    if !output.is_error() {
+        output.preview.evaluation_status(render_notice("done"));
     }
-    let mut builder = ResponseBuilder::from_response(output);
-    builder.notice("done");
-    builder.finish()
+    output
 }
 
 pub(super) fn project_replacement_ready(output: Response) -> Response {

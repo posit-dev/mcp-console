@@ -1264,11 +1264,14 @@ fn take_owned_response(
         idle.extend_cell_after_idle_prelude(cell);
         cell = idle;
     }
-    let Some(mut control) = state.control_prelude.take() else {
-        return cell;
-    };
-    control.extend_logical_region(cell);
-    control
+    if let Some(mut control) = state.control_prelude.take() {
+        control.extend_logical_region(cell);
+        cell = control;
+    }
+    // An interrupt can collect progress alongside a rejected submission.
+    // Before cell entry the submitting call still owns the pending source.
+    cell.set_status_owner(state.output_owner.filter(|_| state.cell_entered));
+    cell
 }
 
 impl Drop for WaitClaim {

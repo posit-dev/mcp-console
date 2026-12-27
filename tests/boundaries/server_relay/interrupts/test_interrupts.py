@@ -537,6 +537,14 @@ def test_controlled_interrupt_does_not_run_cell_while_evaluation_remains_active(
         assert "interrupted evaluation is still active" in text, text
         assert "cell was not run" in text, text
 
+        report = session_directory(client.client) / "sessions/session-001/session.md"
+        original, rejected = report.read_text().split("## Submission")
+        assert original.count("[running; poll with an empty send]") == 2, original
+        assert "cell was not run" not in original, original
+        assert "new evaluation must not run" in rejected, rejected
+        assert "cell was not run" in rejected, rejected
+        assert "[elapsed:" not in rejected and "[running;" not in rejected, rejected
+
         release.release()
         released = True
         assert _tool_text(client.send(session="default", timeout_ms=3_000)) == (
