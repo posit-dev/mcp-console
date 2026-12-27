@@ -26,9 +26,9 @@ result:
           File "<string>", line 376, in dispatch
           File "<string>", line 802, in _mcp_console_without_automatic_resolution
           File "<string>", line 366, in _dispatch
-          File "<string>", line 467, in _select_native_connection
-          File "<string>", line 417, in _ensure_native_connection
-          File "<string>", line 446, in _open_native_connection
+          File "<string>", line 479, in _select_native_connection
+          File "<string>", line 421, in _ensure_native_connection
+          File "<string>", line 456, in _open_native_connection
           File "<workspace>/sitecustomize.py", line 19, in observed_connect
             input("SQL warmup> ")
             ~~~~~^^^^^^^^^^^^^^^^

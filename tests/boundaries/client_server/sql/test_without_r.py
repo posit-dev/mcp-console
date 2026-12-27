@@ -143,6 +143,52 @@ def test_getter_keeps_selection_made_during_duckdb_connect(
             return client.finish()
 
 
+@requires(SQL)
+@executions(DIRECT, SANDBOXED)
+def test_overlapping_getters_share_the_first_managed_connection(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        with sql_client(
+            binary, execution, managed_environment(root), root, arguments=DUCKDB_ONLY
+        ) as client:
+            client.expect(
+                # fmt: python
+                python=code("""
+                    import duckdb
+                    from concurrent.futures import ThreadPoolExecutor
+                    from threading import Event
+
+                    connect = duckdb.connect
+                    opening, overlap = Event(), Event()
+
+
+                    def overlapping_connect(*args, **kwargs):
+                        if not opening.is_set():
+                            opening.set()
+                            assert overlap.wait(15)
+                        else:
+                            overlap.set()
+                            first.result(15)
+                        return connect(*args, **kwargs)
+
+
+                    duckdb.connect = overlapping_connect
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        first = pool.submit(_console.sql_connection)
+                        assert opening.wait(15)
+                        second = _console.sql_connection()
+                    duckdb.connect = connect
+                    assert first.result() is second
+                    second.execute("CREATE TABLE shared AS SELECT 42 AS answer")
+                    assert second is _console.sql_connection()
+                    """),
+            )
+            client.expect("answer\n------\n42\n", sql="SELECT * FROM shared")
+            return client.finish()
+
+
 @requires(POSIX, SQL)
 @executions(DIRECT)
 def test_retrieves_native_duckdb_results_without_pandas(

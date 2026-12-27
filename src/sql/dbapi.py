@@ -139,11 +139,11 @@ def sql_connection(connection: object = _UNSET) -> object:
     _validate_connection(connection)
     _services.close_r_sql_result()
     _invalidate_result()
-    _r_selected = False
-    _connection = connection
-    _restore_managed = False
-    if _opening_claims is not None:
-        _opening_claims.append(connection)
+    with _opening_lock:
+        _connection = connection
+        _r_selected = _restore_managed = False
+        if _opening_count:
+            _opening_claims.append(connection)
     return None
 
 
@@ -392,10 +392,13 @@ def take_managed_restore_request():
 # their connection setup below the R-present adapter so its traceback lines
 # remain stable in public transcripts.
 import os as _os
+import threading as _threading
 
 _native_enabled = False
 _managed_connection = None
-_opening_claims: list[object] | None = None
+_opening_lock = _threading.RLock()
+_opening_count = 0
+_opening_claims: list[object] = []
 
 
 def enable_native() -> None:
@@ -405,21 +408,28 @@ def enable_native() -> None:
 
 
 def _ensure_native_connection() -> None:
-    global _connection, _opening_claims
+    global _connection, _opening_count, _opening_claims
 
-    if _managed_connection is None:
-        # A reset changes selection without returning ownership. Nested opens
-        # share these references only until the outer driver call finishes.
-        outer = _opening_claims is None
+    # Driver hooks can nest opens or overlap them on different threads.
+    # Share claims until the last open finishes, without locking driver calls.
+    with _opening_lock:
+        opening = _managed_connection is None
+        if opening:
+            _opening_count += 1
+    if opening:
         try:
-            if outer:
-                _opening_claims = []
             _open_native_connection()
         finally:
-            if outer:
-                _opening_claims = None
-    if _connection is None:
-        _connection = _managed_connection
+            retired = None
+            with _opening_lock:
+                _opening_count -= 1
+                if not _opening_count:
+                    retired, _opening_claims = _opening_claims, []
+            # Drop even on exceptional exits, with finalizers outside the lock.
+            del retired
+    with _opening_lock:
+        if _connection is None:
+            _connection = _managed_connection
 
 
 def _open_native_connection() -> None:
@@ -453,11 +463,13 @@ def _open_native_connection() -> None:
         _discard_failed_connection(connection)
         raise
     # Setup itself can run a hook that claims the connection.
-    if not _claimed(connection):
+    with _opening_lock:
+        if _claimed(connection):
+            return
         if _managed_connection is None:
             _managed_connection = connection
-        else:
-            connection.close()
+            return
+    connection.close()
 
 
 def _select_native_connection():
@@ -505,7 +517,6 @@ def r_connection_selected() -> bool:
 
 
 def _claimed(connection: object) -> bool:
-    assert _opening_claims is not None
     return connection is _managed_connection or any(
         connection is previous for previous in _opening_claims
     )
