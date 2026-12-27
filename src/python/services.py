@@ -288,3 +288,17 @@ def conversion_metadata() -> str:
             "numpy": numpy,
         }
     )
+
+
+def required_module_path(name: str) -> str | None:
+    """Mirror reticulate discovery without importing the requested module."""
+    import importlib.util
+
+    if name in sys.builtin_module_names:
+        return "[builtin module]"
+    try:
+        spec = importlib.util.find_spec(name)
+        return os.path.dirname(spec.origin) if spec and spec.origin else None
+    except Exception:
+        # A missing or uninspectable module belongs to the later import.
+        return None

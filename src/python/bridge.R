@@ -470,11 +470,21 @@ base::local(
       }
     }
 
-    install_bridge_services <- function() {
+    install_bridge_services <- function(globals) {
       # A user initialization hook can select an R connection through Python
       # before Console's onPyInit hook runs.
       services <- reticulate::import("_mcp_console_services", convert = FALSE)
       services$`_r_proxy` <- r_module$r
+      # A captured selection bypasses reticulate's discovery subprocess.
+      # Complete its metadata on the selected interpreter before user hooks.
+      config <- globals$py_config
+      if (
+        !is.null(config$required_module) && is.null(config$required_module_path)
+      ) {
+        globals$py_config$required_module_path <- reticulate::py_to_r(
+          services$required_module_path(config$required_module)
+        )
+      }
       if (!sql_enabled) {
         return(invisible())
       }

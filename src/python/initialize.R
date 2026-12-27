@@ -192,13 +192,26 @@ base::local(
         .Call("mcp_console_captured_python"),
         error = inspection_error
       )
+      if (
+        is.null(required_module) && length(globals$delay_load_imports$module)
+      ) {
+        required_module <- globals$delay_load_imports$module[[1L]]
+      }
+      if (!is.null(required_module)) {
+        components <- strsplit(required_module, ".", fixed = TRUE)
+        required_module <- components[[1L]][[1L]]
+      }
       config <- if (!is.null(captured)) {
-        state$conversion_config(jsonlite::fromJSON(captured))
-      } else {
-        if (!is.null(required_module)) {
-          components <- strsplit(required_module, ".", fixed = TRUE)
-          required_module <- components[[1L]][[1L]]
+        # Retain the discovery request without probing a second interpreter.
+        config <- state$conversion_config(jsonlite::fromJSON(captured))
+        config$forced <- if (is.na(state$managed)) {
+          "RETICULATE_PYTHON"
+        } else {
+          "py_require()"
         }
+        config$required_module <- required_module
+        config
+      } else {
         # Preserve the call name in R's discovery error diagnostics.
         py_discover_config <- reticulate:::py_discover_config
         local({
@@ -683,7 +696,7 @@ base::local(
         original_inject_hooks()
         # Install after reticulate's input hook, including R-first startup.
         install_console_services()
-        state$install_bridge_services()
+        state$install_bridge_services(globals)
       }
       replace_binding("py_inject_hooks", inject_hooks)
       # Reticulate reinstalls its interrupt handler after injecting hooks.
@@ -700,7 +713,7 @@ base::local(
         install_console_services()
         # Native R startup may already have shadowed reticulate's r.
         namespace$py_inject_r()
-        state$install_bridge_services()
+        state$install_bridge_services(globals)
       }
       # Already-live interpreters need their retained identity registered
       # before the bridge's eager initialization hook enters common setup.

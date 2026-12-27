@@ -313,6 +313,16 @@ def test_r_first_python_use_preserves_captured_selection_after_profile_changes_h
                 "[1] 42\n",
                 # fmt: r
                 r=code("""
+                    decoder <- py_import("json.decoder")
+                    config <- reticulate::py_config()
+                    stopifnot(
+                      identical(config$forced, "RETICULATE_PYTHON"),
+                      identical(config$required_module, "json"),
+                      identical(
+                        normalizePath(config$required_module_path),
+                        normalizePath(dirname(decoder$`__file__`))
+                      )
+                    )
                     stopifnot(identical(
                       as.integer(reticulate::py_eval("__import__('numpy').array([40, 2])")),
                       c(40L, 2L)
