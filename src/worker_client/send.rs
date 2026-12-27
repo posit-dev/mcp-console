@@ -201,7 +201,7 @@ impl Client {
             }
         };
         let mut response = Response::default();
-        response.push_connection_notice(notice);
+        response.push_notice(notice);
         Ok(response)
     }
 

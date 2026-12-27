@@ -480,7 +480,7 @@ impl Client {
             // Cell admission owns its idle output cut. Do not consume output
             // from an evaluation accepted by another caller during readiness.
             let mut response = Response::default();
-            response.push_connection_notice("runtime discovery retried");
+            response.push_notice("runtime discovery retried");
             if cell.is_none() && !stdin_follows {
                 if self.0.session_kind == super::SessionKind::Named {
                     response.push_connection_notice("stopped");

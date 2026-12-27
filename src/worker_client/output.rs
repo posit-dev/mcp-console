@@ -449,8 +449,12 @@ impl Response {
         self.is_error
     }
 
-    // Lifecycle and preparation receipts can be recovered directly by the
-    // control channel. No collecting call owns those status messages.
+    pub(super) fn push_notice(&mut self, message: impl Into<String>) {
+        self.with_builder(|builder| builder.notice(message));
+    }
+
+    // The control channel can recover lifecycle status directly. It belongs
+    // to the connection even when a new cell collects the response.
     pub(super) fn push_connection_notice(&mut self, message: impl Into<String>) {
         self.push_notice_at(message, ResultOrigin::Connection);
     }
