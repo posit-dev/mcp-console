@@ -444,6 +444,8 @@ def main() -> None:
                     row = plain(command, env, Path(directory))
                     if round_number >= 0:
                         result["plain"][name].append(row)
+            # Every requested Console variant may have been skipped.
+            save()
             for name, variant in active.items():
                 for label in list(binaries)[:: 1 if round_number % 2 == 0 else -1]:
                     row = sample(

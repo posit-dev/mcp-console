@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from support.python import isolated_python
 from support.r import r_test_environment, standard_r_home
 from support.records import Transcript
 from support.requirements import POSIX, R, requires
@@ -31,29 +32,46 @@ def test_repeated_samples_leave_the_selected_library_untouched(
         env["MCP_CONSOLE_HOME"] = str(root / "console-home")
         for name in ("R_LIBS", "R_LIBS_SITE", "R_LIBS_USER"):
             env[name] = str(root / "unused")
+        python, _ = isolated_python(root)
+        env.pop("PYTHONPATH", None)
         output = root / "samples.json"
-        result = subprocess.run(
-            [
-                sys.executable,
-                ROOT / "benchmarks/startup.py",
-                f"--binary={binary}",
-                "--variant=r-existing-no-uv",
-                f"--r-library={library.name}",
-                "--warmup=0",
-                "--runs=2",
-                "--warm-calls=1",
-                f"--output={output}",
-            ],
-            cwd=root,
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=90,
-        )
-        assert result.returncode == 0, result.stderr
+
+        def measure(variant: str) -> dict:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    ROOT / "benchmarks/startup.py",
+                    f"--binary={binary}",
+                    f"--variant={variant}",
+                    f"--python={python}",
+                    f"--r-library={library.name}",
+                    "--warmup=0",
+                    "--runs=2",
+                    "--warm-calls=1",
+                    f"--output={output}",
+                ],
+                cwd=root,
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            assert result.returncode == 0, result.stderr
+            return json.loads(output.read_text())
+
+        report = measure("r-existing-no-uv")
+        skipped = measure("python-sql-existing")
+        assert skipped["variants"] == {
+            "python-sql-existing": {"skipped": "selected existing Python has no DuckDB"}
+        }
+        for name in ("python-visible", "python-silent", "r-visible", "r-silent"):
+            rows = report["plain"][name]
+            assert len(rows) == 2
+            assert [row["output"] for row in skipped["plain"][name]] == [
+                row["output"] for row in rows
+            ]
         assert list(library.iterdir()) == [library / "marker"]
         assert (library / "marker").read_text() == "untouched"
-        report = json.loads(output.read_text())
         samples = report["variants"]["r-existing-no-uv"]["candidate"]
         assert len(samples) == 2
         for row in samples:
