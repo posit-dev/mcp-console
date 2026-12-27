@@ -224,6 +224,9 @@ Only that name's next actual worker takes the reservation, even across failed di
 Acquisition still owns the worker event and document creation.
 The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
 Notice claims share response delivery and cancellation with output claims but recover independently.
+Each undelivered notice retains only a recording number and a shared session name.
+Recorded restarts can accumulate notices until the next successful delivery.
+Cancelling each successive reply can cause quadratic total serialization work because every retry includes all applicable paths.
 The journal includes the marked blocks and offsets output references past them.
 Result ranges distinguish call status from process output and from diagnostics with their own worker or submission.
 The journal marks process output, combined control totals and replayed status from earlier calls as `connection_only`.

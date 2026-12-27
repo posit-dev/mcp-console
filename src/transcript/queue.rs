@@ -1141,9 +1141,6 @@ impl Transcript {
             return None;
         }
         events.reserve_prelaunch_note(&self.4);
-        if events.notices.is_empty() || directory.to_str().is_none() {
-            return None;
-        }
         let notices: BTreeMap<_, _> = events
             .notices
             .extract_if(.., |_, name| poll_all || *name == self.4)

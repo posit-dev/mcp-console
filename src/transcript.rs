@@ -400,10 +400,21 @@ impl Transcript {
         let started_at = Utc::now();
         let storage = Arc::new(CaptureStorage::new(working_directory, started_at));
         let mut events = ProtocolEvents::default();
-        if let Err(error) = &storage.paths {
-            // Stop before any requests, even when worker startup is deferred.
-            events.stop(error.clone());
-            report_launch_failure(error);
+        match &storage.paths {
+            Err(error) => {
+                // Stop before any requests, even when worker startup is deferred.
+                events.stop(error.clone());
+                report_launch_failure(error);
+            }
+            Ok(paths) => {
+                // A project-relative log path can be valid even when source
+                // metadata cannot encode the working directory. Keep no
+                // pending notices for bundles we already know cannot publish.
+                // The writer still reports these errors on activation.
+                if paths.destination.is_err() || paths.working_directory.to_str().is_none() {
+                    events.stop_projections();
+                }
+            }
         }
         Self(
             Arc::new(Mutex::new(TranscriptState {

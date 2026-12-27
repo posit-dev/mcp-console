@@ -63,6 +63,8 @@ An MCP poll for that session can announce the bundle while the evaluation is sti
 A poll across sessions can carry several notices, each with its session name.
 Console retires each notice after successful local delivery and retries it on a later applicable reply if delivery fails.
 Cancellation can race with bytes already visible to a client.
+The first applicable reply includes all pending locations, even across recorded restarts.
+These notices are outside the output preview limit, so replies can grow if an integrator repeatedly restarts without polling or a client keeps cancelling delivery.
 
 The notice does not wait for the files to appear or guarantee that writing will succeed.
 The writer updates both documents during the session.
@@ -73,6 +75,7 @@ The paths grant no permission to read the host filesystem.
 It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
 If a worker fails during startup, its report includes the collected failure even when the bundle contains only a note.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
+Worker status such as a replacement's `[idle]` stays in the connection transcript.
 When one notice covers several omissions, the report marks the gaps in each affected interval of the assembled preview and the connection transcript gives the combined totals.
 If many restarts accumulate before a poll, the pending preview can lose individual markers for notices it has discarded entirely.
 Their counts still contribute to the combined totals.
