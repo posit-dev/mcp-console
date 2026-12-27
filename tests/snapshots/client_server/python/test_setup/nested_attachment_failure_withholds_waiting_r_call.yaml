@@ -1,0 +1,35 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    options(reticulate.python.afterInitialized = function() {
+      stop("attachment failed")
+    })
+    failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
+    print(failure)
+result:
+  content:
+    - type: text
+      text: |
+        Error in callback() : attachment failed
+        [1] "R/Python attachment is incomplete; restart required"
+  isError: false
+---
+send:
+  python: caught and "ran" not in globals()
+result:
+  content:
+    - type: text
+      text: |
+        True
+  isError: false
+---
+send:
+  r: tryCatch(reticulate::py_config(), error = conditionMessage)
+result:
+  content:
+    - type: text
+      text: |
+        [1] "R/Python attachment is incomplete; restart required"
+  isError: false

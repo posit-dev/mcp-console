@@ -232,6 +232,41 @@ def test_restart_during_site_hook_withholds_pending_code(
         return client.finish()
 
 
+@requires(R)
+@executions(DIRECT, SANDBOXED)
+def test_restart_during_attachment_withholds_waiting_r_call(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        writable = ("--writable-root", directory) if execution == SANDBOXED else ()
+        with McpClient(
+            binary, execution.serve(*writable), current_directory=root
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code("""
+                    options(reticulate.python.afterInitialized = function() {
+                      readline("attached> ")
+                    })
+                    """),
+            )
+            cell = """py_run_string("open('pending', 'w').close()")"""
+            client.expect(
+                '[input requested: "attached> "]\n[waiting for stdin]', r=cell
+            )
+            client.expect(
+                "[active evaluation stopped by session restart request]\n"
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
+            assert not (root / "pending").exists()
+            client.expect(r=cell)
+            assert (root / "pending").is_file()
+            return client.finish()
+
+
 @requires(R, SQL, command("ir"))
 @executions(DIRECT, SANDBOXED)
 def test_unloadable_reticulate_preserves_r_and_selected_python(
@@ -1120,8 +1155,17 @@ def test_r_first_runs_selection_callback_once(
               options(reticulate.python.beforeInitialized = replacement)
               reticulate::use_python(expected_python, required = TRUE)
             })
+            json <- py_import("json")
             config <- reticulate::py_config()
-            stopifnot(callback_calls == 1L)
+            stopifnot(
+              callback_calls == 1L,
+              identical(config$forced, "use_python() function"),
+              identical(config$required_module, "json"),
+              identical(
+                normalizePath(config$required_module_path),
+                normalizePath(dirname(json$`__file__`))
+              )
+            )
             stopifnot(identical(
               getOption("reticulate.python.beforeInitialized"),
               replacement
@@ -1929,6 +1973,81 @@ def failing_matplotlib_setup() -> str:
         runtime_identity = object()
         runtime_identity_id = id(runtime_identity)
         """)
+
+
+@requires(R)
+@executions(RUNTIME)
+def test_nested_attachment_failure_withholds_waiting_r_call(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            try:
+                builtins.r["1L"]
+            except RuntimeError:
+                caught = True
+        """)
+    with startup_client(
+        binary, execution, source, selected_python=sys.executable
+    ) as client:
+        client.expect(
+            "Error in callback() : attachment failed\n"
+            '[1] "R/Python attachment is incomplete; restart required"\n',
+            # fmt: r
+            r=code("""
+                options(reticulate.python.afterInitialized = function() {
+                  stop("attachment failed")
+                })
+                failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
+                print(failure)
+                """),
+        )
+        client.expect("True\n", python='caught and "ran" not in globals()')
+        client.expect(
+            '[1] "R/Python attachment is incomplete; restart required"\n',
+            r="tryCatch(reticulate::py_config(), error = conditionMessage)",
+        )
+        return client.finish()
+
+
+@requires(R)
+@executions(RUNTIME)
+def test_r_retries_setup_after_successful_nested_attachment(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            assert int(builtins.r["41L"]) == 41
+        """)
+    source += "\n" + failing_matplotlib_setup()
+    with startup_client(
+        binary, execution, source, selected_python=sys.executable
+    ) as client:
+        client.expect(
+            # fmt: r
+            r=code("""
+                calls <- 0L
+                options(reticulate.python.afterInitialized = function() calls <<- calls + 1L)
+                failure <- tryCatch(reticulate::py_config(), error = identity)
+                stopifnot(
+                  inherits(failure, "python.builtin.ValueError"),
+                  identical(reticulate::py_last_error()$value, "matplotlib setup failed"),
+                  calls == 1L
+                )
+                """),
+        )
+        client.expect("[1] 42\n", r='py_eval("40 + 2")')
+        client.expect("[1] 1\n", r="calls")
+        client.expect("True\n", python="id(runtime_identity) == runtime_identity_id")
+        return client.finish()
 
 
 @executions(DIRECT, SANDBOXED)

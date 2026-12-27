@@ -86,7 +86,12 @@ base::local(
           }
         }
         inspected <<- running
-        selected <<- state$conversion_config(identity)
+        # An R selection retains discovery details such as the forcing
+        # request and required module. Only a different live environment
+        # needs a new configuration.
+        if (!identical(selected$python, identity$embedding$python)) {
+          selected <<- state$conversion_config(identity)
+        }
         return(selected)
       }
 
@@ -380,7 +385,7 @@ base::local(
         # Retirement has no retained exception. Unwind the waiting R call.
         invokeRestart("abort")
       }
-      state$pending_python_setup <- list(completed = completed)
+      state$pending_python_setup <- if (completed) "refresh" else "error"
       invisible()
     }
 
@@ -394,10 +399,13 @@ base::local(
         inspected,
         system.file("python", package = "reticulate")
       ))
-      if (isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
+      if (
+        .Call("mcp_console_python_runtime_is_configured") ||
+          .Call("mcp_console_python_setup_in_progress")
+      ) {
         live <- state$conversion_config(jsonlite::fromJSON(inspected))
         config[c("pythonpath", "numpy")] <- live[c("pythonpath", "numpy")]
-      } else if (identical(state$pending_python_setup$completed, FALSE)) {
+      } else if (identical(state$pending_python_setup, "error")) {
         # Attach only to rethrow the retained error through reticulate. Failed
         # startup must not import NumPy before the user's site hooks complete.
         config$numpy <- NULL
@@ -514,12 +522,6 @@ base::local(
       replace_binding(
         "ensure_python_initialized",
         function(required_module = NULL) {
-          if (incomplete_attachment) {
-            stop(
-              "R/Python attachment is incomplete; restart required",
-              call. = FALSE
-            )
-          }
           was_initializing <- initializing
           initializing <<- TRUE
           on.exit(initializing <<- was_initializing, add = TRUE)
@@ -531,6 +533,14 @@ base::local(
             # setup returns. An interrupt here leaves that attachment intact.
             prepare_python(required_module)
             required_module <- NULL
+          }
+          # Site code can catch a nested attachment failure. The waiting
+          # call must honor it just like any later user of the bridge.
+          if (incomplete_attachment) {
+            stop(
+              "R/Python attachment is incomplete; restart required",
+              call. = FALSE
+            )
           }
           attached <- !is.null(globals$py_config)
           completed <- FALSE
@@ -568,6 +578,11 @@ base::local(
             invokeRestart("abort")
           }
           completed <- TRUE
+          # Reticulate runs its own callbacks after native setup. Retirement
+          # can deliver EOF to one of them before the waiting R call resumes.
+          if (!attached && .Call("mcp_console_is_shutting_down")) {
+            invokeRestart("abort")
+          }
           invisible(result)
         }
       )

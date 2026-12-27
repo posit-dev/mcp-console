@@ -494,18 +494,17 @@ base::local(
         # owns site processing, defaults, and publication of runtime completion.
         # The next bridge use must observe that outcome, even though
         # reticulate already published a configuration for the callback.
-        pending_python_setup <<- list()
+        pending_python_setup <<- "refresh"
         return(invisible(TRUE))
       }
       # This hook runs after attachment. Calling py_config() here would
       # reenter the same check while a retry is still pending.
       globals <- get(".globals", envir = asNamespace("reticulate"))
-      if (!is.null(pending_python_setup$completed)) {
-        # Fresh selection already ran setup before conversion attachment.
-        # R can now rethrow its retained exception without replaying hooks.
-        if (!check_python_setup(pending_python_setup$completed)) {
-          return(invisible(FALSE))
-        }
+      if (identical(pending_python_setup, "error")) {
+        # Rethrowing consumes the retained exception. A successful nested
+        # attachment can retry setup without replaying its own hooks.
+        pending_python_setup <<- "refresh"
+        check_python_setup(FALSE)
       }
       if (!isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
         completed <- check_python_setup(.Call(

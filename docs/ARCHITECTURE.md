@@ -98,6 +98,7 @@ With R available on Unix, the worker captures the existing Python executable bef
 That inspection can observe the session's R profile and earlier cells, so its result stays with the worker.
 Windows and standalone Python retain discovery-time inspection.
 The first Python consumer owns interpreter setup, including its output and interruption.
+If retirement delivers EOF to an initialization hook, the worker withholds the waiting call or SQL statement even when the hook returns normally.
 Early code can reserve the ordinary evaluation slot, but there is no cell queue and an admitted cell is never replayed.
 Cancelling a wait does not cancel shared startup.
 Changed requirements wait for built-in R bootstrap before replacing an unused worker, because native R initialization cannot safely be retried in place.

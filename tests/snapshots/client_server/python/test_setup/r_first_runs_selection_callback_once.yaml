@@ -18,8 +18,17 @@ send:
       options(reticulate.python.beforeInitialized = replacement)
       reticulate::use_python(expected_python, required = TRUE)
     })
+    json <- py_import("json")
     config <- reticulate::py_config()
-    stopifnot(callback_calls == 1L)
+    stopifnot(
+      callback_calls == 1L,
+      identical(config$forced, "use_python() function"),
+      identical(config$required_module, "json"),
+      identical(
+        normalizePath(config$required_module_path),
+        normalizePath(dirname(json$`__file__`))
+      )
+    )
     stopifnot(identical(
       getOption("reticulate.python.beforeInitialized"),
       replacement
