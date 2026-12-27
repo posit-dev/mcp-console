@@ -1,0 +1,33 @@
+languages:
+  - python
+requirement_fields:
+  - action
+  - python_version
+  - exclude_newer
+  - python
+title: Run Python code
+opening: >-
+  Persistent Python REPL for calculations, data exploration and analysis,
+  database queries, debugging, simulations, and plots. Reuse objects across
+  calls to inspect results, test hypotheses, and compare approaches.
+
+
+  Send one complete `python` cell per call. Results display automatically;
+  supported plots return as images.
+
+
+  Use Python when its libraries or format-specific parsing simplify the task.
+python: >-
+  Evaluate one complete Python cell in persistent `__main__` state. The
+  final visible expression autoprints; leave the primary result last. Use
+  installed packages in the selected environment; `requirements.python` is
+  unavailable. `matplotlib.pyplot.show()` returns open figures as PNGs
+  immediately and closes them. At cell end, even after errors, remaining
+  open figures return as PNGs and close; `show()` is optional. Closing an
+  unshown figure suppresses capture.
+control: >-
+  Apply control before same-call stdin/code. `interrupt` requests a
+  cooperative interrupt and cancellation of dependency preparation,
+  preserving live state. A following cell runs only if prior work stops.
+  `restart` discards live state, including debugger and unread input;
+  same-call stdin/code go only to the replacement.

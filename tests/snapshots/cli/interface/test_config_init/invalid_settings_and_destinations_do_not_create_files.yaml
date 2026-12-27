@@ -11,6 +11,18 @@ files_created: false
 rejected: unknown profile
 files_created: false
 ---
+rejected: scalar Python path with an explicit switch
+files_created: false
+---
+rejected: reset then disable Python
+files_created: false
+---
+rejected: replace managed settings while disabling Python
+files_created: false
+---
+rejected: reset then disable R
+files_created: false
+---
 rejected: directory is a file
 files_created: false
 ---

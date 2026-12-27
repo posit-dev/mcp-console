@@ -318,7 +318,7 @@ path: extends
 stderr: >
   configuration with CLI overrides: extends: unknown field `extends`,
   expected one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
-  `languages`, `inherit_environment`, `environment`, `sandbox`,
+  `sql`, `languages`, `inherit_environment`, `environment`, `sandbox`,
   `resolver`; see docs/CONFIGURATION.md for the public format
 ---
 path: sandbox.unsupported

@@ -10,5 +10,5 @@ stdout: |
 stderr: >
   configuration with CLI overrides: unknown: unknown field `unknown`,
   expected one of `tool`, `sessions`, `startup`, `cache`, `python`, `r`,
-  `languages`, `inherit_environment`, `environment`, `sandbox`,
+  `sql`, `languages`, `inherit_environment`, `environment`, `sandbox`,
   `resolver`; see docs/CONFIGURATION.md for the public format

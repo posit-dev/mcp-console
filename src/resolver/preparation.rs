@@ -21,6 +21,14 @@ pub(crate) use unsupported::Preparation;
 
 const LIMIT: usize = 1024 * 1024;
 
+/// The same launch policy applies to discovery and resumed preparation.
+#[derive(Clone, Copy)]
+pub(crate) struct Launch<'a> {
+    pub settings: &'a crate::settings::SandboxSettings,
+    pub no_sandbox: bool,
+    pub enabled: crate::cell::Languages,
+}
+
 #[derive(Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Selections {

@@ -87,7 +87,7 @@ class Tools(ControlClient):
 
 @contextmanager
 def console(
-    binary: Path, execution: Execution, *, startup: str | None = None
+    binary: Path, execution: Execution, *settings: str, startup: str | None = None
 ) -> Iterator[tuple[McpClient, Path]]:
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="console-tools-") as directory:
         root = Path(directory)
@@ -97,7 +97,7 @@ def console(
             configure(root, "python", startup)
         with McpClient(
             binary,
-            execution.serve("--control-socket", str(endpoint)),
+            execution.serve("--control-socket", str(endpoint), *settings),
             selected_environment(root),
             root,
         ) as client:
@@ -141,6 +141,38 @@ def test_adds_a_tool_before_resuming_the_same_cell(
         tools.answer(listing, value=[42])
         client.receive(pending)
         assert tool_text(pending["result"]) == "[42]\n", pending
+        return TranscriptWithCompanions(
+            client.finish(), {"control.yaml": tools.transcript}
+        )
+
+
+@requires(POSIX)
+@executions(SANDBOXED)
+def test_application_tools_without_sql(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with (
+        console(
+            binary, execution, "-c", "r.enabled=false", "-c", "sql.enabled=false"
+        ) as (client, endpoint),
+        Tools(endpoint) as tools,
+    ):
+        client.expect("1\n", python="1")
+        tools.add("read", "Read a file.")
+        pending = client.start_send(
+            # fmt: python
+            python=code("""
+                try:
+                    tools.read("file")
+                except _console.ToolError as error:
+                    print(error.code, hasattr(_console, "sql_connection"))
+                """),
+        )
+        tools.answer(
+            tools.call("read", "file"), error={"code": "denied", "message": "Denied"}
+        )
+        client.receive(pending)
+        assert tool_text(pending["result"]) == "denied False\n", pending
         return TranscriptWithCompanions(
             client.finish(), {"control.yaml": tools.transcript}
         )

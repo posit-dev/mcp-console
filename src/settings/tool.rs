@@ -36,15 +36,28 @@ impl Tool {
         materialize_parameters(&mut self.parameters, schema);
     }
 
-    pub fn validate(&self, languages: Option<crate::cell::Languages>) -> Result<(), String> {
-        if self.parameters.is_empty() {
+    pub fn validate(
+        &self,
+        languages: Option<crate::cell::Languages>,
+        enabled: crate::cell::Languages,
+    ) -> Result<(), String> {
+        if self.parameters.is_empty() && enabled == crate::cell::Languages::all() {
             return Ok(());
         }
-        let languages = match languages {
-            Some(languages) => languages,
-            None => crate::cell::Languages::from_environment()?,
-        };
-        self.configure_schema(&mut crate::server::parameter_schema(languages))
+        let interface = crate::cell::Interface::new(languages, enabled)?;
+        self.configure_schema(&mut crate::server::parameter_schema(interface))?;
+        // Existing parameter overrides can hide every source. A runtime
+        // opt-out must leave a usable source after those overrides.
+        if enabled != crate::cell::Languages::all()
+            && !interface
+                .visible
+                .fields()
+                .iter()
+                .any(|name| self.enabled(name))
+        {
+            return Err("tool.parameters must leave at least one enabled source field".into());
+        }
+        Ok(())
     }
 
     pub fn enabled(&self, path: &str) -> bool {

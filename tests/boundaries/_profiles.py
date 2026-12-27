@@ -42,6 +42,7 @@ PR_TREES = (
 PR = (
     *SMOKE,
     "client_server/server/test_tools",
+    "client_server/server/test_runtime_switches",
     "client_server/server/test_protocol",
     "client_server/server/test_sessions",
     "client_server/server/test_phase_status",

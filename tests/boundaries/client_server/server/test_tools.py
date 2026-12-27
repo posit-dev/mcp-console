@@ -136,6 +136,16 @@ def test_initializes_and_lists_tools(
         "sql-python": {"languages": ("sql", "python")},
         "configured-r-sql": {"languages": ("r", "sql")},
         "r-only": {"bootstrap_languages": "r"},
+        "disabled-r": {"disabled": ("r",)},
+        "disabled-r-existing": {"disabled": ("r",), "python_only": True},
+        "disabled-python": {"disabled": ("python",)},
+        "disabled-sql": {"disabled": ("sql",)},
+        "only-python": {"disabled": ("r", "sql")},
+        "only-python-existing": {"disabled": ("r", "sql"), "python_only": True},
+        "only-r": {"disabled": ("python", "sql")},
+        "sql-with-python": {"disabled": ("r",), "languages": ("sql",)},
+        "sql-with-r": {"disabled": ("python",), "languages": ("sql",)},
+        "r-with-hidden-python": {"disabled": ("sql",), "languages": ("r", "sql")},
     }
     if execution == DIRECT:
         variants = {
@@ -241,6 +251,7 @@ def _initializes_and_lists_tools(
     sandbox_profile: str | None = None,
     bootstrap_languages: str | None = None,
     languages: tuple[str, ...] | None = None,
+    disabled: tuple[str, ...] = (),
     modern_client_info: dict[str, str] | None = None,
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as library:
@@ -301,6 +312,11 @@ def _initializes_and_lists_tools(
                 *("-c", "languages=" + json.dumps(languages))
                 if languages is not None
                 else (),
+                *(
+                    part
+                    for name in disabled
+                    for part in ("-c", f"{name}.enabled=false")
+                ),
                 *("-c", f"python.managed.resolution={python_resolution}")
                 if python_resolution is not None
                 else (),
@@ -349,7 +365,7 @@ def _initializes_and_lists_tools(
                     assert capability in instructions, instructions
             if languages is not None:
                 assert set(send["inputSchema"]["properties"]) == {
-                    *languages,
+                    *set(languages).difference(disabled),
                     "note",
                     "session",
                     "control",
@@ -359,6 +375,10 @@ def _initializes_and_lists_tools(
                 }, send
             properties = send["inputSchema"]["properties"]
             visible = set(properties) & {"r", "python", "sql"}
+            if disabled:
+                assert visible == set(languages or ("r", "python", "sql")) - set(
+                    disabled
+                )
             names = {name for name in ("R", "Python", "SQL") if name.lower() in visible}
             assert set(re.findall(r"\b(?:R|Python|SQL)\b", instructions)) == names
             assert (
@@ -454,8 +474,12 @@ def _initializes_and_lists_tools(
                             in description
                         )
                     r_description = properties["r"]["description"]
-                    assert "reticulate proxy" in r_description
-                    assert "bridged DB-API connection" in r_description
+                    assert ("reticulate proxy" in r_description) == (
+                        "python" not in disabled
+                    )
+                    assert ("bridged DB-API connection" in r_description) == (
+                        "python" not in disabled
+                    )
                     assert "errors if" not in r_description
                     assert ".console$sql_last_result(n = 100)" in r_description
                     assert "returns a data frame" in r_description
@@ -486,33 +510,36 @@ def _initializes_and_lists_tools(
                     if bootstrap_languages is not None
                     else {"r", "python", "sql"}
                 )
-                assert visible == expected_languages, visible
+                assert visible == expected_languages - set(disabled), visible
             send_requirements = send["inputSchema"]["properties"]["requirements"]
             assert send_requirements["type"] == ["object", "null"], send_requirements
             assert send_requirements["additionalProperties"] is False, send_requirements
             requirement_properties = send_requirements["properties"]
-            assert requirement_properties.keys() == {
-                "action",
-                "duckdb",
-                "r",
-                "python",
-                "python_version",
-                "exclude_newer",
-            }, requirement_properties
+            expected_fields = {"action"}
+            if "sql" not in disabled:
+                expected_fields.add("duckdb")
+            if "r" not in disabled:
+                expected_fields.add("r")
+            if "python" not in disabled:
+                expected_fields.update(("python", "python_version", "exclude_newer"))
+            assert requirement_properties.keys() == expected_fields, (
+                requirement_properties
+            )
             assert requirement_properties["action"]["enum"] == [
                 "get",
                 "add",
                 "set",
                 "reset",
             ]
-            for name in ("duckdb", "r", "python"):
+            for name in expected_fields & {"duckdb", "r", "python"}:
                 requirement = requirement_properties[name]
                 assert requirement["type"] == "array", requirement
                 assert "default" not in requirement, requirement
                 assert "maxItems" not in requirement, requirement
                 assert requirement["items"]["type"] == "string", requirement
                 assert requirement["items"]["minLength"] == 1, requirement
-            assert requirement_properties["duckdb"]["items"]["maxLength"] == 64
+            if "sql" not in disabled:
+                assert requirement_properties["duckdb"]["items"]["maxLength"] == 64
             if not SQL.available:
                 assert "sql" not in send["inputSchema"]["properties"]
                 if not custom:
@@ -549,7 +576,7 @@ def _initializes_and_lists_tools(
                     tool["description"] = tool["description"].replace(
                         json.dumps(str(workspace))[1:-1], "<workspace>"
                     )
-            assert_tool_guidance(send, visible, custom=custom)
+            assert_tool_guidance(send, visible, custom=custom, disabled=disabled)
             return transcript
 
 

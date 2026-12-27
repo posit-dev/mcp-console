@@ -42,6 +42,7 @@ def test_r_selection_shorthand_preserves_layered_settings(binary: Path) -> Trans
             assert result.returncode == 0 and result.stderr == "", result
             settings = json.loads(result.stdout)
             assert settings["r"] == {
+                "enabled": True,
                 "executable": str(root / "chosen R"),
                 "vanilla": vanilla,
                 "resolution": "implicit",
@@ -114,7 +115,7 @@ def test_null_r_selection_clears_launch_defaults(binary: Path) -> Transcript:
             )
             assert result.returncode == 0 and result.stderr == "", result
             actual = json.loads(result.stdout)["r"]
-            assert actual == expected, actual
+            assert actual == {"enabled": True, **expected}, actual
             transcript.append({"selected_r": selection, "materialized_r": actual})
     return transcript
 

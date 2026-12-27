@@ -32,7 +32,9 @@ def without_descriptions(value: object) -> object:
     return value
 
 
-def assert_tool_guidance(tool: dict, languages: set[str], *, custom: bool) -> None:
+def assert_tool_guidance(
+    tool: dict, languages: set[str], *, custom: bool, disabled: tuple[str, ...] = ()
+) -> None:
     for description in descriptions(tool):
         names = set(
             re.findall(r"(?<![a-z])(?:r|python|sql)(?![a-z])", description, re.I)
@@ -98,18 +100,20 @@ def assert_tool_guidance(tool: dict, languages: set[str], *, custom: bool) -> No
                 "active native Python connection",
             ):
                 assert instruction in python, python
-            assert "bridged DBI connection" in python
+            assert ("bridged DBI connection" in python) == ("r" not in disabled)
             assert "errors if" not in python
             if "r" in languages:
                 assert "opaque R DBI handle" in python
                 assert "r['DBI::dbGetQuery']" in python
             else:
-                assert "opaque bridged handle" in python
+                assert ("opaque bridged handle" in python) == ("r" not in disabled)
                 assert "on Python-owned DuckDB" in python
                 assert "`r.name`" not in python
                 assert "R plot rules" not in python
         else:
             assert "register(name, frame)" not in sql
-        assert {"r", "python", "duckdb"} <= set(
+        assert {"r", "python", "duckdb"} - set(disabled) <= set(
             properties["requirements"]["properties"]
         )
+        if disabled:
+            assert "sql_last_result" not in sql

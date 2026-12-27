@@ -8,5 +8,9 @@ saved:
   r:
     packages: []
     vanilla: false
+  python:
+    enabled: false
+  sql:
+    enabled: false
   startup: ~
 global_values: remain a separate configuration layer

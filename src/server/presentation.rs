@@ -9,7 +9,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use serde_json::{Map, Value};
 
 use super::ConsoleServer;
-use crate::cell::Languages;
+use crate::cell::{Interface, Languages};
 use crate::settings::{PythonChoice, Resolution, SandboxSettings};
 
 /// Requested interface and preparation mode, never discovered runtime availability.
@@ -65,7 +65,7 @@ impl PythonSelection {
 
 /// Render editable configuration without creating a server or starting runtimes.
 pub(crate) fn materialized_tool(
-    languages: Languages,
+    interface: Interface,
     python: Option<&PythonChoice>,
     policy: &SandboxSettings,
     no_sandbox: bool,
@@ -74,7 +74,7 @@ pub(crate) fn materialized_tool(
     apply_overrides: bool,
 ) -> crate::settings::Tool {
     let profile = Profile {
-        languages,
+        languages: interface.visible,
         builtin: true,
         timeout: tool.enabled("timeout_ms"),
         uses_client_profile,
@@ -90,12 +90,12 @@ pub(crate) fn materialized_tool(
     tool.description
         .get_or_insert_with(|| profile.description(&summary, policy, no_sandbox));
     tool.instructions.get_or_insert(summary);
-    let mut schema = parameter_schema(languages);
+    let mut schema = parameter_schema(interface);
     let fields = schema
         .get_mut("properties")
         .and_then(Value::as_object_mut)
         .expect("schema properties");
-    profile.configure_fields(fields);
+    profile.configure_fields(fields, interface);
     // Saved selections and policies can change on the next launch. Preserve
     // explicit overrides, but leave generated Python guidance regenerable.
     if let Some(python) = fields.get_mut("python") {
@@ -109,8 +109,20 @@ pub(crate) fn materialized_tool(
 }
 
 impl ConsoleServer {
+    /// MCP and integrator clients share the editable declaration. Keep the
+    /// worker's complete snapshot for recording and generation changes.
+    pub(super) fn present_requirements(&self, mut snapshot: Value) -> Value {
+        retain_requirements(
+            snapshot["requirements"]
+                .as_object_mut()
+                .expect("requirements declaration"),
+            self.interface.enabled,
+        );
+        snapshot
+    }
+
     pub(super) fn configured_presentation(
-        languages: Languages,
+        interface: Interface,
         builtin: bool,
         python: Option<&PythonChoice>,
         policy: &SandboxSettings,
@@ -119,7 +131,7 @@ impl ConsoleServer {
         tool: &crate::settings::Tool,
     ) -> Result<(ToolRouter<Self>, String), String> {
         let profile = Profile {
-            languages,
+            languages: interface.visible,
             builtin,
             timeout: tool.enabled("timeout_ms"),
             uses_client_profile,
@@ -140,12 +152,12 @@ impl ConsoleServer {
                 .unwrap_or_else(|| profile.description(&summary, policy, no_sandbox))
                 .into(),
         );
-        let mut schema = parameter_schema(languages);
+        let mut schema = parameter_schema(interface);
         let properties = schema
             .get_mut("properties")
             .and_then(Value::as_object_mut)
             .expect("send schema must have object properties");
-        profile.configure_fields(properties);
+        profile.configure_fields(properties, interface);
         tool.configure_schema(&mut schema)?;
         send.attr.input_schema = Arc::new(schema);
         Ok((router, tool.instructions.clone().unwrap_or(summary)))
@@ -153,7 +165,7 @@ impl ConsoleServer {
 }
 
 /// Shared by configuration discovery and MCP presentation so both validate the same fields.
-pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
+pub(crate) fn parameter_schema(interface: Interface) -> Map<String, Value> {
     let mut schema =
         (*rmcp::handler::server::common::schema_for_input::<super::arguments::SendArguments>()
             .expect("send arguments must have a valid input schema"))
@@ -171,13 +183,13 @@ pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
         values.retain(|value| !value.is_null());
     }
     // Omission carries meaning for get/reset. Do not advertise payload defaults.
-    for property in properties
+    let requirements = properties
         .get_mut("requirements")
         .and_then(|requirements| requirements.get_mut("properties"))
         .and_then(Value::as_object_mut)
-        .expect("requirements schema properties")
-        .values_mut()
-    {
+        .expect("requirements schema properties");
+    retain_requirements(requirements, interface.enabled);
+    for property in requirements.values_mut() {
         property
             .as_object_mut()
             .expect("requirement property schema")
@@ -185,15 +197,30 @@ pub(crate) fn parameter_schema(languages: Languages) -> Map<String, Value> {
     }
     // Configured fields stay visible even when an interpreter is unavailable.
     for (field, enabled) in [
-        ("r", languages.r),
-        ("python", languages.python),
-        ("sql", languages.sql),
+        ("r", interface.visible.r),
+        ("python", interface.visible.python),
+        ("sql", interface.visible.sql),
     ] {
         if !enabled {
             properties.shift_remove(field);
         }
     }
     schema
+}
+
+/// The complete MCP declaration must also be a valid `set` payload.
+fn retain_requirements(fields: &mut Map<String, Value>, enabled: Languages) {
+    if !enabled.r {
+        fields.shift_remove("r");
+    }
+    if !enabled.python {
+        for field in ["python", "python_version", "exclude_newer"] {
+            fields.shift_remove(field);
+        }
+    }
+    if !enabled.sql {
+        fields.shift_remove("duckdb");
+    }
 }
 
 impl Profile {
@@ -307,15 +334,15 @@ impl Profile {
         parts.join(" ")
     }
 
-    fn configure_fields(&self, properties: &mut Map<String, Value>) {
+    fn configure_fields(&self, properties: &mut Map<String, Value>, interface: Interface) {
         if self.builtin {
             for (field, description) in [
-                ("r", r_description_for(self.languages)),
+                ("r", r_description_for(interface)),
                 (
                     "python",
-                    python_description_for(self.languages, &self.python, self.python_requirements),
+                    python_description_for(interface, &self.python, self.python_requirements),
                 ),
-                ("sql", sql_description_for(self.languages)),
+                ("sql", sql_description_for(interface)),
             ] {
                 if let Some(property) = properties.get_mut(field) {
                     property["description"] = description.into();
@@ -337,7 +364,7 @@ impl Profile {
                 .join(" ")
                 .into();
         }
-        requirements::configure(properties, self.languages, self.builtin);
+        requirements::configure(properties, interface, self.builtin);
     }
 }
 
@@ -347,16 +374,22 @@ pub(super) fn timeout_description() -> String {
 }
 
 pub(super) fn r_description() -> String {
-    r_description_for(Languages::all())
+    r_description_for(Interface::all())
 }
 
-fn r_description_for(languages: Languages) -> String {
+fn r_description_for(interface: Interface) -> String {
+    let languages = interface.visible;
     let mut parts = vec![sections::R_RUNTIME];
     if languages.python {
         parts.push(sections::R_BRIDGE);
     }
     if languages.sql {
-        parts.push(sections::R_SQL);
+        parts.push(if interface.enabled.python {
+            sections::R_SQL
+        } else {
+            sections::R_SQL_NATIVE
+        });
+        parts.push(sections::R_SQL_RESULTS);
     }
     parts.extend([sections::R_PLOTS, sections::R_SCRIPT]);
     parts.join(" ")
@@ -364,17 +397,18 @@ fn r_description_for(languages: Languages) -> String {
 
 pub(super) fn python_description() -> String {
     python_description_for(
-        Languages::all(),
+        Interface::all(),
         &PythonSelection::Managed(crate::settings::ManagedPythonSettings::default().resolution),
         true,
     )
 }
 
 fn python_description_for(
-    languages: Languages,
+    interface: Interface,
     python: &PythonSelection,
     requirements_visible: bool,
 ) -> String {
+    let languages = interface.visible;
     let mut parts = vec![
         sections::PYTHON_RUNTIME,
         python.guidance(requirements_visible),
@@ -383,12 +417,19 @@ fn python_description_for(
         parts.push(sections::PYTHON_BRIDGE);
     }
     if languages.sql {
-        parts.push(sections::PYTHON_SQL);
-        parts.push(if languages.r {
-            sections::PYTHON_SQL_R
+        parts.push(if interface.enabled.r {
+            sections::PYTHON_SQL
         } else {
-            sections::PYTHON_SQL_BRIDGED
+            sections::PYTHON_SQL_NATIVE
         });
+        parts.push(sections::PYTHON_SQL_RESULTS);
+        if interface.enabled.r {
+            parts.push(if languages.r {
+                sections::PYTHON_SQL_R
+            } else {
+                sections::PYTHON_SQL_BRIDGED
+            });
+        }
         parts.push(sections::PYTHON_SQL_FRAMES);
     }
     parts.push(sections::PYTHON_PLOTS);
@@ -399,12 +440,22 @@ fn python_description_for(
 }
 
 pub(super) fn sql_description() -> String {
-    sql_description_for(Languages::all())
+    sql_description_for(Interface::all())
 }
 
-fn sql_description_for(languages: Languages) -> String {
+fn sql_description_for(interface: Interface) -> String {
     let mut parts = vec![sections::SQL_RUNTIME];
-    if languages.r {
+    // With one provider, its source field already explains result retrieval
+    // when visible. SQL alone cannot call the native helper.
+    if interface.enabled.r && interface.enabled.python {
+        parts.extend([
+            sections::SQL_FETCH,
+            sections::SQL_ROWS,
+            sections::SQL_TRANSFER,
+        ]);
+    }
+    parts.push(sections::SQL_DRIVER);
+    if interface.visible.r {
         parts.push(sections::SQL_R);
     }
     parts.push(sections::SQL_OPERATIONS);

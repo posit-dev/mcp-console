@@ -1,0 +1,181 @@
+---
+request:
+  id: "1"
+  op: evaluate
+  language: r
+  busy: wait
+  wait_ms: 30000
+  code: |
+    stopifnot(
+      !exists("py"),
+      !exists("py_eval"),
+      DBI::dbIsValid(.console$sql_connection()),
+      .console$sql_last_result()$answer == 42L
+    )
+response:
+  id: "1"
+  result:
+    resultType: complete
+    content:
+      - type: text
+        text: "[done]"
+    isError: false
+    execution_error: ~
+---
+request:
+  id: "2"
+  op: evaluate
+  execution: serial
+  language: python
+  code: "1"
+response:
+  id: "2"
+  error:
+    code: invalid_request
+    message: "`python` is disabled by `python.enabled=false`"
+---
+request:
+  id: "3"
+  op: evaluate
+  execution: immediate
+  language: python
+  code: "1"
+response:
+  id: "3"
+  error:
+    code: invalid_request
+    message: "`python` is disabled by `python.enabled=false`"
+---
+request:
+  id: "4"
+  op: prepare
+  requirements:
+    python:
+      - numpy
+response:
+  id: "4"
+  error:
+    code: invalid_request
+    message: "`python` is disabled by `python.enabled=false`"
+---
+request:
+  id: "5"
+  op: add_tool
+  name: read
+  description: Read.
+response:
+  id: "5"
+  error:
+    code: invalid_request
+    message: "`python` is disabled by `python.enabled=false`"
+---
+request:
+  id: "6"
+  op: requirements
+response:
+  id: "6"
+  result:
+    requirements:
+      r:
+        - DBI
+        - dbplyr
+        - dplyr
+        - duckdb
+        - ggplot2
+        - nanoarrow
+        - tidyverse
+        - yyjsonr
+      duckdb:
+        - icu
+        - json
+        - sqlite
+    prepared: true
+    runtime_requirements:
+      r:
+        - DBI
+        - duckdb
+        - jsonlite
+        - nanoarrow
+        - pillar
+        - tibble
+        - utf8
+      python: []
+---
+request:
+  id: "7"
+  op: manifest
+response:
+  id: "7"
+  result:
+    r:
+      - DBI
+      - dbplyr
+      - dplyr
+      - duckdb
+      - ggplot2
+      - nanoarrow
+      - tidyverse
+      - yyjsonr
+    duckdb:
+      - icu
+      - json
+      - sqlite
+---
+request:
+  id: "8"
+  op: status
+  session: default
+response:
+  id: "8"
+  result:
+    state: idle
+    idle: true
+    evaluation: ~
+---
+request:
+  id: "9"
+  op: prepare
+  requirements:
+    r:
+      - DBI
+      - dbplyr
+      - dplyr
+      - duckdb
+      - ggplot2
+      - nanoarrow
+      - tidyverse
+      - yyjsonr
+    duckdb:
+      - icu
+      - json
+      - sqlite
+response:
+  id: "9"
+  result:
+    requirements:
+      r:
+        - DBI
+        - dbplyr
+        - dplyr
+        - duckdb
+        - ggplot2
+        - nanoarrow
+        - tidyverse
+        - yyjsonr
+      duckdb:
+        - icu
+        - json
+        - sqlite
+    prepared: true
+    runtime_requirements:
+      r:
+        - DBI
+        - duckdb
+        - jsonlite
+        - nanoarrow
+        - pillar
+        - tibble
+        - utf8
+      python: []
+    worker_id: 1
+    status: prepared

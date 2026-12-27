@@ -110,7 +110,14 @@ pub(super) const R_SQL: &str = "\
     Call proxy methods with `$` and convert their results with `reticulate::py_to_r()`. \
     Select a user-owned DBI connection or bridged DB-API connection \
     for SQL cells with `.console$sql_connection(connection)`; \
-    restore managed DuckDB with `.console$sql_connection(NULL)`. \
+    restore managed DuckDB with `.console$sql_connection(NULL)`.";
+
+pub(super) const R_SQL_NATIVE: &str = "\
+    `.console$sql_connection()` returns the active DBI connection. \
+    Select a DBI connection with `.console$sql_connection(connection)`. \
+    Restore managed DuckDB with `.console$sql_connection(NULL)`.";
+
+pub(super) const R_SQL_RESULTS: &str = "\
     Never disconnect the managed connection; restore it before disconnecting a selection. \
     After R-owned SQL, `.console$sql_last_result(n = 100)` returns a data \
     frame of up to n successive rows, including the original preview first, \
@@ -154,7 +161,14 @@ pub(super) const PYTHON_BRIDGE: &str = "Access R globals and call functions thro
 pub(super) const PYTHON_SQL: &str = "\
     Select a user-owned DB-API connection or bridged DBI connection \
     for SQL cells with `_console.sql_connection(connection)`; \
-    restore managed DuckDB with `_console.sql_connection(None)`. \
+    restore managed DuckDB with `_console.sql_connection(None)`.";
+
+pub(super) const PYTHON_SQL_NATIVE: &str = "\
+    `_console.sql_connection()` returns the active native Python connection. \
+    Select a DB-API connection with `_console.sql_connection(connection)`. \
+    Restore managed DuckDB with `_console.sql_connection(None)`.";
+
+pub(super) const PYTHON_SQL_RESULTS: &str = "\
     After Python-owned SQL, `data = _console.sql_last_result(n=100)` retrieves \
     up to n successive native rows, including the original preview first, \
     without re-executing SQL; omit n to materialize all remaining rows. \
@@ -191,18 +205,24 @@ pub(super) const SQL_RUNTIME: &str = "\
     Evaluate one complete SQL cell through the active connection. \
     Managed DuckDB keeps a persistent catalog. \
     Results are bounded table previews that abbreviate \
-    long text cells; query focused subsets or aggregates. \
+    long text cells; query focused subsets or aggregates.";
+
+pub(super) const SQL_FETCH: &str = "\
     Retrieve data without replay through `.console$sql_last_result(n = 100)` or \
-    `_console.sql_last_result(n=100)` in the connection's owning language. \
+    `_console.sql_last_result(n=100)` in the connection's owning language.";
+
+pub(super) const SQL_ROWS: &str = "\
     Each call consumes successive rows, starting with the \
     original preview; omit n to materialize all remaining rows. \
     Cleanup is automatic on exhaustion, another SQL cell, \
     connection selection, or a retrieval error or interrupt. \
     A partially consumed result can hold database resources and locks. \
     Before direct connection use, finish retrieval or \
-    select that connection again to discard unread rows. \
-    Transfer retrieved data using the existing language bridge. \
-    The selected driver supplies its own SQL dialect and types.";
+    select that connection again to discard unread rows.";
+
+pub(super) const SQL_TRANSFER: &str = "Transfer retrieved data using the existing language bridge.";
+
+pub(super) const SQL_DRIVER: &str = "The selected driver supplies its own SQL dialect and types.";
 
 pub(super) const SQL_R: &str = "\
     With R-owned managed DuckDB, query R data frames by name; DuckDB tables/views take precedence. \

@@ -1,0 +1,28 @@
+---
+selection: omitted
+languages:
+  - python
+---
+selection: "null"
+languages:
+  - python
+---
+selection: path
+languages:
+  - python
+---
+selection: existing
+languages:
+  - python
+---
+selection: empty
+languages:
+  - python
+---
+selection: flat
+languages:
+  - python
+---
+selection: fallback
+languages:
+  - python

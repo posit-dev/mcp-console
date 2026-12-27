@@ -312,6 +312,10 @@ For an introduction to package preparation, read [Packages and environments](REQ
 For startup declarations and policy settings, see [Package settings](PACKAGE_CONFIGURATION.md#startup-package-declarations).
 Accepted declarations are not installed-package inventories or lockfiles.
 
+The server rejects source and requirement fields for a [disabled language](RUNTIME_CONFIGURATION.md#disable-languages) before applying any part of the call, even for empty lists or null values.
+This includes Python version constraints and cutoff dates when Python is disabled and `requirements.duckdb` extensions when SQL is disabled.
+`get` omits the corresponding fields from the declaration.
+
 ### Inspecting and replacing requirements
 
 The examples are MCP argument objects:
@@ -362,7 +366,8 @@ Plain restart retains that accepted declaration; `reset` retries the captured st
 During resolution, inspection reports the last commit, not an in-progress candidate.
 During initial startup it may instead return `[worker starting]`.
 
-Copy and edit the complete `requirements` object, then add `action: "set"` to replace it.
+In sessions that support preparation, copy and edit the complete `requirements` object, then add `action: "set"` to replace it.
+For example, with R disabled and an existing Python environment, you can inspect the declaration but cannot replace it.
 Removing a declaration neither uninstalls a package nor prohibits its use; implicit resolution can add it again.
 
 ### Accepted requirement input

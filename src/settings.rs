@@ -175,6 +175,8 @@ struct Project {
     python: Option<python::Python>,
     #[serde(deserialize_with = "r_settings")]
     r: Option<R>,
+    #[serde(deserialize_with = "sandbox::optional_mapping")]
+    sql: Option<Sql>,
     languages: Option<Vec<crate::cell::Language>>,
     #[serde(default = "inherit_by_default")]
     inherit_environment: bool,
@@ -195,6 +197,8 @@ pub(crate) struct Sessions {
 #[derive(Clone, Default, serde::Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct R {
+    #[serde(deserialize_with = "sandbox::supplied", skip_serializing)]
+    pub enabled: Option<bool>,
     // Workers receive the accepted installation; only the controller selects a launcher.
     #[serde(skip_serializing)]
     pub executable: Option<PathBuf>,
@@ -203,6 +207,13 @@ pub(crate) struct R {
     #[serde(skip_serializing)]
     pub resolution: Resolution,
     pub vanilla: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Sql {
+    #[serde(deserialize_with = "sandbox::supplied")]
+    enabled: Option<bool>,
 }
 
 fn r_settings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<R>, D::Error> {
@@ -248,6 +259,7 @@ fn environment<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Default)]
 pub(crate) struct Captured {
+    pub enabled: crate::cell::Languages,
     pub profile: Option<ProfileSelection>,
     pub network_explicit: bool,
     pub preserve_tool_overrides: bool,
@@ -343,7 +355,7 @@ pub fn from_configuration_environment(
     capture(directory, Some(value), source).map(|(captured, _)| captured)
 }
 
-fn capture(
+pub(crate) fn capture(
     directory: &Path,
     value: Option<Value>,
     name: String,
@@ -353,6 +365,24 @@ fn capture(
         serde_path_to_error::deserialize(value.clone()).map_err(|error| {
             format!("{name}: {error}; see docs/CONFIGURATION.md for the public format")
         })?;
+    let enabled = crate::cell::Languages {
+        r: project.r.as_ref().and_then(|r| r.enabled).unwrap_or(true),
+        python: project
+            .python
+            .as_ref()
+            .and_then(|python| python.enabled)
+            .unwrap_or(true),
+        sql: project
+            .sql
+            .as_ref()
+            .and_then(|sql| sql.enabled)
+            .unwrap_or(true),
+    };
+    if !enabled.r && !enabled.python {
+        return Err(format!(
+            "{name}: at least one of R or Python must be enabled"
+        ));
+    }
     if let Some(Cache::Directory(path)) = &mut project.cache {
         if path.as_os_str().is_empty() {
             return Err(format!("{name}: cache.directory must not be empty"));
@@ -363,6 +393,11 @@ fn capture(
             .map_err(|error| format!("{name}: cannot locate cache.directory: {error}"))?;
     }
     if let Some(packages) = project.r.as_ref().and_then(|r| r.packages.as_ref()) {
+        if !enabled.r && !packages.is_empty() {
+            return Err(format!(
+                "{name}: nonempty r.packages requires r.enabled=true"
+            ));
+        }
         crate::worker_client::validate_r_requirements(packages)
             .map_err(|error| format!("{name}: r.packages: {error}"))?;
         if !packages.is_empty() && project.r.as_ref().unwrap().resolution == Resolution::Disabled {
@@ -374,6 +409,9 @@ fn capture(
     if let Some(r) = &mut project.r
         && let Some(path) = &mut r.executable
     {
+        if !enabled.r {
+            return Err(format!("{name}: r.executable requires r.enabled=true"));
+        }
         if path.as_os_str().is_empty() {
             return Err(format!(
                 "{name}: r.executable must name an R executable or launcher"
@@ -385,6 +423,22 @@ fn capture(
             .map_err(|error| format!("{name}: cannot locate r.executable: {error}"))?;
     }
     if let Some(startup) = &project.startup {
+        if !enabled.sql {
+            return Err(format!(
+                "{name}: startup selects a SQL connection and requires sql.enabled=true"
+            ));
+        }
+        match startup.language {
+            startup::Language::R if !enabled.r => {
+                return Err(format!("{name}: R startup source requires r.enabled=true"));
+            }
+            startup::Language::Python if !enabled.python => {
+                return Err(format!(
+                    "{name}: Python startup source requires python.enabled=true"
+                ));
+            }
+            _ => {}
+        }
         startup
             .validate()
             .map_err(|error| format!("{name}: {error}"))?;
@@ -410,7 +464,7 @@ fn capture(
         .transpose()?;
     project
         .tool
-        .validate(languages)
+        .validate(languages, enabled)
         .map_err(|error| format!("{name}: {error}"))?;
     let sandbox_requested = project.sandbox.is_some();
     let profile = project
@@ -476,12 +530,13 @@ fn capture(
         .python
         .map(python::Python::capture)
         .transpose()?
-        .map(|(choice, configuration)| {
+        .and_then(|(choice, configuration)| {
             value["python"] = configuration;
             choice
         });
     Ok((
         Captured {
+            enabled,
             profile,
             network_explicit,
             preserve_tool_overrides: false,

@@ -999,7 +999,18 @@ def test_prunes_builtin_defaults_by_default(binary: Path) -> Transcript:
         selected = root / "defaults.json"
         selected.write_text(json.dumps(defaults), encoding="utf-8")
         for mode in ((), ("--no-sandbox",)):
-            for selection in (("--no-config",), ("--config-file", str(selected))):
+            for selection in (
+                ("--no-config",),
+                ("--config-file", str(selected)),
+                (
+                    "-c",
+                    "r.enabled=true",
+                    "-c",
+                    "python.enabled=true",
+                    "-c",
+                    "sql.enabled=true",
+                ),
+            ):
                 for output in ((), ("--prune",)):
                     result = resolve(
                         binary, root, *selection, *mode, *output, "--format", "json"
