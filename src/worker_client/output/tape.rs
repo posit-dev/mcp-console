@@ -2,6 +2,7 @@
 
 use super::preview::Source;
 use super::*;
+use crate::worker_client::WorkerProcessOutcome;
 use std::collections::VecDeque;
 
 /// What output received between operation attachment and worker cell entry is.
@@ -286,12 +287,14 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn push_notice_line(&self, message: impl Into<String>) {
         let mut state = self.change();
-        state.flush_decoders();
-        state.flush_terminal();
-        let message = message.into();
-        state.history.text("notice", &message);
         let origin = state.worker_origin();
-        state.current.notice_line(message, origin);
+        state.push_notice_line(message.into(), origin);
+    }
+
+    pub(in crate::worker_client) fn push_worker_outcome(&self, outcome: WorkerProcessOutcome) {
+        let mut state = self.change();
+        let origin = state.worker_origin().worker_notice();
+        state.push_notice_line(outcome.diagnostic(), origin);
     }
 
     pub(in crate::worker_client) fn push_bounded_notice_line(&self, message: impl Into<String>) {
@@ -589,6 +592,13 @@ impl OutputTapeState {
         self.owner
             .or(self.retired_owner)
             .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
+    }
+
+    fn push_notice_line(&mut self, message: String, origin: ResultOrigin) {
+        self.flush_decoders();
+        self.flush_terminal();
+        self.history.text("notice", &message);
+        self.current.notice_line(message, origin);
     }
 
     fn push_failure(&mut self, mut failure: SendFailure) {

@@ -1030,7 +1030,7 @@ impl Client {
             failed: true,
         } = retirement
         {
-            self.0.output.push_notice_line(outcome.diagnostic());
+            self.0.output.push_worker_outcome(outcome);
         }
         drop(worker);
 
@@ -1506,7 +1506,7 @@ impl Client {
                     ..
                 } = retirement
                 {
-                    self.0.output.push_notice_line(outcome.diagnostic());
+                    self.0.output.push_worker_outcome(outcome);
                 }
                 FailedWorkerStop::RestartOwnsWorker
             });

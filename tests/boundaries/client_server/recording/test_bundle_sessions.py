@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import sys
 import tempfile
 from collections.abc import Iterator
@@ -409,6 +410,38 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
         assert "## Cell 003" not in report, report
         for document in (report, connection):
             assert document.count(stopped) == 1, document
+        return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+@executions(DIRECT)
+def test_restart_reports_idle_exit_after_private_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with python_control(binary, execution) as (root, client, endpoint):
+        client.expect("visible\n", python="print('visible')")
+        with ControlClient(endpoint) as control:
+            hidden = control.request(
+                op="evaluate",
+                language="python",
+                code="print('private result')",
+                record=False,
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert hidden["result"]["execution_error"] is None, hidden
+        worker = await_event(client, root, "worker_started")
+        os.kill(worker["pid"], signal.SIGKILL)
+        await_event(client, root, "worker_ended")
+        diagnostic = "[worker terminated by signal 9]"
+        result = client.send(control="restart")
+        assert result["content"][0]["text"].count(diagnostic) == 1, result
+        transcript = client.finish()
+        bundle = bundle_path(client.bundle_notices[0])
+        for path in (bundle / "session.md", bundle.parents[1] / "transcript.md"):
+            text = path.read_text()
+            assert "private result" not in text, text
+            assert text.count(diagnostic) == 1, text
         return normalize_recording(transcript, root)
 
 
