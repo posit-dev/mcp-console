@@ -151,7 +151,9 @@ pub(crate) fn setup_runtime(libpython: &Path, managed: bool) -> Result<bool, Str
         return Err("Python runtime setup reentered before completion".into());
     }
     let _setup = SetupScope;
-    if !install_runtime_components(libpython, managed)? {
+    // A startup hook can handle EOF from a restart and return normally.
+    // The retiring worker must still withhold the waiting cell.
+    if !install_runtime_components(libpython, managed)? || crate::worker::is_shutting_down() {
         if managed {
             super::requirements::interrupt_initialization();
         }

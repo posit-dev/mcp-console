@@ -377,8 +377,8 @@ base::local(
         !is.na(state$managed)
       )
       if (is.null(completed)) {
-        # Retirement cancelled setup without retaining a Python exception.
-        stop(structure(list(), class = c("interrupt", "condition")))
+        # Retirement has no retained exception. Unwind the waiting R call.
+        invokeRestart("abort")
       }
       state$pending_python_setup <- list(completed = completed)
       invisible()
@@ -441,6 +441,10 @@ base::local(
         )
       }
       bindings <- names(candidate)
+      evaluation_helpers <- intersect(
+        c("py_eval_impl", "py_run_string_impl"),
+        bindings
+      )
       compatible <- all(hooks %in% bindings) && bindingIsActive("py", candidate)
       if (!compatible) {
         bridge_error <- "installed reticulate lacks the hooks required for this R/Python bridge"
@@ -464,11 +468,7 @@ base::local(
         }
         # Native startup can initialize Python before these hooks run. The
         # evaluation helpers then skip the initialization check.
-        calls <- c(
-          "ensure_python_initialized",
-          "py_eval_impl",
-          "py_run_string_impl"
-        )
+        calls <- c("ensure_python_initialized", evaluation_helpers)
         for (name in intersect(calls, bindings)) {
           replace_binding(name, unavailable)
         }
@@ -523,27 +523,27 @@ base::local(
           was_initializing <- initializing
           initializing <<- TRUE
           on.exit(initializing <<- was_initializing, add = TRUE)
+          if (
+            is.null(globals$py_config) &&
+              !.Call("mcp_console_python_setup_in_progress")
+          ) {
+            # A nested site callback can finish conversion before shared
+            # setup returns. An interrupt here leaves that attachment intact.
+            prepare_python(required_module)
+            required_module <- NULL
+          }
+          attached <- !is.null(globals$py_config)
           completed <- FALSE
           on.exit(
             {
-              # Before py_config publication, reticulate can retry attachment to
-              # the same interpreter. Later hooks may have arbitrary partial effects.
-              if (!completed && !is.null(globals$py_config)) {
+              # Only a failed attachment that published py_config can
+              # leave arbitrary partial hook effects.
+              if (!completed && !attached && !is.null(globals$py_config)) {
                 incomplete_attachment <<- TRUE
               }
             },
             add = TRUE
           )
-          if (
-            is.null(globals$py_config) &&
-              !.Call("mcp_console_python_setup_in_progress")
-          ) {
-            # Run native hooks before ordinary attachment. A hook can explicitly
-            # attach the bridge through a nested ensure; the original ensure below
-            # then sees its published config and does not repeat attachment/hooks.
-            prepare_python(required_module)
-            required_module <- NULL
-          }
           callback <- getOption("reticulate.python.beforeInitialized")
           if (
             !is.null(selection_callback) &&
@@ -561,13 +561,36 @@ base::local(
             )
           }
           result <- original_ensure_initialized(required_module)
-          if (!is.null(state$pending_python_setup)) {
-            state$initialize_python_runtime()
+          if (
+            !is.null(state$pending_python_setup) &&
+              !state$initialize_python_runtime()
+          ) {
+            invokeRestart("abort")
           }
           completed <- TRUE
           invisible(result)
         }
       )
+      # Once conversion is attached the native evaluation helpers bypass
+      # ensure_python_initialized(). A site callback can attach it before
+      # setup finishes, including when the outer setup is interrupted.
+      ensure_setup <- function() {
+        if (
+          !initializing &&
+            (!is.null(state$pending_python_setup) || incomplete_attachment)
+        ) {
+          namespace$ensure_python_initialized()
+        }
+      }
+      for (name in evaluation_helpers) {
+        # Keep the original call frame for reticulate's error diagnostics.
+        helper <- namespace[[name]]
+        body(helper) <- bquote({
+          .(ensure_setup)()
+          .(body(helper))
+        })
+        replace_binding(name, helper)
+      }
       original_py <- activeBindingFunction("py", namespace)
       lazy_main <- NULL
       replace_binding("py", function() {

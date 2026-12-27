@@ -1029,6 +1029,20 @@ def _configure_process_backends(executable, configure_psutil, _sys=_sys):
 _mcp_console._configure_backends = _configure_process_backends
 
 
+def _take_setup_interrupt(
+    _state=_mcp_console.__dict__,
+    _isinstance=_builtins.isinstance,
+    _interrupt=_builtins.KeyboardInterrupt,
+) -> bool:
+    if not _isinstance(_state.get("setup_error"), _interrupt):
+        return False
+    del _state["setup_error"]
+    return True
+
+
+_mcp_console.take_setup_interrupt = _take_setup_interrupt
+
+
 # The runtime runs with __main__ globals and private locals. Remember its code
 # objects so cell tracebacks can omit our frames without hiding user exec() code.
 _mcp_console_codes_to_record = []

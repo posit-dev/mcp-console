@@ -20,7 +20,11 @@ result:
 ---
 send:
   r: |
-    stopifnot(identical(reticulate::py_require(), before))
+    path <- py_eval("__import__('os').pathsep.join(__import__('sys').path)")
+    stopifnot(
+      identical(reticulate::py_config()$pythonpath, path),
+      identical(reticulate::py_require(), before)
+    )
     reticulate::py_require("six")
 result:
   content:

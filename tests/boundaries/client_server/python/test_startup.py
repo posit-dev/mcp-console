@@ -397,16 +397,18 @@ def interrupted_initialization(
             import sys
             from pathlib import Path
 
-            if sys.argv[0] != "-c" and (
-                {not r_first!r}
-                or (Path({str(worker_identity)!r}).exists()
-                    and os.getpid() == int(Path({str(worker_identity)!r}).read_text()))
-            ):
+            pid = Path({str(worker_identity)!r})
+            in_worker = {not r_first!r} or (pid.exists() and int(pid.read_text()) == os.getpid())
+            if sys.argv[0] != "-c" and in_worker:
                 builtins.startup_attempts = getattr(builtins, "startup_attempts", 0) + 1
                 marker = Path({str(marker)!r})
                 if not marker.exists():
+                    if {r_first!r}:
+                        assert int(builtins.r["startup_state"]) == 41
                     marker.write_text(str(os.getpid()))
                     input("startup interrupt> ")
+                elif {r_first!r} and builtins.startup_attempts == 2:
+                    raise KeyboardInterrupt("interrupt R retry")
             """)
         (site / f"{hook}.py").write_text(source)
         if hook != "sitecustomize":
@@ -432,6 +434,8 @@ def interrupted_initialization(
             )
             # Only the interactive R startup restores the reticulate library.
             environment = bare_runtime_environment(r_environment, library)
+            # The isolated Python intentionally contains no NumPy.
+            environment["RETICULATE_CHECK_REQUIRED_PACKAGES"] = "false"
             if os.name == "nt":
                 environment["PATH"] = os.pathsep.join(
                     entry
@@ -478,6 +482,24 @@ def interrupted_initialization(
                 r"\1<line>",
                 interrupted,
             )
+            attempts = 3 if r_first else 2
+            if r_first:
+                # The hook already attached reticulate for conversion. Retry
+                # setup through both an import and direct Python evaluation.
+                client.expect(
+                    '[1] "interrupted"\n',
+                    # fmt: r
+                    r=code("""
+                        tryCatch(
+                          py_import("builtins")$startup_attempts,
+                          interrupt = function(e) "interrupted"
+                        )
+                        """),
+                )
+                client.expect(
+                    "[1] 3\n",
+                    r="""py_eval("__import__('builtins').startup_attempts")""",
+                )
             client.send(
                 # fmt: python
                 python=code(f"""
@@ -485,7 +507,7 @@ def interrupted_initialization(
                     import os
 
                     assert os.getpid() == {worker}
-                    assert builtins.startup_attempts == 2
+                    assert builtins.startup_attempts == {attempts}
                     "never_run" in globals()
                     """)
             )
@@ -494,7 +516,7 @@ def interrupted_initialization(
                 "python"
             ].replace(f"== {worker}", "== <worker pid>")
             client.send(python="builtins.startup_attempts")
-            assert last_result_text(client) == "2\n", last_result_text(client)
+            assert last_result_text(client) == f"{attempts}\n", last_result_text(client)
             if r_first:
                 client.send(r="startup_state + 1L")
                 assert last_result_text(client) == "[1] 42\n", last_result_text(client)

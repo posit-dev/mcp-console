@@ -605,6 +605,10 @@ pub(super) fn configure_native_child_environment(
     })
 }
 
+pub(super) fn take_setup_interrupt() -> Result<bool, String> {
+    api()?.with_gil(|api| api.call_bool(c"_mcp_console", c"take_setup_interrupt"))
+}
+
 pub(super) fn display_setup_exception() -> Result<(), String> {
     let api = {
         let slot = PYTHON_LIBRARY

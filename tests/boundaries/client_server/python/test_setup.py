@@ -179,11 +179,56 @@ def test_site_hook_defers_managed_package_changes(
         client.expect(
             # fmt: r
             r=code("""
-                stopifnot(identical(reticulate::py_require(), before))
+                path <- py_eval("__import__('os').pathsep.join(__import__('sys').path)")
+                stopifnot(
+                  identical(reticulate::py_config()$pythonpath, path),
+                  identical(reticulate::py_require(), before)
+                )
                 reticulate::py_require("six")
                 """),
         )
         client.expect("six\n", python="import six; print(six.__name__)")
+        return client.finish()
+
+
+@requires(R)
+@executions(DIRECT, SANDBOXED)
+def test_restart_during_site_hook_withholds_pending_code(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # A hook can handle the EOF from retirement and return normally.
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            assert int(builtins.r["sentinel"]) == 41
+            try:
+                input("startup> ")
+            except EOFError:
+                pass
+        """)
+    with startup_client(
+        binary,
+        execution,
+        source,
+        "--no-config",
+        "-c",
+        f"python={json.dumps(sys.executable)}",
+    ) as client:
+        for cell in ({"python": "print(123)"}, {"r": 'py_run_string("print(123)")'}):
+            client.expect(r="sentinel <- 41L")
+            client.expect(
+                '[input requested: "startup> "]\n[waiting for stdin]',
+                **cell,
+            )
+            client.expect(
+                "[active evaluation stopped by session restart request]\n"
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
+            client.expect("[1] FALSE\n", r='exists("sentinel", inherits = FALSE)')
         return client.finish()
 
 

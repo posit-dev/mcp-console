@@ -310,6 +310,17 @@ extern "C-unwind" fn setup_python_runtime(libpython: SEXP, managed: SEXP) -> SEX
             // cancellation from FALSE, whose exception the R adapter rethrows.
             return unsafe { Ok(libr::R_NilValue) };
         }
+        if !completed
+            && super::library::take_setup_interrupt().map_err(|error| harp::anyhow!("{error}"))?
+        {
+            // Like reticulate, turn KeyboardInterrupt into an R interrupt.
+            // Attaching just to signal it would leave half-installed hooks.
+            // r_unwrap checks the pending interrupt after all Rust drops.
+            unsafe {
+                libr::set(libr::R_interrupts_pending, 1);
+                return Ok(libr::R_NilValue);
+            }
+        }
         harp::exec::r_sandbox(|| harp::object::RObject::from(completed).sexp)
     })
 }

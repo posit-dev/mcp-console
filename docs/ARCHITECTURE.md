@@ -120,6 +120,7 @@ Console owns CPython bootstrap and services; reticulate provides compatibility a
 Bridge attachment must use the running interpreter.
 A Python site hook can request conversion during setup.
 That nested call attaches reticulate while the outer call retains ownership of site processing, the initial Python thread state, and completion.
+The next bridge call resumes interrupted setup if needed and refreshes the published import paths before running user code.
 Late R initialization can mutate the process environment while native threads exist; this remains [open work](TODO.md#runtime-and-resource-limits).
 
 SQL connections and retained results stay in their owning runtime.
