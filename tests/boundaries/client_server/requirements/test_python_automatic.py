@@ -48,13 +48,26 @@ def test_resolves_missing_python_import_without_replaying_cell(
     ) as client:
         client.initialize_and_list_tools()
 
-        client.expect(r="automatic_python_r_state <- 42L")
+        # The SQL operation includes R load hooks that can enter Python.
+        # The same import must still resolve in the following Python cell.
+        client.expect(
+            # fmt: r
+            r=code(r"""
+                automatic_python_r_state <- 42L
+                setHook(packageEvent("duckdb", "onLoad"), function(...) {
+                  reticulate::py_run_string(
+                    "try:\n    import yaml12\nexcept ModuleNotFoundError as exc:\n    missing = str(exc)"
+                  )
+                })
+                """),
+        )
         client.expect(sql="CREATE TABLE automatic_python_state AS SELECT 42 AS answer")
 
         # fmt: python
         setup = code("""
             import os
 
+            assert missing == "No module named 'yaml12'"
             automatic_python_object = {"answer": 42}
             automatic_python_pid = os.getpid()
             """)

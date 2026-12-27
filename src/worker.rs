@@ -29,10 +29,10 @@ pub(crate) use coordinator::{managed_tempdir, run};
 pub(crate) use core::mark_shutting_down;
 #[cfg(any(unix, windows))]
 pub(crate) use core::{
-    bootstrapping, emit_output, enabled, is_shutting_down, publish_plot, publish_python_activation,
-    publish_python_activation_failure, publish_r_activation, publish_r_activation_failure,
-    record_bootstrap_interrupt, record_execution_error, record_worker_failure, resolve_python,
-    resolve_python_version, resolve_r,
+    bootstrapping, emit_output, enabled, in_sql_cell, is_shutting_down, publish_plot,
+    publish_python_activation, publish_python_activation_failure, publish_r_activation,
+    publish_r_activation_failure, record_bootstrap_interrupt, record_execution_error,
+    record_worker_failure, resolve_python, resolve_python_version, resolve_r,
 };
 #[cfg(unix)]
 pub(crate) use input::python_interrupt_wakeup;

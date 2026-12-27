@@ -104,6 +104,7 @@ class _McpConsoleImportFinder:
         missing_submodule,
         explicit_requirement,
         psutil_loader,
+        in_sql_cell,
     ):
         self._importlib = importlib
         self._importlib_util = importlib_util
@@ -127,6 +128,7 @@ class _McpConsoleImportFinder:
         self._missing_submodule = missing_submodule
         self._explicit_requirement = explicit_requirement
         self._psutil_loader = psutil_loader
+        self._in_sql_cell = in_sql_cell
         self._psutil_callback = None
         self._fromlist_code = importlib._bootstrap._handle_fromlist.__code__
         self._load_codes = (
@@ -143,9 +145,7 @@ class _McpConsoleImportFinder:
         self._pid = self._os.getpid()
         self._thread = self._threading.get_ident()
 
-        # Only implicit policy supplies a callback; other policies leave native
-        # import lookup and errors untouched. Keep registration idempotent when
-        # setup resumes after interruption.
+        # Only implicit mode supplies a callback. Interrupted setup may retry.
         if callback is not None and self not in self._sys.meta_path:
             self._sys.meta_path.append(self)
         return None
@@ -179,13 +179,11 @@ class _McpConsoleImportFinder:
         root = fullname.partition(".")[0]
         if getattr(self._state, "resolving", False):
             return None
-        # Availability probes must observe the environment without changing it.
-        # A real import can resolve the distribution if the caller proceeds.
+        # Availability probes leave resolution to a later import.
         if self._is_availability_probe():
             return None
-        # Installed distributions own their dependencies. Their import-time
-        # optional probes must observe absence rather than install a package.
-        # Local modules and calls made after initialization may still resolve.
+        # Installed packages own their dependencies during initialization.
+        # Local modules and later calls may still resolve.
         if self._is_installed_package_initialization():
             return None
         # Some libraries append importers after Python initializes. Give only
@@ -218,6 +216,8 @@ class _McpConsoleImportFinder:
                 "through `requirements.python` before starting the background thread, "
                 "for example:\n\n" + self._explicit_requirement("distribution-name"),
             )
+        if self._in_sql_cell():
+            return None
         if fullname != root and root in self._sys.modules:
             missing = (
                 self._missing_submodule
@@ -448,9 +448,9 @@ if _mcp_console_import_finder is None:
         _mcp_console_missing_submodule,
         _mcp_console_explicit_requirement,
         _McpConsoleModuleLoader,
+        _services.in_sql_cell,
     )
-    # Display defaults and SQL suppression reuse this object's helpers. Only
-    # implicit resolution registers it as an import finder, during configure().
+    # Display defaults and SQL use the finder even outside implicit mode.
 
 
 def _mcp_console_print_exception(
