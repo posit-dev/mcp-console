@@ -63,6 +63,19 @@ Use `scripts/with-checkout` for direct build commands; never bypass checkout own
 
 ## Tests and snapshots
 
+Tests guide development and catch regressions in public behavior.
+Write as many tests through the public API as you need to get the change working.
+Commit the implementation with its passing tests.
+
+Then take down the scaffolding.
+For each test you added or changed, ask what regression the rest of the suite would miss.
+Delete temporary checks and redundant cases.
+Keep the tests that catch distinct regressions, simplifying or rewriting them as needed.
+Rerun the affected suite.
+
+Always commit test pruning separately and keep that commit visible in the PR.
+In the commit message, explain what you removed and which tests still protect the public behavior.
+
 Use temporary workspaces and `MCP_CONSOLE_HOME`, preserving `HOME` and the caller's tool environment.
 Declare platform/capability requirements in shared test support.
 Retain real-library sandbox regressions where the library's APIs exercise distinct permissions.
