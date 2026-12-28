@@ -219,6 +219,7 @@ Only fixed exit and state-loss notices can pass through a private result to eith
 An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
 A blocking admission owns the pending source even if its observer cancels.
 It hands the source to the evaluation on admission or assigns the rejected submission and its error together before combining the rejection with any output from an interrupted cell.
+Until that handoff, the session's output tape can recover the rejection even if the caller cancels during interrupt grace.
 A source admission is not evidence that the worker entered the cell.
 
 Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.

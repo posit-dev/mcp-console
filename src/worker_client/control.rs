@@ -39,7 +39,9 @@ impl Drop for RetryAdmissionCancellation {
     }
 }
 
-fn interrupted_cell_not_run_response(wait: EvaluationWait, rejection: Response) -> Response {
+fn interrupted_cell_not_run_response(wait: EvaluationWait, mut rejection: Response) -> Response {
+    // The wait now owns delivery and recovery of the combined reply.
+    rejection.settle_delivery();
     let mut response = send_response_from_wait(wait);
     match &mut response {
         SendResponse::Idle(output)
@@ -316,14 +318,17 @@ impl Client {
         }
         let mut control_prelude = match prior {
             PriorEvaluation::Active(evaluation) => {
-                let rejection = Response::tool_error(
+                let mut rejection = Response::tool_error(
                     "interrupted evaluation is still active; cell was not run".into(),
                 );
+                // The observer may already have gone away during interrupt
+                // grace. The wait claim only protects the earlier cell.
+                rejection.recover_to(self.0.output.clone());
                 return Ok(match evaluation.claim() {
                     Ok(claim) => {
                         ControlledEvaluation::ObserveAndReject(evaluation, claim, rejection)
                     }
-                    Err(_) => self.return_controlled_response(rejection),
+                    Err(_) => ControlledEvaluation::Returned(rejection),
                 });
             }
             PriorEvaluation::Completed(response) => response,

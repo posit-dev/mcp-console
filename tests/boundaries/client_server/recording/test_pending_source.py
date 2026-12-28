@@ -14,7 +14,8 @@ from boundaries.client_server.requirements.test_resolution_policy import (
     configured_python_environment,
     gate_startup_return,
 )
-from boundaries.client_server.server.test_eager_startup import gated_r_readiness
+from boundaries.client_server.python.test_startup import selected_python
+from boundaries.client_server.server.test_eager_startup import gated_readiness
 from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
 from support.bundles import bundle_path
@@ -23,6 +24,7 @@ from support.execution import DIRECT, Execution, executions
 from support.normalization import code
 from support.previews import live_recording_events, recording_events
 from support.progress import without_elapsed
+from support.python import isolated_python
 from support.records import Transcript
 from support.requirements import NATIVE_FIXTURES, POSIX, R, command, requires
 from support.resolvers import checkpoint_uv_environment
@@ -271,14 +273,61 @@ def test_early_dependency_rejection_stays_with_its_submission(
 def test_cancelled_interrupt_keeps_rejection_with_its_submission(
     binary: Path, execution: Execution
 ) -> Transcript:
+    return cancelled_interrupt(binary, execution, active=False)
+
+
+@requires(NATIVE_FIXTURES, POSIX)
+@executions(DIRECT)
+def test_cancelled_interrupt_rejects_new_code_while_startup_is_active(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return cancelled_interrupt(binary, execution, active=True)
+
+
+def cancelled_interrupt(
+    binary: Path, execution: Execution, *, active: bool
+) -> Transcript:
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         root = Path(directory).resolve()
         endpoint = root / "control.sock"
-        source = 'stop("not evaluated")'
+        environment = None
+        if active:
+            # Keep the first evaluation alive through SIGINT and until
+            # the cancelled interrupt's rejection has been collected.
+            python, site = isolated_python(root)
+            environment = selected_python(root, python)
+            environment["MCP_CONSOLE_LANGUAGES"] = "python"
+            environment["MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH"] = "startup held"
+            (site / "sitecustomize.py").write_text(
+                # fmt: python
+                code(rf"""
+                    import signal
+                    import sys
+
+                    if sys.argv[0] != "-c":
+                        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+                        sys.stdout.write("startup held\n")
+                        sys.stdout.flush()
+                        with open({str(root / "finish")!r}, "rb", buffering=0) as gate:
+                            assert gate.read(1) == b"1"
+                        signal.signal(signal.SIGINT, previous)
+                    """)
+            )
+            source = "unrun = True"
+            submission = {"python": source}
+            rejection = "interrupted evaluation is still active; cell was not run"
+        else:
+            source = 'stop("not evaluated")'
+            submission = {"r": source, "requirements": {}}
+            rejection = (
+                "at least one of `requirements.r`, `requirements.python`, "
+                "or `requirements.duckdb` is required"
+            )
         with (
+            closing(FifoCheckpoint.create(root / "finish")) as finish,
             closing(FifoCheckpoint.create(root / "grace")) as grace,
             closing(FifoCheckpoint.create(root / "validate")) as validate,
-            gated_r_readiness(
+            gated_readiness(
                 binary,
                 execution,
                 root,
@@ -289,34 +338,50 @@ def test_cancelled_interrupt_keeps_rejection_with_its_submission(
                 },
                 "--control-socket",
                 str(endpoint),
+                environment=environment,
             ) as (client, start),
         ):
             try:
+                if active:
+                    client.send(python="first = True", timeout_ms=0)
                 # Cancellation during startup drops the observer. Interrupt
                 # admission still owns the cell until validation completes.
                 pending = client.start_send(
-                    control="interrupt", r=source, requirements={}, timeout_ms=60000
+                    control="interrupt", timeout_ms=60000, **submission
                 )
-                call = await_event(client, root, "tool_call")
+                call = await_event(
+                    client,
+                    root,
+                    "tool_call",
+                    lambda e: e["request_id"] == pending["id"],
+                )
                 client.request("ping")
                 start.release()
                 grace.wait("interrupt acknowledged", client=client)
                 client.notify("notifications/cancelled", requestId=pending["id"])
                 client.request("ping")
-                cancelled = await_event(client, root, "tool_result")
-                assert cancelled["call_id"] == call["call_id"]
+                cancelled = await_event(
+                    client,
+                    root,
+                    "tool_result",
+                    lambda e: e["call_id"] == call["call_id"],
+                )
                 assert "request cancelled" in cancelled["error"]["message"]
                 # Collect R's interrupt newline and the rejection in one poll.
-                wait_for_pending_text(endpoint, "\n")
+                if not active:
+                    wait_for_pending_text(endpoint, "\n")
             finally:
                 validate.release()
-            rejection = (
-                "at least one of `requirements.r`, `requirements.python`, "
-                "or `requirements.duckdb` is required"
-            )
-            wait_for_pending_text(endpoint, rejection)
-            result = client.send(session="default")
-            assert result["isError"] and rejection in last_result_text(client)
+            try:
+                wait_for_pending_text(endpoint, rejection)
+                result = client.send(
+                    session="default", **({"timeout_ms": 0} if active else {})
+                )
+                assert result["isError"] and rejection in last_result_text(client)
+            finally:
+                finish.release()
+            if active:
+                client.expect()
             transcript = client.finish()
         (notice,) = client.bundle_notices
         bundle = bundle_path(notice)

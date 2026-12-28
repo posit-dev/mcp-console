@@ -814,6 +814,11 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
         output = "".join(part["text"] for part in result["content"])
         assert len(output.encode()) <= TEXT_BUDGET, len(output.encode())
         assert "cell 0 head\n" in output and "\ncell 1 tail\n" in output, output
+        (combined,) = [
+            line for line in output.splitlines() if "[output omitted:" in line
+        ]
+        connection = (session_directory(client) / "transcript.md").read_text()
+        assert connection.count(combined) == 1 and output in connection, connection
         capture = live_recording_events(session_directory(client))
         calls = {
             event["request"]["arguments"].get("r"): event["call_id"]
@@ -839,16 +844,18 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
             ).read_text()
             startup, cell = report.split("## Cell 001")
             assert "startup text" in startup, report
-            # Both the cancelled individual reply and the combined poll
-            # omitted text. The combined count covers more than one session.
+            # The individual reply names this worker's log. The combined
+            # poll marks its gap without copying shared paths or totals.
             assert (
                 cell.count(
                     "_Output omitted here. Totals apply to the combined response"
                 )
                 == 1
             ), report
-            assert cell.count("[output omitted:") == (2 if number == 0 else 1), report
-            assert cell.count("[…]") == (1 if number == 1 else 0), report
+            assert cell.count("[output omitted:") == 1 and summary["path"] in cell, (
+                report
+            )
+            assert combined not in cell and "[…]" not in cell, report
             assert all(
                 f"cell {other} " not in report
                 for other in range(len(names))

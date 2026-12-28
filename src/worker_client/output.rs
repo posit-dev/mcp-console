@@ -281,8 +281,8 @@ impl Response {
         self.preview.inspection_copy().render_preview(writer)
     }
 
-    /// The integrator collector owns its result even if its socket disconnects.
-    /// Acknowledge that ownership so MCP cannot recover the private response.
+    /// The collector now owns this response, either as a private integrator
+    /// result or as part of another response with its own delivery claim.
     pub(super) fn settle_delivery(&mut self) {
         if let Some(target) = self.delivery.take() {
             target.delivered();

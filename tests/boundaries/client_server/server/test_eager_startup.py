@@ -586,29 +586,34 @@ def test_early_requirements_select_candidate_before_default_preparation(
 
 
 @contextmanager
-def gated_r_readiness(
+def gated_readiness(
     binary: Path,
     execution: Execution,
     root: Path,
     interposer: str,
     settings: dict[str, str],
     *arguments: str,
+    environment: dict[str, str] | None = None,
 ) -> Iterator[tuple[McpClient, FifoCheckpoint]]:
-    """Let R initialize but hold Ready until the client has submitted its request."""
+    """Hold Ready at a worker checkpoint until the client has submitted its request."""
     with (
         closing(FifoCheckpoint.create(root / "ready")) as ready,
         closing(FifoCheckpoint.create(root / "proceed")) as proceed,
     ):
-        environment, _ = r_test_environment()
+        if environment is None:
+            environment, _ = r_test_environment()
+            environment["MCP_CONSOLE_LANGUAGES"] = "r"
+            environment["MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH"] = (
+                '"kind":"runtime_initialized"'
+            )
+            arguments = ("-c", "cache=host", "-c", "r.packages=[]", *arguments)
         environment.update(
             {
-                "MCP_CONSOLE_LANGUAGES": "r",
                 "MCP_CONSOLE_TEST_RELAY_READ_DYLIB": os.pathsep.join(
                     str(build_interposer(root, fixture))
                     for fixture in ("relay_stdout_read_interposer", interposer)
                 ),
                 "MCP_CONSOLE_TEST_RELAY_READ_MATCH": '"kind":"ready"',
-                "MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH": '"kind":"runtime_initialized"',
                 "MCP_CONSOLE_TEST_RELAY_READ_BLOCKED": str(ready.path),
                 "MCP_CONSOLE_TEST_RELAY_READ_RELEASE": str(proceed.path),
                 **settings,
@@ -631,10 +636,6 @@ def gated_r_readiness(
                 launcher,
                 str(binary),
                 *execution.serve(
-                    "-c",
-                    "cache=host",
-                    "-c",
-                    "r.packages=[]",
                     *(("--writable-root", str(root)) if execution == SANDBOXED else ()),
                     *arguments,
                 ),
@@ -670,7 +671,7 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
             closing(FifoCheckpoint.create(root / "write-release"))
         )
         evaluated = root / "evaluated"
-        with gated_r_readiness(
+        with gated_readiness(
             binary,
             execution,
             root,

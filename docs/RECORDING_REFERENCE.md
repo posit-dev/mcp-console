@@ -81,7 +81,8 @@ If a worker fails during startup, its report includes the collected failure even
 If the worker accepts a submission but exits before starting the cell, the report shows the exit diagnostics under that submission.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
 If the replacement fails to accept input sent with the restart, that error belongs to the replacement.
-When one notice covers several omissions, the report marks the gaps in each affected interval of the assembled preview and the connection transcript gives the combined totals.
+When one notice spans several intervals, each report marks its own gaps.
+The reply and connection transcript give the combined totals and file locations, which can refer to several workers.
 If many restarts accumulate before a poll, the pending preview can lose individual markers for notices it has discarded entirely.
 Their counts still contribute to the combined totals.
 Submissions without a numbered cell include immediate evaluations and rejected code.

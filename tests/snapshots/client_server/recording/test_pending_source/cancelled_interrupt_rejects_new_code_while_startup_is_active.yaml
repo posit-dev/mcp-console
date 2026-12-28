@@ -1,0 +1,55 @@
+---
+!same-as existing-python MCP initialization for this execution mode
+---
+send:
+  python: first = True
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: interrupt
+  timeout_ms: 60000
+  python: unrun = True
+id: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+send:
+  session: default
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+        startup held
+        [output produced while idle]
+        interrupted evaluation is still active; cell was not run
+        [elapsed: <elapsed>s since admission]
+        [running; poll with an empty send]
+  isError: true
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

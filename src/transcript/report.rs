@@ -376,10 +376,10 @@ impl Reports {
                                     continue;
                                 };
                                 if matches!(part.fragment, super::ResultFragment::OmissionAt(_)) {
+                                    // The wire marker can name files from other workers.
+                                    // Only the position of this gap belongs here.
                                     section.append(b"_Output omitted here. Totals apply to the combined response in the connection transcript._\n\n")?;
-                                    if part.start == part.end {
-                                        continue;
-                                    }
+                                    continue;
                                 }
                                 match block {
                                     RecordedContent::Text(text) => section.fence(
