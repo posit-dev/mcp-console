@@ -8,6 +8,9 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/sendfile.h>
+#endif
 
 static _Atomic uint64_t *written;
 static pid_t owner;
@@ -26,18 +29,13 @@ __attribute__((constructor)) static void initialize(void) {
     written = mapping;
 }
 
-static ssize_t observed_write(int descriptor, const void *buffer, size_t length) {
-#ifdef __APPLE__
-    ssize_t result = write(descriptor, buffer, length);
-#else
-    ssize_t (*next_write)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
-    ssize_t result = next_write(descriptor, buffer, length);
-#endif
+static ssize_t count_transfer(int descriptor, const void *buffer, ssize_t result) {
     if (getpid() != owner || result <= 0) return result;
     struct stat status;
     if (fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode)) return result;
     const char header[] = "# MCP Console session ";
-    if ((size_t)result >= sizeof(header) - 1 && memcmp(buffer, header, sizeof(header) - 1) == 0) {
+    if (buffer && (size_t)result >= sizeof(header) - 1 &&
+        memcmp(buffer, header, sizeof(header) - 1) == 0) {
         // The recording writer interleaves appends to two live reports.
         device[1] = device[0];
         inode[1] = inode[0];
@@ -54,6 +52,10 @@ static ssize_t observed_write(int descriptor, const void *buffer, size_t length)
 }
 
 #ifdef __APPLE__
+static ssize_t observed_write(int descriptor, const void *buffer, size_t length) {
+    return count_transfer(descriptor, buffer, write(descriptor, buffer, length));
+}
+
 __attribute__((used)) static struct {
     const void *replacement;
     const void *replacee;
@@ -62,6 +64,26 @@ __attribute__((used)) static struct {
 };
 #else
 ssize_t write(int descriptor, const void *buffer, size_t length) {
-    return observed_write(descriptor, buffer, length);
+    __typeof__(&write) next = dlsym(RTLD_NEXT, "write");
+    return count_transfer(descriptor, buffer, next(descriptor, buffer, length));
 }
+
+// On Linux std::io::copy can transfer report bodies without calling write.
+ssize_t copy_file_range(int src, off64_t *from, int dst, off64_t *to, size_t length,
+                        unsigned int flags) {
+    __typeof__(&copy_file_range) next = dlsym(RTLD_NEXT, "copy_file_range");
+    return count_transfer(dst, NULL, next(src, from, dst, to, length, flags));
+}
+
+ssize_t sendfile(int dst, int src, off_t *offset, size_t length) {
+    __typeof__(&sendfile) next = dlsym(RTLD_NEXT, "sendfile");
+    return count_transfer(dst, NULL, next(dst, src, offset, length));
+}
+
+#ifdef __GLIBC__
+ssize_t sendfile64(int dst, int src, off64_t *offset, size_t length) {
+    __typeof__(&sendfile64) next = dlsym(RTLD_NEXT, "sendfile64");
+    return count_transfer(dst, NULL, next(dst, src, offset, length));
+}
+#endif
 #endif
