@@ -1,4 +1,4 @@
-use crate::transcript::{Owner, ResultOrigin};
+use crate::transcript::ResultOrigin;
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 
@@ -152,16 +152,11 @@ impl SendFailure {
         );
     }
 
-    pub(super) fn for_evaluation(mut self, owner: Option<Owner>) -> Self {
-        self.origin = self.origin.or_else(|| owner.map(ResultOrigin::Interval));
+    /// Keep the first owner. A replacement's startup failure can travel
+    /// through the original evaluation and then another call's response.
+    pub(super) fn with_origin(mut self, origin: ResultOrigin) -> Self {
+        self.origin.get_or_insert(origin);
         self
-    }
-
-    pub(super) fn for_submission(message: String, origin: ResultOrigin) -> Self {
-        Self {
-            origin: Some(origin),
-            ..Self::from(message)
-        }
     }
 
     pub(super) fn worker_stopped(mut self) -> Self {

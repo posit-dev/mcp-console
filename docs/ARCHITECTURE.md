@@ -200,7 +200,9 @@ One connection-wide journal records protocol traffic, calls, results, and actual
 Logical names, generation IDs, and recording worker numbers have different purposes.
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 An evaluation captures its output interval when the source gets a worker and updates it at cell entry.
-Failure diagnostics keep that interval even if the worker retires before Console assembles the response.
+The evaluation keeps that owner through restart settlement, even if its worker has failed and automatic replacement has begun.
+Failures keep their first assigned owner as they pass through the evaluation and the response.
+For example, a restart can send stdin to a replacement, so Console binds a transport failure to the worker handling stdin.
 The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
 Later relay output belongs to the connection.
 Each control notice carries its origin through composition and delivery recovery.

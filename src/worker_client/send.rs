@@ -600,7 +600,7 @@ impl Client {
             }
             Err(error) => error,
         };
-        Err(SendFailure::for_submission(message, origin))
+        Err(SendFailure::from(message).with_origin(origin))
     }
 
     pub(super) fn validate_requirements(&self, requirements: &Requirements) -> Result<(), String> {

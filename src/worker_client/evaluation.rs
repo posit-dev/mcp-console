@@ -802,7 +802,7 @@ impl Evaluation {
         state.completion_cut = None;
         self.finish_cell_output();
         self.output
-            .push_failure(failure.for_evaluation(state.output_owner.take()));
+            .push_failure(failure.with_origin(self.result_origin(&state)));
         state.phase = EvaluationPhase::ReplacementStarting;
         self.changed.notify_one();
     }
@@ -837,7 +837,7 @@ impl Evaluation {
             && (!state.retired || failure.should_survive_restart())
         {
             self.output
-                .push_failure(failure.for_evaluation(state.output_owner.take()));
+                .push_failure(failure.with_origin(self.result_origin(&state)));
         }
         state.phase = EvaluationPhase::Complete(completion);
         state.completion_cut = Some(self.finish_cell_output());

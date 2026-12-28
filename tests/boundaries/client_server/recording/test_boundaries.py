@@ -20,7 +20,7 @@ from support.control import ControlClient
 from support.evidence import compact_text
 from support.execution import DIRECT
 from support.native import LOADER_VARIABLE, build_interposer
-from support.records import Transcript
+from support.records import Transcript, TranscriptEntry
 from support.requirements import NATIVE_FIXTURES, POSIX, requires
 from support.suites import run_this_suite
 
@@ -242,6 +242,40 @@ def test_relay_loss_finalizes_post_cell_before_replacement(binary: Path) -> Tran
     return outcome_less_retirement(binary, interval="post")
 
 
+def restart_pending(
+    client: McpClient, root: Path, pending: TranscriptEntry
+) -> Transcript:
+    restart = client.start_send(control="restart", timeout_ms=60000)
+    client.receive_many([pending, restart])
+    interrupted = "[stopped by session restart request before evaluation finished]"
+    active = "[active evaluation stopped by session restart request]"
+    assert pending["result"]["isError"], pending
+    assert interrupted in pending["result"]["content"][0]["text"], pending
+    assert active in tool_text(restart["result"]), restart
+    transcript = client.finish()
+    retained = recording(root)
+    source = pending["send"]["r"]
+    for path in ("transcript.md", "sessions/session-001/session.md"):
+        text = (retained / path).read_text()
+        assert text.count(interrupted) == text.count(active) == 1, text
+        assert text.index(source) < text.index(interrupted) < text.index(active), text
+    return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+def test_restart_during_automatic_replacement(binary: Path) -> Transcript:
+    # Hold the automatic replacement between acquisition and readiness.
+    with capture_relay(binary, "interrupted_replacement") as (client, root, _):
+        pending = client.start_send(r="crash", timeout_ms=60000)
+        await_event(client, root, "worker_started", lambda e: e["session_id"] == 2)
+        client.expect(note="Automatic replacement")
+        transcript = restart_pending(client, root, pending)
+        second = (recording(root) / "sessions/session-002/session.md").read_text()
+        assert "Automatic replacement" in second and "crash" not in second, second
+        assert "session restart request" not in second, second
+        return transcript
+
+
 @requires(POSIX)
 def test_restart_before_entry_after_a_private_cell(binary: Path) -> Transcript:
     # Hold the next public Evaluate before CellStarted so the last output
@@ -259,22 +293,13 @@ def test_restart_before_entry_after_a_private_cell(binary: Path) -> Transcript:
             assert hidden["result"]["execution_error"] is None, hidden
         pending = client.start_send(r="public submission", timeout_ms=60000)
         gates["evaluating"].wait("public command received before entry", client=client)
-        restart = client.start_send(control="restart", timeout_ms=60000)
-        client.receive_many([pending, restart])
-        interrupted = "[stopped by session restart request before evaluation finished]"
-        active = "[active evaluation stopped by session restart request]"
-        assert pending["result"]["isError"], pending
-        assert interrupted in pending["result"]["content"][0]["text"], pending
-        assert active in tool_text(restart["result"]), restart
-        transcript = client.finish()
+        transcript = restart_pending(client, root, pending)
         retained = recording(root)
         report = (retained / "sessions/session-001/session.md").read_text()
         assert "## Submission" in report and "## Cell" not in report, report
         for text in (report, (retained / "transcript.md").read_text()):
             assert "private sample" not in text, text
-            assert text.count(interrupted) == text.count(active) == 1, text
-            assert text.index("public submission") < text.index(interrupted), text
-        return normalize_recording(transcript, root)
+        return transcript
 
 
 @requires(POSIX)

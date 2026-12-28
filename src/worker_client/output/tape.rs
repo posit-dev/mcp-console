@@ -298,10 +298,10 @@ impl OutputTape {
     }
 
     /// Restart reports the worker's retirement independently of its last cell.
-    pub(in crate::worker_client) fn push_restart_failure(&self, mut failure: SendFailure) {
+    pub(in crate::worker_client) fn push_restart_failure(&self, failure: SendFailure) {
         let mut state = self.change();
-        failure.origin = Some(state.worker_origin().worker_notice());
-        state.push_failure(failure);
+        let origin = state.worker_origin().worker_notice();
+        state.push_failure(failure.with_origin(origin));
     }
 
     pub(in crate::worker_client) fn push_bounded_notice_line(&self, message: impl Into<String>) {
@@ -611,12 +611,12 @@ impl OutputTapeState {
         self.current.notice_line(message, origin);
     }
 
-    fn push_failure(&mut self, mut failure: SendFailure) {
+    fn push_failure(&mut self, failure: SendFailure) {
         self.flush_decoders();
         self.flush_terminal();
         self.history.text("notice", &failure.message);
-        failure.origin.get_or_insert(self.worker_origin());
-        self.current.send_failure(failure);
+        self.current
+            .send_failure(failure.with_origin(self.worker_origin()));
     }
 
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {

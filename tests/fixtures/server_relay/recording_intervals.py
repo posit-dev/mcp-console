@@ -37,13 +37,23 @@ try:
         write_all(2, b"process head\n" + b"p" * 32768 + b"\nprocess tail\n")
         gate("release")
         relay.send({"kind": "worker_started", "pid": 42})
-    relay.ready()
+    hold_ready = Path(os.environ["CAPTURE_GATES"]) / "hold-ready"
+    if mode == "interrupted_replacement" and hold_ready.exists():
+        hold_ready.unlink()
+    else:
+        relay.ready()
     command = relay.receive(
         cell_started=mode
         not in {"late_entry", "missing_entry", "lost_startup_owner", "startup_omission"}
     )
     if command["kind"] == "shutdown":
         relay.retire(command)
+    elif mode == "interrupted_replacement":
+        assert command["kind"] == "evaluate", command
+        hold_ready.touch()
+        for kind in ("stdout_closed", "stderr_closed", "worker_sideband_closed"):
+            relay.send({"kind": kind})
+        relay.send({"kind": "worker_exited", "code": 17})
     elif mode == "lost_named_owner":
         # Retire the named session without sending a worker exit receipt.
         assert command["kind"] == "evaluate", command

@@ -79,6 +79,7 @@ If the code itself prints one of those lines, it appears in the report like any 
 If an interrupt rejects new code while an earlier submission is still running, the rejection appears under the new code.
 If a worker fails during startup, its report includes the collected failure even when the bundle contains only a note.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
+If the replacement fails to accept input sent with the restart, that error belongs to the replacement.
 When one notice covers several omissions, the report marks the gaps in each affected interval of the assembled preview and the connection transcript gives the combined totals.
 If many restarts accumulate before a poll, the pending preview can lose individual markers for notices it has discarded entirely.
 Their counts still contribute to the combined totals.

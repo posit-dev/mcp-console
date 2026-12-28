@@ -256,10 +256,11 @@ impl Client {
             if !stdin.is_empty() {
                 self.0.unused_default.store(false, Ordering::Release);
             }
-            worker
-                .write_stdin(stdin)
-                .map(|()| Ok(()))
-                .map_err(SendFailure::from)
+            // A restart can address the old worker and send stdin to its
+            // replacement. Bind a transport error while we hold the worker.
+            worker.write_stdin(stdin).map(|()| Ok(())).map_err(|error| {
+                SendFailure::from(error).with_origin(self.0.output.worker_origin())
+            })
         })?
     }
 
