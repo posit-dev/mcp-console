@@ -52,6 +52,13 @@ try:
         assert relay.receive(cell_started=False)["kind"] == "evaluate"
         notify("evaluating")
         relay.retire()
+    elif mode == "private_restart_failure":
+        relay.complete()
+        assert relay.receive()["kind"] == "evaluate"
+        relay.send({"kind": "console_output", "data": "hidden output\n"})
+        relay.complete()
+        relay.retire()
+        raise SystemExit(47)
     elif mode == "startup_omission":
         if command["source"] == "tail":
             relay.send({"kind": "image", "data": "AAAA", "mime_type": "m" * 65537})

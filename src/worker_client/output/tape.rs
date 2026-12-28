@@ -297,6 +297,13 @@ impl OutputTape {
         state.push_notice_line(outcome.diagnostic(), origin);
     }
 
+    /// Restart reports the worker's retirement independently of its last cell.
+    pub(in crate::worker_client) fn push_restart_failure(&self, mut failure: SendFailure) {
+        let mut state = self.change();
+        failure.origin = Some(state.worker_origin().worker_notice());
+        state.push_failure(failure);
+    }
+
     pub(in crate::worker_client) fn push_bounded_notice_line(&self, message: impl Into<String>) {
         let mut state = self.change();
         state.flush_decoders();

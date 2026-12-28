@@ -165,8 +165,8 @@ pub(crate) enum ResultOrigin {
     PrivatePath,
     Call,
     Interval(Owner),
-    /// Fixed process diagnostics are public even if the delivering call
-    /// or the worker's last interval was private.
+    /// Public lifecycle diagnostics belong to the worker even if the
+    /// delivering call or the worker's last interval was private.
     WorkerNotice(Owner),
     /// Validation can fail before cell entry and be collected by a later poll.
     Submission {

@@ -28,7 +28,7 @@ from support.suites import run_this_suite
 @contextmanager
 def capture_relay(binary: Path, mode: str):
     # Keep the control socket within the platform's address limit.
-    private = mode in {"private_image", "private_before_entry"}
+    private = mode.startswith("private_")
     parent = "/tmp" if private else None
     with tempfile.TemporaryDirectory(dir=parent) as directory, ExitStack() as stack:
         root = Path(directory)
@@ -275,6 +275,38 @@ def test_restart_before_entry_after_a_private_cell(binary: Path) -> Transcript:
             assert text.count(interrupted) == text.count(active) == 1, text
             assert text.index("public submission") < text.index(interrupted), text
         return normalize_recording(transcript, root)
+
+
+@requires(POSIX)
+def test_restart_failure_after_a_private_cell(binary: Path) -> Transcript:
+    # The relay exits nonzero after a clean worker exit. A real worker
+    # cannot choose its launcher's status independently of its own.
+    with capture_relay(binary, "private_restart_failure") as (client, root, _):
+        client.expect(r="public cell")
+        with ControlClient(root / "control.sock") as control:
+            hidden = control.request(
+                op="evaluate",
+                language="r",
+                code="hidden source",
+                record=False,
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert tool_text(hidden["result"]) == "hidden output\n", hidden
+        failed = client.send(control="restart")
+        diagnostic = "worker launcher exited with status 47"
+        assert failed["isError"] and diagnostic in failed["content"][0]["text"], failed
+        transcript, stderr = client.finish_with_standard_error(expected_exit_status=1)
+        assert stderr == diagnostic + "\n", stderr
+        retained = recording(root)
+        for path in ("transcript.md", "sessions/session-001/session.md"):
+            text = (retained / path).read_text()
+            assert "public cell" in text and "hidden" not in text, text
+            assert text.count("[worker stopped: in-memory state lost]") == 1, text
+            assert text.count(f"[{diagnostic}]") == 1, text
+        return normalize_recording(transcript, root) + [
+            {"exit_status": 1, "stderr": stderr}
+        ]
 
 
 @requires(POSIX)
