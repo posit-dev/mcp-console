@@ -345,7 +345,8 @@ impl Reports {
                                         continue;
                                     }
                                     ResultOrigin::Call => target,
-                                    ResultOrigin::WorkerNotice(owner) => {
+                                    ResultOrigin::WorkerFailure(owner)
+                                    | ResultOrigin::WorkerNotice(owner) => {
                                         Some((owner.session_id, SectionId::Notices(*call_id)))
                                     }
                                     ResultOrigin::Interval(owner) => {

@@ -165,7 +165,7 @@ impl OutputTape {
     }
 
     pub(in crate::worker_client) fn worker_origin(&self) -> ResultOrigin {
-        self.lock().worker_origin()
+        self.lock().worker_origin(ResultOrigin::WorkerFailure)
     }
 
     pub(in crate::worker_client) fn worker_started(
@@ -287,21 +287,14 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn push_notice_line(&self, message: impl Into<String>) {
         let mut state = self.change();
-        let origin = state.worker_origin();
+        let origin = state.worker_origin(ResultOrigin::Interval);
         state.push_notice_line(message.into(), origin);
     }
 
     pub(in crate::worker_client) fn push_worker_outcome(&self, outcome: WorkerProcessOutcome) {
         let mut state = self.change();
-        let origin = state.worker_origin().worker_notice();
+        let origin = state.worker_origin(ResultOrigin::WorkerNotice);
         state.push_notice_line(outcome.diagnostic(), origin);
-    }
-
-    /// Restart reports the worker's retirement independently of its last cell.
-    pub(in crate::worker_client) fn push_restart_failure(&self, failure: SendFailure) {
-        let mut state = self.change();
-        let origin = state.worker_origin().worker_notice();
-        state.push_failure(failure.with_origin(origin));
     }
 
     pub(in crate::worker_client) fn push_bounded_notice_line(&self, message: impl Into<String>) {
@@ -598,10 +591,10 @@ impl OutputTapeState {
         }
     }
 
-    fn worker_origin(&self) -> ResultOrigin {
+    fn worker_origin(&self, origin: fn(crate::transcript::Owner) -> ResultOrigin) -> ResultOrigin {
         self.owner
             .or(self.retired_owner)
-            .map_or(ResultOrigin::Connection, ResultOrigin::Interval)
+            .map_or(ResultOrigin::Connection, origin)
     }
 
     fn push_notice_line(&mut self, message: String, origin: ResultOrigin) {
@@ -615,8 +608,10 @@ impl OutputTapeState {
         self.flush_decoders();
         self.flush_terminal();
         self.history.text("notice", &failure.message);
-        self.current
-            .send_failure(failure.with_origin(self.worker_origin()));
+        // A worker failure without a submission or cell must not inherit
+        // visibility from the last cell that happened to run here.
+        let origin = self.worker_origin(ResultOrigin::WorkerFailure);
+        self.current.send_failure(failure.with_origin(origin));
     }
 
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {
@@ -732,7 +727,8 @@ impl OutputTapeState {
             // A recording failure does not retire a direct output stream.
             self.flush_terminal();
             self.history.text("notice", &notice);
-            self.current.notice_line(notice, self.worker_origin());
+            self.current
+                .notice_line(notice, self.worker_origin(ResultOrigin::Interval));
         }
     }
 

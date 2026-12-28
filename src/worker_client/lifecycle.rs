@@ -843,7 +843,7 @@ impl Client {
             let transition = self.fail_restart(restart.deadline);
             self.0
                 .output
-                .push_restart_failure(SendFailure::from(error).worker_outcome(outcome));
+                .push_failure(SendFailure::from(error).worker_outcome(outcome));
             response.extend_logical_region(self.0.output.take());
             return Ok(RestartAttempt {
                 response: self.retain_transition_result(transition, response),
@@ -880,7 +880,7 @@ impl Client {
                 let transition = self.fail_restart(restart.deadline);
                 self.0
                     .output
-                    .push_restart_failure(SendFailure::from(failure.message));
+                    .push_failure(SendFailure::from(failure.message));
                 failure.response.extend(self.0.output.take());
                 Ok(RestartAttempt {
                     response: self.retain_transition_result(transition, failure.response),
@@ -1222,7 +1222,7 @@ impl Client {
         mut response: Response,
     ) -> Response {
         if let Err(error) = transition {
-            self.0.output.push_restart_failure(SendFailure::from(error));
+            self.0.output.push_failure(SendFailure::from(error));
             response.extend(self.0.output.take());
         }
         response

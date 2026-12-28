@@ -165,6 +165,9 @@ pub(crate) enum ResultOrigin {
     PrivatePath,
     Call,
     Interval(Owner),
+    /// A failure outside an evaluation belongs to the worker. The observing
+    /// call can be private independently of the last output interval.
+    WorkerFailure(Owner),
     /// Public lifecycle diagnostics belong to the worker even if the
     /// delivering call or the worker's last interval was private.
     WorkerNotice(Owner),
@@ -182,9 +185,10 @@ impl ResultOrigin {
 
     pub(crate) fn owner(self) -> Option<Owner> {
         match self {
-            Self::Interval(owner) | Self::WorkerNotice(owner) | Self::Submission { owner, .. } => {
-                Some(owner)
-            }
+            Self::Interval(owner)
+            | Self::WorkerFailure(owner)
+            | Self::WorkerNotice(owner)
+            | Self::Submission { owner, .. } => Some(owner),
             Self::Connection | Self::PrivatePath | Self::Call => None,
         }
     }
@@ -214,7 +218,10 @@ impl ResultFragment {
             // Shared totals and public process notices are independent of
             // the interval's visibility. Private paths have their own range.
             Self::Content(
-                ResultOrigin::Connection | ResultOrigin::Call | ResultOrigin::WorkerNotice(_),
+                ResultOrigin::Connection
+                | ResultOrigin::Call
+                | ResultOrigin::WorkerFailure(_)
+                | ResultOrigin::WorkerNotice(_),
             )
             | Self::OmissionAt(_) => false,
         }
@@ -245,7 +252,10 @@ impl Serialize for ResultFragment {
             ResultOrigin::Submission { call_id, .. } => {
                 fields.serialize_entry("submission_call_id", &call_id)?
             }
-            ResultOrigin::Call | ResultOrigin::Interval(_) | ResultOrigin::WorkerNotice(_) => {}
+            ResultOrigin::Call
+            | ResultOrigin::Interval(_)
+            | ResultOrigin::WorkerFailure(_)
+            | ResultOrigin::WorkerNotice(_) => {}
         }
         fields.end()
     }
@@ -1025,14 +1035,20 @@ impl Call {
     }
 
     pub(crate) fn record_result_parts(&self, mut parts: Vec<ResultPart>) {
-        // A process notice can join the surrounding diagnostics only once
-        // both the collecting call and the interval are known to be public.
+        // Keep fixed process notices distinct from errors through private
+        // delivery. A public result can group them, even if the last cell
+        // was private and only the worker owns the diagnostics.
         if !self.omit_from_projections {
             for part in &mut parts {
-                if let ResultFragment::Content(ResultOrigin::WorkerNotice(owner)) = part.fragment
-                    && !owner.omit_from_projections
+                if let ResultFragment::Content(
+                    ResultOrigin::WorkerFailure(owner) | ResultOrigin::WorkerNotice(owner),
+                ) = part.fragment
                 {
-                    part.fragment = ResultFragment::Content(ResultOrigin::Interval(owner));
+                    part.fragment = ResultFragment::Content(if owner.omit_from_projections {
+                        ResultOrigin::WorkerNotice(owner)
+                    } else {
+                        ResultOrigin::Interval(owner)
+                    });
                 }
             }
         }

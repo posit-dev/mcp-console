@@ -206,6 +206,7 @@ Failures keep their first assigned owner as they pass through the evaluation and
 For example, a restart can send stdin to a replacement, so Console binds a transport failure to the worker handling stdin.
 The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
 If a new submission discovers an idle worker's exit, the tape still identifies the worker that lost state.
+The call reporting a transport failure determines its visibility independently of the last cell's recording preference.
 Later relay output belongs to the connection.
 Each control notice carries its origin through composition and delivery recovery.
 Console assigns poll headings, progress, and terminal banners to the connection when it builds the reply.

@@ -610,10 +610,18 @@ def idle_exit_after_private_cell(
         report = (bundle / "session.md").read_text()
         assert "unrun" not in report + (bundle / "session.qmd").read_text()
         connection = (bundle.parents[1] / "transcript.md").read_text()
+        diagnostics = (
+            "[worker terminated by signal 9]\n[worker stopped: in-memory state lost]"
+        )
+        if "python" in following:
+            diagnostics = (
+                "[worker sideband read failed: worker sideband closed]\n" + diagnostics
+            )
         for text in (result["content"][0]["text"], connection, report):
             assert "private result" not in text, text
-            assert text.count("[worker terminated by signal 9]") == 1, text
-            assert text.count("[worker stopped: in-memory state lost]") == 1, text
+            assert diagnostics in text, text
+            for message in diagnostics.splitlines():
+                assert text.count(message) == 1, text
         return normalize_recording(transcript, root)
 
 
