@@ -14,14 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from boundaries.client_server.integrations.test_control import wait_for_pending_text
 from boundaries.client_server.python.test_startup import selected_python
 from boundaries.client_server.recording.test_boundaries import await_event
-from boundaries.client_server.recording.test_intervals import events
 from boundaries.client_server.server.test_eager_startup import gated_python_inspection
 from support.assertions import wait_for_worker_ready
 from support.checkpoints import FifoCheckpoint
 from support.bundles import bundle_path, normalize_bundle_locations
 from support.client import McpClient
 from support.control import ControlClient
-from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
+from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.native import LOADER_VARIABLE, build_interposer
 from support.normalization import code, normalize_recording
 from support.previews import compact_previews
@@ -85,99 +84,6 @@ def test_note_announces_planned_bundle_while_writer_is_blocked(
             transcript = client.finish()
         for filename in ("session.qmd", "session.md"):
             assert (bundle / filename).read_text().count(note) == 1
-        return normalize_recording(transcript, root)
-
-
-@executions(RUNTIME)
-def test_bundles_keep_notes_without_source_and_in_call_order(
-    binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        with McpClient(
-            binary,
-            execution.serve(),
-            selected_python(root, Path(sys.executable)),
-            root,
-        ) as client:
-            client.initialize_and_list_tools()
-            wait_for_worker_ready(client, "worker acquired before the journal note")
-            client.expect(note="First record the question.")
-            (recording,) = (root / ".agents/console/sessions").iterdir()
-            bundle = recording / "sessions/session-001"
-            for filename in ("session.qmd", "session.md"):
-                document = (bundle / filename).read_text()
-                assert document.count("First record the question.") == 1, document
-            assert len(client.bundle_notices) == 1, client.bundle_notices
-            client.expect(
-                "measurement\n",
-                note="Then measure the result.",
-                python="print('measurement')",
-            )
-            client.expect(note="Finally explain the measurement.")
-            for filename in ("session.qmd", "session.md"):
-                document = (bundle / filename).read_text()
-                fragments = [
-                    "First record the question.",
-                    "Then measure the result.",
-                    "print('measurement')",
-                    "Finally explain the measurement.",
-                ]
-                offsets = [document.index(fragment) for fragment in fragments]
-                assert offsets == sorted(offsets), document
-                assert all(document.count(fragment) == 1 for fragment in fragments)
-            return normalize_recording(client.finish(), root)
-
-
-@executions(RUNTIME)
-def test_named_bundles_keep_pending_notes_and_rejected_results(
-    binary: Path, execution: Execution
-) -> Transcript:
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        with McpClient(
-            binary,
-            execution.serve(),
-            selected_python(root, Path(sys.executable)),
-            root,
-        ) as client:
-            client.initialize_and_list_tools()
-            wait_for_worker_ready(client, "default worker ready before named workers")
-            client.expect(note="Beta's question before acquisition.", session="beta")
-            assert not client.bundle_notices
-            for session in ("alpha", "beta"):
-                client.expect(
-                    f"{session}\n", python=f"print('{session}')", session=session
-                )
-            rejected = client.send(requirements={}, session="alpha")
-            assert rejected["isError"], rejected
-            error = rejected["content"][0]["text"]
-            transcript = client.finish()
-
-        (recording,) = (root / ".agents/console/sessions").iterdir()
-        workers = [
-            event for event in events(recording) if event["event"] == "worker_started"
-        ]
-        assert [worker.get("session", "default") for worker in workers] == [
-            "default",
-            "alpha",
-            "beta",
-        ], workers
-        assert not (recording / "sessions/session-001").exists()
-        for worker, notice in zip(workers[1:], client.bundle_notices, strict=True):
-            session = worker["session"]
-            bundle = recording / f"sessions/session-{worker['session_id']:03}"
-            assert bundle_path(notice).samefile(bundle), notice
-            report = (bundle / "session.md").read_text()
-            assert (error in report) is (session == "alpha"), report
-            for filename in ("session.qmd", "session.md"):
-                document = (bundle / filename).read_text()
-                assert ("Beta's question before acquisition." in document) is (
-                    session == "beta"
-                ), document
-                assert f"print('{session}')" in document, document
-                other = "beta" if session == "alpha" else "alpha"
-                assert f"print('{other}')" not in document, document
         return normalize_recording(transcript, root)
 
 

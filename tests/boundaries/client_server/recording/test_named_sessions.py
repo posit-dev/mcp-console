@@ -50,6 +50,9 @@ def test_concurrent_sessions_keep_source_and_output_owners(
                     stdin=f"{session} answer\n",
                     session=session,
                 )
+            rejected = client.send(requirements={}, session="alpha")
+            assert rejected["isError"], rejected
+            error = rejected["content"][0]["text"]
             transcript = client.finish()
 
         (recording,) = (root / ".agents/console/sessions").iterdir()
@@ -96,11 +99,14 @@ def test_concurrent_sessions_keep_source_and_output_owners(
             other = "beta" if session == "alpha" else "alpha"
             assert sources[other] not in document, document
             report = (bundle / "session.md").read_text()
+            assert report.count(error) == int(session == "alpha"), report
             assert (
                 f"{session} output: {session} answer" in report and other not in report
             ), report
         assert owners["alpha"]["session_id"] != owners["beta"]["session_id"]
-        assert len(list((recording / "sessions").glob("session-*/session.qmd"))) == 2
+        assert {path.name for path in (recording / "sessions").iterdir()} == {
+            bundle_path(notice).name for notice in client.bundle_notices
+        }
         return normalize_recording(transcript, root)
 
 
