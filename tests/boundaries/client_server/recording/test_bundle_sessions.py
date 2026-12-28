@@ -574,6 +574,20 @@ def test_hidden_integrator_cells_stay_out_of_bundles(
 def test_restart_reports_idle_exit_after_private_cell(
     binary: Path, execution: Execution
 ) -> Transcript:
+    return idle_exit_after_private_cell(binary, execution, control="restart")
+
+
+@requires(POSIX)
+@executions(DIRECT)
+def test_next_submission_reports_idle_exit_after_private_cell(
+    binary: Path, execution: Execution
+) -> Transcript:
+    return idle_exit_after_private_cell(binary, execution, python="print('unrun')")
+
+
+def idle_exit_after_private_cell(
+    binary: Path, execution: Execution, **following: str
+) -> Transcript:
     with python_control(binary, execution) as (root, client, endpoint):
         client.expect("visible\n", python="print('visible')")
         with ControlClient(endpoint) as control:
@@ -589,15 +603,17 @@ def test_restart_reports_idle_exit_after_private_cell(
         worker = await_event(client, root, "worker_started")
         os.kill(worker["pid"], signal.SIGKILL)
         await_event(client, root, "worker_ended")
-        diagnostic = "[worker terminated by signal 9]"
-        result = client.send(control="restart")
-        assert result["content"][0]["text"].count(diagnostic) == 1, result
+        result = client.send(**following)
         transcript = client.finish()
-        bundle = bundle_path(client.bundle_notices[0])
-        for path in (bundle / "session.md", bundle.parents[1] / "transcript.md"):
-            text = path.read_text()
+        (notice,) = client.bundle_notices
+        bundle = bundle_path(notice)
+        report = (bundle / "session.md").read_text()
+        assert "unrun" not in report + (bundle / "session.qmd").read_text()
+        connection = (bundle.parents[1] / "transcript.md").read_text()
+        for text in (result["content"][0]["text"], connection, report):
             assert "private result" not in text, text
-            assert text.count(diagnostic) == 1, text
+            assert text.count("[worker terminated by signal 9]") == 1, text
+            assert text.count("[worker stopped: in-memory state lost]") == 1, text
         return normalize_recording(transcript, root)
 
 

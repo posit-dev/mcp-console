@@ -98,12 +98,22 @@ impl Client {
             || request.requirements.is_some())
         .then(|| self.activate_session())
         .transpose()?;
-        let source = request.transcript.blocking_admission(request.call_id);
+        let mut source = request.transcript.blocking_admission(request.call_id);
         let client = self.clone();
         let admission = tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            let _source = source;
-            client.control_and_start_evaluation(control, request, initial_restart, retry_cancelled)
+            let mut admission = client.control_and_start_evaluation(
+                control,
+                request,
+                initial_restart,
+                retry_cancelled,
+            );
+            if let Some(origin) = source.settle()
+                && let Ok(ControlledEvaluation::Returned(response)) = &mut admission
+            {
+                response.bind_call(origin);
+            }
+            admission
         })
         .await;
         let admission = match admission {

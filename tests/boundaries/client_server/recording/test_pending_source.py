@@ -8,11 +8,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
+from boundaries.client_server.integrations.test_control import wait_for_pending_text
 from boundaries.client_server.recording.test_boundaries import await_event
 from boundaries.client_server.requirements.test_resolution_policy import (
     configured_python_environment,
     gate_startup_return,
 )
+from boundaries.client_server.server.test_eager_startup import gated_r_readiness
 from support.assertions import last_result_text
 from support.checkpoints import FifoCheckpoint
 from support.bundles import bundle_path
@@ -22,7 +24,7 @@ from support.normalization import code
 from support.previews import live_recording_events, recording_events
 from support.progress import without_elapsed
 from support.records import Transcript
-from support.requirements import NATIVE_FIXTURES, POSIX, command, requires
+from support.requirements import NATIVE_FIXTURES, POSIX, R, command, requires
 from support.resolvers import checkpoint_uv_environment
 from support.suites import run_this_suite
 
@@ -261,6 +263,72 @@ def test_early_dependency_rejection_stays_with_its_submission(
             < connection.index(running)
             < connection.index(rejection)
         )
+        return transcript
+
+
+@requires(R, NATIVE_FIXTURES, POSIX)
+@executions(DIRECT)
+def test_cancelled_interrupt_keeps_rejection_with_its_submission(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        root = Path(directory).resolve()
+        endpoint = root / "control.sock"
+        source = 'stop("not evaluated")'
+        with (
+            closing(FifoCheckpoint.create(root / "grace")) as grace,
+            closing(FifoCheckpoint.create(root / "validate")) as validate,
+            gated_r_readiness(
+                binary,
+                execution,
+                root,
+                "interrupt_grace_checkpoint",
+                {
+                    "MCP_CONSOLE_TEST_INTERRUPT_GRACE_REACHED": str(grace.path),
+                    "MCP_CONSOLE_TEST_INTERRUPT_GRACE_RELEASE": str(validate.path),
+                },
+                "--control-socket",
+                str(endpoint),
+            ) as (client, start),
+        ):
+            try:
+                # Cancellation during startup drops the observer. Interrupt
+                # admission still owns the cell until validation completes.
+                pending = client.start_send(
+                    control="interrupt", r=source, requirements={}, timeout_ms=60000
+                )
+                call = await_event(client, root, "tool_call")
+                client.request("ping")
+                start.release()
+                grace.wait("interrupt acknowledged", client=client)
+                client.notify("notifications/cancelled", requestId=pending["id"])
+                client.request("ping")
+                cancelled = await_event(client, root, "tool_result")
+                assert cancelled["call_id"] == call["call_id"]
+                assert "request cancelled" in cancelled["error"]["message"]
+                # Collect R's interrupt newline and the rejection in one poll.
+                wait_for_pending_text(endpoint, "\n")
+            finally:
+                validate.release()
+            rejection = (
+                "at least one of `requirements.r`, `requirements.python`, "
+                "or `requirements.duckdb` is required"
+            )
+            wait_for_pending_text(endpoint, rejection)
+            result = client.send(session="default")
+            assert result["isError"] and rejection in last_result_text(client)
+            transcript = client.finish()
+        (notice,) = client.bundle_notices
+        bundle = bundle_path(notice)
+        report = (bundle / "session.md").read_text()
+        assert "## Cell" not in report, report
+        for text in (report, (bundle.parents[1] / "transcript.md").read_text()):
+            assert text.count(rejection) == 1, text
+            assert (
+                text.index(source)
+                < text.index("request cancelled")
+                < text.index(rejection)
+            )
         return transcript
 
 

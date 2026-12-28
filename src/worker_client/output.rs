@@ -154,8 +154,8 @@ impl SendFailure {
 
     /// Keep the first owner. A replacement's startup failure can travel
     /// through the original evaluation and then another call's response.
-    pub(super) fn with_origin(mut self, origin: ResultOrigin) -> Self {
-        self.origin.get_or_insert(origin);
+    pub(super) fn with_origin(mut self, origin: impl Into<Option<ResultOrigin>>) -> Self {
+        self.origin = self.origin.or(origin.into());
         self
     }
 

@@ -218,12 +218,18 @@ impl Client {
             Ok(activation) => activation,
             Err(error) => return output::direct_failure(error),
         };
-        let source = transcript.blocking_admission(call_id);
+        let mut source = transcript.blocking_admission(call_id);
         let client = self.clone();
         let admission = tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            let _source = source;
-            client.prepare_and_start_evaluation(cell, stdin, requirements, transcript, call_id)
+            let mut admission =
+                client.prepare_and_start_evaluation(cell, stdin, requirements, transcript, call_id);
+            if let Some(origin) = source.settle()
+                && let Ok(PreparedEvaluation::Failed(response)) = &mut admission
+            {
+                response.bind_call(origin);
+            }
+            admission
         })
         .await;
         let admission = match admission {

@@ -1,0 +1,32 @@
+---
+!same-as r-only MCP initialization for this execution mode
+---
+send:
+  control: interrupt
+  r: stop("not evaluated")
+  requirements: {}
+  timeout_ms: 60000
+id: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 1>
+---
+input:
+  method: ping
+result: {}
+---
+send:
+  session: default
+result:
+  content:
+    - type: text
+      text: |+
+        at least one of `requirements.r`, `requirements.python`, or `requirements.duckdb` is required
+
+  isError: true

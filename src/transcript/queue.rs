@@ -21,7 +21,8 @@
 //! nothing for `WRITER_WAIT` disables capture. A reply that cites a retained
 //! file waits at most `WRITER_WAIT` for the writer and says so if it is behind.
 use super::{
-    CallImageOwner, Event, ImageOwner, Interval, Owner, ProcessOutput, Transcript, output,
+    CallImageOwner, Event, ImageOwner, Interval, Owner, ProcessOutput, ResultOrigin, Transcript,
+    output,
 };
 use chrono::{DateTime, Utc};
 use rmcp::{
@@ -116,15 +117,20 @@ enum SourceOwner {
 
 /// A blocking admission can outlive the response observer. It either hands
 /// the source to the evaluation or settles it when the decision returns.
-pub(crate) struct BlockingAdmission {
-    transcript: Transcript,
-    call_id: u64,
+pub(crate) struct BlockingAdmission(Option<(Transcript, u64)>);
+
+impl BlockingAdmission {
+    /// Settle the submission and its error together before the blocking
+    /// task hands the response to delivery or cancellation recovery.
+    pub(crate) fn settle(&mut self) -> Option<ResultOrigin> {
+        let (transcript, call_id) = self.0.take()?;
+        transcript.settle_source(call_id, SourceOwner::BlockingAdmission)
+    }
 }
 
 impl Drop for BlockingAdmission {
     fn drop(&mut self) {
-        self.transcript
-            .settle_source(self.call_id, SourceOwner::BlockingAdmission);
+        self.settle();
     }
 }
 
@@ -623,6 +629,27 @@ impl ProtocolEvents {
         }
     }
 
+    fn associate_source(
+        &mut self,
+        name: &Arc<str>,
+        call_id: u64,
+        source: PendingSource,
+        mut owner: Owner,
+    ) -> (QueuedEvent, ResultOrigin) {
+        let session_id = owner.session_id;
+        owner.omit_from_projections = source.omit_from_projections;
+        if !owner.omit_from_projections {
+            self.plan_bundle(name, session_id);
+        }
+        (
+            QueuedEvent::Event(Event::SourceAssociated {
+                call_id,
+                session_id,
+            }),
+            ResultOrigin::Submission { owner, call_id },
+        )
+    }
+
     fn push(&mut self, event: QueuedEvent, at: DateTime<Utc>) -> bool {
         // The bounds stop a backlog from growing; they do not cap one event,
         // whose producer already holds it. Retention can exceed the byte bound
@@ -1034,14 +1061,12 @@ impl Transcript {
         })
     }
 
-    pub(crate) fn blocking_admission(&self, call_id: Option<u64>) -> Option<BlockingAdmission> {
-        let call_id = call_id?;
-        let mut events = self.1.lock().expect("protocol capture lock");
-        events.sources.get_mut(&call_id)?.owner = SourceOwner::BlockingAdmission;
-        Some(BlockingAdmission {
-            transcript: self.clone(),
-            call_id,
-        })
+    pub(crate) fn blocking_admission(&self, call_id: Option<u64>) -> BlockingAdmission {
+        BlockingAdmission(call_id.and_then(|call_id| {
+            let mut events = self.1.lock().expect("protocol capture lock");
+            events.sources.get_mut(&call_id)?.owner = SourceOwner::BlockingAdmission;
+            Some((self.clone(), call_id))
+        }))
     }
 
     pub(crate) fn source_admitted(&self, call_id: Option<u64>) {
@@ -1074,25 +1099,12 @@ impl Transcript {
 
     /// Taking the pending source makes association final, including when
     /// replacement readiness follows settlement of a failed call.
-    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) -> Option<Owner> {
+    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) -> Option<ResultOrigin> {
         self.observe(|events| {
             let owner = events.workers.get(&self.4)?.owner?;
-            let session_id = owner.session_id;
             let call_id = call_id?;
             let source = events.sources.remove(&call_id)?;
-            if !source.omit_from_projections {
-                events.plan_bundle(&self.4, session_id);
-            }
-            Some((
-                QueuedEvent::Event(Event::SourceAssociated {
-                    call_id,
-                    session_id,
-                }),
-                Owner {
-                    omit_from_projections: source.omit_from_projections,
-                    ..owner
-                },
-            ))
+            Some(events.associate_source(&self.4, call_id, source, owner))
         })
     }
 
@@ -1103,30 +1115,23 @@ impl Transcript {
         self.settle_source(call_id, SourceOwner::Request);
     }
 
-    fn settle_source(&self, call_id: u64, owner: SourceOwner) {
+    fn settle_source(&self, call_id: u64, owner: SourceOwner) -> Option<ResultOrigin> {
         self.observe(|events| {
             if events.sources.get(&call_id)?.owner != owner {
                 return None;
             }
             let source = events.sources.remove(&call_id)?;
             let current = events.workers.get(&self.4).and_then(|worker| worker.owner);
-            let Some(session_id) = source
-                .addressed
-                .filter(|id| current.is_some_and(|worker| worker.session_id == *id))
+            let Some(current) =
+                current.filter(|worker| source.addressed == Some(worker.session_id))
             else {
-                return Some((QueuedEvent::DiscardSource(call_id), ()));
+                return Some((
+                    QueuedEvent::DiscardSource(call_id),
+                    ResultOrigin::Connection,
+                ));
             };
-            if !source.omit_from_projections {
-                events.plan_bundle(&self.4, session_id);
-            }
-            Some((
-                QueuedEvent::Event(Event::SourceAssociated {
-                    call_id,
-                    session_id,
-                }),
-                (),
-            ))
-        });
+            Some(events.associate_source(&self.4, call_id, source, current))
+        })
     }
 
     pub(super) fn claim_bundles(
