@@ -1161,7 +1161,8 @@ def composed_image_omission_ownership(
                 ]
                 assert section.count("_Output omitted here.") == 2, section
             newest = report.split("## Cell 005")[1]
-            assert "zod: newest" in newest and newest.count("[done]") == 1, newest
+            assert "zod: newest" in newest and "[done]" not in report, report
+            assert newest.count("_Execution ended; completion confirmed._") == 1, newest
             assert (
                 "[output omitted:" not in newest
                 and "_Output omitted here." not in newest

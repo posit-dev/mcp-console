@@ -84,12 +84,17 @@ def test_retains_source_after_an_early_response(
             (notice,) = client.bundle_notices
             assert bundle_path(notice) == source.resolve().parent
             report = source.with_suffix(".md").read_text()
-            assert report.count(preview) == 1, report
-            assert (
-                report.index("echo delayed source")
-                < report.index(preview)
-                < report.index("zod: delayed source")
+            assert preview not in report, report
+            assert report.index("echo delayed source") < report.index(
+                "zod: delayed source"
             ), report
+            connection = (recording / "transcript.md").read_text()
+            assert connection.count(preview) == 1, connection
+            assert (
+                connection.index("echo delayed source")
+                < connection.index(preview)
+                < connection.index("zod: delayed source")
+            ), connection
 
             startup.write_text("fail")
             try:
@@ -113,7 +118,12 @@ def test_retains_source_after_an_early_response(
             _, failed = client.bundle_notices
             report = (bundle_path(failed) / "session.md").read_text()
             startup_output, submission = report.split("## Submission")
-            assert "echo never ran" in submission and pending in submission, report
+            assert "echo never ran" in submission and pending not in report, report
+            connection = (recording / "transcript.md").read_text()
+            failed_call = connection.split("echo never ran")[1]
+            assert failed_call.index(pending) < failed_call.index(diagnostics), (
+                failed_call
+            )
             assert startup_output.count(diagnostics) == 1 and "## Cell" not in report, (
                 report
             )
