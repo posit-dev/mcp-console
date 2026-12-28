@@ -36,7 +36,7 @@ Each cell gets a log file when execution starts, even if it produces no text out
 | `capture/sessions/NNN/cell-CCC-post.txt`                                            | Text observed after cell `CCC` and before the next cell.                  |
 | `capture/sessions/NNN/startup-III.png`, `cell-CCC-III.png`, `cell-CCC-post-III.png` | Numbered images in the corresponding interval; non-PNG images use `.bin`. |
 | `sessions/session-NNN/session.qmd`                                                  | Notes, source, and dependency metadata for worker lifetime `NNN`.         |
-| `sessions/session-NNN/session.md`                                                   | Notes, submitted code, and assembled response previews for that worker.   |
+| `sessions/session-NNN/session.md`                                                   | Notes, submitted code, output previews, and cell completion.              |
 | `sessions/session-NNN/images/`                                                      | Retained session images for relative links in the report.                 |
 | `transcript.md`                                                                     | Readable calls, results, and links to retained output.                    |
 
@@ -71,12 +71,14 @@ The writer updates both documents during the session.
 A reader can see an update in progress, and copying an active directory can capture different stages of the recording.
 The paths grant no permission to read the host filesystem.
 
-`session.md` groups response previews by the worker and interval that produced the output, even when a later poll collected it.
-It includes errors, prompts, omissions, and relative links to retained images returned in those previews.
-If an interrupt rejects new code while an earlier submission is still running, progress stays with the earlier submission and the rejection appears under the new code.
+`session.md` groups output previews by the worker and interval that produced the output, even when a later poll collected it.
+It includes input prompts, errors, omissions, and relative links to retained images returned in those previews.
+When a cell ends, the report records whether Console confirmed completion, even if the cell produced no output.
+Console keeps poll headings, elapsed time, phase, and status lines such as `[running; poll with an empty send]`, `[waiting for stdin]`, and `[done]` in `transcript.md`.
+If the code itself prints one of those lines, it appears in the report like any other output.
+If an interrupt rejects new code while an earlier submission is still running, the rejection appears under the new code.
 If a worker fails during startup, its report includes the collected failure even when the bundle contains only a note.
 Exit diagnostics and restart notices about an interrupted evaluation stay with the original worker, even when the same reply includes the replacement's first result.
-Worker status such as a replacement's `[idle]` stays in the connection transcript.
 When one notice covers several omissions, the report marks the gaps in each affected interval of the assembled preview and the connection transcript gives the combined totals.
 If many restarts accumulate before a poll, the pending preview can lose individual markers for notices it has discarded entirely.
 Their counts still contribute to the combined totals.

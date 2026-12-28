@@ -318,10 +318,11 @@ def test_invalid_early_cell_does_not_poison_default_startup(
             report = (bundle_path(notice) / "session.md").read_text()
             submission, cell = report.split("## Cell 001")
             assert submission.count(rejection) == 1 and rejection not in cell, report
+            assert submission.index("stop('must not execute')") < submission.index(
+                rejection
+            ), report
             assert (
-                submission.index("stop('must not execute')")
-                < submission.index(RUNNING)
-                < submission.index(rejection)
+                RUNNING not in report and "phase: dependency preparation" not in report
             ), report
             return client.finish()
 

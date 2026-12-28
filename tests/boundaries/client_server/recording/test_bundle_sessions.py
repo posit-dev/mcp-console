@@ -364,15 +364,14 @@ def test_aggregate_poll_marks_an_omitted_prompt(
             cell = report.split("## Cell 002")[1]
             assert cell.count("input requested:") == int(name != "one"), cell
             assert cell.count("_Output omitted here.") == int(name == "one"), cell
+            assert "[session:" not in cell and "[waiting for stdin]" not in cell, cell
         report = (bundle_path(rejected) / "session.md").read_text()
         submission = report.split("## Submission")[1]
         assert submission.count("_Output omitted here.") == 1, report
-        assert (
-            submission.index("stop('must not execute')")
-            < submission.index("phase: dependency preparation")
-            < submission.index(RUNNING)
-            < submission.index("_Output omitted here.")
+        assert submission.index("stop('must not execute')") < submission.index(
+            "_Output omitted here."
         ), report
+        assert RUNNING not in report and "[elapsed:" not in report, report
         compact_previews(client, "x")
         return transcript
 
@@ -409,8 +408,13 @@ def test_restart_collects_a_silent_completion_for_its_original_cell(
             for notice in client.bundle_notices
         ]
         cell = original.split("## Cell 002")[1].split("## ")[0]
-        assert cell.count("[done]") == 1, original
-        assert replacement.count("[done]") == 1, replacement
+        for section in (cell, replacement):
+            assert section.count("_Execution ended; completion confirmed._") == 1, (
+                section
+            )
+            assert "[done]" not in section and RUNNING not in section, section
+        assert original.count("[worker stopped: in-memory state lost]") == 1, original
+        assert "in-memory state lost" not in replacement, replacement
         return normalize_recording(transcript, root)
 
 

@@ -508,9 +508,16 @@ def test_discovery_preserves_status_suffix_and_polled_results(
                 block["text"] for block in result["content"] if block["type"] == "text"
             )
             assert combined.endswith("[waiting for stdin]"), combined
-            client.expect("accepted\n", stdin="accepted\n")
+            # Literal output can be identical to a Console status.
+            client.expect("[done]\n", stdin="[done]\n")
             report = (recording / "sessions/session-001/session.md").read_text()
-            assert "answer> " in report and "accepted\n```" in report, report
+            assert '[input requested: "answer> "]' in report, report
+            assert "[waiting for stdin]" not in report, report
+            assert report.count("[done]") == 1 and "[done]\n```" in report, report
+            assert (
+                '[input requested: "answer> "]\n[waiting for stdin]'
+                in (recording / "transcript.md").read_text()
+            )
             assert report.count("## Cell 001") == 1 and "## Cell 002" not in report
             assert "_Execution ended; completion confirmed._" in report, report
             assert len(client.bundle_notices) == 1, client.bundle_notices

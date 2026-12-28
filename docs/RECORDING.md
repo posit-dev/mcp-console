@@ -13,13 +13,15 @@ The first reply for a recorded session bundle gives the planned locations of `se
 The files may still be in progress and can be missing or incomplete if recording fails.
 The paths grant no additional filesystem access.
 
-Open `session.md` to see notes, code, result previews, and images without running the code again.
+Open `session.md` to see notes, code, output previews, and plots without running the code again.
+The report keeps input prompts, errors, gaps in the output, and the final completion state of each cell.
 To share a session, copy its whole `sessions/session-NNN/` directory, including `images/` if present.
 The image links are relative to the report.
 For a complete copy, wait for the Console process to exit normally and check the files before sharing.
 Each named worker and each replacement has its own directory.
 
 Open `transcript.md` at the root of the recording to follow calls and results across sessions.
+It shows when the agent polled, how long a cell had been running, and which replies asked the agent to wait.
 It links to each session's source and report and to retained output.
 See the [recording reference](RECORDING_REFERENCE.md) for file layout, retention, and application-controlled omissions.
 

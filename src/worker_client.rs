@@ -50,7 +50,7 @@ pub(crate) use integrator::{IntegratorError, IntegratorObservation, IntegratorRe
 pub(crate) use lifecycle::ResolverOwner;
 use lifecycle::{LifecycleControl, OldGenerationCommitDisposition, WorkerGeneration};
 use operation::SessionOperation;
-pub(crate) use output::{Content, Response, ResponseDelivery, SessionStatus};
+pub(crate) use output::{Content, Response, ResponseDelivery};
 use output::{OutputTape, SendFailure};
 #[cfg(unix)]
 pub(crate) use priority::IntegratorExecution;

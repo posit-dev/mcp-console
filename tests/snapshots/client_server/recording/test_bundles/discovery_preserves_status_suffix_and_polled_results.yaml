@@ -13,10 +13,10 @@ result:
 ---
 send:
   stdin: |
-    accepted
+    [done]
 result:
   content:
     - type: text
       text: |
-        accepted
+        [done]
   isError: false

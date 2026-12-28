@@ -204,9 +204,9 @@ Failure diagnostics keep that interval even if the worker retires before Console
 The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
 Later relay output belongs to the connection.
 Each control notice carries its origin through composition and delivery recovery.
-Progress follows the submitting call until cell entry supplies its interval.
-An aggregate heading can share an evaluation's range only while the same worker owns the session.
-The heading stays with the connection when a replacement supplies the status.
+Console assigns poll headings, progress, and terminal banners to the connection when it builds the reply.
+The session report uses the cell end event for completion, so it needs no history of polls or retries.
+Worker output and input prompts keep their interval even if their text matches a banner.
 For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
 Only fixed exit and state-loss notices can pass through a private result to either readable document.
 An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
@@ -231,8 +231,8 @@ Each undelivered notice retains only a recording number and a shared session nam
 Recorded restarts can accumulate notices until the next successful delivery.
 Cancelling each successive reply can cause quadratic total serialization work because every retry includes all applicable paths.
 The journal includes the marked blocks and offsets output references past them.
-Result ranges distinguish call status from process output and from diagnostics with their own worker or submission.
-The journal marks process output, combined control totals and replayed status from earlier calls as `connection_only`.
+Result ranges distinguish call results from process output and from diagnostics with their own worker or submission.
+The journal marks process output, combined control totals, and polling status as `connection_only`.
 These ranges and unowned aggregate errors stay in the connection transcript.
 When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
 Console records each gap between retained fragments, including gaps on both sides of a retained image.

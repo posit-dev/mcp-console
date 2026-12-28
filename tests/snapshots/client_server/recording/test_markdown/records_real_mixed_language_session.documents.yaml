@@ -266,9 +266,10 @@ qmd: |+
 session.md: |+
   # MCP Console session 002
 
-  Recorded source and assembled response previews.
+  Recorded source and output previews.
+  See the connection transcript for polls and progress.
   A transport write does not confirm that the client or model read a response.
-  Omission notices are preserved; supplementary raw logs remain in Console capture and are not expanded here.
+  Raw logs remain in Console capture.
   This live report may change while the recording is active.
 
   ## Cell 001

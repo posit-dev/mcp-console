@@ -240,11 +240,17 @@ def test_early_dependency_rejection_stays_with_its_submission(
             assert failed["isError"] and "python.managed.resolution=fixed" in rejection
             transcript = client.finish()
         (notice,) = client.bundle_notices
-        report = (bundle_path(notice) / "session.md").read_text()
+        bundle = bundle_path(notice)
+        report = (bundle / "session.md").read_text()
         assert report.count(rejection) == 1 and "## Cell" not in report, report
+        assert report.index("import six") < report.index(rejection), report
+        assert running not in report and "[elapsed:" not in report, report
+        connection = (bundle.parents[1] / "transcript.md").read_text()
         assert (
-            report.index("import six") < report.index(running) < report.index(rejection)
-        ), report
+            connection.index("import six")
+            < connection.index(running)
+            < connection.index(rejection)
+        )
         return transcript
 
 

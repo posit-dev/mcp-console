@@ -239,7 +239,12 @@ def recovered_recorded_cells(
                 # still has just its own completion.
                 report = session_directory(client) / "sessions/session-001/session.md"
                 cells = report.read_text().split("## Cell ")[2:]
-                assert [cell.count("[done]") for cell in cells] == [1] * count
+                assert len(cells) == count
+                for cell in cells:
+                    assert "[done]" not in cell, cell
+                    assert (
+                        cell.count("_Execution ended; completion confirmed._") == 1
+                    ), cell
             else:
                 assert "cell 0 head\n" in text and f"cell {count - 1} tail\n" in text
                 assert text.count("[output omitted:") == 1, text
@@ -509,8 +514,17 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
             ]
             assert part["block"] == 2, part
             assert content[2]["text"][part["start"] : part["end"]] == (
-                f'[session: "{session}"; status: idle]\nzod: {session} output\n'
+                f"zod: {session} output\n"
             ), (part, content)
+            (heading,) = [
+                p
+                for p in aggregate_result["parts"]
+                if p["block"] == 2 and p["end"] == part["start"]
+            ]
+            assert heading["owner"] is None and heading["connection_only"], heading
+            assert content[2]["text"][heading["start"] : heading["end"]] == (
+                f'[session: "{session}"; status: idle]\n'
+            ), (heading, content)
         return client.finish()
 
 

@@ -109,11 +109,6 @@ pub(super) enum TerminalState {
     ReplacementReady,
 }
 
-pub(crate) struct SessionStatus {
-    label: &'static str,
-    origin: ResultOrigin,
-}
-
 pub(super) enum SendResponse {
     Idle(Response),
     Stopped(Response),
@@ -208,7 +203,7 @@ impl Response {
     pub(crate) fn append_session(
         &mut self,
         name: &str,
-        status: SessionStatus,
+        status: &str,
         mut response: Self,
     ) -> Option<ResponseDelivery> {
         let phase = response.observed_phase();
@@ -224,7 +219,10 @@ impl Response {
                 execution_error: response.execution_error.clone(),
             }),
         });
-        self.preview.session_heading(name, status);
+        self.push_connection_notice_line(format!(
+            "session: {}; status: {status}",
+            serde_json::json!(name)
+        ));
         if let Some(phase) = phase {
             response.preview.bound();
             response
@@ -235,30 +233,8 @@ impl Response {
         delivery
     }
 
-    /// A poll can collect output from a retired worker. Only the evaluation
-    /// that supplied the observed status can own its heading.
-    pub(crate) fn session_status(
-        &self,
-        current: &'static str,
-        worker: Option<Owner>,
-    ) -> SessionStatus {
-        let observed = self.terminal_status().filter(|_| current != "stopped");
-        let origin = self.preview.status_origin;
-        let same_worker = origin
-            .owner()
-            .zip(worker)
-            .is_some_and(|(source, live)| source.session_id == live.session_id);
-        SessionStatus {
-            label: observed.unwrap_or(current),
-            origin: if observed.is_some() && same_worker {
-                origin
-            } else {
-                ResultOrigin::Connection
-            },
-        }
-    }
-
-    fn terminal_status(&self) -> Option<&'static str> {
+    /// The same observation used by the text response, without parsing notices.
+    pub(crate) fn session_status(&self) -> Option<&'static str> {
         let terminal = self.terminal?;
         if matches!(
             terminal,
@@ -488,10 +464,6 @@ impl Response {
         self.preview.bind_call(origin);
     }
 
-    pub(super) fn set_status_origin(&mut self, origin: ResultOrigin) {
-        self.preview.status_origin = origin;
-    }
-
     // The control channel can recover lifecycle status directly. It belongs
     // to the connection even when a new cell collects the response.
     pub(super) fn push_connection_notice(&mut self, message: impl Into<String>) {
@@ -512,7 +484,7 @@ impl Response {
         no_new_output: bool,
     ) {
         let silence = if no_new_output { "; no new output" } else { "" };
-        self.preview.evaluation_status(format!(
+        self.preview.connection_notice(format!(
             "\n[elapsed: {:.1}s since admission{silence}]",
             elapsed.as_secs_f64()
         ));
@@ -590,9 +562,7 @@ impl ResponseBuilder {
         ) && !self.response.preview.ends_with_newline()
             && other.preview.starts_with_text()
         {
-            self.response
-                .preview
-                .notice_at("\n".to_owned(), ResultOrigin::Connection);
+            self.response.preview.connection_notice("\n".to_owned());
         }
         self.append_response(&mut other);
     }
@@ -602,9 +572,7 @@ impl ResponseBuilder {
             && !self.response.preview.ends_with_newline()
             && other.preview.starts_with_text()
         {
-            self.response
-                .preview
-                .notice_at("\n".to_owned(), ResultOrigin::Connection);
+            self.response.preview.connection_notice("\n".to_owned());
         }
         self.append_response(&mut other);
     }
@@ -652,13 +620,13 @@ impl ResponseBuilder {
                 if self.response.is_empty() {
                     self.response
                         .preview
-                        .evaluation_status(render_notice("done"));
+                        .connection_notice(render_notice("done"));
                 }
             }
             TerminalState::Running => self
                 .response
                 .preview
-                .evaluation_status("\n[running; poll with an empty send]".into()),
+                .connection_notice("\n[running; poll with an empty send]".into()),
             TerminalState::StdinNeeded => {
                 let prefix = if self.response.preview.ends_with_newline() {
                     ""
@@ -667,7 +635,7 @@ impl ResponseBuilder {
                 };
                 self.response
                     .preview
-                    .evaluation_status(format!("{prefix}[waiting for stdin]"));
+                    .connection_notice(format!("{prefix}[waiting for stdin]"));
             }
             // Worker status describes the connection after the evaluation.
             // A replacement can already be running when a failure is returned.
@@ -692,10 +660,9 @@ impl ResponseBuilder {
     }
 
     fn worker_banner(&mut self, state: &str) {
-        self.response.preview.notice_at(
-            format!("\n{}", render_notice(state)),
-            ResultOrigin::Connection,
-        );
+        self.response
+            .preview
+            .connection_notice(format!("\n{}", render_notice(state)));
     }
 
     /// Whether output appended next continues a partial line of this stream.
@@ -739,7 +706,7 @@ impl ResponseDelivery {
         // aggregate poll was dropped during the writer wait, its copies
         // still need the original gaps for their first result.
         if let Some(response) = self.unclaimed.as_mut() {
-            response.preview.prepare_replay();
+            response.preview.discard_detached_gaps();
         }
         self.return_unclaimed();
     }
@@ -809,7 +776,7 @@ pub(super) fn project_completed(output: Response) -> Response {
 
 pub(super) fn project_controlled_completed(mut output: Response) -> Response {
     if !output.is_error() {
-        output.preview.evaluation_status(render_notice("done"));
+        output.preview.connection_notice(render_notice("done"));
     }
     output
 }

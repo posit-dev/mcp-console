@@ -414,8 +414,12 @@ impl ConsoleServer {
         let responses = observed
             .into_iter()
             .map(|(name, (runtime, response))| {
-                let status = response
-                    .session_status(runtime.worker.session_status(), runtime.transcript.owner());
+                let current = runtime.worker.session_status();
+                let status = if current == "stopped" {
+                    current
+                } else {
+                    response.session_status().unwrap_or(current)
+                };
                 (name, status, response)
             })
             .collect::<Vec<_>>();
@@ -486,11 +490,7 @@ async fn aggregate_to_tool_result(
 }
 
 async fn responses_to_tool_result(
-    mut responses: Vec<(
-        String,
-        crate::worker_client::SessionStatus,
-        crate::worker_client::Response,
-    )>,
+    mut responses: Vec<(String, &'static str, crate::worker_client::Response)>,
     call: &crate::transcript::Call,
     transcript: &crate::transcript::Transcript,
     deliveries: &crate::server_transport::ResponseDeliveries,

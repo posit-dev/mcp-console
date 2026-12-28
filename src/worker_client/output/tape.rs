@@ -569,9 +569,6 @@ impl DirectOutput {
 
 impl OutputTapeState {
     fn store_recovery(&mut self, mut response: Response) {
-        // Returning to the shared tape ends the evaluation's status. Its
-        // rendered notices retain their own origins through later polls.
-        response.set_status_origin(ResultOrigin::Connection);
         response.preview.bound_pending_gaps();
         self.recovered = Some(response);
     }

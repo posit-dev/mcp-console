@@ -215,19 +215,27 @@ def test_interrupt_before_bootstrap_publication_discards_waiting_cell(
                 )
                 transcript = client.finish()
                 (notice,) = client.bundle_notices
-                report = (bundle_path(notice) / "session.md").read_text()
+                bundle = bundle_path(notice)
+                report = (bundle / "session.md").read_text()
                 _, original, rejection = report.split("## Submission")
-                assert "discarded_cell = True" in original and "[done]" in original, (
-                    report
-                )
-                assert original.count(RUNNING) == original.count("[elapsed:") == 3, (
-                    report
-                )
+                assert (
+                    "discarded_cell = True" in original
+                    and "cell was not run" not in original
+                ), report
                 assert (
                     "rejected_cell = True" in rejection
                     and "cell was not run" in rejection
                 ), report
-                assert "[elapsed:" not in rejection and RUNNING not in rejection, report
+                assert (
+                    "[elapsed:" not in report
+                    and RUNNING not in report
+                    and "[done]" not in report
+                ), report
+                connection = (bundle.parents[1] / "transcript.md").read_text()
+                assert (
+                    connection.count(RUNNING) == connection.count("[elapsed:") == 3
+                ), connection
+                assert connection.count("[done]") == 1, connection
                 return transcript
             finally:
                 complete.release()
@@ -727,8 +735,10 @@ def test_cancelled_response_preserves_bootstrap_and_first_cell(
         assert last_result_text(client) == "1\n"
         report = (bundle_path(notice) / "session.md").read_text()
         first = report.split("## Cell 001")[1].split("## Cell 002")[0]
-        assert first.count(RUNNING) == first.count("[elapsed:") == 1, report
-        assert first.index(RUNNING) < first.index("[waiting for stdin]"), report
+        assert RUNNING not in report and "[elapsed:" not in report, report
+        assert report.count('[input requested: "startup> "]') == 1, report
+        assert "[waiting for stdin]" not in report, report
+        assert "counter = 1; counter" in first and "\n1\n" in first, report
         assert "## Submission" not in report, report
         return client.finish()[3:]
 

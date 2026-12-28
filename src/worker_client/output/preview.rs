@@ -50,9 +50,6 @@ pub(super) struct Gap {
 #[derive(Clone, Default)]
 pub(super) struct Preview {
     pub(super) parts: Vec<Part>,
-    /// Owner of the next evaluation status, independent of the other parts.
-    /// Composition and recovery carry the rendered controls themselves.
-    pub(super) status_origin: ResultOrigin,
     collected_bytes: usize,
     image_bytes: usize,
     image_metadata_bytes: usize,
@@ -200,10 +197,7 @@ impl Preview {
             unreachable!("a phase response has a terminal banner");
         };
         let prefix = if self.ends_with_newline() { "" } else { "\n" };
-        self.notice_at(
-            format!("{prefix}[phase: {phase}]"),
-            ResultOrigin::Connection,
-        );
+        self.connection_notice(format!("{prefix}[phase: {phase}]"));
         self.control(terminal);
     }
 
@@ -259,24 +253,13 @@ impl Preview {
     }
 
     pub(super) fn notice_at(&mut self, message: String, origin: ResultOrigin) {
-        self.control(Control::new(message, origin, ControlKind::Notice));
+        self.control(Control::new(message, origin));
     }
 
-    pub(super) fn evaluation_status(&mut self, text: String) {
-        self.control(Control::new(
-            text,
-            self.status_origin,
-            ControlKind::Evaluation,
-        ));
-    }
-
-    pub(super) fn session_heading(&mut self, name: &str, status: super::SessionStatus) {
-        let name = serde_json::json!(name);
-        self.control(Control::new(
-            format!("[session: {name}; status: {}]\n", status.label),
-            status.origin,
-            ControlKind::Heading,
-        ));
+    /// Polling and presentation belong to the connection. Identical text
+    /// from a worker keeps its output interval, including through retries.
+    pub(super) fn connection_notice(&mut self, text: String) {
+        self.notice_at(text, ResultOrigin::Connection);
     }
 
     fn control(&mut self, mut control: Control) {
@@ -299,11 +282,9 @@ impl Preview {
                 if !control.trim(remaining.min(each)) {
                     self.omitted_controls += 1;
                     self.omitted_control_bytes += control.bytes();
-                    // Trimming a poll heading costs wire bytes but does not
-                    // remove any of the session's own output.
-                    if !matches!(control.kind, ControlKind::Heading)
-                        && control.origin.owner().is_some()
-                    {
+                    // Only an omitted worker or submission notice leaves a
+                    // gap in the report. The wire count includes every notice.
+                    if control.origin.owner().is_some() {
                         *part = Part::Boundary(Some(control.origin));
                         continue;
                     }
@@ -448,16 +429,8 @@ impl Preview {
         self.retain_gaps(COLLECT_BYTES / size_of::<Part>());
     }
 
-    /// The first assembly already recorded each cell's status. Retry the
-    /// banners on the wire without appending them to those cells again.
-    pub(super) fn prepare_replay(&mut self) {
-        for part in &mut self.parts {
-            if let Part::Notice(control) = part
-                && matches!(control.kind, ControlKind::Evaluation)
-            {
-                control.origin = ResultOrigin::Connection;
-            }
-        }
+    /// The journal already has the positions of fully omitted intervals.
+    pub(super) fn discard_detached_gaps(&mut self) {
         self.retain_gaps(0);
     }
 
@@ -999,30 +972,21 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
     start
 }
 
-#[derive(Clone, Copy)]
-enum ControlKind {
-    Notice,
-    Evaluation,
-    Heading,
-}
-
 /// Retain the two ends of dynamic control details without losing omission
 /// accounting when an unclaimed response is composed and bounded again.
 #[derive(Clone)]
 pub(super) struct Control {
     origin: ResultOrigin,
-    kind: ControlKind,
     head: String,
     tail: String,
     omitted: u64,
 }
 
 impl Control {
-    fn new(text: String, origin: ResultOrigin, kind: ControlKind) -> Self {
+    fn new(text: String, origin: ResultOrigin) -> Self {
         let mut control = Self {
             head: text,
             origin,
-            kind,
             tail: String::new(),
             omitted: 0,
         };
