@@ -200,6 +200,8 @@ One connection-wide journal records protocol traffic, calls, results, and actual
 Logical names, generation IDs, and recording worker numbers have different purposes.
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
 Source association identifies the submission by worker and call ID.
+Before cell entry, failure diagnostics follow the submission because the current output interval can still belong to a previous cell.
+For a private submission, only the worker owns the public exit and state-loss notices.
 At cell entry the evaluation switches to the cell's output interval.
 The evaluation keeps that owner through restart settlement, even if its worker has failed and automatic replacement has begun.
 Failures keep their first assigned owner as they pass through the evaluation and the response.
@@ -216,7 +218,7 @@ For startup failures, the acquisition recorded by `startup_failed` also identifi
 Only fixed exit and state-loss notices can pass through a private result to either readable document.
 An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
 A blocking admission owns the pending source even if its observer cancels.
-It hands the source to the evaluation on admission or assigns the rejected submission and its error together before returning the response for delivery or recovery.
+It hands the source to the evaluation on admission or assigns the rejected submission and its error together before combining the rejection with any output from an interrupted cell.
 A source admission is not evidence that the worker entered the cell.
 
 Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.

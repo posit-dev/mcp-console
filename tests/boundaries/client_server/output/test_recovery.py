@@ -861,6 +861,43 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
 
 
 @requires(NATIVE_FIXTURES)
+def test_cancelled_interrupt_replays_each_part_under_its_source(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        # Hold the first cell across SIGINT and cancellation of the reply
+        # that collects its output and rejects the second submission.
+        profile.pause_results(False)
+        client.send(r="output then complete after release", timeout_ms=0)
+        assert without_elapsed(last_tool_text(client)) == RUNNING
+        marker = wait_for_worker_file(
+            reached.path.parent, "zod-cell-output-pending", client
+        )
+        root = marker.parent
+        release_fixture_checkpoint(root / "zod-release-cell-output", client=client)
+        wait_for_path(root / "zod-cell-output-processed", "first output", client=client)
+        profile.pause_results(True)
+        pending = client.start_send(control="interrupt", r="echo rejected")
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        replay = client.send(session="default")
+        assert replay == pending["result"] and replay["isError"], replay
+        output = "zod cell output before completion"
+        rejection = "interrupted evaluation is still active; cell was not run"
+        assert without_elapsed(replay["content"][0]["text"]) == (
+            output + "\n\n" + rejection + RUNNING
+        ), replay
+        (root / "zod-release-evaluation").touch()
+        client.expect("zod: output then complete after release\n", session="default")
+        report = (bundle_path(client.bundle_notices[0]) / "session.md").read_text()
+        cells, submitted = report.split("## Submission")
+        assert cells.count(output) == 2 and rejection not in cells, report
+        assert "echo rejected" in submitted and output not in submitted, report
+        assert submitted.count(rejection) == 2, report
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
 def test_cancelled_active_polls_replay_before_later_output(binary: Path) -> Transcript:
     with recovery_client(binary) as (client, profile, reached, release):
         root = reached.path.parent

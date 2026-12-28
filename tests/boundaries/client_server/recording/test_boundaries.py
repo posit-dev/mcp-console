@@ -154,12 +154,19 @@ def test_completion_requires_cell_entry(binary: Path) -> Transcript:
         client.receive(failed)
         result = failed["result"]
         assert result["isError"], result
-        assert (
-            "worker completed a cell before reporting its start"
-            in result["content"][0]["text"]
+        diagnostics = (
+            "[worker completed a cell before reporting its start]\n"
+            "[worker exited with status 0]\n"
+            "[worker stopped: in-memory state lost]"
         )
+        assert diagnostics in result["content"][0]["text"]
         transcript = client.finish()
         retained = recording(root)
+        report = (retained / "sessions/session-001/session.md").read_text()
+        assert report.count(diagnostics) == 1, report
+        assert report.index("complete without entry") < report.index(diagnostics), (
+            report
+        )
         capture = events(retained)
         assert not any(e["event"] in {"cell_started", "cell_ended"} for e in capture)
         assert not list((retained / "capture/sessions").glob("*/cell-*.txt"))

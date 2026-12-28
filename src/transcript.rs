@@ -171,7 +171,8 @@ pub(crate) enum ResultOrigin {
     /// Public lifecycle diagnostics belong to the worker even if the
     /// delivering call or the worker's last interval was private.
     WorkerNotice(Owner),
-    /// Validation can fail before cell entry and be collected by a later poll.
+    /// An accepted submission owns failures before cell entry, even when
+    /// a later poll collects them alongside another evaluation's output.
     Submission {
         owner: Owner,
         call_id: u64,
@@ -180,6 +181,14 @@ pub(crate) enum ResultOrigin {
 
 impl ResultOrigin {
     pub(crate) fn worker_notice(self) -> Self {
+        // Before cell entry the worker's output interval still describes
+        // startup or the previous cell. Keep the failing submission unless
+        // it was private, in which case only the worker may be named.
+        if let Self::Submission { owner, .. } = self
+            && !owner.omit_from_projections
+        {
+            return self;
+        }
         self.owner().map_or(self, Self::WorkerNotice)
     }
 
