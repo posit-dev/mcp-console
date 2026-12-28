@@ -11,6 +11,7 @@ Keep a behavior-changing PR to one observable change.
 Aim for fewer than 500 added/deleted implementation lines, but prefer a coherent change to an artificial split; mechanical moves, tests, snapshots, and docs are exempt.
 
 Start behavior changes with a failing public regression.
+Use it to give reviewers [one example](docs/DEVELOPMENT.md#review-boundary) of what the caller should observe and what may vary.
 Establish an existing public baseline for internal refactors; do not test private helpers.
 Preserve generation ownership and confirmed-retirement barriers.
 Submitted code is shell-class capability; dependency preparation has a separate trust boundary and policy.
@@ -61,6 +62,19 @@ Stage its companion before direct native checks.
 Use `scripts/with-checkout` for direct build commands; never bypass checkout ownership locks or reuse a busy worktree.
 
 ## Tests and snapshots
+
+Tests guide development and catch regressions in public behavior.
+Write as many tests through the public API as you need to get the change working.
+Commit the implementation with its passing tests.
+
+Then take down the scaffolding.
+For each test you added or changed, ask what regression the rest of the suite would miss.
+Delete temporary checks and redundant cases.
+Keep the tests that catch distinct regressions, simplifying or rewriting them as needed.
+Rerun the affected suite.
+
+Always commit test pruning separately and keep that commit visible in the PR.
+In the commit message, explain what you removed and which tests still protect the public behavior.
 
 Use temporary workspaces and `MCP_CONSOLE_HOME`, preserving `HOME` and the caller's tool environment.
 Declare platform/capability requirements in shared test support.

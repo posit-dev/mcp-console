@@ -175,9 +175,27 @@ Preserve real-library sandbox cases when they exercise distinct permissions or a
 
 ## Review boundary
 
-For a cross-cutting change, identify observable behavior, owning modules, public tests, platform effects, and intended PR base.
-For a bug, record a minimal reproduction with expected/actual behavior and platform/version details.
+For a behavior change, put one example in the [task checkpoint](#resume-from-a-small-checkpoint) or PR description.
+Show what the caller does and sees, name the component responsible for the decision, and say what may vary.
+Link to the public test.
+
+> While the default session is probing for R, a caller runs `6 * 7` in Python in a new session named `alpha`.
+> `alpha` returns `42` before the probe finishes.
+> The [connection](ARCHITECTURE.md#startup-and-runtime-ownership) keeps the first successful discovery.
+> When the R probe fails, retrying the default session reuses `alpha`'s result.
+> Both sessions may search for runtimes.
+> Making `alpha` wait for the default session's probe would be a regression.
+> See [`test_named_discovery_can_finish_before_default`](../tests/boundaries/client_server/server/test_session_startup.py).
+
+For a bug, include a minimal reproduction, expected and actual results, platform and version.
+For a cross-cutting change, identify the owning modules, platform effects, public tests and intended PR base.
 Keep task-specific evidence in the checkpoint.
+
+Review the full diff and surrounding code independently, including cases outside the example.
+Use the checkpoint's example only if the branch, base and revision match the change under review.
+For each defect introduced by the change, point to the line, show what triggers it and explain the consequence.
+Keep follow-up ideas separate.
+If two rounds expose the same mistaken assumption, revisit the design before patching another case.
 
 Review the affected public MCP, CLI, configuration, and client contracts, including omission, `null`, empty values, and defaults.
 Update clients, owning docs, and regenerated discovery/help snapshots together.
