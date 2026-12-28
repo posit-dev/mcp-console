@@ -72,22 +72,6 @@ pub extern "C-unwind" fn mcp_console_python_activation_record(
 }
 
 #[allow(clippy::result_large_err)]
-#[harp::register]
-pub extern "C-unwind" fn mcp_console_python_initialized(activation: SEXP) -> harp::Result<SEXP> {
-    // Initial startup has its own successful reticulate hook, with no pending
-    // late activation or subsequent requirement write. R selection hints can
-    // select an inspected interpreter without a managed resolver candidate.
-    let requirements = activation_requirements(activation)?;
-    let selected = crate::python::library::selected_configuration()
-        .map_err(|error| harp::anyhow!("{error}"))?;
-    if !super::super::initialized() {
-        super::super::initialize(&selected, requirements)
-            .map_err(|error| harp::anyhow!("{error}"))?;
-    }
-    unsafe { Ok(libr::R_NilValue) }
-}
-
-#[allow(clippy::result_large_err)]
 pub(in crate::python::requirements) fn check_activation() -> harp::Result<()> {
     super::super::STATE
         .with(|state| state.borrow().check_activation())

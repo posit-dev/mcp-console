@@ -1,9 +1,8 @@
 base::local(
   {
     managed <- Sys.getenv("MCP_CONSOLE_MANAGED_PYTHON", unset = NA_character_)
-    # Python 3.9 and older are intentionally outside the bridge contract.
-    minimum_python <- base::numeric_version("3.10")
     requirements_adapter <- NULL
+    pending_python_setup <- NULL
     `%||%` <- function(x, y) if (is.null(x)) y else x
 
     manifest <- function(packages, python_version, exclude_newer) {
@@ -56,7 +55,12 @@ base::local(
     conversion_config <- function(selection) {
       python <- selection$embedding$python
       metadata <- selection$metadata
-      if (isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
+      # Reticulate fixes its native NumPy conversion support on attachment.
+      # A site hook already sees paths excluded from isolated inspection.
+      if (
+        .Call("mcp_console_python_runtime_is_configured") ||
+          .Call("mcp_console_python_setup_in_progress")
+      ) {
         metadata <- jsonlite::fromJSON(.Call(
           "mcp_console_python_conversion_metadata"
         ))
@@ -358,7 +362,9 @@ base::local(
         if (!is.null(.Call("mcp_console_running_python"))) {
           # A declaration against a live interpreter needs its R compatibility
           # metadata; ordinary Python execution does not need this attachment.
-          reticulate::py_config()
+          if (.Call("mcp_console_python_runtime_is_configured")) {
+            reticulate::py_config()
+          }
           initialized <- TRUE
         }
         result <- .Call(
@@ -426,17 +432,6 @@ base::local(
       requirements_adapter <<- environment()
       .Call("mcp_console_python_requirements_attach", requirements_adapter)
       replace_binding("py_reqs_transition", transition)
-      initialize_requirements <- function() {
-        invisible(.Call(
-          "mcp_console_python_initialized",
-          activation_manifest(current_requirements())
-        ))
-      }
-      setHook(
-        "reticulate.onPyInit",
-        initialize_requirements,
-        action = "append"
-      )
       invisible()
     }
 
@@ -445,33 +440,16 @@ base::local(
     }
 
     check_python_setup <- function(completed) {
+      # NULL is shutdown cancellation, with no retained Python exception.
+      if (is.null(completed)) {
+        return(FALSE)
+      }
       if (!completed) {
         # Native setup retains the exception without printing it. Preserve
         # reticulate's R condition classes, last error, and interrupt handling.
         reticulate::py_eval(
           "(lambda: None).__builtins__['__import__']('_mcp_console').raise_setup_error()",
           convert = TRUE
-        )
-      }
-      invisible()
-    }
-
-    attached_python_config <- function() {
-      reticulate::py_config()
-    }
-
-    check_python_version <- function(python_config, strict = TRUE) {
-      if (python_config$version < minimum_python) {
-        if (!strict) {
-          return(invisible(FALSE))
-        }
-        stop(
-          paste0(
-            "MCP Console requires Python 3.10 or later; selected ",
-            "interpreter reports Python ",
-            as.character(python_config$version)
-          ),
-          call. = FALSE
         )
       }
       TRUE
@@ -492,11 +470,21 @@ base::local(
       }
     }
 
-    install_bridge_services <- function() {
+    install_bridge_services <- function(globals) {
       # A user initialization hook can select an R connection through Python
       # before Console's onPyInit hook runs.
       services <- reticulate::import("_mcp_console_services", convert = FALSE)
       services$`_r_proxy` <- r_module$r
+      # A captured selection bypasses reticulate's discovery subprocess.
+      # Complete its metadata on the selected interpreter before user hooks.
+      config <- globals$py_config
+      if (
+        !is.null(config$required_module) && is.null(config$required_module_path)
+      ) {
+        globals$py_config$required_module_path <- reticulate::py_to_r(
+          services$required_module_path(config$required_module)
+        )
+      }
       if (!sql_enabled) {
         return(invisible())
       }
@@ -510,45 +498,55 @@ base::local(
       invisible()
     }
 
-    initialize_python_runtime <- function(strict = FALSE) {
-      python_config <- attached_python_config()
-      if (!check_python_version(python_config, strict)) {
-        return(invisible(FALSE))
+    initialize_python_runtime <- function() {
+      if (.Call("mcp_console_python_setup_in_progress")) {
+        # A site hook explicitly requested conversion. Its outer setup still
+        # owns site processing, defaults, and publication of runtime completion.
+        # The next bridge use must observe that outcome, even though
+        # reticulate already published a configuration for the callback.
+        pending_python_setup <<- "refresh"
+        return(invisible(TRUE))
+      }
+      # This hook runs after attachment. Calling py_config() here would
+      # reenter the same check while a retry is still pending.
+      globals <- get(".globals", envir = asNamespace("reticulate"))
+      if (identical(pending_python_setup, "error")) {
+        # Rethrowing consumes the retained exception. A successful nested
+        # attachment can retry setup without replaying its own hooks.
+        pending_python_setup <<- "refresh"
+        check_python_setup(FALSE)
       }
       if (!isTRUE(.Call("mcp_console_python_runtime_is_configured"))) {
-        check_python_setup(.Call(
+        completed <- check_python_setup(.Call(
           "mcp_console_setup_python_runtime",
-          python_config$libpython,
+          globals$py_config$libpython,
           !is.na(managed)
         ))
+        if (!completed) {
+          return(invisible(FALSE))
+        }
       }
-      # A startup package may have already published reticulate's config.
-      # Refresh it from the running interpreter after site and workspace setup.
+      # Publish metadata after shared setup, including adoption of an
+      # interpreter initialized by native R startup before the adapter existed.
       live <- conversion_config(jsonlite::fromJSON(.Call(
         "mcp_console_running_python"
       )))
-      globals <- get(".globals", envir = asNamespace("reticulate"))
       fields <- c("platform", "pythonpath", "numpy", "ephemeral")
       globals$py_config[fields] <- live[fields]
+      pending_python_setup <<- NULL
       invisible(TRUE)
     }
 
     install_python_hooks <- function(...) {
-      on_python_init <- function() {
-        initialize_python_runtime(strict = FALSE)
-      }
       base::setHook(
         "reticulate.onPyInit",
-        on_python_init,
+        initialize_python_runtime,
         action = "append"
       )
       if (reticulate:::is_python_initialized()) {
         # The initializer has registered the already-running identity before
         # installing these hooks. Its original onPyInit event has already run.
-        if (!is.na(managed)) {
-          requirements_adapter$initialize_requirements()
-        }
-        on_python_init()
+        initialize_python_runtime()
       }
       invisible()
     }
@@ -569,11 +567,11 @@ base::local(
         return(selected_python(optional = identical(source, "select_optional")))
       }
       if (identical(source, "attach")) {
-        attached_python_config()
+        reticulate::py_config()
         return(invisible())
       }
       stopifnot(identical(source, "setup"))
-      initialize_python_runtime(strict = TRUE)
+      initialize_python_runtime()
       invisible()
     }
 

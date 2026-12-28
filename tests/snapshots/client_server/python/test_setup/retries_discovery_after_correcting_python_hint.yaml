@@ -1,0 +1,43 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  r: |
+    retained <- 41L
+    Sys.unsetenv("RETICULATE_PYTHON")
+    Sys.setenv(RETICULATE_PYTHON_ENV = "./missing-venv")
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: never_run = True
+result:
+  content:
+    - type: text
+      text: >
+        Error: Python specified in RETICULATE_PYTHON_ENV (./missing-venv) does
+        not exist
+  isError: false
+---
+send:
+  r: |
+    stopifnot(retained == 41L, !reticulate::py_available(initialize = FALSE))
+    Sys.unsetenv("RETICULATE_PYTHON_ENV")
+    Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_PYTHON"))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: assert "never_run" not in globals(); r.retained + 1
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

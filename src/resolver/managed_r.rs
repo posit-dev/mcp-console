@@ -143,12 +143,16 @@ pub(super) fn resolve_uv(
 }
 
 pub(crate) fn discover(
-    python: &super::ManagedPythonResolverConfiguration,
+    python: Option<&super::ManagedPythonResolverConfiguration>,
     on_started: impl FnOnce(ResolverStopHandle) -> Result<(), String>,
 ) -> Result<(Option<ManagedRBootstrap>, PathBuf), String> {
     let resolver = ResolverProcess::new();
     let mut on_started = Some(on_started);
     let rscript = discover_rscript(&resolver, &mut on_started)?;
+    // Native R needs its installation even when package preparation is disabled.
+    let Some(python) = python else {
+        return Ok((None, rscript));
+    };
     let ir = select_ir_command(python);
     if ir.is_none() && !probe_ambient_uv(&resolver, &mut on_started, &rscript, python)? {
         return Ok((None, rscript));
@@ -430,7 +434,8 @@ fn resolve_r_with_process(
             "PKG_SUBPROCESS_TIMEOUT",
             PAK_SUBPROCESS_STARTUP_TIMEOUT_MILLISECONDS,
         )
-        .args(["--isolated", "--vanilla"]);
+        // Only the final library-path expression needs this option.
+        .args(["--isolated", "--vanilla", "--default-packages=NULL"]);
     let _program =
         super::r_program::RProgram::append(&mut command, MANAGED_R_LIBRARY_RESOLVER_SOURCE)?;
     command

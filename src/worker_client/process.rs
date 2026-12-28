@@ -311,15 +311,26 @@ impl WorkerRuntime {
         }
         if let Some(runtime) = local_runtime {
             runtime.configure(&mut command)?;
+            // An R profile can invoke the selected Python before the worker
+            // inspects it. Inherited layout overrides would affect that probe.
+            if runtime.python.is_some()
+                || matches!(python, Some(super::PythonEnvironment::UserSelected(_)))
+            {
+                command
+                    .env_remove("PYTHONHOME")
+                    .env_remove("PYTHONPLATLIBDIR");
+            }
         }
         command.env_remove("MCP_CONSOLE_R_LIBRARY");
         if let Some(managed_r) = managed_r {
             managed_r.configure_worker(&mut command)?;
         }
-        // R can open DuckDB from installed libraries before or without a
-        // managed R layer. Its catalog must use the resolver's captured cache.
-        if dynamic_resolution && let Some(directory) = duckdb_extension_directory {
+        if let Some(directory) = duckdb_extension_directory {
             command.env(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY, directory);
+        } else if builtin {
+            // Preinstalled providers use DuckDB's native default. Remove the
+            // sandbox cache assignment even when Python has yet to be inspected.
+            command.env_remove(crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY);
         }
         command.env(
             "MCP_CONSOLE_DYNAMIC_ENVIRONMENT_RESOLUTION",

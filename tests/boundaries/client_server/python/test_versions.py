@@ -17,6 +17,7 @@ from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
 from support.normalization import code
+from support.python import isolated_python
 from support.r import r_test_environment
 from support.records import Transcript
 from support.resolvers import (
@@ -944,79 +945,62 @@ def test_interrupts_python_cache_warmup_without_committing(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary_directory, ExitStack() as cleanup:
         temporary = Path(temporary_directory)
-        fake_python = temporary / "python"
+        python, site = isolated_python(temporary)
         preflight_warmup = temporary / "preflight-warmup"
         blocked_warmup = temporary / "blocked-warmup"
         warmup_started = FifoCheckpoint.create(temporary / "warmup-started")
         cleanup.callback(warmup_started.close)
         warmup_release = FifoCheckpoint.create(temporary / "warmup-release")
         cleanup.callback(warmup_release.close)
-        write_python_executable(
-            fake_python,
+        package = site / "matplotlib"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(
+            "import os\ndef get_cachedir(): return os.environ['MPLCONFIGDIR']\n",
+            encoding="utf-8",
+        )
+        (package / "font_manager.py").write_text(
             # fmt: python
             code("""
-                #!/usr/bin/env python3
                 import os
                 import signal
-                import sys
                 from pathlib import Path
 
-
-                def main() -> None:
-                    arguments = sys.argv[1:]
-                    if arguments and arguments[0] == "-c":
-                        Path(arguments[-1]).write_text(
-                            os.environ["MCP_CONSOLE_TEST_UV_PYTHON"],
-                            encoding="utf-8",
-                        )
-                        return
-                    if arguments[:2] == ["-I", "-c"]:
-                        if len(arguments) == 4:
-                            # Report this selected fixture while executing the
-                            # real inspection program in isolated CPython.
-                            program = "import sys; sys.executable = sys.argv.pop(1); "
-                            os.execv(
-                                sys.executable,
-                                [
-                                    sys.executable,
-                                    "-I",
-                                    "-c",
-                                    program + arguments[2],
-                                    sys.argv[0],
-                                    arguments[3],
-                                ],
-                            )
-                        preflight = Path(os.environ["MCP_CONSOLE_TEST_PREFLIGHT_WARMUP"])
-                        if not preflight.exists():
-                            preflight.touch()
-                            return
-                        blocked = Path(os.environ["MCP_CONSOLE_TEST_BLOCKED_WARMUP"])
-                        if not blocked.exists():
-                            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
-                            blocked.touch()
-                            with open(
-                                os.environ["MCP_CONSOLE_TEST_WARMUP_STARTED"], "wb", buffering=0
-                            ) as started:
-                                started.write(b"1")
-                            signal.sigwait({signal.SIGINT})
-                            with open(
-                                os.environ["MCP_CONSOLE_TEST_WARMUP_RELEASE"], "rb", buffering=0
-                            ) as release:
-                                assert release.read(1) == b"1"
-                        return
-                    raise SystemExit(f"unexpected fake Python arguments: {arguments!r}")
-
-
-                if __name__ == "__main__":
-                    main()
+                preflight = Path(os.environ["MCP_CONSOLE_TEST_PREFLIGHT_WARMUP"])
+                blocked = Path(os.environ["MCP_CONSOLE_TEST_BLOCKED_WARMUP"])
+                if not preflight.exists():
+                    preflight.touch()
+                elif not blocked.exists():
+                    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+                    blocked.touch()
+                    with open(
+                        os.environ["MCP_CONSOLE_TEST_WARMUP_STARTED"], "wb", buffering=0
+                    ) as started:
+                        started.write(b"1")
+                    signal.sigwait({signal.SIGINT})
+                    with open(
+                        os.environ["MCP_CONSOLE_TEST_WARMUP_RELEASE"], "rb", buffering=0
+                    ) as release:
+                        assert release.read(1) == b"1"
                 """),
+            encoding="utf-8",
         )
+        metadata = site / "matplotlib-1.0.dist-info"
+        metadata.mkdir()
+        (metadata / "METADATA").write_text(
+            "Metadata-Version: 2.3\nName: matplotlib\nVersion: 1.0\n",
+            encoding="utf-8",
+        )
+        font_cache = temporary / "font-cache"
+        font_cache.mkdir()
         client, _, arguments = python_inventory_client(
             binary,
             execution,
             temporary,
-            resolver_python=fake_python,
+            resolver_python=python,
             extra_environment={
+                # The fake module writes no font list, so preparation must
+                # import it on each attempt rather than reuse a host receipt.
+                "MPLCONFIGDIR": str(font_cache),
                 "MCP_CONSOLE_TEST_PREFLIGHT_WARMUP": str(preflight_warmup),
                 "MCP_CONSOLE_TEST_BLOCKED_WARMUP": str(blocked_warmup),
                 "MCP_CONSOLE_TEST_WARMUP_STARTED": str(warmup_started.path),
@@ -1045,8 +1029,9 @@ def test_interrupts_python_cache_warmup_without_committing(
         preparation_result = preparation["result"]
         assert preparation_result["isError"] is True, preparation_result
         preparation_text = preparation_result["content"][0]["text"]
-        assert "cache warmup" in preparation_text, preparation_text
-        assert "interrupt" in preparation_text, preparation_text
+        assert preparation_text == "managed Python cache warmup interrupted", (
+            preparation_text
+        )
         interrupt_result = interrupt["result"]
         assert interrupt_result.get("isError") is not True, interrupt_result
 
@@ -1088,7 +1073,7 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
                 def main() -> None:
                     arguments = sys.argv[1:]
                     blocked = Path(os.environ["MCP_CONSOLE_TEST_BLOCK_TOOL_RUN"])
-                    if arguments and arguments[0] == "-c":
+                    if arguments[:3] == ["-I", "-S", "-c"]:
                         if blocked.exists():
                             # Block SIGINT before publishing readiness, so an
                             # early interrupt stays pending for sigwait().
@@ -1168,8 +1153,9 @@ def test_stops_before_cache_warmup_after_python_resolver_interrupt(
         preparation_result = preparation["result"]
         assert preparation_result["isError"] is True, preparation_result
         preparation_text = preparation_result["content"][0]["text"]
-        assert "managed Python" in preparation_text, preparation_text
-        assert "interrupt" in preparation_text, preparation_text
+        assert preparation_text == "managed Python resolution interrupted", (
+            preparation_text
+        )
         interrupt_result = interrupt["result"]
         assert interrupt_result.get("isError") is not True, interrupt_result
         assert not unexpected_warmup.exists(), (

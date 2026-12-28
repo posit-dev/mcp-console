@@ -1,0 +1,43 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    stopifnot(reticulate::py_available(initialize = FALSE))
+    retained <- 41L
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  python: from_profile + 1
+result:
+  content:
+    - type: text
+      text: >
+        Error: MCP Console requires Python 3.10 or later; selected interpreter
+        reports Python 3.9
+  isError: false
+---
+send:
+  r: >-
+    tryCatch(reticulate::py_eval("from_profile + 1"), error = function(e)
+    cat(conditionMessage(e)))
+result:
+  content:
+    - type: text
+      text: >-
+        MCP Console requires Python 3.10 or later; selected interpreter reports
+        Python 3.9
+  isError: false
+---
+send:
+  r: retained + 1L
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false

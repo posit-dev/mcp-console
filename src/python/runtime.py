@@ -104,6 +104,7 @@ class _McpConsoleImportFinder:
         missing_submodule,
         explicit_requirement,
         psutil_loader,
+        in_sql_cell,
     ):
         self._importlib = importlib
         self._importlib_util = importlib_util
@@ -127,6 +128,7 @@ class _McpConsoleImportFinder:
         self._missing_submodule = missing_submodule
         self._explicit_requirement = explicit_requirement
         self._psutil_loader = psutil_loader
+        self._in_sql_cell = in_sql_cell
         self._psutil_callback = None
         self._fromlist_code = importlib._bootstrap._handle_fromlist.__code__
         self._load_codes = (
@@ -143,9 +145,7 @@ class _McpConsoleImportFinder:
         self._pid = self._os.getpid()
         self._thread = self._threading.get_ident()
 
-        # Only implicit policy supplies a callback; other policies leave native
-        # import lookup and errors untouched. Keep registration idempotent when
-        # setup resumes after interruption.
+        # Only implicit mode supplies a callback. Interrupted setup may retry.
         if callback is not None and self not in self._sys.meta_path:
             self._sys.meta_path.append(self)
         return None
@@ -179,13 +179,11 @@ class _McpConsoleImportFinder:
         root = fullname.partition(".")[0]
         if getattr(self._state, "resolving", False):
             return None
-        # Availability probes must observe the environment without changing it.
-        # A real import can resolve the distribution if the caller proceeds.
+        # Availability probes leave resolution to a later import.
         if self._is_availability_probe():
             return None
-        # Installed distributions own their dependencies. Their import-time
-        # optional probes must observe absence rather than install a package.
-        # Local modules and calls made after initialization may still resolve.
+        # Installed packages own their dependencies during initialization.
+        # Local modules and later calls may still resolve.
         if self._is_installed_package_initialization():
             return None
         # Some libraries append importers after Python initializes. Give only
@@ -218,6 +216,8 @@ class _McpConsoleImportFinder:
                 "through `requirements.python` before starting the background thread, "
                 "for example:\n\n" + self._explicit_requirement("distribution-name"),
             )
+        if self._in_sql_cell():
+            return None
         if fullname != root and root in self._sys.modules:
             missing = (
                 self._missing_submodule
@@ -448,9 +448,9 @@ if _mcp_console_import_finder is None:
         _mcp_console_missing_submodule,
         _mcp_console_explicit_requirement,
         _McpConsoleModuleLoader,
+        _services.in_sql_cell,
     )
-    # Display defaults and SQL suppression reuse this object's helpers. Only
-    # implicit resolution registers it as an import finder, during configure().
+    # Display defaults and SQL use the finder even outside implicit mode.
 
 
 def _mcp_console_print_exception(
@@ -1004,73 +1004,15 @@ _mcp_console.configure_module_defaults = _mcp_console_configure_module_defaults
 
 
 def _mcp_console_conversion_metadata(
-    _sys=_sys,
-    _os=_os,
-    _json=_json,
-    _metadata=_importlib_metadata,
-    _util=_importlib_util,
+    _describe=_services.conversion_metadata,
     _without_resolution=_mcp_console_without_automatic_resolution,
-    _numpy_version=_re.compile(r"[0-9]+(?:\.[0-9]+)*(?:\.?[A-Za-z_+].*)?"),
 ) -> str:
-    def describe() -> str:
-        import struct
-
-        numpy = None
-        module = _sys.modules.get("numpy")
-        if module is not None:
-            # Already imported NumPy can outlive a managed path activation.
-            namespace = vars(module)
-            version = namespace.get("__version__")
-            if (
-                namespace.get("__path__")
-                and isinstance(version, str)
-                and _numpy_version.fullmatch(version)
-            ):
-                numpy = {
-                    "path": _os.path.realpath(namespace["__path__"][0]),
-                    "version": version,
-                }
-        else:
-            specification = _util.find_spec("numpy")
-            if specification is not None and specification.submodule_search_locations:
-                try:
-                    distribution = _metadata.distribution("numpy")
-                    path = _os.path.realpath(distribution.locate_file("numpy"))
-                    version = distribution.version
-                    # A workspace module/package may shadow the installed
-                    # distribution. Metadata never executes that candidate.
-                    if (
-                        isinstance(version, str)
-                        and _numpy_version.fullmatch(version)
-                        and list(
-                            map(
-                                _os.path.realpath,
-                                specification.submodule_search_locations,
-                            )
-                        )
-                        == [path]
-                    ):
-                        numpy = {"path": path, "version": version}
-                except Exception:
-                    # Optional distribution metadata may be stale or unreadable.
-                    pass
-        return _json.dumps(
-            {
-                "base_executable": _sys._base_executable,
-                "pythonpath": _os.pathsep.join(_sys.path),
-                "version": _sys.version.replace("\n", " "),
-                "version_number": f"{_sys.version_info.major}.{_sys.version_info.minor}",
-                "architecture": f"{struct.calcsize('P') * 8}bit",
-                "conda": _os.path.isdir(_os.path.join(_sys.prefix, "conda-meta")),
-                "numpy": numpy,
-            }
-        )
-
-    # Metadata describes the live import environment and never prepares packages.
-    return _without_resolution(describe)
+    # The bridge can already request metadata during site processing. Once
+    # the import finder is installed, discovery must never prepare packages.
+    return _without_resolution(_describe)
 
 
-_mcp_console.conversion_metadata = _mcp_console_conversion_metadata
+_services.conversion_metadata = _mcp_console_conversion_metadata
 
 
 def _configure_process_backends(executable, configure_psutil, _sys=_sys):
@@ -1085,6 +1027,20 @@ def _configure_process_backends(executable, configure_psutil, _sys=_sys):
 
 
 _mcp_console._configure_backends = _configure_process_backends
+
+
+def _take_setup_interrupt(
+    _state=_mcp_console.__dict__,
+    _isinstance=_builtins.isinstance,
+    _interrupt=_builtins.KeyboardInterrupt,
+) -> bool:
+    if not _isinstance(_state.get("setup_error"), _interrupt):
+        return False
+    del _state["setup_error"]
+    return True
+
+
+_mcp_console.take_setup_interrupt = _take_setup_interrupt
 
 
 # The runtime runs with __main__ globals and private locals. Remember its code

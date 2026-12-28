@@ -77,6 +77,12 @@ pub(super) fn cell_language() -> Option<Language> {
     *CELL_LANGUAGE.lock().expect("cell language lock poisoned")
 }
 
+// SQL callbacks can enter either interpreter, including during driver setup.
+// Automatic package resolution stays off for the whole cell.
+pub(crate) fn in_sql_cell() -> bool {
+    matches!(cell_language(), Some(Language::Sql))
+}
+
 pub(crate) fn enabled() -> Languages {
     *ENABLED.get().expect("worker runtime configuration")
 }
@@ -267,8 +273,7 @@ pub(crate) fn resolve_r(
     use crate::r_environment::{ResolutionFailureKind, ResolutionOutcome};
     use crate::worker_protocol::RResolutionFailureKind;
 
-    // SQL callbacks can reenter R, but SQL evaluation does not resolve packages.
-    if matches!(cell_language(), Some(Language::Sql)) {
+    if in_sql_cell() {
         return Ok(ResolutionOutcome::Unavailable);
     }
     send_worker_message(&WorkerMessage::ResolveR { packages })?;

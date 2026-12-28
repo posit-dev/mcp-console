@@ -42,14 +42,15 @@ impl Context {
         on_started: &dyn Fn(ResolverStopHandle) -> Result<(), String>,
     ) -> Result<(Self, Discovery), String> {
         configure_installation(installation.as_ref())?;
-        let mode = if matches!(mode, Mode::Auto) {
-            if crate::local_runtime::Selection::r_is_present() {
-                Mode::R
-            } else {
+        let mode = match mode {
+            Mode::Auto | Mode::AutoInstalledR
+                if !crate::local_runtime::Selection::r_is_present() =>
+            {
                 Mode::PythonOnly
             }
-        } else {
-            mode
+            Mode::Auto => Mode::R,
+            Mode::AutoInstalledR => Mode::InstalledR,
+            Mode::R | Mode::ROnly | Mode::InstalledR | Mode::PythonOnly | Mode::Custom => mode,
         };
         let configured_python = std::env::var_os("RETICULATE_PYTHON");
         // An R-only session can still use uv to run ir, but it does not need
@@ -59,7 +60,7 @@ impl Context {
                 .as_deref()
                 .is_none_or(|python| python.is_empty() || python == OsStr::new("managed"));
         let configured_python = configured_python.and_then(|python| python.into_string().ok());
-        if !matches!(mode, Mode::R | Mode::ROnly) {
+        if !matches!(mode, Mode::R | Mode::ROnly | Mode::InstalledR) {
             let python =
                 resolver::ManagedPythonResolverConfiguration::capture().without_r_bootstrap();
             let has_uv = python.has_uv();
@@ -85,7 +86,8 @@ impl Context {
             ));
         }
         let python = resolver::ManagedPythonResolverConfiguration::capture();
-        let (bootstrap, rscript) = resolver::discover(&python, on_started)?;
+        let tooling = (!matches!(mode, Mode::InstalledR)).then_some(&python);
+        let (bootstrap, rscript) = resolver::discover(tooling, on_started)?;
         let home = rscript
             .parent()
             .and_then(std::path::Path::parent)

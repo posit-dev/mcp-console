@@ -7,6 +7,7 @@ use super::ManagedPython;
 
 use super::process::{ResolverOutput, ResolverProcess, ResolverStopHandle, resolver_command};
 
+const MATPLOTLIB_SOURCE: &str = include_str!("programs/matplotlib_cache.py");
 const PYTHON_PATH_SOURCE: &str = r#"
 import sys
 
@@ -239,7 +240,9 @@ where
         command.arg("--with").arg(package);
     }
     command
-        .args(["--", "python", "-c", PYTHON_PATH_SOURCE])
+        // Interpreter selection needs only sys.executable. Leave site hooks
+        // and optional imports to the separate preparation process.
+        .args(["--", "python", "-I", "-S", "-c", PYTHON_PATH_SOURCE])
         .arg(output_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -267,10 +270,16 @@ where
         command.env("MPLCONFIGDIR", cache);
     }
     command
-        .args(["-I", "-c", "import matplotlib.font_manager"])
+        .args(["-I", "-c", MATPLOTLIB_SOURCE])
+        .env(
+            "MCP_CONSOLE_MATPLOTLIB_RECIPE",
+            super::recipe_digest(MATPLOTLIB_SOURCE),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A failed or crashing optional import must not reject the selected
+    // interpreter. Cancellation and confirmed cleanup still apply.
     run_resolver_command(
         command,
         resolver,

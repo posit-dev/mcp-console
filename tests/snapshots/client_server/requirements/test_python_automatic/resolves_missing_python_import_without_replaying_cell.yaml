@@ -2,7 +2,13 @@
 !same-as automatic MCP initialization for this execution mode
 ---
 send:
-  r: automatic_python_r_state <- 42L
+  r: |
+    automatic_python_r_state <- 42L
+    setHook(packageEvent("duckdb", "onLoad"), function(...) {
+      reticulate::py_run_string(
+        "try:\n    import yaml12\nexcept ModuleNotFoundError as exc:\n    missing = str(exc)"
+      )
+    })
 result:
   content:
     - type: text
@@ -21,6 +27,7 @@ send:
   python: |
     import os
 
+    assert missing == "No module named 'yaml12'"
     automatic_python_object = {"answer": 42}
     automatic_python_pid = os.getpid()
 result:

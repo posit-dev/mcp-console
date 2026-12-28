@@ -1,0 +1,45 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    options(reticulate.python.afterInitialized = function() {
+      py_run_string("saved = r")
+      stop("attachment failed")
+    })
+    failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
+    print(failure)
+result:
+  content:
+    - type: text
+      text: |
+        Error in callback() : attachment failed
+        [1] "R/Python attachment is incomplete; restart required"
+  isError: false
+---
+send:
+  python: |
+    assert "ran" not in globals() and saved is r
+    print(assignment_error)
+    try:
+        saved["marker <- 42L"]
+    except RuntimeError as error:
+        print(error)
+result:
+  content:
+    - type: text
+      text: |
+        R/Python attachment is incomplete; restart required
+        R/Python attachment is incomplete; restart required
+  isError: false
+---
+send:
+  r: |
+    stopifnot(!exists("marker", envir = .GlobalEnv, inherits = FALSE))
+    tryCatch(reticulate::py_config(), error = conditionMessage)
+result:
+  content:
+    - type: text
+      text: |
+        [1] "R/Python attachment is incomplete; restart required"
+  isError: false

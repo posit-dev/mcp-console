@@ -83,7 +83,7 @@ impl Client {
         if current.requirements() == &retained_requirements && import_resolution.is_none() {
             self.ensure_generation(&generation)?;
             let inspected = request_resolver
-                .inspect_managed_python(&current, resolver)
+                .current_managed_python(&environment, &current, resolver)
                 .map_err(|failure| failure.into_message())?;
             return Ok((current, inspected));
         }

@@ -1306,16 +1306,21 @@ def test_restarts_after_python_bridge_failure(
     binary: Path, execution: Execution
 ) -> Transcript:
     with deferred_selection_client(binary, execution.serve()) as client:
+        # A bad discovery hint is retryable. Fail the bridge's check for a
+        # running interpreter instead. The error must supersede the preceding
+        # interrupt condition and trigger confirmed worker replacement.
         # fmt: r
         r = code(r"""
             python_worker_marker <- TRUE
-            Sys.setenv(RETICULATE_PYTHON = "/mcp-console-missing-python")
             invisible(suppressMessages(base::trace(
-              "py_discover_config",
-              tracer = quote(base::signalCondition(base::structure(
-                base::list(message = "synthetic interrupt", call = NULL),
-                class = c("interrupt", "condition")
-              ))),
+              "py_available",
+              tracer = quote({
+                base::signalCondition(base::structure(
+                  base::list(message = "synthetic interrupt", call = NULL),
+                  class = c("interrupt", "condition")
+                ))
+                base::stop("cannot determine whether Python is running", call. = FALSE)
+              }),
               print = FALSE,
               where = asNamespace("reticulate")
             )))
@@ -1325,11 +1330,7 @@ def test_restarts_after_python_bridge_failure(
         result = client.transcript[-1]["result"]
         assert result["isError"] is True
         bridge_failure = "Python bridge failed during R evaluation\n"
-        python_failure = (
-            "Error in py_discover_config(required_module, use_environment) : \n"
-            "  Python specified in RETICULATE_PYTHON "
-            "(/mcp-console-missing-python) does not exist\n"
-        )
+        python_failure = "Error: cannot determine whether Python is running\n"
         worker_failure = (
             "[worker sideband read failed: worker sideband closed]\n"
             "[worker exited with status 1]\n"

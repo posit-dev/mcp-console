@@ -1,0 +1,46 @@
+---
+scenario: First use of the R managed SQL connection.
+fixture: The R startup hook intercepts DuckDB connection setup (interrupt).
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  sql: COPY (SELECT 42 AS answer) TO 'pending.csv' (HEADER)
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL warmup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [active evaluation stopped by session restart request]
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        [idle]
+  isError: false
+---
+send:
+  sql: COPY (SELECT 42 AS answer) TO 'pending.csv' (HEADER)
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "SQL warmup> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  stdin: |
+    continue
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

@@ -2,6 +2,16 @@
 !same-as MCP initialization for this execution mode
 ---
 send:
+  r: >-
+    Sys.setenv(MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY = file.path(getwd(),
+    "unused"))
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
   session: default
 result:
   content:

@@ -7,7 +7,7 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
@@ -20,7 +20,8 @@ from support.assertions import (
 from support.checkpoints import FifoCheckpoint
 from support.processes import host_process_id, process_exists, stop_process_id
 from support.client import McpClient
-from support.execution import DIRECT, SANDBOXED, Execution, executions
+from support.control import ControlClient
+from support.execution import DIRECT, RUNTIME, SANDBOXED, Execution, executions
 from support.normalization import (
     code,
     normalize_python_resolution_error,
@@ -28,7 +29,8 @@ from support.normalization import (
 )
 from support.native import build_interposer
 from support.python import runtime_source_line, virtualenv_python
-from support.records import Transcript
+from support.python_startup import PYTHON_STARTUP
+from support.records import Transcript, TranscriptWithCompanions
 from support.snapshots import execution_snapshots
 from support.resolvers import (
     bare_runtime_environment,
@@ -42,7 +44,6 @@ from support.r import (
     r_test_environment,
 )
 from support.suites import run_this_suite
-from boundaries.client_server.python.test_environment import bootstrap_diagnostic
 from boundaries.client_server.sql.test_startup import captured_configuration, configure
 
 
@@ -153,6 +154,117 @@ def startup_client(
         with McpClient(binary, execution.serve(*arguments), environment) as client:
             client.initialize_and_list_tools()
             yield client
+
+
+@requires(R, command("uv"))
+@executions(RUNTIME)
+def test_site_hook_defers_managed_package_changes(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            outcome = r['tryCatch(reticulate::py_require("six"), error = conditionMessage)']
+        """)
+    with startup_client(
+        binary, execution, source, "--no-config", "-c", "python.managed.packages=[]"
+    ) as client:
+        client.expect(r="before <- reticulate::py_require()")
+        client.expect(
+            "Retry Python package changes after Python initialization completes\n",
+            python="print(outcome)",
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                path <- py_eval("__import__('os').pathsep.join(__import__('sys').path)")
+                stopifnot(
+                  identical(reticulate::py_config()$pythonpath, path),
+                  identical(reticulate::py_require(), before)
+                )
+                reticulate::py_require("six")
+                """),
+        )
+        client.expect("six\n", python="import six; print(six.__name__)")
+        return client.finish()
+
+
+@requires(R)
+@executions(DIRECT, SANDBOXED)
+def test_restart_during_site_hook_withholds_pending_code(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # A hook can handle the EOF from retirement and return normally.
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            assert int(builtins.r["sentinel"]) == 41
+            try:
+                input("startup> ")
+            except EOFError:
+                pass
+        """)
+    with startup_client(
+        binary,
+        execution,
+        source,
+        "--no-config",
+        "-c",
+        f"python={json.dumps(sys.executable)}",
+    ) as client:
+        for cell in ({"python": "print(123)"}, {"r": 'py_run_string("print(123)")'}):
+            client.expect(r="sentinel <- 41L")
+            client.expect(
+                '[input requested: "startup> "]\n[waiting for stdin]',
+                **cell,
+            )
+            client.expect(
+                "[active evaluation stopped by session restart request]\n"
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
+            client.expect("[1] FALSE\n", r='exists("sentinel", inherits = FALSE)')
+        return client.finish()
+
+
+@requires(R)
+@executions(DIRECT, SANDBOXED)
+def test_restart_during_attachment_withholds_waiting_r_call(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        writable = ("--writable-root", directory) if execution == SANDBOXED else ()
+        with McpClient(
+            binary, execution.serve(*writable), current_directory=root
+        ) as client:
+            client.initialize_and_list_tools()
+            client.expect(
+                # fmt: r
+                r=code("""
+                    options(reticulate.python.afterInitialized = function() {
+                      readline("attached> ")
+                    })
+                    """),
+            )
+            cell = """py_run_string("open('pending', 'w').close()")"""
+            client.expect(
+                '[input requested: "attached> "]\n[waiting for stdin]', r=cell
+            )
+            client.expect(
+                "[active evaluation stopped by session restart request]\n"
+                "[worker stopped: in-memory state lost]\n[starting new worker]\n[idle]",
+                control="restart",
+            )
+            assert not (root / "pending").exists()
+            client.expect(r=cell)
+            assert (root / "pending").is_file()
+            return client.finish()
 
 
 @requires(R, SQL, command("ir"))
@@ -318,6 +430,9 @@ def test_incompatible_reticulate_attached_by_r_profile(
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
         env = reticulate_146_environment(root, "invisible(reticulate::py_config())\n")
+        # Exercise attachment to a Console-owned interpreter. If an incompatible
+        # reticulate starts Python itself, the next case requires rejection.
+        config = configure(root, "python", PYTHON_STARTUP)
         with McpClient(
             binary,
             execution.serve(
@@ -339,6 +454,7 @@ def test_incompatible_reticulate_attached_by_r_profile(
                     "fixture": "The R profile initializes reticulate 1.46.0 with py_config()."
                 }
             )
+            client.transcript.append(captured_configuration(config))
             client.initialize_and_list_tools()
             client.expect(python="answer = 42")
             client.expect(
@@ -439,7 +555,7 @@ def test_incompatible_reticulate_started_python_before_console(
 def deferred_selection_client(
     binary: Path, serve: tuple[str, ...], *, r_requirements: tuple[str, ...] = ()
 ):
-    """Arrange the public retryable, uninitialized state for selection tests."""
+    """Keep R-side selection available without a preselected interpreter."""
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
         environment, rscript = r_test_environment()
@@ -466,23 +582,7 @@ def deferred_selection_client(
                 text=True,
             )
             environment["R_LIBS"] = os.pathsep.join(libraries.splitlines())
-        library = install_r_startup(
-            directory,
-            environment,
-            # fmt: r
-            code(f"""
-                if (!file.exists({json.dumps(str(directory / "interrupted"))})) {{
-                  options(reticulate.python.beforeInitialized = function() {{
-                    options(reticulate.python.beforeInitialized = NULL)
-                    readline("defer selection> ")
-                    stop(structure(
-                      list(message = "fixture bootstrap interrupt", call = NULL),
-                      class = c("interrupt", "condition")
-                    ))
-                  }})
-                }}
-                """),
-        )
+        library = install_r_startup(directory, environment, "")
         # The interactive startup restores the original package paths.
         # The noninteractive resolver must not discover reticulate there.
         environment = bare_runtime_environment(environment, library)
@@ -496,30 +596,6 @@ def deferred_selection_client(
             )
         with McpClient(binary, serve, environment, directory) as client:
             client.initialize_and_list_tools()
-            initialized = client.transcript.copy()
-            wait_for_evaluation_output(
-                client,
-                '[input requested: "defer selection> "]\n[waiting for stdin]',
-                "deferred selection fixture",
-                completion_timeout_seconds=client.response_timeout,
-                python="raise AssertionError('interrupted bootstrap ran setup cell')",
-                timeout_ms=0,
-            )
-            wait_for_evaluation_output(
-                client,
-                "Error: fixture bootstrap interrupt\n",
-                "deferred selection bootstrap interruption",
-                completion_timeout_seconds=client.response_timeout,
-                stdin="\n",
-            )
-            assert client.transcript[-1]["result"].get("isError") is not True
-            assert "AssertionError" not in last_result_text(client)
-            client.send(r="stopifnot(!reticulate::py_available(initialize = FALSE))")
-            assert last_result_text(client) == "[done]", client.transcript[-1]
-            # Mark from the controller so the sentinel survives private sandbox storage.
-            (directory / "interrupted").touch()
-            # Bootstrap arrangement is shared fixture setup, not this case's transcript.
-            client.transcript[:] = initialized
             yield client
 
 
@@ -700,6 +776,37 @@ def test_cancels_native_inspection_and_retries(
             stop_process_id(pid)
             ready.close()
             release.close()
+
+
+@executions(DIRECT, SANDBOXED)
+def test_retries_discovery_after_correcting_python_hint(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with deferred_selection_client(binary, execution.serve()) as client:
+        client.expect(
+            # fmt: r
+            r=code("""
+                retained <- 41L
+                Sys.unsetenv("RETICULATE_PYTHON")
+                Sys.setenv(RETICULATE_PYTHON_ENV = "./missing-venv")
+                """),
+        )
+        client.expect(
+            "Error: Python specified in RETICULATE_PYTHON_ENV (./missing-venv) does not exist\n",
+            python="never_run = True",
+        )
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(retained == 41L, !reticulate::py_available(initialize = FALSE))
+                Sys.unsetenv("RETICULATE_PYTHON_ENV")
+                Sys.setenv(RETICULATE_PYTHON = Sys.getenv("MCP_CONSOLE_TEST_PYTHON"))
+                """),
+        )
+        client.expect(
+            "42\n", python='assert "never_run" not in globals(); r.retained + 1'
+        )
+        return client.finish()
 
 
 @executions(DIRECT, SANDBOXED)
@@ -1042,12 +1149,27 @@ def test_r_first_runs_selection_callback_once(
               }
             )
             callback_calls <- 0L
+            replacement <- function() stop("selection callback repeated")
             options(reticulate.python.beforeInitialized = function() {
               callback_calls <<- callback_calls + 1L
+              options(reticulate.python.beforeInitialized = replacement)
               reticulate::use_python(expected_python, required = TRUE)
             })
+            json <- py_import("json")
             config <- reticulate::py_config()
-            stopifnot(callback_calls == 1L)
+            stopifnot(
+              callback_calls == 1L,
+              identical(config$forced, "use_python() function"),
+              identical(config$required_module, "json"),
+              identical(
+                normalizePath(config$required_module_path),
+                normalizePath(dirname(json$`__file__`))
+              )
+            )
+            stopifnot(identical(
+              getOption("reticulate.python.beforeInitialized"),
+              replacement
+            ))
             stopifnot(identical(normalizePath(config$python), expected_python))
             42L
             """)
@@ -1625,14 +1747,9 @@ def test_preserves_setup_after_r_initialization(
         return client.finish()
 
 
-@executions(DIRECT, SANDBOXED)
-def test_retries_managed_import_setup_after_interrupt(
+def managed_import_setup_client(
     binary: Path, execution: Execution
-) -> Transcript:
-    thread_line = runtime_source_line("self._thread = self._threading.get_ident()")
-    input_line = runtime_source_line(
-        "return readline(str(prompt))", filename="services.py"
-    )
+) -> AbstractContextManager[McpClient]:
     # The import finder captures its configuring thread after module defaults.
     # Interrupt that public threading call once, then retry without bootstrap.
     source = code("""
@@ -1652,23 +1769,78 @@ def test_retries_managed_import_setup_after_interrupt(
             return original_get_printoptions()
         np.get_printoptions = configure_thread_checkpoint
         """)
-    with startup_client(
+    return startup_client(
         binary, execution, source, "-c", "python.managed.resolution=implicit"
-    ) as client:
+    )
+
+
+def interrupt_managed_import_setup(client: McpClient) -> None:
+    thread_line = runtime_source_line("self._thread = self._threading.get_ident()")
+    input_line = runtime_source_line(
+        "return readline(str(prompt))", filename="services.py"
+    )
+    client.expect(
+        '[input requested: "Managed import setup> "]\n[waiting for stdin]',
+        python="raise AssertionError('interrupted setup ran the cell')",
+        timeout_ms=0,
+    )
+    wait_for_evaluation_output(
+        client,
+        "Traceback (most recent call last):\n"
+        f'  File "<string>", line {thread_line}, in configure\n'
+        '  File "<setup checkpoint>", line 9, in configuring_thread\n'
+        f'  File "<string>", line {input_line}, in _console_input\n'
+        "KeyboardInterrupt\n",
+        "managed import setup interruption",
+        control="interrupt",
+    )
+
+
+@requires(R, SQL, command("uv"))
+@executions(RUNTIME)
+def test_retries_managed_setup_after_reverting_prepared_packages(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with managed_import_setup_client(binary, execution) as client:
+        client.expect(r="worker <- Sys.getpid(); original <- py_require()$packages")
+        client.expect(sql="CREATE TEMP TABLE retained AS SELECT 42 AS answer")
+        client.expect("[prepared]", requirements={"python": ["six"]})
         client.expect(
-            '[input requested: "Managed import setup> "]\n[waiting for stdin]',
-            python="raise AssertionError('interrupted setup ran the cell')",
-            timeout_ms=0,
+            # fmt: r
+            r=code("""
+                stopifnot("six" %in% py_require()$packages)
+                py_require("six", action = "remove")
+                stopifnot(identical(py_require()$packages, original))
+                """),
         )
-        wait_for_evaluation_output(
-            client,
-            "Traceback (most recent call last):\n"
-            f'  File "<string>", line {thread_line}, in configure\n'
-            '  File "<setup checkpoint>", line 9, in configuring_thread\n'
-            f'  File "<string>", line {input_line}, in _console_input\n'
-            "KeyboardInterrupt\n",
-            "managed import setup interruption",
-            control="interrupt",
+        interrupt_managed_import_setup(client)
+        client.expect(python="assert id(runtime_identity) == runtime_identity_id")
+        client.expect(
+            # fmt: r
+            r=code("""
+                stopifnot(
+                  identical(worker, Sys.getpid()),
+                  identical(py_require()$packages, original)
+                )
+                """),
+        )
+        client.expect(
+            "# A tibble: 1 × 1\n   answer\n  <int32>\n1      42\n",
+            sql="SELECT * FROM retained",
+        )
+        return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
+def test_retries_managed_import_setup_after_interrupt(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with managed_import_setup_client(binary, execution) as client:
+        interrupt_managed_import_setup(client)
+        client.expect(
+            "Retry Python package changes after Python initialization completes",
+            expected_error=True,
+            requirements={"python": ["six"]},
         )
         client.send(
             python="import yaml12; assert id(runtime_identity) == runtime_identity_id; print('managed import setup retried')"
@@ -1767,11 +1939,70 @@ def test_retries_matplotlib_setup_after_interrupt(
 
 
 @executions(DIRECT, SANDBOXED)
-def test_reports_matplotlib_setup_error_once(
+@requires(R)
+def test_reports_r_first_setup_error_without_replaying_hooks(
     binary: Path, execution: Execution
 ) -> Transcript:
+    # fmt: python
     source = code("""
         import sys
+
+        startup_count = globals().get("startup_count", 0) + 1
+        runtime_identity = object()
+        runtime_identity_id = id(runtime_identity)
+
+
+        class FailingPyplot:
+            def show(self, *args):
+                pass
+
+            def __setattr__(self, name: str, value: object) -> None:
+                sys.modules.pop("matplotlib.pyplot")
+                raise ValueError("R-first plotting setup failed")
+
+
+        FailingPyplot.show.__module__ = "matplotlib.pyplot"
+        sys.modules["matplotlib.pyplot"] = FailingPyplot()
+        """)
+    with startup_client(binary, execution, source) as client:
+        client.expect(
+            "R-first setup error retained\n",
+            # fmt: r
+            r=code("""
+                failure <- tryCatch(reticulate::py_config(), error = identity)
+                stopifnot(
+                  inherits(failure, "python.builtin.ValueError"),
+                  grepl(
+                    "R-first plotting setup failed",
+                    conditionMessage(failure),
+                    fixed = TRUE
+                  )
+                )
+                second <- tryCatch(reticulate::py_config(), error = conditionMessage)
+                stopifnot(identical(
+                  second,
+                  "R/Python attachment is incomplete; restart required"
+                ))
+                cat("R-first setup error retained\\n")
+                """),
+        )
+        client.expect(
+            "Python setup retried without replaying hooks\n",
+            # fmt: python
+            python=code("""
+                assert startup_count == 1
+                assert id(runtime_identity) == runtime_identity_id
+                print("Python setup retried without replaying hooks")
+                """),
+        )
+        return client.finish()
+
+
+def failing_matplotlib_setup() -> str:
+    # fmt: python
+    return code("""
+        import sys
+
 
         class FailingPyplot:
             def show(self, *args):
@@ -1781,19 +2012,168 @@ def test_reports_matplotlib_setup_error_once(
                 sys.modules.pop("matplotlib.pyplot")
                 raise ValueError("matplotlib setup failed")
 
+
         FailingPyplot.show.__module__ = "matplotlib.pyplot"
         sys.modules["matplotlib.pyplot"] = FailingPyplot()
         runtime_identity = object()
         runtime_identity_id = id(runtime_identity)
         """)
-    with startup_client(binary, execution, source) as client:
-        output = bootstrap_diagnostic(client, "ValueError: matplotlib setup failed\n")
+
+
+@requires(R)
+@executions(RUNTIME)
+def test_nested_attachment_failure_withholds_waiting_r_call(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            try:
+                builtins.r["1L"]
+            except RuntimeError:
+                try:
+                    r.marker = 41
+                except RuntimeError as error:
+                    assignment_error = str(error)
+        """)
+    with startup_client(
+        binary, execution, source, selected_python=sys.executable
+    ) as client:
+        client.expect(
+            "Error in callback() : attachment failed\n"
+            '[1] "R/Python attachment is incomplete; restart required"\n',
+            # fmt: r
+            r=code("""
+                options(reticulate.python.afterInitialized = function() {
+                  py_run_string("saved = r")
+                  stop("attachment failed")
+                })
+                failure <- tryCatch(py_run_string("ran = True"), error = conditionMessage)
+                print(failure)
+                """),
+        )
+        client.expect(
+            "R/Python attachment is incomplete; restart required\n" * 2,
+            # fmt: python
+            python=code("""
+                assert "ran" not in globals() and saved is r
+                print(assignment_error)
+                try:
+                    saved["marker <- 42L"]
+                except RuntimeError as error:
+                    print(error)
+                """),
+        )
+        client.expect(
+            '[1] "R/Python attachment is incomplete; restart required"\n',
+            # fmt: r
+            r=code("""
+                stopifnot(!exists("marker", envir = .GlobalEnv, inherits = FALSE))
+                tryCatch(reticulate::py_config(), error = conditionMessage)
+                """),
+        )
+        return client.finish()
+
+
+@requires(R)
+@executions(RUNTIME)
+def test_r_retries_setup_after_successful_nested_attachment(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # fmt: python
+    source = code("""
+        import builtins
+        import sys
+
+        if "_mcp_console_services" in sys.modules:
+            assert int(builtins.r["41L"]) == 41
+        """)
+    source += "\n" + failing_matplotlib_setup()
+    with startup_client(
+        binary, execution, source, selected_python=sys.executable
+    ) as client:
+        client.expect(
+            # fmt: r
+            r=code("""
+                calls <- 0L
+                options(reticulate.python.afterInitialized = function() calls <<- calls + 1L)
+                failure <- tryCatch(reticulate::py_config(), error = identity)
+                stopifnot(
+                  inherits(failure, "python.builtin.ValueError"),
+                  identical(reticulate::py_last_error()$value, "matplotlib setup failed"),
+                  calls == 1L
+                )
+                """),
+        )
+        client.expect("[1] 42\n", r='py_eval("40 + 2")')
+        client.expect("[1] 1\n", r="calls")
+        client.expect("True\n", python="id(runtime_identity) == runtime_identity_id")
+        return client.finish()
+
+
+@executions(DIRECT, SANDBOXED)
+def test_reports_matplotlib_setup_error_once(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with startup_client(binary, execution, failing_matplotlib_setup()) as client:
+        output = wait_for_evaluation_output(
+            client,
+            None,
+            "first Python use reports plotting setup failure",
+            completion_timeout_seconds=client.response_timeout,
+            python="pass",
+        )
         assert output.startswith("Traceback (most recent call last):\n"), output
         assert output.count("ValueError: matplotlib setup failed\n") == 1, output
         assert output.endswith("ValueError: matplotlib setup failed\n"), output
         client.send(python="assert id(runtime_identity) == runtime_identity_id; 42")
         assert last_result_text(client) == "42\n", client.transcript[-1]
         return client.finish()
+
+
+@requires(POSIX, SQL)
+@executions(RUNTIME)
+def test_sql_reports_python_setup_failure_to_control(
+    binary: Path, execution: Execution
+) -> TranscriptWithCompanions:
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+        endpoint = Path(directory) / "control.sock"
+        with (
+            startup_client(
+                binary,
+                execution,
+                failing_matplotlib_setup(),
+                "--no-config",
+                "--control-socket",
+                str(endpoint),
+                "-c",
+                "r.enabled=false",
+                "-c",
+                "python=" + json.dumps(sys.executable),
+            ) as client,
+            ControlClient(endpoint) as control,
+        ):
+            failed = control.request(
+                op="evaluate",
+                language="sql",
+                code="SELECT 42",
+                busy="wait",
+                wait_ms=30000,
+            )
+            assert failed["result"]["execution_error"] == {
+                "ename": "PythonInitializationError",
+                "evalue": "Python initialization did not complete",
+                "traceback": [],
+            }, failed
+            client.expect(
+                "42\n", python="assert id(runtime_identity) == runtime_identity_id; 42"
+            )
+            return TranscriptWithCompanions(
+                client.finish(), {"control.yaml": control.transcript}
+            )
 
 
 @executions(DIRECT, SANDBOXED)

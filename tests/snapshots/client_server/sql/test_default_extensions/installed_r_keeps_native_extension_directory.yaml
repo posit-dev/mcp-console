@@ -1,0 +1,15 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    DBI::dbGetQuery(
+      .console$sql_connection(),
+      "SELECT current_setting('extension_directory') AS path"
+    )$path
+result:
+  content:
+    - type: text
+      text: |
+        [1] ""
+  isError: false

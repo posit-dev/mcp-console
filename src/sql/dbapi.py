@@ -116,7 +116,7 @@ def sql_connection(connection: object = _UNSET) -> object:
         if _connection is None:
             if not _native_enabled:
                 return _services.r_sql_connection()
-            _connection = _ensure_managed_connection()
+            _ensure_native_connection()
         return _connection
 
     if connection is None:
@@ -125,6 +125,10 @@ def sql_connection(connection: object = _UNSET) -> object:
         _r_selected = False
         _connection = None
         _restore_managed = True
+        # If a hook claimed the connection being opened, its reset needs a
+        # separate default for the getter or query already waiting for it.
+        if _opening_claims and _managed_connection is None:
+            _ensure_native_connection()
         return None
 
     if type(connection) is _services.r_capsule_type:
@@ -135,9 +139,11 @@ def sql_connection(connection: object = _UNSET) -> object:
     _validate_connection(connection)
     _services.close_r_sql_result()
     _invalidate_result()
-    _r_selected = False
-    _connection = connection
-    _restore_managed = False
+    with _opening_lock:
+        _connection = connection
+        _r_selected = _restore_managed = False
+        if _opening_count:
+            _opening_claims.append(connection)
     return None
 
 
@@ -386,95 +392,97 @@ def take_managed_restore_request():
 # their connection setup below the R-present adapter so its traceback lines
 # remain stable in public transcripts.
 import os as _os
+import threading as _threading
 
 _native_enabled = False
-_native_extension_directory = None
 _managed_connection = None
+_opening_lock = _threading.RLock()
+_opening_count = 0
+_opening_claims: list[object] = []
 
 
 def enable_native() -> None:
-    global _native_enabled, _native_extension_directory
+    global _native_enabled
 
     _native_enabled = True
-    _native_extension_directory = _os.environ.get(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY", ""
-    )
 
 
-def _ensure_managed_connection():
+def _ensure_native_connection() -> None:
+    global _connection, _opening_count, _opening_claims
+
+    # Driver hooks can nest opens or overlap them on different threads.
+    # Share claims until the last open finishes, without locking driver calls.
+    with _opening_lock:
+        opening = _managed_connection is None
+        if opening:
+            _opening_count += 1
+    if opening:
+        try:
+            _open_native_connection()
+        finally:
+            retired = None
+            with _opening_lock:
+                _opening_count -= 1
+                if not _opening_count:
+                    retired, _opening_claims = _opening_claims, []
+            # Drop even on exceptional exits, with finalizers outside the lock.
+            del retired
+    with _opening_lock:
+        if _connection is None:
+            _connection = _managed_connection
+
+
+def _open_native_connection() -> None:
     global _managed_connection
 
-    if _managed_connection is None:
-        try:
-            import duckdb
-        except ImportError as error:
-            message = (
-                "DuckDB is unavailable; add duckdb with requirements.python and control: restart "
-                "in a managed session, install it before starting a selected Python environment, "
-                "or select a DB-API connection with _console.sql_connection(connection)"
-            )
-            raise RuntimeError(message) from error
-        config = {
-            "extension_directory": _native_extension_directory,
-            "python_enable_replacements": "false",
-        }
-        # Only the sandbox's managed mode owns DuckDB temporary storage.
-        # Other modes retain DuckDB's ordinary storage settings and lifetime.
-        if (storage := _services.managed_duckdb_directory()) is not None:
-            config["secret_directory"] = _os.path.join(storage, "stored-secrets")
-            config["temp_directory"] = _os.path.join(storage, "spill")
-        connection = duckdb.connect(":memory:", config=config)
-        try:
-            connection.execute("SET enable_progress_bar = false")
-        except BaseException:
-            try:
-                connection.close()
-            except BaseException:
-                _traceback.print_exc()
-            raise
-        _managed_connection = connection
-    return _managed_connection
-
-
-def initialize_managed_connection() -> None:
     try:
-        import importlib.metadata
-        import importlib.util
-
-        specification = importlib.util.find_spec("duckdb")
-        if specification is None or not specification.submodule_search_locations:
-            return
-        try:
-            distribution = importlib.metadata.distribution("duckdb")
-        except importlib.metadata.PackageNotFoundError:
-            return
-        path = _os.path.realpath(distribution.locate_file("duckdb"))
-        # A workspace package can shadow an installed optional provider. Bootstrap
-        # must not execute that candidate or enter managed missing-import resolution.
-        if list(map(_os.path.realpath, specification.submodule_search_locations)) != [
-            path
-        ]:
-            return
-        _runtime.without_automatic_resolution(_ensure_managed_connection)
-    except KeyboardInterrupt:
-        raise
+        import duckdb
+    except ImportError as error:
+        message = (
+            "DuckDB is unavailable; add duckdb with requirements.python and control: restart "
+            "in a managed session, install it before starting a selected Python environment, "
+            "or select a DB-API connection with _console.sql_connection(connection)"
+        )
+        raise RuntimeError(message) from error
+    config = {
+        "extension_directory": _services.duckdb_extension_directory(),
+        "python_enable_replacements": "false",
+    }
+    # Only the sandbox's managed mode owns DuckDB temporary storage.
+    # Other modes retain DuckDB's ordinary storage settings and lifetime.
+    if (storage := _services.managed_duckdb_directory()) is not None:
+        config["secret_directory"] = _os.path.join(storage, "stored-secrets")
+        config["temp_directory"] = _os.path.join(storage, "spill")
+    connection = duckdb.connect(":memory:", config=config)
+    # Even SET would replace unread rows on a hook's selected connection.
+    if _claimed(connection):
+        return
+    try:
+        connection.execute("SET enable_progress_bar = false")
     except BaseException:
-        _traceback.print_exc()
+        _discard_failed_connection(connection)
+        raise
+    # Setup itself can run a hook that claims the connection.
+    with _opening_lock:
+        if _claimed(connection):
+            return
+        if _managed_connection is None:
+            _managed_connection = connection
+            return
+    connection.close()
 
 
 def _select_native_connection():
-    global _connection
-
     if not _native_enabled:
         return False
     try:
-        _connection = _ensure_managed_connection()
+        _ensure_native_connection()
     except Exception as error:
         rendered = _traceback.TracebackException.from_exception(error)
         _services.report_execution_error(error, str(rendered))
         print(f"Error: {rendered}")
         return False
-    return True
+    return not _services.is_shutting_down()  # A hook may have handled EOF.
 
 
 def initialize_connection(source: str) -> int:
@@ -506,6 +514,20 @@ def initialize_connection(source: str) -> int:
 
 def r_connection_selected() -> bool:
     return _r_selected and not _restore_managed
+
+
+def _claimed(connection: object) -> bool:
+    return connection is _managed_connection or any(
+        connection is previous for previous in _opening_claims
+    )
+
+
+def _discard_failed_connection(connection: object) -> None:
+    if not _claimed(connection):
+        try:
+            connection.close()
+        except BaseException:
+            _traceback.print_exc()
 
 
 def _clear_duckdb_result(connection: object) -> None:

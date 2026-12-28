@@ -282,6 +282,7 @@ fn run_server(
     if (!enabled.python || !enabled.sql) && (worker.is_some() || relay.is_some()) {
         return Err("disabling Python or SQL requires the built-in worker and relay".into());
     }
+    let host_cache = matches!(cache, Some(settings::Cache::Host));
     let sandbox = server::SandboxConfiguration {
         no_sandbox,
         profile,
@@ -315,6 +316,7 @@ fn run_server(
         sandbox,
         worker_client::BuiltinSettings {
             enabled,
+            host_cache,
             python,
             r: r.unwrap_or_default(),
             startup,

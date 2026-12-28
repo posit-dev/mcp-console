@@ -15,6 +15,7 @@ pub(crate) struct BuiltinSettings {
     pub python: Option<crate::settings::PythonChoice>,
     pub startup: Option<Startup>,
     pub languages: Option<crate::cell::Languages>,
+    pub host_cache: bool,
 }
 
 /// The connection retains successful choices, never a session or a live resolver.
@@ -125,6 +126,7 @@ impl ClientConfiguration {
             python,
             startup: startup_source,
             languages: visibility,
+            host_cache,
         } = settings;
         let python_configured = python.is_some();
         let mut startup = super::environment::StartupRequirements {
@@ -170,7 +172,7 @@ impl ClientConfiguration {
         let bare_python = existing_python
             .clone()
             .map_or(PythonEnvironment::Ambient, PythonEnvironment::UserSelected);
-        let inspect_explicit = python_configured || (cfg!(windows) && !skip_python);
+        let prepare_r = r_settings.resolution.prepares_startup();
         let program = std::env::current_exe()
             .map_err(|error| format!("failed to locate the R worker executable: {error}"))?;
         let launch = Launch {
@@ -223,6 +225,12 @@ impl ClientConfiguration {
             let (preparation, snapshot) = Preparation::open_local(
                 if !enabled.r {
                     Mode::PythonOnly
+                } else if !prepare_r {
+                    if skip_python {
+                        Mode::InstalledR
+                    } else {
+                        Mode::AutoInstalledR
+                    }
                 } else if skip_python {
                     Mode::ROnly
                 } else {
@@ -285,7 +293,6 @@ impl ClientConfiguration {
             }
         };
         let python_only = r_home.is_none();
-        let prepare_r = r_settings.resolution.prepares_startup();
         let python_resolver = crate::resolver::execution::PythonConfiguration {
             preparation: preparation.clone(),
             has_uv: discovery
@@ -339,9 +346,12 @@ impl ClientConfiguration {
             python: None,
             automatic_python_resolution: startup.python.resolution.permits_implicit_additions(),
         };
+        // Unix workers with R capture the launch path before R startup and
+        // inspect it under worker policy on first use. Standalone Python and
+        // Windows retain their shared discovery-time inspection.
         if let Some(cached) = cached {
             runtime.python = cached.python.clone();
-        } else if (inspect_explicit || python_only)
+        } else if (python_only || (cfg!(windows) && !skip_python))
             && !matches!(python, Some(PythonEnvironment::Pending(_)))
         {
             let explicit = existing_python.or_else(|| {
@@ -410,7 +420,19 @@ impl ClientConfiguration {
             },
             packages,
         );
-        configuration.duckdb_extension_directory = duckdb_extension_directory;
+        // Installed providers keep DuckDB's native default unless a host
+        // directory was selected. Only preparation uses resolver defaults.
+        if configuration.dynamic_resolution
+            || configuration.python_preparation
+            || ((no_sandbox || host_cache)
+                && crate::settings::environment_path(
+                    &resolver_settings,
+                    crate::local_runtime::DUCKDB_EXTENSION_DIRECTORY,
+                )
+                .is_some())
+        {
+            configuration.duckdb_extension_directory = duckdb_extension_directory;
+        }
         configuration.resolver_settings = resolver_settings;
         configuration.resolver_preparation = Mutex::new(Some(preparation));
         configuration.startup_source = startup_source;

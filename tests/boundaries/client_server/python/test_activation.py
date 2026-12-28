@@ -1121,6 +1121,10 @@ def test_retries_interrupted_startup_probe_with_live_r_and_sql(
                     r=code(r"""
                         startup_worker_pid <- Sys.getpid()
                         startup_r_state <- 42L
+                        attachments <- 0L
+                        options(reticulate.python.afterInitialized = function() {
+                          attachments <<- attachments + 1L
+                        })
                         stopifnot(!reticulate::py_available(initialize = FALSE))
                         cat(tempfile("ready-"), tempfile("release-"), tempfile("pid-"), sep = "\n")
                         """)
@@ -1195,6 +1199,14 @@ def test_retries_interrupted_startup_probe_with_live_r_and_sql(
                 client.send(r="reticulate::py_run_string(\"print('initialized')\")")
                 assert last_result_text(client) == "initialized\n", last_result_text(
                     client
+                )
+                client.expect(
+                    "[1] 42\n",
+                    # fmt: r
+                    r=code("""
+                        stopifnot(attachments == 1L)
+                        py_eval("int(r.startup_r_state)")
+                        """),
                 )
                 return client.finish()[3:]
         finally:

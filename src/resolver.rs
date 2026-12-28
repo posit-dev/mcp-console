@@ -49,6 +49,17 @@ pub(crate) mod result_file;
 #[cfg(not(any(unix, windows)))]
 mod unsupported;
 
+/// A change to an embedded preparation program invalidates its on-disk receipts.
+#[cfg(any(unix, windows))]
+fn recipe_digest(source: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+
+    Sha256::digest(source.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 pub(crate) fn find_path_entry(program: &str) -> Option<std::path::PathBuf> {
     #[cfg(windows)]
     let native_program = if std::path::Path::new(program).extension().is_none() {

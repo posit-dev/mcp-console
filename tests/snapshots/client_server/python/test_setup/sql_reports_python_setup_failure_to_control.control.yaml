@@ -1,0 +1,26 @@
+---
+request:
+  id: "1"
+  op: evaluate
+  language: sql
+  code: SELECT 42
+  busy: wait
+  wait_ms: 30000
+response:
+  id: "1"
+  result:
+    resultType: complete
+    content:
+      - type: text
+        text: |
+          Traceback (most recent call last):
+            File "<string>", line 1000, in _mcp_console_configure_module_defaults
+            File "<string>", line 964, in apply
+            File "<string>", line 591, in _mcp_console_install_matplotlib_show
+            File "<setup checkpoint>", line 10, in __setattr__
+          ValueError: matplotlib setup failed
+    isError: false
+    execution_error:
+      ename: PythonInitializationError
+      evalue: Python initialization did not complete
+      traceback: []

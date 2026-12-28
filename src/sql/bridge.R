@@ -3,6 +3,7 @@ base::local(
     managed_connection <- NULL
     rendering_connection <- NULL
     selected_connection <- NULL
+    opening_claims <- NULL
     last_result <- NULL
     result_epoch <- 0
     source <- NULL
@@ -27,8 +28,14 @@ base::local(
     )
 
     open_connection <- function(config = list()) {
-      config$extension_directory <- Sys.getenv(
-        "MCP_CONSOLE_DUCKDB_EXTENSION_DIRECTORY"
+      # A reset changes selection without returning ownership. Nested opens
+      # share these references only until the outer driver call finishes.
+      if (is.null(opening_claims)) {
+        on.exit(opening_claims <<- NULL)
+        opening_claims <<- list(selected_connection)
+      }
+      config$extension_directory <- .Call(
+        "mcp_console_duckdb_extension_directory"
       )
       storage <- .Call("mcp_console_managed_duckdb_directory")
       if (is.null(storage)) {
@@ -43,30 +50,51 @@ base::local(
           environment_scan = TRUE
         )
       )
+      claimed <- function() {
+        identical(connection, managed_connection) ||
+          any(vapply(opening_claims, identical, logical(1L), y = connection))
+      }
+      # Even SET can replace unread results. A driver hook can also claim
+      # the connection during setup, including when setup fails.
+      if (claimed()) {
+        return(NULL)
+      }
       complete <- FALSE
-      on.exit({
-        if (!complete) {
-          tryCatch(
-            DBI::dbDisconnect(connection),
-            error = function(condition) {
-              cat(
-                "Error closing SQL connection: ",
-                conditionMessage(condition),
-                "\n",
-                sep = ""
-              )
-            }
-          )
-        }
-      })
+      on.exit(
+        {
+          if (!complete && !claimed()) {
+            tryCatch(
+              DBI::dbDisconnect(connection),
+              error = function(condition) {
+                cat(
+                  "Error closing SQL connection: ",
+                  conditionMessage(condition),
+                  "\n",
+                  sep = ""
+                )
+              }
+            )
+          }
+        },
+        add = TRUE,
+        after = FALSE
+      )
       DBI::dbExecute(connection, "SET enable_progress_bar = false")
       complete <- TRUE
-      connection
+      if (!claimed()) connection
     }
 
     ensure_managed_connection <- function() {
       if (is.null(managed_connection)) {
-        managed_connection <<- open_connection()
+        connection <- open_connection()
+        # A load hook may already have obtained and used the managed catalog.
+        if (!is.null(connection)) {
+          if (is.null(managed_connection)) {
+            managed_connection <<- connection
+          } else {
+            DBI::dbDisconnect(connection)
+          }
+        }
       }
       invisible(managed_connection)
     }
@@ -78,39 +106,44 @@ base::local(
         rendering_connection <<- open_connection(
           config = list(preserve_insertion_order = "true")
         )
+        if (is.null(rendering_connection)) {
+          stop("SQL result rendering requires a private DuckDB connection")
+        }
       }
       rendering_connection
     }
 
-    initialize_managed_connection <- function() {
-      tryCatch(
-        {
-          # Bare environments may omit the optional managed provider.
-          if (
-            !nzchar(system.file(package = "DBI")) ||
-              !nzchar(system.file(package = "duckdb"))
-          ) {
-            return(0L)
-          }
-          ensure_managed_connection()
-          1L
-        },
-        interrupt = function(condition) {
-          cat("\n")
-          -1L
-        },
-        error = function(condition) {
-          cat("Error: ", conditionMessage(condition), "\n", sep = "")
-          0L
-        }
-      )
-    }
-
-    ensure_connection <- function() {
-      if (is.null(selected_connection)) {
-        selected_connection <<- ensure_managed_connection()
+    select_r_connection <- function(connection) {
+      explicit <- !missing(connection)
+      if (!explicit && !is.null(selected_connection)) {
+        return(TRUE)
       }
-      selected_connection
+      if (!explicit || is.null(connection)) {
+        # A load hook can select or reset either provider. A newer selection
+        # wins even when an explicit reset triggered the first open.
+        epoch <- result_epoch
+        connection <- ensure_managed_connection()
+        if (epoch != result_epoch) {
+          return(FALSE)
+        }
+      } else if (
+        !inherits(connection, "DBIConnection") ||
+          !isTRUE(tryCatch(
+            DBI::dbIsValid(connection),
+            error = function(...) FALSE
+          ))
+      ) {
+        stop("`connection` must be a valid DBIConnection or NULL")
+      }
+      if (explicit) {
+        if (!is.null(opening_claims)) {
+          opening_claims[[length(opening_claims) + 1L]] <<- connection
+        }
+        close_last_result()
+        invisible(.Call("mcp_console_sql_use_r"))
+      }
+      selected_connection <<- connection
+      TRUE
     }
 
     python_sql <- function() {
@@ -145,7 +178,10 @@ base::local(
         if (.Call("mcp_console_sql_take_restore_request")) {
           selected_connection <<- NULL
         }
-        return(ensure_connection())
+        if (!select_r_connection()) {
+          return(sql_connection())
+        }
+        return(selected_connection)
       }
       if (inherits(connection, "python.builtin.object")) {
         # Handles saved by a failed hook require the same attachment check
@@ -157,22 +193,7 @@ base::local(
         }
         connection <- reticulate::py_to_r(connection)
       }
-      if (is.null(connection)) {
-        connection <- ensure_managed_connection()
-      } else {
-        if (
-          !inherits(connection, "DBIConnection") ||
-            !isTRUE(tryCatch(
-              DBI::dbIsValid(connection),
-              error = function(...) FALSE
-            ))
-        ) {
-          stop("`connection` must be a valid DBIConnection or NULL")
-        }
-      }
-      close_last_result()
-      invisible(.Call("mcp_console_sql_use_r"))
-      selected_connection <<- connection
+      select_r_connection(connection)
       invisible(NULL)
     }
 
@@ -857,7 +878,18 @@ base::local(
       on.exit(if (!complete) close_last_result())
       tryCatch(
         {
-          ensure_connection()
+          selected <- select_r_connection()
+          # A hook can return normally after retirement delivered EOF.
+          # Withhold the statement even when the hook changed providers.
+          if (.Call("mcp_console_is_shutting_down")) {
+            return(TRUE)
+          }
+          if (!selected) {
+            # Let the router dispatch to the hook's selection before sending
+            # the statement to any driver.
+            complete <- TRUE
+            return(FALSE)
+          }
           if (
             !isTRUE(tryCatch(
               DBI::dbIsValid(selected_connection),
@@ -881,7 +913,7 @@ base::local(
             render_preview(preview)
           }
           complete <- TRUE
-          NULL
+          TRUE
         },
         error = function(error) {
           message <- conditionMessage(error)

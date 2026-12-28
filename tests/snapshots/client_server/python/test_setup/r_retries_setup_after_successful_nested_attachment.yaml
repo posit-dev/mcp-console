@@ -1,0 +1,45 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: |
+    calls <- 0L
+    options(reticulate.python.afterInitialized = function() calls <<- calls + 1L)
+    failure <- tryCatch(reticulate::py_config(), error = identity)
+    stopifnot(
+      inherits(failure, "python.builtin.ValueError"),
+      identical(reticulate::py_last_error()$value, "matplotlib setup failed"),
+      calls == 1L
+    )
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  r: py_eval("40 + 2")
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  r: calls
+result:
+  content:
+    - type: text
+      text: |
+        [1] 1
+  isError: false
+---
+send:
+  python: id(runtime_identity) == runtime_identity_id
+result:
+  content:
+    - type: text
+      text: |
+        True
+  isError: false

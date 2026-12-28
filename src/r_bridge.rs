@@ -2,9 +2,18 @@ use std::ffi::{CStr, c_int};
 
 type TryEval = unsafe extern "C-unwind" fn(libr::SEXP, libr::SEXP, *mut c_int) -> libr::SEXP;
 
+// A first-use hook can return normally after retirement delivered EOF.
+// The R adapters check this before releasing the waiting operation.
+#[allow(clippy::result_large_err)]
+#[harp::register]
+pub extern "C-unwind" fn mcp_console_is_shutting_down() -> harp::Result<libr::SEXP> {
+    Ok(harp::object::RObject::from(crate::worker::is_shutting_down()).sexp)
+}
+
 /// A language outcome, separate from failures of the adapter itself.
 pub(crate) enum EvaluationOutcome {
     Complete,
+    NotHandled,
     Error(String),
     Interrupted,
 }
@@ -91,18 +100,25 @@ impl Bridge {
         })
     }
 
-    /// The adapter returns NULL on success or a condition message on failure.
-    /// An empty message remains a failure; interruption has its own outcome.
+    /// The adapter reports whether it handled the source, or a condition
+    /// message on failure. Even an empty message remains a failure.
     pub(crate) fn evaluate_outcome(&self, source: &str) -> Result<EvaluationOutcome, String> {
-        let value = self.evaluate_completed_with(source, |value| {
-            harp::object::r_null_or_try_into::<String>(harp::object::RObject::view(value))
-                .map_err(|error| error.to_string())
+        let outcome = self.evaluate_completed_with(source, |value| {
+            let value = harp::object::RObject::view(value);
+            if value.kind() == libr::LGLSXP {
+                bool::try_from(value).map(|handled| {
+                    if handled {
+                        EvaluationOutcome::Complete
+                    } else {
+                        EvaluationOutcome::NotHandled
+                    }
+                })
+            } else {
+                String::try_from(value).map(EvaluationOutcome::Error)
+            }
+            .map_err(|error| error.to_string())
         })?;
-        Ok(match value {
-            Some(None) => EvaluationOutcome::Complete,
-            Some(Some(message)) => EvaluationOutcome::Error(message),
-            None => EvaluationOutcome::Interrupted,
-        })
+        Ok(outcome.unwrap_or(EvaluationOutcome::Interrupted))
     }
 
     fn evaluate_completed_with<T>(

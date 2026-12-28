@@ -13,6 +13,10 @@ send:
   r: |
     startup_worker_pid <- Sys.getpid()
     startup_r_state <- 42L
+    attachments <- 0L
+    options(reticulate.python.afterInitialized = function() {
+      attachments <<- attachments + 1L
+    })
     stopifnot(!reticulate::py_available(initialize = FALSE))
     cat(tempfile("ready-"), tempfile("release-"), tempfile("pid-"), sep = "\n")
 result:
@@ -84,4 +88,15 @@ result:
     - type: text
       text: |
         initialized
+  isError: false
+---
+send:
+  r: |
+    stopifnot(attachments == 1L)
+    py_eval("int(r.startup_r_state)")
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
   isError: false

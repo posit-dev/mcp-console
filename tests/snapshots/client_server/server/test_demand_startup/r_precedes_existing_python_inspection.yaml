@@ -1,0 +1,30 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: answer <- 42L; answer
+result:
+  content:
+    - type: text
+      text: |
+        [1] 42
+  isError: false
+---
+send:
+  python: rejected = True
+result:
+  content:
+    - type: text
+      text: >
+        Error: selected Python inspection failed (exit status: 17): broken
+        environment
+  isError: false
+---
+send:
+  python: assert 'rejected' not in globals(); int(r['answer'])
+result:
+  content:
+    - type: text
+      text: |
+        42
+  isError: false

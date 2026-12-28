@@ -28,6 +28,15 @@ result:
 ---
 send:
   session: r
+  python: import sqlite3
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: r
   r: |
     managed <- .console$sql_connection()
     options(reticulate.python.beforeInitialized = function() {
@@ -51,10 +60,7 @@ result:
 ---
 send:
   session: r
-  python: |
-    import sqlite3
-
-    _console.sql_connection(sqlite3.connect(":memory:"))
+  python: _console.sql_connection(sqlite3.connect(":memory:"))
 result:
   content:
     - type: text
