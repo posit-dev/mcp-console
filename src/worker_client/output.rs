@@ -451,16 +451,12 @@ impl Response {
         self.is_error
     }
 
-    pub(super) fn push_notice(&mut self, message: impl Into<String>) {
-        self.push_notice_at(message, ResultOrigin::Call);
-    }
-
     pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
         self.preview.bind_call(origin);
     }
 
-    // The control channel can recover lifecycle status directly. It belongs
-    // to the connection even when a new cell collects the response.
+    // Discovery and lifecycle status belong to the connection even when
+    // the same response contains the first result from a new cell.
     pub(super) fn push_connection_notice(&mut self, message: impl Into<String>) {
         self.push_notice_at(message, ResultOrigin::Connection);
     }
