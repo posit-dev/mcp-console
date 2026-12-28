@@ -11,6 +11,7 @@ Keep a behavior-changing PR to one observable change.
 Aim for fewer than 500 added/deleted implementation lines, but prefer a coherent change to an artificial split; mechanical moves, tests, snapshots, and docs are exempt.
 
 Start behavior changes with a failing public regression.
+Use it to give reviewers [one example](docs/DEVELOPMENT.md#review-boundary) of what the caller should observe and what may vary.
 Establish an existing public baseline for internal refactors; do not test private helpers.
 Preserve generation ownership and confirmed-retirement barriers.
 Submitted code is shell-class capability; dependency preparation has a separate trust boundary and policy.
