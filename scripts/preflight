@@ -94,7 +94,8 @@ def main() -> None:
         test_python = TEST_PYTHON
         capabilities = {}
     else:
-        # uv may download a missing interpreter when a test actually runs.
+        # uv can select an installed +gil interpreter but its download
+        # catalog lists the standard build under the plain version.
         test_python = (
             query(
                 "test_python",
@@ -104,11 +105,14 @@ def main() -> None:
                 "--offline",
                 "--no-python-downloads",
                 TEST_PYTHON,
-                required=False,
             )
             if tools["uv"]["version"]
             else None
         )
+        if "test_python" in errors:
+            errors["test_python"] += (
+                "\nInstall the test interpreter with `uv python install 3.14`."
+            )
         sys.path.insert(0, str(ROOT / "tests"))
         from support.requirements import (
             FRESH_PROCFS,
