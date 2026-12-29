@@ -1100,7 +1100,7 @@ def test_native_openai_agents_waits_for_console_output(
 def test_chatlas_registers_on_existing_chat(
     binary: Path, execution: Execution
 ) -> Transcript:
-    from chatlas import ChatOpenAI
+    from chatlas import ChatOpenAI, ContentToolResult
 
     async def exercise():
         chat = ChatOpenAI(model="unused", api_key="unused")
@@ -1113,7 +1113,11 @@ def test_chatlas_registers_on_existing_chat(
             tools = chat.get_tools()
             assert len(tools) == 1
             tool = next(tool for tool in tools if tool.name == "send")
-            result = await tool.func(r="echo chatlas")
+            # Chatlas 0.24 made native MCP tools callable synchronously.
+            result = tool.func(r="echo chatlas")
+            if inspect.isawaitable(result):
+                result = await result
+            assert isinstance(result, ContentToolResult)
             return [{"name": tool.name, "value": result.value}]
         finally:
             await chat.cleanup_mcp_tools()
