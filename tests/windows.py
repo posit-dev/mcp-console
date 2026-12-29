@@ -2700,7 +2700,12 @@ class WindowsConsole(unittest.TestCase):
         self.assertIn("42", json.dumps(result))
 
     def test_bundle_junction_cannot_redirect_host_writes(self):
-        session = self.session()
+        session = Session(
+            python=sys.executable,
+            overrides=("r.enabled=false", "sql.enabled=false"),
+        )
+        self.addCleanup(session.close)
+        session.initialize()
         session.expect("ready", python="print('ready')")
         (notice,) = session.bundle_notices
         first = bundle_path(notice)
