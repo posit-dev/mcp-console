@@ -311,6 +311,8 @@ class Run:
         environment = os.environ | {RUN_ENV: str(self.path)}
         timings = None
         if self.record["command"][0] == "test" and name == "transcripts":
+            if binary := self.record.get("test_binary"):
+                environment["MCP_CONSOLE_TEST_BINARY"] = binary
             timings = self.directory / "case-timings.jsonl"
             timings.touch()
             environment["MCP_CONSOLE_TEST_TIMINGS"] = str(timings)
@@ -392,6 +394,7 @@ def main(
     *, native_selectors: list[str] | None = None, run_transcripts: bool = True
 ) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dev", action="store_true")
     parser.add_argument("mode", choices=("check", "check-core", "test", "run", "phase"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
@@ -499,13 +502,16 @@ def main(
     if options.mode == "test":
         tests = plans["test"]
         if not os.environ.get("MCP_CONSOLE_TEST_BINARY"):
+            flags = [] if WINDOWS else ["--release"]
+            if options.dev:
+                flags = ["--locked", "--config", "profile.dev.debug=0"]
             tests.append(
                 (
                     "build",
                     [
                         "cargo",
                         "build",
-                        *([] if WINDOWS else ["--release"]),
+                        *flags,
                         "--target-dir",
                         "target",
                     ],
@@ -545,7 +551,11 @@ def main(
 
     with ExitStack() as stack:
         stack.enter_context(checkout_owner(root))
-        run = None if options.mode == "run" else Run(root, sys.argv[1:])
+        run = (
+            None
+            if options.mode == "run"
+            else Run(root, [options.mode, *options.arguments])
+        )
         status = 1
         try:
             # Arm cancellation only inside the initial record's finalization
@@ -557,6 +567,9 @@ def main(
                 with command_process(options.arguments) as process:
                     status = wait_process(process)
                 raise SystemExit(128 - status if status < 0 else status)
+            if options.dev:
+                run.record["build_profile"] = "dev"
+                run.record["test_binary"] = str(root / "target/debug/mcp-console")
             run.capture_checkout()
             for step in plans[options.mode]:
                 if isinstance(step, list):

@@ -61,6 +61,11 @@ actions.add_argument("--locate", metavar="SELECTOR")
 parser.add_argument("--update", action="store_true")
 profiles = parser.add_mutually_exclusive_group()
 profiles.add_argument(
+    "--dev",
+    action="store_true",
+    help="use an incremental build for smoke or selected tests on Unix",
+)
+profiles.add_argument(
     "--quick",
     action="store_true",
     help="alias for the default smoke profile; explicit selectors keep their scope",
@@ -106,6 +111,13 @@ def parse_arguments() -> argparse.Namespace:
         parser.error("--jobs must be at least 1")
     if not math.isfinite(options.timeout) or options.timeout <= 0:
         parser.error("--timeout must be a positive finite number of seconds")
+    if options.dev:
+        if os.name == "nt":
+            parser.error("Windows already uses a debug build")
+        if options.update:
+            parser.error("--dev cannot be combined with --update")
+        if options.build and os.environ.get("MCP_CONSOLE_TEST_BINARY"):
+            parser.error("--dev cannot be combined with MCP_CONSOLE_TEST_BINARY")
     if options.locate is not None and options.update:
         parser.error("--locate cannot be combined with --update")
     if options.locate is not None and options.selectors:
@@ -344,6 +356,7 @@ class ProgressReporter:
     def __init__(
         self,
         *,
+        dev: bool,
         update: bool,
         full_update: bool,
         jobs: int,
@@ -352,6 +365,8 @@ class ProgressReporter:
         self.update = update
         self.full_update = full_update
         self.rerun = ["scripts/test"]
+        if dev:
+            self.rerun.append("--dev")
         if full_update:
             self.rerun.append("--full")
         if update:
@@ -816,7 +831,7 @@ def main() -> None:
         arguments = sys.argv[1:]
         arguments.remove("--build")
         # Re-enter through the shared owner only after metadata and arguments
-        # are valid. The execution child consumes the prepared release binary.
+        # are valid. The execution child consumes the prepared binary.
         if os.name == "nt":
             raise SystemExit(
                 subprocess.call(
@@ -833,6 +848,9 @@ def main() -> None:
             [
                 sys.executable,
                 str(root / "scripts/checkout_workflow.py"),
+                # Pass the parsed build choice to the owner. The original
+                # arguments still describe the run and its rerun command.
+                *(["--dev"] if options.dev else []),
                 "test",
                 *arguments,
             ],
@@ -849,6 +867,7 @@ def main() -> None:
         break
 
     reporter = ProgressReporter(
+        dev=options.dev,
         update=options.update,
         full_update=full_update,
         jobs=options.jobs,

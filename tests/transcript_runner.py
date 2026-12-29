@@ -441,7 +441,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             arguments, process.returncode, stdout, stderr
         )
 
-    def test_script_builds_and_uses_release_with_a_stale_debug_binary(self) -> None:
+    def test_script_builds_and_uses_the_requested_binary(self) -> None:
         environment = self.prepare_script()
         debug = self.root / "target" / "debug" / "mcp-console"
         debug.parent.mkdir()
@@ -451,22 +451,31 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             PUBLIC_SUITE
             # fmt: python
             + code("""
+                import os
+
+
                 def test_selected(binary: Path) -> list[dict[str, str]]:
-                    assert binary.read_text(encoding="utf-8") == "release"
+                    assert binary.read_text(encoding="utf-8") == os.environ["EXPECTED_PROFILE"]
                     return record(binary, "selected")
                 """),
             encoding="utf-8",
         )
-        result = subprocess.run(
-            ["scripts/test", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / "selected.marker").exists())
+        for flags, profile in (([], "release"), (["--dev"], "debug")):
+            with self.subTest(profile=profile):
+                result = subprocess.run(
+                    [
+                        "scripts/test",
+                        *flags,
+                        "client_server/server/test_tools::selected",
+                    ],
+                    cwd=self.root,
+                    env=environment | {"EXPECTED_PROFILE": profile},
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (self.root / "selected.marker").unlink()
 
     def test_script_uses_installed_binary_without_building(self) -> None:
         environment = self.prepare_script()
@@ -478,6 +487,16 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
         command.parent.mkdir()
         command.symlink_to(installed)
         environment["MCP_CONSOLE_TEST_BINARY"] = str(command)
+        conflict = subprocess.run(
+            ["scripts/test", "--dev", "client_server/server/test_tools::selected"],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("MCP_CONSOLE_TEST_BINARY", conflict.stderr)
         cargo = self.root / "commands" / "cargo"
         cargo.write_text("#!/bin/sh\nexit 91\n", encoding="utf-8")
         self.suite.write_text(
@@ -662,6 +681,8 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
         for arguments, status, expected in (
             (("--help",), 0, "usage: scripts/test"),
             (("--quick", "--full"), 2, "not allowed with argument"),
+            (("--dev", "--full"), 2, "not allowed with argument"),
+            (("--dev", "--update", suite), 2, "cannot be combined"),
             (("--list",), 0, f"{suite}::selected"),
             (("--locate", f"{suite}::selected"), 0, "source: tests/boundaries/"),
             (("--execution", "direct"), 2, "execution modes"),
@@ -1932,7 +1953,7 @@ runner: orphan
 runner: mismatch
 ...
 """)
-        for profile in ([], ["--quick"], ["--full"]):
+        for profile in ([], ["--quick"], ["--full"], ["--dev"]):
             with self.subTest(profile=profile):
                 arguments = [
                     "--timeout",
@@ -1941,6 +1962,8 @@ runner: mismatch
                 ]
                 result = self.run_runner(*profile, *arguments)
                 self.assertNotEqual(result.returncode, 0)
+                if profile == ["--dev"]:
+                    arguments.insert(0, "--dev")
                 self.assertIn(
                     f"rerun: scripts/test {shlex.join(arguments)}", result.stderr
                 )
