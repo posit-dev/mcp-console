@@ -98,7 +98,9 @@ def validate_r(paths: list[str], rscript: str) -> list[str]:
       tryCatch(
         parse(file = path, keep.source = TRUE),
         error = function(e) {
-          message(conditionMessage(e))
+          detail <- conditionMessage(e)
+          if (!grepl(path, detail, fixed = TRUE)) detail <- paste0(path, ": ", detail)
+          message(detail)
           status <<- 1L
         }
       )

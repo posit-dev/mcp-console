@@ -54,6 +54,11 @@ R = Requirement(
     ),
     "requires R_HOME or R on PATH",
 )
+RSCRIPT = Requirement(
+    "Rscript",
+    bool(os.environ.get("R_HOME")) or shutil.which("Rscript") is not None,
+    "requires R_HOME or Rscript on PATH",
+)
 SANDBOX = Requirement(
     "sandbox",
     sys.platform in {"darwin", "linux"},

@@ -29,7 +29,7 @@ from pathlib import Path
 from support.ci import step_command
 from support.normalization import code
 from support.python import python_script_header
-from support.requirements import R
+from support.requirements import RSCRIPT
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "release.py"
@@ -3810,12 +3810,14 @@ class RuntimeSourceValidationTests(unittest.TestCase):
                 result.stderr, "selected R syntax checker rejected source\n"
             )
 
-    @unittest.skipUnless(R.available, R.reason)
+    @unittest.skipUnless(RSCRIPT.available, RSCRIPT.reason)
     def test_reports_all_r_syntax_errors_in_path_order(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             script = self.copy_validator(root)
             (root / "src/python/bridge.R").write_text("x <- 1\n1 + )\n")
+            # Empty identifiers produce an R error without a source location.
+            (root / "src/r_environment/bridge.R").write_text("`` <- 1\n")
             (root / "src/sql/bridge.R").write_text("x <- 2\ny <- 3\n1 + ]\n")
             result = subprocess.run(
                 [sys.executable, str(script)], capture_output=True, text=True
@@ -3827,7 +3829,11 @@ class RuntimeSourceValidationTests(unittest.TestCase):
                     for line in result.stderr.splitlines()
                     if line.startswith("src/")
                 ],
-                ["src/python/bridge.R:2:5", "src/sql/bridge.R:3:5"],
+                [
+                    "src/python/bridge.R:2:5",
+                    "src/r_environment/bridge.R",
+                    "src/sql/bridge.R:3:5",
+                ],
                 result.stderr,
             )
 
