@@ -383,13 +383,26 @@ class TranscriptRunnerFixture(unittest.TestCase):
             python_script_header()
             # fmt: python
             + code("""
+                import json
                 import sys
                 from pathlib import Path
 
                 profile = "release" if "--release" in sys.argv else "debug"
-                binary = Path("target") / profile / "mcp-console"
+                # A configured build target puts the artifact under its triple.
+                target = Path("target") if profile == "release" else Path("target/host")
+                binary = target / profile / "mcp-console"
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.write_text(profile, encoding="utf-8")
+                if "--message-format=json-render-diagnostics" in sys.argv:
+                    print(
+                        json.dumps(
+                            {
+                                "reason": "compiler-artifact",
+                                "target": {"name": "mcp-console", "kind": ["bin"]},
+                                "executable": str(binary.resolve()),
+                            }
+                        )
+                    )
                 """),
             encoding="utf-8",
         )
@@ -464,7 +477,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             # fmt: python
             + code("""
                 def test_selected(binary: Path) -> list[dict[str, str]]:
-                    (binary.parents[2] / "profile").write_bytes(binary.read_bytes())
+                    Path(__file__).with_suffix(".profile").write_bytes(binary.read_bytes())
                     return [{"runner": "selected"}]
                 """),
             encoding="utf-8",
@@ -473,7 +486,9 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             with self.subTest(profile=profile):
                 result = self.run_selected(environment, *flags)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((self.root / "profile").read_text(), profile)
+                self.assertEqual(
+                    self.suite.with_suffix(".profile").read_text(), profile
+                )
 
     def test_script_uses_installed_binary_without_building(self) -> None:
         environment = self.prepare_script()

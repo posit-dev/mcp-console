@@ -91,7 +91,7 @@ Selectors retain their scope under every profile.
 Native Windows cases also accept `CLASS.CASE`, such as `WindowsConsole.test_python_without_r`.
 
 On macOS and Linux, use `scripts/test --dev cli/interface/test_help::help` while editing.
-It builds `target/debug/mcp-console` incrementally without debug symbols and runs the selected cases against it.
+It builds incrementally without debug symbols and runs the selected cases against the executable Cargo reports (normally `target/debug/mcp-console`).
 With no selectors, `--dev` runs the smoke cases.
 It requires the staged companion and cannot be combined with another profile, `--update`, or `MCP_CONSOLE_TEST_BINARY`.
 Keep the default release build for snapshot updates, timing, allocation checks and final verification.
