@@ -107,8 +107,11 @@ def validate_r(paths: list[str], rscript: str) -> list[str]:
     }
     quit(status = status)
     """
+    # The Windows Rscript launcher forwards arguments through cmd.exe.
+    # Keep the multiline program off the command line on every platform.
     result = subprocess.run(
-        [rscript, "--vanilla", "-e", parser, *paths],
+        [rscript, "--vanilla", "-", *paths],
+        input=parser,
         cwd=ROOT,
         capture_output=True,
         text=True,

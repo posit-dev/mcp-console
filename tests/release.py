@@ -3792,8 +3792,8 @@ class RuntimeSourceValidationTests(unittest.TestCase):
                 from pathlib import Path
 
                 assert sys.executable == {sys.executable!r}
-                assert sys.argv[1:3] == ["--vanilla", "-e"]
-                assert sys.argv[4:] == sorted(p.as_posix() for p in Path("src").rglob("*.R"))
+                assert sys.argv[1:3] == ["--vanilla", "-"]
+                assert sys.argv[3:] == sorted(p.as_posix() for p in Path("src").rglob("*.R"))
                 print("selected R syntax checker rejected source", file=sys.stderr)
                 raise SystemExit(1)
                 """,
