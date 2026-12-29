@@ -441,6 +441,18 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             arguments, process.returncode, stdout, stderr
         )
 
+    def run_selected(
+        self, environment: dict[str, str], *flags: str
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["scripts/test", *flags, "client_server/server/test_tools::selected"],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
     def test_script_builds_and_uses_the_requested_binary(self) -> None:
         environment = self.prepare_script()
         debug = self.root / "target" / "debug" / "mcp-console"
@@ -451,31 +463,17 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             PUBLIC_SUITE
             # fmt: python
             + code("""
-                import os
-
-
                 def test_selected(binary: Path) -> list[dict[str, str]]:
-                    assert binary.read_text(encoding="utf-8") == os.environ["EXPECTED_PROFILE"]
-                    return record(binary, "selected")
+                    (binary.parents[2] / "profile").write_bytes(binary.read_bytes())
+                    return [{"runner": "selected"}]
                 """),
             encoding="utf-8",
         )
         for flags, profile in (([], "release"), (["--dev"], "debug")):
             with self.subTest(profile=profile):
-                result = subprocess.run(
-                    [
-                        "scripts/test",
-                        *flags,
-                        "client_server/server/test_tools::selected",
-                    ],
-                    cwd=self.root,
-                    env=environment | {"EXPECTED_PROFILE": profile},
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
+                result = self.run_selected(environment, *flags)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                (self.root / "selected.marker").unlink()
+                self.assertEqual((self.root / "profile").read_text(), profile)
 
     def test_script_uses_installed_binary_without_building(self) -> None:
         environment = self.prepare_script()
@@ -487,14 +485,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
         command.parent.mkdir()
         command.symlink_to(installed)
         environment["MCP_CONSOLE_TEST_BINARY"] = str(command)
-        conflict = subprocess.run(
-            ["scripts/test", "--dev", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        conflict = self.run_selected(environment, "--dev")
         self.assertEqual(conflict.returncode, 2)
         self.assertIn("MCP_CONSOLE_TEST_BINARY", conflict.stderr)
         cargo = self.root / "commands" / "cargo"
@@ -510,14 +501,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
                 """),
             encoding="utf-8",
         )
-        result = subprocess.run(
-            ["scripts/test", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = self.run_selected(environment)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "selected.marker").exists())
 
@@ -647,14 +631,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
                 test_selected = requires(Requirement("fixture", False, "unavailable"))(test_selected)
                 """),
         )
-        result = subprocess.run(
-            ["scripts/test", "--quick", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = self.run_selected(environment, "--quick")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / "selected.marker").exists())
         (record_path,) = (self.root / ".dev-workflow/runs").glob("*/result.json")
@@ -1948,7 +1925,7 @@ runner: orphan
             },
         )
 
-    def test_focused_failure_rerun_omits_profiles_and_preserves_timeout(self) -> None:
+    def test_focused_failure_rerun_keeps_the_build_and_timeout(self) -> None:
         (self.snapshots / "selected.yaml").write_text("""---
 runner: mismatch
 ...
