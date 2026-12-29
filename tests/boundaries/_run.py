@@ -116,16 +116,12 @@ def parse_arguments() -> argparse.Namespace:
 # Help and syntax errors need only Python's standard library, even offline.
 if "--bootstrap" in sys.argv[1:]:
     parse_arguments()
+    sys.path.insert(0, str(root / "scripts"))
+    from checkout_workflow import uv_test_script
+
     arguments = sys.argv[1:]
     arguments.remove("--bootstrap")
-    command = [
-        "uv",
-        "run",
-        *(["--python", sys.executable] if os.name == "nt" else []),
-        "--script",
-        __file__,
-        *arguments,
-    ]
+    command = uv_test_script(__file__, *arguments)
     if os.name == "nt":
         raise SystemExit(subprocess.call(command, env=os.environ | {"PYTHONUTF8": "1"}))
     os.execvp("uv", command)

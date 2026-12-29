@@ -859,11 +859,11 @@ jobs:
           esac
           /usr/bin/time "${time_args[@]}" \
             -o "$RUNNER_TEMP/transcript-metrics/resource-usage.txt" \
-            uv run --script tests/boundaries/_run.py "$CHECK_PROFILE" --jobs 6
+            python3 tests/boundaries/_run.py --bootstrap "$CHECK_PROFILE" --jobs 6
 
       - name: Run stress regressions
         if: env.CHECK_PROFILE == '--full'
-        run: uv run --script tests/boundaries/_run.py --stress --jobs 6
+        run: python3 tests/boundaries/_run.py --bootstrap --stress --jobs 6
 
       - name: Summarize transcript measurements
         if: ${{ !cancelled() && steps.transcripts.outcome != 'skipped' }}

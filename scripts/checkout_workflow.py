@@ -22,6 +22,8 @@ LOCKS_ENV = "MCP_CONSOLE_CHECKOUT_LOCKS"
 RUN_ENV = "MCP_CONSOLE_VALIDATION_RUN"
 GROUP_ENV = "MCP_CONSOLE_VALIDATION_GROUP"
 WINDOWS = sys.platform == "win32"
+# Plain 3.14 can select a free-threaded build, which orjson rejects.
+TEST_PYTHON = sys.executable if WINDOWS else "3.14+gil"
 CANCELLATION_SIGNALS = (
     (signal.SIGINT, signal.SIGTERM, signal.SIGBREAK)
     if WINDOWS
@@ -120,6 +122,10 @@ def cancellation_blocked() -> Iterator[None]:
             yield
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def uv_test_script(script: str, *arguments: str) -> list[str]:
+    return ["uv", "run", "--python", TEST_PYTHON, "--script", script, *arguments]
 
 
 def r_executable(name: str) -> str | None:
@@ -417,11 +423,11 @@ def main(
         ("build-version-tests", [sys.executable, "tests/build_version.py"]),
         ("release-tests", [sys.executable, "tests/release.py"]),
         ("staging-tests", [sys.executable, "tests/staging.py"]),
-        ("runner-tests", ["uv", "run", "--script", "tests/transcript_runner.py"]),
+        ("runner-tests", uv_test_script("tests/transcript_runner.py")),
         ("workflow-tests", [sys.executable, "tests/workflow.py"]),
         ("format-tests", [sys.executable, "tests/format.py"]),
         ("development-tests", [sys.executable, "tests/development.py"]),
-        ("client-tests", ["uv", "run", "--script", "tests/mcp_client.py"]),
+        ("client-tests", uv_test_script("tests/mcp_client.py")),
     ]
     if WINDOWS:
         tooling = [
@@ -524,14 +530,7 @@ def main(
             tests.append(
                 (
                     "transcripts",
-                    [
-                        "uv",
-                        "run",
-                        *(["--python", sys.executable] if WINDOWS else []),
-                        "--script",
-                        "tests/boundaries/_run.py",
-                        *options.arguments,
-                    ],
+                    uv_test_script("tests/boundaries/_run.py", *options.arguments),
                 )
             )
 

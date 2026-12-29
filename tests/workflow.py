@@ -339,6 +339,20 @@ class WorkflowTests(unittest.TestCase):
         ]
         # Exercise a shebang alias whose spelling differs from this interpreter.
         (self.root / "scripts/python3").symlink_to(sys.executable)
+        for name in ("transcript_runner", "mcp_client"):
+            self.write_script(
+                f"tests/{name}.py",
+                # fmt: python
+                """
+                import sys
+                import sysconfig
+
+                assert sys.version_info[:2] == (3, 14), sys.version
+                assert not sysconfig.get_config_var("Py_GIL_DISABLED"), sys.version
+                """,
+            )
+        # A caller's uv preference must not override the test interpreter.
+        self.environment["UV_PYTHON"] = str(self.root / "missing-python")
         self.environment["PATH"] = (
             f"{self.root / 'scripts'}{os.pathsep}{os.environ['PATH']}"
         )

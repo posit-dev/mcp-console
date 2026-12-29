@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-from checkout_workflow import WINDOWS, r_executable
+from checkout_workflow import TEST_PYTHON, WINDOWS, r_executable
 
 
 def probe(*command: str) -> str:
@@ -91,8 +91,24 @@ def main() -> None:
     artifacts = {str(path): path.is_file() for path in artifact_paths}
 
     if WINDOWS:
+        test_python = TEST_PYTHON
         capabilities = {}
     else:
+        # uv may download a missing interpreter when a test actually runs.
+        test_python = (
+            query(
+                "test_python",
+                "uv",
+                "python",
+                "find",
+                "--offline",
+                "--no-python-downloads",
+                TEST_PYTHON,
+                required=False,
+            )
+            if tools["uv"]["version"]
+            else None
+        )
         sys.path.insert(0, str(ROOT / "tests"))
         from support.requirements import (
             FRESH_PROCFS,
@@ -121,6 +137,7 @@ def main() -> None:
         "runtime": {
             "command_python": sys.executable,
             "command_python_version": sys.version.split()[0],
+            "test_python": test_python,
             "python_selection": os.environ.get("RETICULATE_PYTHON")
             or (shutil.which("python") if WINDOWS else "managed at worker startup"),
             "r_home": os.environ.get("R_HOME")

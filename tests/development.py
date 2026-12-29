@@ -526,6 +526,14 @@ unstaged
                         raise SystemExit(9)
                     elif name == "uv" and arguments == ["cache", "dir"]:
                         print(os.environ["FIXTURE_CACHE"])
+                    elif name == "uv" and arguments == [
+                        "python",
+                        "find",
+                        "--offline",
+                        "--no-python-downloads",
+                        "3.14+gil",
+                    ]:
+                        print("/test/python3.14")
                     elif name == "R" and arguments == ["RHOME"]:
                         print(os.environ["FIXTURE_R_HOME"])
                     elif name == "rustup" and arguments == ["show", "active-toolchain"]:
@@ -565,6 +573,7 @@ unstaged
         self.assertEqual(
             report["runtime"]["python_selection"], "/explicit/workload/python"
         )
+        self.assertEqual(report["runtime"]["test_python"], "/test/python3.14")
         self.assertEqual(report["runtime"]["r_home"], str(self.root / "R-home"))
         self.assertEqual(report["caches"]["uv"], str(self.root / "shared-cache"))
         self.assertNotIn("host_budget", report["caches"])
