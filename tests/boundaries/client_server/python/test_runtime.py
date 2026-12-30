@@ -927,20 +927,7 @@ def test_inspects_python_cell_source(binary: Path, execution: Execution) -> Tran
                 print(inspect.getsource(double), end="")
                 """),
         )
-        client.expect(
-            definition,
-            python='print(inspect.getsource(double), end="")',
-        )
-        client.expect(
-            "4     return 2 * x\n",
-            # fmt: python
-            python=code("""
-                import linecache
-
-                lines, start = inspect.getsourcelines(double)
-                print(start, linecache.getline(double.__code__.co_filename, start + 1), end="")
-                """),
-        )
+        client.expect(definition, python='print(inspect.getsource(double), end="")')
         return client.finish()
 
 

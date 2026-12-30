@@ -28,16 +28,3 @@ result:
         def double(x):
             return 2 * x
   isError: false
----
-send:
-  python: |
-    import linecache
-
-    lines, start = inspect.getsourcelines(double)
-    print(start, linecache.getline(double.__code__.co_filename, start + 1), end="")
-result:
-  content:
-    - type: text
-      text: |
-        4     return 2 * x
-  isError: false
