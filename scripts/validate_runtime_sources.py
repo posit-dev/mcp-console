@@ -91,15 +91,27 @@ def validate_python(path: str, source: str) -> list[str]:
     return []
 
 
-def validate_r(path: str, source_path: Path, rscript: str) -> list[str]:
+def validate_r(paths: list[str], rscript: str) -> list[str]:
+    parser = """
+    status <- 0L
+    for (path in commandArgs(trailingOnly = TRUE)) {
+      tryCatch(
+        parse(file = path, keep.source = TRUE),
+        error = function(e) {
+          detail <- conditionMessage(e)
+          if (!grepl(path, detail, fixed = TRUE)) detail <- paste0(path, ": ", detail)
+          message(detail)
+          status <<- 1L
+        }
+      )
+    }
+    quit(status = status)
+    """
+    # The Windows Rscript launcher forwards arguments through cmd.exe.
+    # Keep the multiline program off the command line on every platform.
     result = subprocess.run(
-        [
-            rscript,
-            "--vanilla",
-            "-e",
-            "invisible(parse(file = commandArgs(trailingOnly = TRUE)[[1L]], keep.source = TRUE))",
-            str(source_path),
-        ],
+        [rscript, "--vanilla", "-", *paths],
+        input=parser,
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -109,7 +121,7 @@ def validate_r(path: str, source_path: Path, rscript: str) -> list[str]:
     if result.returncode == 0:
         return []
     detail = result.stderr.strip() or result.stdout.strip() or "R parser failed"
-    return [f"{path}: {detail}"]
+    return [detail]
 
 
 def main() -> int:
@@ -132,13 +144,17 @@ def main() -> int:
             f"{path}: Rust includes a source that validation did not discover"
         )
 
+    r_paths = []
     for path, source_path in sorted(sources.items()):
         source = source_path.read_text(encoding="utf-8")
         errors.extend(validate_placeholders(path, source))
         if source_path.suffix == ".py":
             errors.extend(validate_python(path, source))
-        elif rscript is not None:
-            errors.extend(validate_r(path, source_path, rscript))
+        else:
+            r_paths.append(path)
+
+    if rscript is not None and r_paths:
+        errors.extend(validate_r(r_paths, rscript))
 
     if errors:
         print("\n".join(errors), file=sys.stderr)

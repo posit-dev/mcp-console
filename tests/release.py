@@ -29,6 +29,7 @@ from pathlib import Path
 from support.ci import step_command
 from support.normalization import code
 from support.python import python_script_header
+from support.requirements import RSCRIPT
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "release.py"
@@ -3768,19 +3769,19 @@ class PortableReleaseTests(ReleaseFixture):
             self.assertIn(archive.name, result.stderr)
 
 
-@unittest.skipUnless(os.name == "posix", "Unix Rscript executable fixture")
 class RuntimeSourceValidationTests(unittest.TestCase):
+    def copy_validator(self, root: Path) -> Path:
+        shutil.copytree(ROOT / "src", root / "src")
+        (root / "scripts").mkdir()
+        for name in ("validate_runtime_sources.py", "checkout_workflow.py"):
+            shutil.copyfile(ROOT / "scripts" / name, root / "scripts" / name)
+        return root / "scripts/validate_runtime_sources.py"
+
+    @unittest.skipUnless(os.name == "posix", "Unix Rscript executable fixture")
     def test_r_home_selects_the_syntax_checker_without_r_on_path(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            shutil.copytree(ROOT / "src", root / "src")
-            (root / "scripts").mkdir()
-            script = root / "scripts/validate_runtime_sources.py"
-            shutil.copyfile(ROOT / "scripts/validate_runtime_sources.py", script)
-            shutil.copyfile(
-                ROOT / "scripts/checkout_workflow.py",
-                root / "scripts/checkout_workflow.py",
-            )
+            script = self.copy_validator(root)
             r_home = root / "selected-R"
             (r_home / "bin").mkdir(parents=True)
             write_python_executable(
@@ -3788,9 +3789,11 @@ class RuntimeSourceValidationTests(unittest.TestCase):
                 # fmt: python
                 f"""
                 import sys
+                from pathlib import Path
 
                 assert sys.executable == {sys.executable!r}
-                assert sys.argv[1:3] == ["--vanilla", "-e"]
+                assert sys.argv[1:3] == ["--vanilla", "-"]
+                assert sys.argv[3:] == sorted(p.as_posix() for p in Path("src").rglob("*.R"))
                 print("selected R syntax checker rejected source", file=sys.stderr)
                 raise SystemExit(1)
                 """,
@@ -3803,11 +3806,36 @@ class RuntimeSourceValidationTests(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn(
-                "src/python/bridge.R: selected R syntax checker rejected source",
+            self.assertEqual(
+                result.stderr, "selected R syntax checker rejected source\n"
+            )
+
+    @unittest.skipUnless(RSCRIPT.available, RSCRIPT.reason)
+    def test_reports_all_r_syntax_errors_in_path_order(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            script = self.copy_validator(root)
+            (root / "src/python/bridge.R").write_text("x <- 1\n1 + )\n")
+            # Empty identifiers produce an R error without a source location.
+            (root / "src/r_environment/bridge.R").write_text("`` <- 1\n")
+            (root / "src/sql/bridge.R").write_text("x <- 2\ny <- 3\n1 + ]\n")
+            result = subprocess.run(
+                [sys.executable, str(script)], capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(
+                [
+                    line.partition(": ")[0]
+                    for line in result.stderr.splitlines()
+                    if line.startswith("src/")
+                ],
+                [
+                    "src/python/bridge.R:2:5",
+                    "src/r_environment/bridge.R",
+                    "src/sql/bridge.R:3:5",
+                ],
                 result.stderr,
             )
-            self.assertNotIn("checks skipped", result.stderr)
 
 
 if __name__ == "__main__":
