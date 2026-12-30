@@ -6,7 +6,11 @@ Run commands from the repository root.
 ## Setup
 
 Install Python 3.11+, Git, rustup, and platform build tools.
-Use Python 3.14 for the complete test suite, matching CI and the available DuckDB fixture wheels.
+On Unix, install uv 0.9.8 or later and a GIL-enabled Python 3.14 before running the tests.
+If needed, run `uv python install 3.14` once.
+The test launcher and uv-based tooling checks select that interpreter with `3.14+gil`.
+The DuckDB fixtures need Python 3.14 wheels, and orjson requires a build with the GIL.
+Console selects its worker interpreter independently.
 Console uses the Rust version required by `Cargo.toml`; its companion has a separate pinned toolchain.
 See [native build prerequisites](../RELEASE.md#private-sandbox-executable).
 
@@ -17,6 +21,8 @@ scripts/with-checkout cargo build --release --target-dir target
 ```
 
 `preflight` inventories tools, runtimes, staging, and caches without installing or building; `--json` returns structured output.
+It reports the command interpreter and the locally available test interpreter separately.
+On Unix it reports a missing test interpreter as a setup error.
 Missing capabilities are reported, not validated.
 Packaging stages the companion automatically; direct Cargo/Maturin builds need staging first.
 

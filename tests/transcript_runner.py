@@ -421,8 +421,8 @@ class TranscriptRunnerFixture(unittest.TestCase):
                 import os
                 import sys
 
-                assert sys.argv[1:3] == ["run", "--script"], sys.argv
-                os.execv(sys.executable, [sys.executable, *sys.argv[3:]])
+                assert sys.argv[1:5] == ["run", "--python", "3.14+gil", "--script"], sys.argv
+                os.execv(sys.executable, [sys.executable, *sys.argv[5:]])
                 """),
             encoding="utf-8",
         )

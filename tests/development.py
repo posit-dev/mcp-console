@@ -526,6 +526,16 @@ unstaged
                         raise SystemExit(9)
                     elif name == "uv" and arguments == ["cache", "dir"]:
                         print(os.environ["FIXTURE_CACHE"])
+                    elif name == "uv" and arguments == [
+                        "python",
+                        "find",
+                        "--offline",
+                        "--no-python-downloads",
+                        "3.14+gil",
+                    ]:
+                        if os.environ.get("FAIL_PROBE") == "test_python":
+                            raise SystemExit("missing test interpreter")
+                        print("/test/python3.14")
                     elif name == "R" and arguments == ["RHOME"]:
                         print(os.environ["FIXTURE_R_HOME"])
                     elif name == "rustup" and arguments == ["show", "active-toolchain"]:
@@ -565,12 +575,23 @@ unstaged
         self.assertEqual(
             report["runtime"]["python_selection"], "/explicit/workload/python"
         )
+        self.assertEqual(report["runtime"]["test_python"], "/test/python3.14")
         self.assertEqual(report["runtime"]["r_home"], str(self.root / "R-home"))
         self.assertEqual(report["caches"]["uv"], str(self.root / "shared-cache"))
         self.assertNotIn("host_budget", report["caches"])
         self.assertNotIn("providers", report)
         self.assertFalse((self.root / "target").exists())
         self.assertFalse((self.root / ".dev-workflow").exists())
+        result = self.command(
+            "preflight",
+            "--json",
+            script_root=self.root,
+            environment=environment | {"FAIL_PROBE": "test_python"},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertIsNone(report["runtime"]["test_python"])
+        self.assertIn("uv python install 3.14", report["probe_errors"]["test_python"])
         for name, label in (
             ("rustup", "rustup_toolchain"),
             ("uv", "uv_cache"),
