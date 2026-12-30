@@ -39,6 +39,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 3, in <module>
+            import sklearn
         ModuleNotFoundError: No module named 'sklearn'.
 
         MCP Console inferred the PyPI distribution `scikit-learn` from the import `sklearn`, but automatic package resolution failed:

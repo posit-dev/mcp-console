@@ -44,6 +44,7 @@ result:
     - type: text
       text: |
         <mcp-console:python:e2>:1: FutureWarning: GT.save() is deprecated and will be removed in a future release (mid-2027). Use GT.gtsave() instead, which uses the lightweight `nokap` package and does not require Selenium or Pillow.
+          table.save("quarterly-sales.png")
         Traceback (most recent call last):
           File "<selected Python>/lib/python3.14/site-packages/selenium/webdriver/common/utils.py", line 39, in free_port
             free_socket.bind(("127.0.0.1", 0))
@@ -62,6 +63,8 @@ result:
 
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            table.save("quarterly-sales.png")
+            ~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
           File "<selected Python>/lib/python3.14/site-packages/great_tables/_export.py", line 500, in save
             wdriver(debug_port=debug_port) as headless_browser,
             ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^

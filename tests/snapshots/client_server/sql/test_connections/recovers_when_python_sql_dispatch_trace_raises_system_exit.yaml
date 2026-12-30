@@ -50,6 +50,7 @@ result:
         Traceback (most recent call last):
           File "<string>", line 369, in dispatch
           File "<mcp-console:python:e1>", line 26, in exit_sql_dispatch
+            raise SystemExit("selected SQL dispatch exit")
         SystemExit: selected SQL dispatch exit
   isError: false
 ---

@@ -32,6 +32,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 2, in <module>
+            raise ValueError("peer runtime sentinel")
         ValueError: peer runtime sentinel
   isError: false
 ---

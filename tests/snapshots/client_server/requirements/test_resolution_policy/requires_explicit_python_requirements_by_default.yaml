@@ -71,6 +71,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            import yaml12
         ModuleNotFoundError: No module named 'yaml12'
   isError: false
 ---

@@ -21,6 +21,7 @@ result:
         [resolved PyPI distribution 'py-yaml12' for Python import 'yaml12']
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 3, in <module>
+            raise RuntimeError("after automatic Python activation")
         RuntimeError: after automatic Python activation
   isError: false
 ---

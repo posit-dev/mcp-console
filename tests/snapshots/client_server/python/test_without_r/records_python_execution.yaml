@@ -18,6 +18,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            raise ValueError('recorded failure')
         ValueError: recorded failure
   isError: false
 ---

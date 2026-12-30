@@ -66,6 +66,16 @@ The whole cell is compiled before execution.
 Ordinary exceptions print a traceback and leave the worker usable.
 An uncaught main-thread `SystemExit` terminates the worker.
 
+Use `inspect.getsource(f)` to read a function or method defined in the current cell or a recent cell in the same session.
+Python tracebacks and debuggers can show the same source lines.
+For a class defined in a cell, inspect its methods individually.
+Python looks up the class itself through the shared `__main__` module, which has no source file.
+
+Console keeps up to 128 ordinary Python cells and 1 MiB of UTF-8 source per interpreter in Python's `linecache`.
+It evicts the oldest cells first and skips cells larger than 1 MiB.
+Clearing `linecache` or restarting the worker discards the cached source.
+Console never reads it back from a recording.
+
 Console supplies `r` and `_console.sql_connection()` through Python's builtins; attaching reticulate may also bind `r` in `__main__`.
 Other modules, such as `os`, `sys`, and `tempfile`, require imports.
 Later setup and interrupt recovery preserve user bindings; restart creates a fresh workspace.

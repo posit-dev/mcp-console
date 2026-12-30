@@ -185,6 +185,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e12>", line 4, in _repr_png_
+            raise ValueError("PNG rendering failed")
         ValueError: PNG rendering failed
   isError: false
 ---

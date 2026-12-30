@@ -61,7 +61,11 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 4, in <module>
+            plt.show()
+            ~~~~~~~~^^
           File "<mcp-console:python:e1>", line 8, in blocked_savefig
+            input("render> ")
+            ~~~~~^^^^^^^^^^^^
         KeyboardInterrupt
   isError: false
 ---

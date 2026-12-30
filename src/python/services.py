@@ -57,7 +57,7 @@ def _console_input(prompt: object = "") -> str:
 def eval_priority(source: str, filename: str) -> None:
     import _mcp_console
 
-    _mcp_console.eval_cell(source, filename, finalize=False, propagate_exit=False)
+    _mcp_console.eval_cell(source, filename, immediate=True)
 
 
 def resolve_import(module: str, distribution: str) -> str:

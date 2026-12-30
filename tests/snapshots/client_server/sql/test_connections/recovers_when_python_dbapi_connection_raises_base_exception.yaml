@@ -48,10 +48,12 @@ result:
         Traceback (most recent call last):
           File "<string>", line 321, in _evaluate
           File "<mcp-console:python:e1>", line 9, in execute
+            raise SystemExit("selected DB-API failure")
         SystemExit: selected DB-API failure
         Traceback (most recent call last):
           File "<string>", line 35, in _close_candidates
           File "<mcp-console:python:e1>", line 19, in close
+            raise SystemExit("selected DB-API cleanup failure")
         SystemExit: selected DB-API cleanup failure
   isError: false
 ---

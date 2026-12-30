@@ -15,6 +15,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            steps.append('empty'); import mcp_console_test_empty_pkg
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         ModuleNotFoundError: No module named 'mcp_console_test_empty_pkg'.
 
         MCP Console prepared the inferred PyPI distribution `mcp_console_test_empty_pkg`, but it did not provide the import `mcp_console_test_empty_pkg`.
@@ -32,6 +34,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 1, in <module>
+            steps.append('raises'); import mcp_console_test_raises_pkg
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
           File "<managed Python>/mcp_console_test_raises_pkg/__init__.py", line 1, in <module>
             raise RuntimeError("synthetic module initialization failure")
         RuntimeError: synthetic module initialization failure

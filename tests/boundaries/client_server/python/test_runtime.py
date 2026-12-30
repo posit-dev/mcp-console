@@ -909,6 +909,42 @@ def test_runs_python_thread_while_idle(
 
 
 @executions(RUNTIME)
+def test_inspects_python_cell_source(binary: Path, execution: Execution) -> Transcript:
+    with McpClient(binary, execution.serve()) as client:
+        client.initialize_and_list_tools()
+        definition = "def double(x):\n    return 2 * x\n"
+        client.expect(
+            definition,
+            # fmt: python
+            python=code("""
+                import inspect
+
+
+                def double(x):
+                    return 2 * x
+
+
+                print(inspect.getsource(double), end="")
+                """),
+        )
+        client.expect(
+            definition,
+            python='print(inspect.getsource(double), end="")',
+        )
+        client.expect(
+            "4     return 2 * x\n",
+            # fmt: python
+            python=code("""
+                import linecache
+
+                lines, start = inspect.getsourcelines(double)
+                print(start, linecache.getline(double.__code__.co_filename, start + 1), end="")
+                """),
+        )
+        return client.finish()
+
+
+@executions(RUNTIME)
 def test_recovers_from_python_errors(binary: Path, execution: Execution) -> Transcript:
     client = McpClient(binary, execution.serve())
     client.initialize_and_list_tools()

@@ -750,7 +750,7 @@ fn evaluate_function(source: &str, filename: &str, mode: EvaluationMode) -> Resu
         (api.dec_ref)(filename);
         if result.is_null() {
             // Only serial evaluation may invoke CPython's process-exit handler.
-            // Immediate teardown/reporting can raise beyond propagate_exit=False;
+            // Immediate teardown/reporting can raise outside the evaluator's handlers;
             // those exceptions still belong to the private request.
             if matches!(mode, EvaluationMode::Serial)
                 && (api.err_exception_matches)(api.system_exit as *mut PyObject) != 0

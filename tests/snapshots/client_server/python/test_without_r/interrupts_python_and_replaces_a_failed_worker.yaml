@@ -33,6 +33,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 3, in <module>
+            while True: pass  # fmt: skip
+                        ^^^^
         KeyboardInterrupt
   isError: false
 ---

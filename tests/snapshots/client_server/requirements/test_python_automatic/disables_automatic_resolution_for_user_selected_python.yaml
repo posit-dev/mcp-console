@@ -17,6 +17,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            import mcp_console_user_selected_missing
         ModuleNotFoundError: No module named 'mcp_console_user_selected_missing'
   isError: false
 ---

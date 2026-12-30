@@ -28,6 +28,7 @@ result:
         diagnostic
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 8, in <module>
+            raise ValueError("typed failure")
         ValueError: typed failure
   isError: false
 ---

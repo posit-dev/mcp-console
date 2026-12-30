@@ -17,7 +17,10 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e1>", line 8, in <module>
+            fail()
+            ~~~~^^
           File "<mcp-console:python:e1>", line 5, in fail
+            raise ValueError("boom")
         ValueError: boom
   isError: false
 ---
@@ -59,6 +62,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e5>", line 1, in <module>
+            1 / 0
+            ~~^~~
         ZeroDivisionError: division by zero
   isError: false
 ---
@@ -70,6 +75,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e6>", line 1, in <module>
+            exec("raise RuntimeError('from exec')")
+            ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
           File "<string>", line 1, in <module>
         RuntimeError: from exec
   isError: false
@@ -86,12 +93,14 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e7>", line 2, in <module>
+            raise ValueError("cause")
         ValueError: cause
 
         The above exception was the direct cause of the following exception:
 
         Traceback (most recent call last):
           File "<mcp-console:python:e7>", line 4, in <module>
+            raise RuntimeError("chained") from error
         RuntimeError: chained
   isError: false
 ---

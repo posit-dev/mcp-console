@@ -16,6 +16,7 @@ response:
         text: |
           Traceback (most recent call last):
             File "<mcp-console:python:e3>", line 1, in <module>
+              raise ValueError('original failure')
           ValueError: original failure
     isError: false
     execution_error:
@@ -26,6 +27,7 @@ response:
           Traceback (most recent call last):
         - |2
             File "<mcp-console:python:e3>", line 1, in <module>
+              raise ValueError('original failure')
         - |
           ValueError: original failure
 ---
@@ -74,6 +76,7 @@ response:
         text: |
           Traceback (most recent call last):
             File "<mcp-console:python:e8>", line 1, in <module>
+              raise ValueError('original failure')
           ValueError: original failure
     isError: false
     execution_error:
@@ -84,6 +87,7 @@ response:
           Traceback (most recent call last):
         - |2
             File "<mcp-console:python:e8>", line 1, in <module>
+              raise ValueError('original failure')
         - |
           ValueError: original failure
 ---

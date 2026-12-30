@@ -31,6 +31,8 @@ result:
         before error
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            value += 1; print('before error'); raise ValueError('recoverable')
+                                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
         ValueError: recoverable
   isError: false
 ---
@@ -92,6 +94,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e6>", line 1, in <module>
+            input('interrupt> ')
+            ~~~~~^^^^^^^^^^^^^^^
         KeyboardInterrupt
   isError: false
 ---

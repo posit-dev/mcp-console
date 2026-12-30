@@ -44,6 +44,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e1>", line 2, in <module>
+            answer = input("alpha> ")
         KeyboardInterrupt
   isError: false
 ---

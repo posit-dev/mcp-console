@@ -57,6 +57,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            r.retained = 9
+            ^^^^^^^^^^
           File "<reticulate>/python/rpytools/call.py", line <line>, in python_function
             return call_r_function(f, *args, **kwargs)
         RuntimeError: installed reticulate lacks the hooks required for this R/Python bridge
@@ -70,6 +72,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 1, in <module>
+            r["retained <- 17"]
+            ~^^^^^^^^^^^^^^^^^^
           File "<reticulate>/python/rpytools/call.py", line <line>, in python_function
             return call_r_function(f, *args, **kwargs)
         RuntimeError: installed reticulate lacks the hooks required for this R/Python bridge

@@ -164,6 +164,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e7>", line 5, in <module>
+            raise ValueError("cell failed")
         ValueError: cell failed
     - type: image
       data: <PNG byte-identical to live error-cell matplotlib savefig 1>
@@ -197,6 +198,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e9>", line 2, in fail_plot_capture
+            raise RuntimeError("plot render failed")
         RuntimeError: plot render failed
     - type: image
       data: <PNG byte-identical to live second matplotlib savefig 1>

@@ -109,6 +109,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            steps.append('failure'); import yaml12
+                                     ^^^^^^^^^^^^^
         ModuleNotFoundError: No module named 'yaml12'.
 
         MCP Console inferred the PyPI distribution `py-yaml12` from the import `yaml12`, but automatic package resolution failed:
@@ -228,6 +230,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 1, in <module>
+            steps.append('cancel'); import yaml12
+                                    ^^^^^^^^^^^^^
         ModuleNotFoundError: No module named 'yaml12'.
 
         MCP Console inferred the PyPI distribution `py-yaml12` from the import `yaml12`, but automatic package resolution failed:

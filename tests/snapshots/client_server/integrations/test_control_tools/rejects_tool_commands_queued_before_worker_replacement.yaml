@@ -29,6 +29,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            tools.read('x' * 900000)
+            ~~~~~~~~~~^^^^^^^^^^^^^^
         _console.ToolError: read (disconnected): Worker is shutting down
         [active evaluation stopped by session restart request]
         [worker stopped: in-memory state lost]

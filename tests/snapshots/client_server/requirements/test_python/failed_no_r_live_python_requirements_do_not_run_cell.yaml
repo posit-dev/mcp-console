@@ -97,6 +97,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            import mcp_console_test_candidate
         ModuleNotFoundError: No module named 'mcp_console_test_candidate'.
 
         MCP Console inferred the PyPI distribution `mcp_console_test_candidate` from the import `mcp_console_test_candidate`, but automatic package resolution failed:
@@ -191,6 +192,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e4>", line 4, in <module>
+            raise RuntimeError("after accepted Python preparation")
         RuntimeError: after accepted Python preparation
   isError: false
 ---

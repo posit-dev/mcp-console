@@ -56,6 +56,7 @@ result:
     - type: text
       text: |-
         > <mcp-console:python:e3>(1)<module>()
+        -> import pdb; pdb.set_trace(); print('debugger resumed')
         [input requested: "(Pdb) "]
         [waiting for stdin]
   isError: false

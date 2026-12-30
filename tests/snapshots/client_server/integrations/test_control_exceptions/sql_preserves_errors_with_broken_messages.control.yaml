@@ -58,6 +58,7 @@ response:
           Traceback (most recent call last):
             File "<string>", line 321, in _evaluate
             File "<mcp-console:python:e1>", line 26, in execute
+              raise driver_error()
           BrokenBaseMessage: <exception str() failed>
     isError: false
     execution_error:
@@ -82,6 +83,7 @@ response:
           Traceback (most recent call last):
             File "<string>", line 321, in _evaluate
             File "<mcp-console:python:e1>", line 26, in execute
+              raise driver_error()
           BrokenBaseMessage: <exception str() failed>
     isError: false
     execution_error:

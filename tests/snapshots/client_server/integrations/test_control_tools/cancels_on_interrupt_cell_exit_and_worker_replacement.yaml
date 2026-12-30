@@ -74,6 +74,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e5>", line 1, in <module>
+            tools.read('restart')
+            ~~~~~~~~~~^^^^^^^^^^^
         _console.ToolError: read (disconnected): Worker is shutting down
         [active evaluation stopped by session restart request]
         [worker stopped: in-memory state lost]

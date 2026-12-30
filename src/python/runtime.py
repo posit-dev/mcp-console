@@ -8,6 +8,7 @@ import importlib.metadata as _importlib_metadata
 import importlib.util as _importlib_util
 import io as _io
 import json as _json
+import linecache as _linecache
 import os as _os
 import re as _re
 import sys as _sys
@@ -634,6 +635,41 @@ def _mcp_console_display_result(
     return None
 
 
+_mcp_console_source_sizes: dict[str, int] = {}
+
+
+def _mcp_console_cache_source(
+    source: str,
+    filename: str,
+    _sizes=_mcp_console_source_sizes,
+    _linecache=_linecache,
+    _io=_io,
+    _builtins=_builtins,
+) -> None:
+    # Track only our filenames. Keep the lines in Python's own cache so that
+    # inspect, debuggers and tracebacks all see the same source.
+    budget = 1024 * 1024
+    if _builtins.len(source) > budget:
+        return
+    size = _builtins.len(source.encode("utf-8"))
+    if size > budget:
+        return
+    while (
+        _builtins.len(_sizes) >= 128 or _builtins.sum(_sizes.values()) + size > budget
+    ):
+        oldest = _builtins.next(_builtins.iter(_sizes))
+        _linecache.cache.pop(oldest, None)
+        del _sizes[oldest]
+
+    # Match file input's universal newlines and linecache's final newline.
+    lines = _io.StringIO(source, newline=None).readlines()
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] += "\n"
+    _sizes[filename] = size
+    # A missing mtime tells linecache.checkcache() this isn't a disk file.
+    _linecache.cache[filename] = (size, None, lines, filename)
+
+
 def _mcp_console_eval_cell(
     source,
     filename,
@@ -647,14 +683,14 @@ def _mcp_console_eval_cell(
     _eval=_builtins.eval,
     _BaseException=_builtins.BaseException,
     _SystemExit=_builtins.SystemExit,
+    _cache_source=_mcp_console_cache_source,
     _finalize_plots=_mcp_console_finalize_plots,
     _display_result=_mcp_console_display_result,
     _print_exception=_mcp_console_print_exception,
     _ValueError=_builtins.ValueError,
     _SyntaxError=_builtins.SyntaxError,
     *,
-    finalize=True,
-    propagate_exit=True,
+    immediate=False,
 ):
     try:
         module = _parse(source, filename=filename, mode="exec")
@@ -667,22 +703,25 @@ def _mcp_console_eval_cell(
             statements = _compile(module, filename, "exec")
             expression = None
     except _BaseException as error:
-        if propagate_exit and _isinstance(error, _SystemExit):
+        if not immediate and _isinstance(error, _SystemExit):
             raise
         if "\0" in source and _isinstance(error, _ValueError):
             error = _SyntaxError("source code string cannot contain null bytes")
         _print_exception(error, source_error=_isinstance(error, _SyntaxError))
     else:
         try:
+            # Immediate evaluations reuse <integrator> across requests.
+            if not immediate:
+                _cache_source(source, filename)
             if statements is not None:
                 _exec(statements, _main.__dict__)
             if expression is not None:
                 _display_result(_eval(expression, _main.__dict__))
         except _BaseException as error:
-            if propagate_exit and _isinstance(error, _SystemExit):
+            if not immediate and _isinstance(error, _SystemExit):
                 raise
             _print_exception(error)
-    if finalize:
+    if not immediate:
         _finalize_plots()
     return None
 

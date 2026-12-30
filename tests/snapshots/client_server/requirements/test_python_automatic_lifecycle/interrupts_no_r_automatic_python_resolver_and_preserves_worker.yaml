@@ -52,6 +52,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 8, in <module>
+            importlib.import_module("mcp_console_blocked_automatic_import")
+            ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
           File "<python-stdlib>/importlib/__init__.py", line 88, in import_module
             return _bootstrap._gcd_import(name[level:], package, level)
                    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
