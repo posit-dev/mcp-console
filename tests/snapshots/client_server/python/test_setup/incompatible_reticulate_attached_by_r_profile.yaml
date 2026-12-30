@@ -1,5 +1,7 @@
 ---
-fixture: The R profile initializes reticulate 1.46.0 with py_config().
+fixture: >-
+  The R profile attaches reticulate 1.46.0 to Console's running Python
+  with py_config().
 ---
 !same-as fixed MCP initialization for this execution mode
 ---

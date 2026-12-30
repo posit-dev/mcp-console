@@ -317,7 +317,18 @@ def test_incompatible_reticulate_attached_by_r_profile(
 ) -> Transcript:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
-        env = reticulate_146_environment(root, "invisible(reticulate::py_config())\n")
+        # On Windows reticulate 1.46 cannot detect embedded Python and would
+        # ask uv to resolve again offline. Console puts its Python first on PATH.
+        # fmt: r
+        profile = code("""
+            Sys.setenv(RETICULATE_PYTHON = Sys.which("python"))
+            invisible(reticulate::py_config())
+            """)
+        env = reticulate_146_environment(root, profile)
+        # Reticulate adds rpytools to sys.path only if it detects embedded Python.
+        env["RETICULATE_PYTHONPATH"] = str(
+            Path(env["R_LIBS"]) / "reticulate" / "python"
+        )
         with McpClient(
             binary,
             execution.serve(
@@ -336,7 +347,7 @@ def test_incompatible_reticulate_attached_by_r_profile(
         ) as client:
             client.transcript.append(
                 {
-                    "fixture": "The R profile initializes reticulate 1.46.0 with py_config()."
+                    "fixture": "The R profile attaches reticulate 1.46.0 to Console's running Python with py_config()."
                 }
             )
             client.initialize_and_list_tools()
