@@ -51,6 +51,7 @@ Install Linux toolchains and required R system libraries, and prepare cold packa
 | `scripts/test --full --list`        | Discover functional cases without building.                     |
 | `scripts/test --locate SELECTOR`    | Find source and snapshots.                                      |
 | `scripts/test BOUNDARY/SUITE::CASE` | Run a focused regression.                                       |
+| `scripts/test --dev SELECTOR`       | Rebuild incrementally during local development on Unix.          |
 | `scripts/test --update SELECTOR`    | Regenerate snapshots; inspect and rerun without `--update`.     |
 | `scripts/format`                    | Run all formatters; inspect every reported result and the diff. |
 | `scripts/check`                     | Ordinary final local gate; `--quick` is an alias.               |
@@ -88,6 +89,12 @@ Report commands and missing coverage precisely.
 Selectors retain their scope under every profile.
 `--list` and `--locate` do not acquire build ownership.
 Native Windows cases also accept `CLASS.CASE`, such as `WindowsConsole.test_python_without_r`.
+
+On macOS and Linux, use `scripts/test --dev cli/interface/test_help::help` while editing.
+It builds incrementally without debug symbols and runs the selected cases against the executable Cargo reports (normally `target/debug/mcp-console`).
+With no selectors, `--dev` runs the smoke cases.
+It requires the staged companion and cannot be combined with another profile, `--update`, or `MCP_CONSOLE_TEST_BINARY`.
+Keep the default release build for snapshot updates, timing, allocation checks and final verification.
 
 Use `--jobs N` for concurrency and `--timeout SECONDS` for case deadlines.
 By default, the runner uses twice the logical CPU count, with a minimum of two and a maximum of 16 workers.

@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import BinaryIO
 
@@ -203,6 +203,7 @@ def command_process(
     command: list[str],
     *,
     log: BinaryIO | None = None,
+    stdout: BinaryIO | None = None,
     environment: dict[str, str] | None = None,
 ) -> Iterator[subprocess.Popen]:
     """Own command lifetime without intercepting its standard streams."""
@@ -228,8 +229,8 @@ def command_process(
     )
     with subprocess.Popen(
         launch,
-        stdout=log,
-        stderr=None if log is None else subprocess.STDOUT,
+        stdout=stdout if stdout is not None else log,
+        stderr=log,
         env=environment,
         start_new_session=owns_group,
     ) as process:
@@ -240,6 +241,22 @@ def command_process(
             # Deliver pending cancellation only after retirement has finished.
             with cancellation_blocked():
                 stop_phase(process, owns_group=owns_group)
+
+
+def dev_executable(artifacts: BinaryIO) -> str:
+    # Cargo can place a configured target under a triple. Never run a stale
+    # executable left in the default directory.
+    artifacts.seek(0)
+    binaries = [
+        message["executable"]
+        for message in map(json.loads, artifacts)
+        if message["reason"] == "compiler-artifact"
+        and message["target"]["name"] == "mcp-console"
+        and message["executable"]
+    ]
+    if len(binaries) != 1:
+        raise RuntimeError("expected one mcp-console executable from Cargo")
+    return binaries[0]
 
 
 class Run:
@@ -311,6 +328,8 @@ class Run:
         environment = os.environ | {RUN_ENV: str(self.path)}
         timings = None
         if self.record["command"][0] == "test" and name == "transcripts":
+            if binary := self.record.get("test_binary"):
+                environment["MCP_CONSOLE_TEST_BINARY"] = binary
             timings = self.directory / "case-timings.jsonl"
             timings.touch()
             environment["MCP_CONSOLE_TEST_TIMINGS"] = str(timings)
@@ -324,12 +343,18 @@ class Run:
             file=sys.stderr,
             flush=True,
         )
+        dev_build = name == "build" and self.record.get("build_profile") == "dev"
         try:
             with (
                 log_path.open("wb") as log,
-                command_process(command, log=log, environment=environment) as process,
+                tempfile.TemporaryFile() if dev_build else nullcontext() as artifacts,
+                command_process(
+                    command, log=log, stdout=artifacts, environment=environment
+                ) as process,
             ):
                 yield process
+                if artifacts is not None and process.returncode == 0:
+                    self.record["test_binary"] = dev_executable(artifacts)
         finally:
             if process is not None:
                 status = process.returncode
@@ -392,6 +417,7 @@ def main(
     *, native_selectors: list[str] | None = None, run_transcripts: bool = True
 ) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dev", action="store_true")
     parser.add_argument("mode", choices=("check", "check-core", "test", "run", "phase"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
     options = parser.parse_args()
@@ -499,13 +525,21 @@ def main(
     if options.mode == "test":
         tests = plans["test"]
         if not os.environ.get("MCP_CONSOLE_TEST_BINARY"):
+            flags = [] if WINDOWS else ["--release"]
+            if options.dev:
+                flags = [
+                    "--locked",
+                    "--config",
+                    "profile.dev.debug=0",
+                    "--message-format=json-render-diagnostics",
+                ]
             tests.append(
                 (
                     "build",
                     [
                         "cargo",
                         "build",
-                        *([] if WINDOWS else ["--release"]),
+                        *flags,
                         "--target-dir",
                         "target",
                     ],
@@ -545,7 +579,11 @@ def main(
 
     with ExitStack() as stack:
         stack.enter_context(checkout_owner(root))
-        run = None if options.mode == "run" else Run(root, sys.argv[1:])
+        run = (
+            None
+            if options.mode == "run"
+            else Run(root, [options.mode, *options.arguments])
+        )
         status = 1
         try:
             # Arm cancellation only inside the initial record's finalization
@@ -557,6 +595,8 @@ def main(
                 with command_process(options.arguments) as process:
                     status = wait_process(process)
                 raise SystemExit(128 - status if status < 0 else status)
+            if options.dev:
+                run.record["build_profile"] = "dev"
             run.capture_checkout()
             for step in plans[options.mode]:
                 if isinstance(step, list):

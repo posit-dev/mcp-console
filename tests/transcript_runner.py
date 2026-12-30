@@ -383,13 +383,26 @@ class TranscriptRunnerFixture(unittest.TestCase):
             python_script_header()
             # fmt: python
             + code("""
+                import json
                 import sys
                 from pathlib import Path
 
                 profile = "release" if "--release" in sys.argv else "debug"
-                binary = Path("target") / profile / "mcp-console"
+                # A configured build target puts the artifact under its triple.
+                target = Path("target") if profile == "release" else Path("target/host")
+                binary = target / profile / "mcp-console"
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.write_text(profile, encoding="utf-8")
+                if "--message-format=json-render-diagnostics" in sys.argv:
+                    print(
+                        json.dumps(
+                            {
+                                "reason": "compiler-artifact",
+                                "target": {"name": "mcp-console", "kind": ["bin"]},
+                                "executable": str(binary.resolve()),
+                            }
+                        )
+                    )
                 """),
             encoding="utf-8",
         )
@@ -441,7 +454,19 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             arguments, process.returncode, stdout, stderr
         )
 
-    def test_script_builds_and_uses_release_with_a_stale_debug_binary(self) -> None:
+    def run_selected(
+        self, environment: dict[str, str], *flags: str
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["scripts/test", *flags, "client_server/server/test_tools::selected"],
+            cwd=self.root,
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    def test_script_builds_and_uses_the_requested_binary(self) -> None:
         environment = self.prepare_script()
         debug = self.root / "target" / "debug" / "mcp-console"
         debug.parent.mkdir()
@@ -452,21 +477,18 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
             # fmt: python
             + code("""
                 def test_selected(binary: Path) -> list[dict[str, str]]:
-                    assert binary.read_text(encoding="utf-8") == "release"
-                    return record(binary, "selected")
+                    Path(__file__).with_suffix(".profile").write_bytes(binary.read_bytes())
+                    return [{"runner": "selected"}]
                 """),
             encoding="utf-8",
         )
-        result = subprocess.run(
-            ["scripts/test", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue((self.root / "selected.marker").exists())
+        for flags, profile in (([], "release"), (["--dev"], "debug")):
+            with self.subTest(profile=profile):
+                result = self.run_selected(environment, *flags)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(
+                    self.suite.with_suffix(".profile").read_text(), profile
+                )
 
     def test_script_uses_installed_binary_without_building(self) -> None:
         environment = self.prepare_script()
@@ -478,6 +500,9 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
         command.parent.mkdir()
         command.symlink_to(installed)
         environment["MCP_CONSOLE_TEST_BINARY"] = str(command)
+        conflict = self.run_selected(environment, "--dev")
+        self.assertEqual(conflict.returncode, 2)
+        self.assertIn("MCP_CONSOLE_TEST_BINARY", conflict.stderr)
         cargo = self.root / "commands" / "cargo"
         cargo.write_text("#!/bin/sh\nexit 91\n", encoding="utf-8")
         self.suite.write_text(
@@ -491,14 +516,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
                 """),
             encoding="utf-8",
         )
-        result = subprocess.run(
-            ["scripts/test", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = self.run_selected(environment)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.root / "selected.marker").exists())
 
@@ -628,14 +646,7 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
                 test_selected = requires(Requirement("fixture", False, "unavailable"))(test_selected)
                 """),
         )
-        result = subprocess.run(
-            ["scripts/test", "--quick", "client_server/server/test_tools::selected"],
-            cwd=self.root,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        result = self.run_selected(environment, "--quick")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.root / "selected.marker").exists())
         (record_path,) = (self.root / ".dev-workflow/runs").glob("*/result.json")
@@ -662,6 +673,8 @@ class TranscriptRunnerTests(TranscriptRunnerFixture):
         for arguments, status, expected in (
             (("--help",), 0, "usage: scripts/test"),
             (("--quick", "--full"), 2, "not allowed with argument"),
+            (("--dev", "--full"), 2, "not allowed with argument"),
+            (("--dev", "--update", suite), 2, "cannot be combined"),
             (("--list",), 0, f"{suite}::selected"),
             (("--locate", f"{suite}::selected"), 0, "source: tests/boundaries/"),
             (("--execution", "direct"), 2, "execution modes"),
@@ -1927,12 +1940,12 @@ runner: orphan
             },
         )
 
-    def test_focused_failure_rerun_omits_profiles_and_preserves_timeout(self) -> None:
+    def test_focused_failure_rerun_keeps_the_build_and_timeout(self) -> None:
         (self.snapshots / "selected.yaml").write_text("""---
 runner: mismatch
 ...
 """)
-        for profile in ([], ["--quick"], ["--full"]):
+        for profile in ([], ["--quick"], ["--full"], ["--dev"]):
             with self.subTest(profile=profile):
                 arguments = [
                     "--timeout",
@@ -1941,6 +1954,8 @@ runner: mismatch
                 ]
                 result = self.run_runner(*profile, *arguments)
                 self.assertNotEqual(result.returncode, 0)
+                if profile == ["--dev"]:
+                    arguments.insert(0, "--dev")
                 self.assertIn(
                     f"rerun: scripts/test {shlex.join(arguments)}", result.stderr
                 )
