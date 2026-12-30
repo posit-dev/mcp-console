@@ -79,6 +79,7 @@ worker:
   data: |
     Traceback (most recent call last):
       File "<mcp-console:python:e1>", line 19, in <module>
+        raise ValueError("boom")
     ValueError: boom
 ---
 worker:
@@ -91,6 +92,7 @@ worker:
         Traceback (most recent call last):
       - |2
           File "<mcp-console:python:e1>", line 19, in <module>
+            raise ValueError("boom")
       - |
         ValueError: boom
 ---

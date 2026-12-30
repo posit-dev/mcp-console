@@ -44,6 +44,7 @@ result:
         Traceback (most recent call last):
           File "<string>", line 148, in use_r
           File "<mcp-console:python:e1>", line 14, in exit_use_r
+            raise SystemExit("R provider switch exit")
         SystemExit: R provider switch exit
         Error: Python function `_mcp_console_sql.use_r` failed
   isError: false

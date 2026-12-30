@@ -103,6 +103,15 @@ result:
         Traceback (most recent call last):
           File "<string>", line 321, in _evaluate
           File "<mcp-console:python:e1>", line 38, in execute
+            wait_for_interrupt(
+            ~~~~~~~~~~~~~~~~~~^
+                started.fileno(),
+                ^^^^^^^^^^^^^^^^^
+            ...<2 lines>...
+                ctypes.pythonapi.PyErr_CheckSignals,
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            )
+            ^
         KeyboardInterrupt
   isError: false
 ---

@@ -159,6 +159,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            import six
         ModuleNotFoundError: No module named 'six'
   isError: false
 ---
@@ -348,6 +349,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e4>", line 1, in <module>
+            import yaml12
           File "<reticulate>/python/rpytools/loader.py", line <line>, in _find_and_load_hook
             return _run_hook(name, _hook)
           File "<reticulate>/python/rpytools/loader.py", line <line>, in _run_hook

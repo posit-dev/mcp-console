@@ -148,6 +148,8 @@ result:
       text: |-
         Traceback (most recent call last):
           File "<mcp-console:python:e5>", line 1, in <module>
+            input("old worker> ")
+            ~~~~~^^^^^^^^^^^^^^^^
         EOFError
         [active evaluation stopped by session restart request]
         [worker stopped: in-memory state lost]

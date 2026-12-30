@@ -35,6 +35,7 @@ response:
           [input requested: "cancel answer: "]
           Traceback (most recent call last):
             File "<mcp-console:python:e3>", line 1, in <module>
+              value = input('cancel answer: '); print(value)
           KeyboardInterrupt
     isError: false
     execution_error:
@@ -45,5 +46,6 @@ response:
           Traceback (most recent call last):
         - |2
             File "<mcp-console:python:e3>", line 1, in <module>
+              value = input('cancel answer: '); print(value)
         - |
           KeyboardInterrupt

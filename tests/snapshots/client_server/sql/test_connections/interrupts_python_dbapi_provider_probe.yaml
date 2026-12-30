@@ -117,6 +117,15 @@ result:
         Traceback (most recent call last):
           File "<string>", line 369, in dispatch
           File "<mcp-console:python:e1>", line 45, in pause_provider_probe
+            wait_for_probe_interrupt(
+            ~~~~~~~~~~~~~~~~~~~~~~~~^
+                started.fileno(),
+                ^^^^^^^^^^^^^^^^^
+            ...<2 lines>...
+                ctypes.pythonapi.PyErr_CheckSignals,
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            )
+            ^
         KeyboardInterrupt
   isError: false
 ---

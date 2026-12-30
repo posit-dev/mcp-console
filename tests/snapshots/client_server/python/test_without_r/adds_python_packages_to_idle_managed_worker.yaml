@@ -104,6 +104,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e4>", line 1, in <module>
+            raise ValueError('later cell failed')
         ValueError: later cell failed
   isError: false
 ---

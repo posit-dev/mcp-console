@@ -60,6 +60,7 @@ result:
     - type: text
       text: |
         <mcp-console:python:e2>:14: DeprecationWarning: This process (pid=<pid>) is multi-threaded, use of fork() may lead to deadlocks in the child.
+          child = os.fork()
         fork-child name: mcp_console_fork_child_missing
         No module named 'mcp_console_fork_child_missing'.
 

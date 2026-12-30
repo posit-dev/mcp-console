@@ -1,0 +1,30 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: |
+    import inspect
+
+
+    def double(x):
+        return 2 * x
+
+
+    print(inspect.getsource(double), end="")
+result:
+  content:
+    - type: text
+      text: |
+        def double(x):
+            return 2 * x
+  isError: false
+---
+send:
+  python: print(inspect.getsource(double), end="")
+result:
+  content:
+    - type: text
+      text: |
+        def double(x):
+            return 2 * x
+  isError: false

@@ -144,6 +144,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e7>", line 1, in <module>
+            import os.mcp_console_missing
         ModuleNotFoundError: No module named 'os.mcp_console_missing'; 'os' is not a package
   isError: false
 ---

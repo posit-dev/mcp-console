@@ -46,6 +46,8 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 1, in <module>
+            input('second answer: ')
+            ~~~~~^^^^^^^^^^^^^^^^^^^
         KeyboardInterrupt
   isError: false
 ---

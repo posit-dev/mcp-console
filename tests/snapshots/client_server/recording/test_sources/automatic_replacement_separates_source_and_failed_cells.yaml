@@ -40,5 +40,6 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            raise ValueError('retained failure')
         ValueError: retained failure
   isError: false

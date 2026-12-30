@@ -169,8 +169,12 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e4>", line 1, in <module>
+            _console.sql_last_result(30)
+            ~~~~~~~~~~~~~~~~~~~~~~~~^^^^
           File "<string>", line 79, in sql_last_result
           File "<mcp-console:python:e1>", line 22, in fetchmany
+            input("fetch> ")
+            ~~~~~^^^^^^^^^^^
         KeyboardInterrupt
   isError: false
 ---

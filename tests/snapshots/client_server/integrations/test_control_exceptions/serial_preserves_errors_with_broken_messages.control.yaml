@@ -16,6 +16,7 @@ response:
         text: |
           Traceback (most recent call last):
             File "<mcp-console:python:e3>", line 1, in <module>
+              raise BrokenMessage()
           BrokenMessage: <exception str() failed>
     isError: false
     execution_error:
@@ -26,6 +27,7 @@ response:
           Traceback (most recent call last):
         - |2
             File "<mcp-console:python:e3>", line 1, in <module>
+              raise BrokenMessage()
         - |
           BrokenMessage: <exception str() failed>
 ---
@@ -46,6 +48,7 @@ response:
         text: |
           Traceback (most recent call last):
             File "<mcp-console:python:e6>", line 1, in <module>
+              raise BrokenMessage()
           BrokenMessage: <exception str() failed>
     isError: false
     execution_error:
@@ -56,5 +59,6 @@ response:
           Traceback (most recent call last):
         - |2
             File "<mcp-console:python:e6>", line 1, in <module>
+              raise BrokenMessage()
         - |
           BrokenMessage: <exception str() failed>

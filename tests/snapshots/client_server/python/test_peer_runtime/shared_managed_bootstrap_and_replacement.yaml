@@ -81,6 +81,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e3>", line 1, in <module>
+            raise ValueError('after accepted activation')
         ValueError: after accepted activation
   isError: false
 ---

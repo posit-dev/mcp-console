@@ -18,6 +18,7 @@ result:
       text: |
         Traceback (most recent call last):
           File "<mcp-console:python:e2>", line 1, in <module>
+            import mcp_console_distribution_without_module
         ModuleNotFoundError: No module named 'mcp_console_distribution_without_module'.
 
         MCP Console prepared the inferred PyPI distribution `mcp_console_distribution_without_module`, but it did not provide the import `mcp_console_distribution_without_module`.
