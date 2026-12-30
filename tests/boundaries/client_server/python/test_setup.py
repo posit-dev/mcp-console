@@ -325,6 +325,10 @@ def test_incompatible_reticulate_attached_by_r_profile(
             invisible(reticulate::py_config())
             """)
         env = reticulate_146_environment(root, profile)
+        # Reticulate adds rpytools to sys.path only if it detects embedded Python.
+        env["RETICULATE_PYTHONPATH"] = str(
+            Path(env["R_LIBS"]) / "reticulate" / "python"
+        )
         with McpClient(
             binary,
             execution.serve(
