@@ -1,9 +1,12 @@
 //! Bounded ordered text projection, independent of raw-file retention.
 
 use super::{Content, utf8_prefix_length};
+use crate::transcript::{Owner, ResultFragment, ResultOrigin};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
-/// Complete rendered tool-result text, including all Console notices.
+/// Rendered execution preview, including state and omission notices.
+/// The MCP adapter can prepend separate notices for planned bundle paths.
 pub(crate) const TEXT_BYTES: usize = 8 * 1024;
 const COLLECT_BYTES: usize = 2 * TEXT_BYTES;
 const CONTROL_BYTES: usize = TEXT_BYTES / 2;
@@ -13,7 +16,7 @@ const IMAGE_EVENTS: usize = 4096;
 
 mod source;
 pub(super) use source::Source;
-use source::{Location, Summary};
+use source::{Location, Summary, include_origin};
 
 #[derive(Clone)]
 pub(super) enum Part {
@@ -23,9 +26,19 @@ pub(super) enum Part {
     Information(String),
     // Ephemeral text projections share the retained image until MCP rendering.
     Image(Arc<Content>),
+    /// Only the first omitted image contributes a marker to the wire.
     ImageGap,
+    /// A gap in the report, independent of the combined wire marker. Images
+    /// follow the enclosing receipt until it is sealed.
+    Boundary(Option<ResultOrigin>),
     Source(Source),
     Summary(Summary),
+}
+
+impl Part {
+    fn visible(&self) -> bool {
+        !matches!(self, Self::Source(_) | Self::Boundary(_))
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -44,7 +57,7 @@ pub(super) struct Preview {
     omitted_images: u64,
     omitted_image_bytes: u64,
     attributed_omitted_images: u64,
-    omitted_image_owner: Option<crate::transcript::Owner>,
+    omitted_image_origin: Option<ResultOrigin>,
     recorded_omitted_images: u64,
     omitted_artifacts: Location,
     omitted_controls: u64,
@@ -147,14 +160,19 @@ impl Preview {
             let mut failures: Vec<_> = failures.iter().collect();
             for part in std::mem::take(&mut preview.parts) {
                 if let Part::Source(Source {
-                    file: Some(file), ..
+                    file: Some(file),
+                    owner,
+                    ..
                 }) = &part
                     && let Some(index) = failures
                         .iter()
                         .position(|(failed, _)| failed.same_file(file))
                 {
                     let (_, notice) = failures.swap_remove(index);
-                    preview.notice(format!("[{notice}]\n"));
+                    preview.notice_at(
+                        format!("[{notice}]\n"),
+                        owner.map_or(ResultOrigin::Connection, ResultOrigin::Interval),
+                    );
                 }
                 preview.parts.push(part);
             }
@@ -179,7 +197,7 @@ impl Preview {
             unreachable!("a phase response has a terminal banner");
         };
         let prefix = if self.ends_with_newline() { "" } else { "\n" };
-        self.notice(format!("{prefix}[phase: {phase}]"));
+        self.connection_notice(format!("{prefix}[phase: {phase}]"));
         self.control(terminal);
     }
 
@@ -234,8 +252,14 @@ impl Preview {
         }
     }
 
-    pub(super) fn notice(&mut self, text: String) {
-        self.control(Control::new(text));
+    pub(super) fn notice_at(&mut self, message: String, origin: ResultOrigin) {
+        self.control(Control::new(message, origin));
+    }
+
+    /// Polling and presentation belong to the connection. Identical text
+    /// from a worker keeps its output interval, including through retries.
+    pub(super) fn connection_notice(&mut self, text: String) {
+        self.notice_at(text, ResultOrigin::Connection);
     }
 
     fn control(&mut self, mut control: Control) {
@@ -251,12 +275,19 @@ impl Preview {
     fn trim_controls(&mut self, limit: usize, each: usize) {
         // Repeated input reports may accumulate before a cut. Preserve the latest
         // active report and summarize older reports when their storage is exhausted.
+        let previous = self.omitted_controls;
         let mut remaining = limit;
         for part in self.parts.iter_mut().rev() {
             if let Part::Notice(control) = part {
                 if !control.trim(remaining.min(each)) {
                     self.omitted_controls += 1;
                     self.omitted_control_bytes += control.bytes();
+                    // Only an omitted worker or submission notice leaves a
+                    // gap in the report. The wire count includes every notice.
+                    if control.origin.owner().is_some() {
+                        *part = Part::Boundary(Some(control.origin));
+                        continue;
+                    }
                     control.head.clear();
                     control.tail.clear();
                     control.omitted = 0;
@@ -264,8 +295,25 @@ impl Preview {
                 remaining -= control.len();
             }
         }
-        self.parts
-            .retain(|part| !matches!(part, Part::Notice(control) if control.bytes() == 0));
+        if self.omitted_controls != previous {
+            self.parts
+                .retain(|part| !matches!(part, Part::Notice(control) if control.bytes() == 0));
+            self.coalesce_boundaries();
+        }
+    }
+
+    // Trimming can join gaps, even across receipt boundaries. Keep one
+    // position per affected submission or interval between surviving fragments.
+    fn coalesce_boundaries(&mut self) {
+        let mut origins = BTreeSet::new();
+        self.parts.retain(|part| match part {
+            Part::Boundary(origin) => origins.insert(*origin),
+            Part::Text(_) | Part::Information(_) | Part::Image(_) | Part::Notice(_) => {
+                origins.clear();
+                true
+            }
+            _ => true,
+        });
     }
 
     pub(super) fn information(&mut self, text: String) {
@@ -292,6 +340,9 @@ impl Preview {
     pub(super) fn omit_image(&mut self, bytes: usize) {
         if self.omitted_images == 0 {
             self.parts.push(Part::ImageGap);
+        }
+        if !matches!(self.parts.last(), Some(Part::Boundary(None))) {
+            self.parts.push(Part::Boundary(None));
         }
         self.omitted_images = self.omitted_images.saturating_add(1);
         self.omitted_image_bytes = self.omitted_image_bytes.saturating_add(bytes as u64);
@@ -321,28 +372,28 @@ impl Preview {
     }
 
     pub(super) fn source(&mut self, mut source: Source) {
-        // Attribute image omissions before empty image-only receipts retire.
         self.attribute_image_omissions(
             self.omitted_images - self.attributed_omitted_images,
-            source.owner,
+            source.origin(),
         );
-        let interval = || {
-            self.parts
-                .iter()
-                .rev()
-                .take_while(|part| !matches!(part, Part::Source(_)))
-        };
-        let has_text = interval()
-            .any(|part| matches!(part, Part::Text(_) | Part::Gap(_) | Part::Information(_)));
+        let mut has_text = false;
+        let mut has_content = false;
+        for part in self.parts.iter_mut().rev() {
+            match part {
+                Part::Source(_) => break,
+                Part::Text(_) | Part::Gap(_) | Part::Information(_) => has_text = true,
+                Part::Image(_) | Part::Notice(_) => has_content = true,
+                Part::Boundary(None) => *part = Part::Boundary(Some(source.origin())),
+                Part::Boundary(Some(_)) | Part::Summary(_) | Part::ImageGap => {}
+            }
+        }
         if !has_text {
             // Notices and images need ownership, but no raw-text receipt. Release empty
             // logs so completion can publish without another poll.
             if let Some(file) = source.file.take() {
                 file.publish();
             }
-            if !interval()
-                .any(|part| matches!(part, Part::Notice(_) | Part::Image(_) | Part::ImageGap))
-            {
+            if !has_content {
                 return;
             }
         }
@@ -350,16 +401,66 @@ impl Preview {
         self.summarize_sources();
     }
 
-    fn attribute_image_omissions(&mut self, count: u64, owner: Option<crate::transcript::Owner>) {
+    fn attribute_image_omissions(&mut self, count: u64, origin: ResultOrigin) {
         if count == 0 {
             return;
         }
-        if self.attributed_omitted_images == 0 {
-            self.omitted_image_owner = owner;
-        } else if self.omitted_image_owner != owner {
-            self.omitted_image_owner = None;
-        }
+        include_origin(&mut self.omitted_image_origin, origin);
         self.attributed_omitted_images += count;
+    }
+
+    /// Bind call-specific controls before another operation can collect the
+    /// response. Interval and submission receipts already have an owner.
+    pub(super) fn bind_call(&mut self, origin: ResultOrigin) {
+        for part in &mut self.parts {
+            if let Part::Notice(control) = part
+                && control.origin == ResultOrigin::Call
+            {
+                control.origin = origin;
+            }
+        }
+    }
+
+    /// Integrator operations can keep returning output to MCP without a
+    /// single reply being assembled. Reserve one collection buffer for the
+    /// positions whose entire interval has left the pending preview. Keep
+    /// them in order, independently of the wire totals and visible content.
+    pub(super) fn bound_pending_gaps(&mut self) {
+        self.retain_gaps(COLLECT_BYTES / size_of::<Part>());
+    }
+
+    /// The journal already has the positions of fully omitted intervals.
+    pub(super) fn discard_detached_gaps(&mut self) {
+        self.retain_gaps(0);
+    }
+
+    fn retain_gaps(&mut self, limit: usize) {
+        let mut gaps = self
+            .parts
+            .iter()
+            .filter(|part| matches!(part, Part::Boundary(Some(_))));
+        if gaps.nth(limit).is_none() {
+            return;
+        }
+        let retained: BTreeSet<_> = self
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Source(source) => Some(source.origin()),
+                Part::Summary(summary) => summary.origin,
+                Part::Notice(control) => Some(control.origin),
+                _ => None,
+            })
+            .chain(self.omitted_image_origin)
+            .collect();
+        let mut detached = 0;
+        self.parts.retain(|part| match part {
+            Part::Boundary(Some(origin)) if !retained.contains(origin) => {
+                detached += 1;
+                detached <= limit
+            }
+            _ => true,
+        });
     }
 
     pub(super) fn extend(&mut self, other: Self) {
@@ -369,11 +470,11 @@ impl Preview {
                 Part::Gap(gap) => self.omitted(gap),
                 Part::Notice(control) => self.control(control),
                 Part::Information(text) => self.information(text),
+                Part::Boundary(origin) => self.parts.push(Part::Boundary(origin)),
                 Part::ImageGap => {
-                    self.attribute_image_omissions(
-                        other.attributed_omitted_images,
-                        other.omitted_image_owner,
-                    );
+                    if let Some(origin) = other.omitted_image_origin {
+                        self.attribute_image_omissions(other.attributed_omitted_images, origin);
+                    }
                     if self.omitted_images == 0 {
                         self.parts.push(Part::ImageGap);
                     }
@@ -394,9 +495,7 @@ impl Preview {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.parts
-            .iter()
-            .all(|part| matches!(part, Part::Source(_)))
+        !self.parts.iter().any(Part::visible)
             && self.omitted_images == 0
             && self.omitted_controls == 0
     }
@@ -420,17 +519,12 @@ impl Preview {
     }
 
     pub(super) fn last_visible(&self) -> Option<&Part> {
-        self.parts
-            .iter()
-            .rev()
-            .find(|part| !matches!(part, Part::Source(_)))
+        self.parts.iter().rev().find(|part| part.visible())
     }
 
     pub(super) fn starts_with_text(&self) -> bool {
         matches!(
-            self.parts
-                .iter()
-                .find(|part| !matches!(part, Part::Source(_))),
+            self.parts.iter().find(|part| part.visible()),
             Some(Part::Text(_) | Part::Notice(_) | Part::Information(_) | Part::Gap(_))
         )
     }
@@ -503,6 +597,9 @@ impl Preview {
         }
         for part in parts {
             match (self.parts.last_mut(), part) {
+                // Adjacent omissions need only one position, even for an
+                // arbitrarily long alternating stream.
+                (Some(Part::Gap(_) | Part::Boundary(None)), Part::Boundary(None)) => {}
                 (Some(Part::Gap(previous)), Part::Gap(gap)) => {
                     previous.bytes += gap.bytes;
                     previous.notices += gap.notices;
@@ -545,9 +642,13 @@ impl Preview {
                         gap.notices += omitted.notices;
                     }
                 }
+                let origin = source.origin();
                 let mut summary = Summary::new(source, gap);
                 for part in &mut self.parts[start..=end] {
-                    if matches!(part, Part::Gap(_) | Part::Source(_)) {
+                    if matches!(part, Part::Source(_)) && gap.bytes != 0 && origin.owner().is_some()
+                    {
+                        *part = Part::Boundary(Some(origin));
+                    } else if matches!(part, Part::Gap(_) | Part::Source(_)) {
                         *part = Part::Summary(std::mem::take(&mut summary));
                     }
                 }
@@ -557,10 +658,10 @@ impl Preview {
         let mut combined = Summary::default();
         let mut first = None;
         for (index, part) in self.parts.iter_mut().enumerate() {
-            if let Part::Summary(summary) = part {
-                if summary.gap.bytes != 0 {
-                    first.get_or_insert(index);
-                }
+            if let Part::Summary(summary) = part
+                && summary.gap.bytes != 0
+            {
+                first.get_or_insert(index);
                 combined.extend(std::mem::take(summary));
             }
         }
@@ -569,6 +670,7 @@ impl Preview {
         }
         self.parts
             .retain(|part| !matches!(part, Part::Summary(summary) if summary.gap.bytes == 0));
+        self.coalesce_boundaries();
     }
 
     /// Reserve notices first, then divide ordinary text between its head and tail.
@@ -633,14 +735,16 @@ impl Preview {
         let mut projection = Projection {
             content: (!matches!(mode, ProjectionMode::Measure)).then(Vec::new),
             text_bytes: 0,
-            owner: None,
             parts: Vec::new(),
         };
         if self.omitted_controls != 0 {
-            projection.text(&format!(
-                    "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
-                    self.omitted_controls, self.omitted_control_bytes,
-                ));
+            let notice = format!(
+                "[control preview: omitted {} earlier notices ({} rendered UTF-8 bytes); not retained]\n",
+                self.omitted_controls, self.omitted_control_bytes,
+            );
+            // This total can combine controls from earlier operations. The
+            // ordered boundaries below mark their individual report gaps.
+            projection.text(&notice, ResultOrigin::Connection);
         }
         // Recompute after each trim. Sizing and delivery use exactly the same
         // combined notice, without retaining a list of omitted source paths.
@@ -657,19 +761,15 @@ impl Preview {
         // A combined omission can span cells or workers. Preserve one owner only
         // when the retained receipts establish it; never borrow a later source.
         if self.omitted_images != 0 {
-            summary.source(&Source {
-                owner: if self.attributed_omitted_images == self.omitted_images {
-                    self.omitted_image_owner
-                } else {
-                    None
-                },
-                ..Source::default()
-            });
+            let images = self
+                .omitted_image_origin
+                .filter(|_| self.attributed_omitted_images == self.omitted_images)
+                .unwrap_or(ResultOrigin::Connection);
+            include_origin(&mut summary.origin, images);
         }
-        let marker_owner = summary.owner;
-        let mut image_marker = true;
-        // Capture boundaries can split one interval into several receipts.
-        // Coalesce adjacent gaps only when their interval ownership agrees.
+        let marker_origin = summary.origin.unwrap_or(ResultOrigin::Connection);
+        // These track wire markers only. Compaction can leave adjacent gaps
+        // from different owners sharing a single marker in the rendered text.
         let mut at_gap = false;
         let mut gap_owner = None;
         let mut start = 0;
@@ -679,7 +779,6 @@ impl Preview {
                 None => Source::default(),
                 _ => continue,
             };
-            projection.owner = source.owner;
             let parts = &self.parts[start..end];
             let omitted: u64 = parts
                 .iter()
@@ -692,33 +791,42 @@ impl Preview {
                 })
                 .sum();
             let mut text_marker = true;
+            let status = source
+                .owner
+                .map_or(ResultOrigin::Call, ResultOrigin::Interval);
             for part in parts {
+                let mut position = None;
                 match part {
-                    Part::Text(text) | Part::Information(text) => {
-                        projection.text(text);
+                    Part::Text(text) => {
+                        // A process receipt can share its block with status
+                        // text or diagnostics from a different operation.
+                        projection.text(text, source.origin());
+                        at_gap = false;
+                    }
+                    Part::Information(text) => {
+                        projection.text(text, status);
                         at_gap = false;
                     }
                     Part::Notice(control) => {
-                        projection.text(&control.render());
+                        projection.text(&control.render(), control.origin);
                         at_gap = false;
                     }
                     Part::Gap(_) => {
                         if text_marker && (!at_gap || gap_owner != source.owner) {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                            projection.omission(&mut marker, marker_origin, source.owner);
                             at_gap = true;
                             gap_owner = source.owner;
+                        } else {
+                            position = Some(source.origin());
                         }
                         text_marker = false;
                     }
                     Part::Summary(summary) => {
-                        if !at_gap || gap_owner != summary.owner {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                        let owner = summary.origin.and_then(ResultOrigin::owner);
+                        if !at_gap || gap_owner != owner {
+                            projection.omission(&mut marker, marker_origin, owner);
                             at_gap = true;
-                            gap_owner = summary.owner;
+                            gap_owner = owner;
                         }
                     }
                     Part::Image(image) => {
@@ -729,28 +837,39 @@ impl Preview {
                                     artifact: Some(artifact),
                                     ..
                                 } => artifact.owner,
-                                _ => projection.owner,
+                                _ => source.owner,
                             };
                             projection.parts.push(crate::transcript::ResultPart {
                                 block: content.len(),
                                 start: 0,
                                 end: 0,
-                                owner,
+                                fragment: ResultFragment::Content(
+                                    owner.map_or(ResultOrigin::Call, ResultOrigin::Interval),
+                                ),
                             });
                             content.push(image.as_ref().clone());
                         }
                     }
                     Part::ImageGap => {
-                        if image_marker && (!at_gap || gap_owner != source.owner) {
-                            projection.owner = marker_owner;
-                            projection.text(&marker.take().unwrap_or_else(|| "\n[…]\n".to_owned()));
-                            projection.owner = source.owner;
+                        if !at_gap || gap_owner != source.owner {
+                            projection.omission(&mut marker, marker_origin, None);
                             at_gap = true;
                             gap_owner = source.owner;
                         }
-                        image_marker = false;
+                    }
+                    Part::Boundary(origin) => {
+                        position = Some(origin.unwrap_or_else(|| source.origin()));
                     }
                     Part::Source(_) => unreachable!(),
+                }
+                // Image-only intervals keep their position on the boundary
+                // even after releasing their source. A neighboring text gap
+                // still belongs to its own receipt, with or without wire text.
+                if account
+                    && let Some(origin) = position
+                    && (marker_origin != origin || !at_gap)
+                {
+                    projection.record_gap(origin);
                 }
             }
             if account && let Some(file) = &source.file {
@@ -770,12 +889,58 @@ impl Preview {
 struct Projection {
     content: Option<Vec<Content>>,
     text_bytes: usize,
-    owner: Option<crate::transcript::Owner>,
     parts: Vec<crate::transcript::ResultPart>,
 }
 
 impl Projection {
-    fn text(&mut self, text: &str) {
+    fn omission(
+        &mut self,
+        marker: &mut Option<source::Marker>,
+        origin: ResultOrigin,
+        at: Option<Owner>,
+    ) {
+        let marker = marker.take();
+        let shared = origin == ResultOrigin::Connection;
+        if shared
+            && let Some(source::Marker {
+                text,
+                private_paths: Some(paths),
+            }) = &marker
+        {
+            self.text(&text[..paths.start], ResultOrigin::Connection);
+            self.text(&text[paths.clone()], ResultOrigin::PrivatePath);
+            self.text(&text[paths.end..], ResultOrigin::Connection);
+            if self.content.is_some()
+                && let Some(owner) = at
+            {
+                self.record_gap(ResultOrigin::Interval(owner));
+            }
+            return;
+        }
+        let fragment = match (shared, at) {
+            (true, Some(owner)) => ResultFragment::OmissionAt(ResultOrigin::Interval(owner)),
+            _ => ResultFragment::Content(origin),
+        };
+        self.fragment(marker.as_ref().map_or("\n[…]\n", |m| &m.text), fragment);
+    }
+
+    /// A zero-width range preserves a gap after retained text or an image
+    /// even when the receipt's wire marker appeared earlier.
+    fn record_gap(&mut self, origin: ResultOrigin) {
+        if origin == ResultOrigin::Connection {
+            return;
+        }
+        let previous = self.parts.last().expect("later gap follows its marker");
+        if previous.fragment != ResultFragment::OmissionAt(origin) {
+            self.parts.push(previous.gap_after(origin));
+        }
+    }
+
+    fn text(&mut self, text: &str, origin: ResultOrigin) {
+        self.fragment(text, ResultFragment::Content(origin));
+    }
+
+    fn fragment(&mut self, text: &str, fragment: ResultFragment) {
         self.text_bytes += text.len();
         if let Some(content) = &mut self.content {
             if text.is_empty() {
@@ -789,20 +954,12 @@ impl Projection {
                 content.push(Content::Text(text.to_owned()));
                 (content.len() - 1, 0)
             };
-            if let Some(previous) = self.parts.last_mut()
-                && previous.block == block
-                && previous.end == start
-                && previous.owner == self.owner
-            {
-                previous.end += text.len();
-            } else {
-                self.parts.push(crate::transcript::ResultPart {
-                    block,
-                    start,
-                    end: start + text.len(),
-                    owner: self.owner,
-                });
-            }
+            self.parts.push(crate::transcript::ResultPart {
+                block,
+                start,
+                end: start + text.len(),
+                fragment,
+            });
         }
     }
 }
@@ -817,18 +974,21 @@ pub(super) fn suffix_start(text: &str, limit: usize) -> usize {
 
 /// Retain the two ends of dynamic control details without losing omission
 /// accounting when an unclaimed response is composed and bounded again.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(super) struct Control {
+    origin: ResultOrigin,
     head: String,
     tail: String,
     omitted: u64,
 }
 
 impl Control {
-    fn new(text: String) -> Self {
+    fn new(text: String, origin: ResultOrigin) -> Self {
         let mut control = Self {
             head: text,
-            ..Self::default()
+            origin,
+            tail: String::new(),
+            omitted: 0,
         };
         control.trim(TEXT_BYTES);
         control

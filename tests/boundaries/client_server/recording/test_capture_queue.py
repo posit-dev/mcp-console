@@ -339,6 +339,9 @@ def test_restart_failures_only_number_acquired_workers(binary: Path) -> Transcri
             == "exited with code 86"
         )
         assert "failed to launch worker" in failures[1]["message"]
+        original = (recording / "sessions/session-001/session.md").read_text()
+        assert failures[0]["message"] not in original, original
+        assert "[worker exited with status 86]" not in original, original
         # Full platform diagnostics remain in existing launch-failure transcripts.
         return [
             *client.transcript[:3],

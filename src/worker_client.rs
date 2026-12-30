@@ -492,7 +492,7 @@ impl Client {
                             .is_ok()
                     });
                 if let Some(requirements) = requirements {
-                    self.prepare_cell_requirements(requirements, generation)?;
+                    self.prepare_cell_requirements(requirements, generation, &active.evaluation)?;
                 }
             }
             let _preparation = self.0.preparation.blocking_read();

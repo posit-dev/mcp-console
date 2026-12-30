@@ -10,6 +10,7 @@ from queue import SimpleQueue
 from threading import Thread
 from typing import Any, Self, TextIO
 
+from support.bundles import bundle_path, extract_bundle_notices
 from support.records import ToolResult, Transcript, TranscriptEntry
 
 SERVER_SHUTDOWN_SECONDS = 11
@@ -276,6 +277,12 @@ class McpClient:
                 entry["id"] = request_id
             params = recorded_message.get("params")
             if (
+                recorded_message.get("method") == "notifications/cancelled"
+                and isinstance(params, dict)
+                and isinstance(target := params.get("requestId"), (int, str))
+            ):
+                self._cancelled_requests.add(target)
+            if (
                 recorded_message.keys() == {"method", "params"}
                 and recorded_message["method"] == "tools/call"
                 and isinstance(params, dict)
@@ -331,7 +338,7 @@ class McpClient:
         for stream in ready:
             stream.fill()
 
-    def receive(self, entry: TranscriptEntry) -> None:
+    def receive(self, entry: TranscriptEntry, *, raw: bool = False) -> None:
         line = self._read_response_line()
         message = json.loads(line)
         assert message.pop("jsonrpc", None) == "2.0", message
@@ -339,7 +346,23 @@ class McpClient:
         assert message.keys() == {"result"} or message.keys() == {"error"}, message
         assert entry.keys().isdisjoint(message), message
         entry.update(message)
+        if not raw:
+            self._record_bundle_notices(entry)
         self._await_recording(entry)
+
+    def _record_bundle_notices(self, entry: TranscriptEntry) -> None:
+        # Discovery comes with a reply, before the writer need have created
+        # anything. Keep the host location separately for file assertions.
+        content = entry.get("result", {}).get("content", [])
+        for notice in extract_bundle_notices(content):
+            assert "send" in entry or entry["input"]["params"]["name"] == "send", entry
+            bundle = bundle_path(notice)
+            assert bundle not in self._announced_bundles, notice
+            # A cancelled reply can still reach stdout after the server
+            # has returned its output and notices for the next request.
+            if entry["id"] not in self._cancelled_requests:
+                self._announced_bundles.add(bundle)
+            self.bundle_notices.append(notice)
 
     def _track_recording(
         self,
@@ -357,6 +380,9 @@ class McpClient:
                 else Path(launch.get("HOME") or Path.home()) / ".agents/console",
             )
         ]
+        self.bundle_notices: list[str] = []
+        self._announced_bundles: set[Path] = set()
+        self._cancelled_requests: set[int | str] = set()
         # A case clears this before it stalls, stops, or hides the recording.
         # Receipts find the recording by this process's PID, so a case that
         # starts the server through a launcher also clears it.
@@ -514,6 +540,7 @@ class McpClient:
             assert message.keys() == {"result"} or message.keys() == {"error"}, message
             assert entry.keys().isdisjoint(message), message
             entry.update(message)
+            self._record_bundle_notices(entry)
         for entry in entries:
             self._await_recording(entry)
 

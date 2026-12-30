@@ -1,0 +1,55 @@
+---
+fixture: "Gated relay: startup omission."
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
+---
+send:
+  session: head
+  r: head
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: tail
+  r: tail
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: startup]
+        [running; poll with an empty send]
+  isError: false
+---
+send: {}
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8086
+        concat:
+          - |
+            [session: "default"; status: stopped]
+
+            [idle]
+            [session: "head"; status: idle]
+          - repeat: head
+            count: 976
+          - |
+
+            [output omitted: 57728 UTF-8 bytes, 1 image (4 encoded bytes); retained logs: .agents/console/sessions/<recording ID>/capture/sessions/; 1 image not retained]
+
+            [session: "tail"; status: idle]
+
+            […]
+          - repeat: tail
+            count: 976
+  isError: false

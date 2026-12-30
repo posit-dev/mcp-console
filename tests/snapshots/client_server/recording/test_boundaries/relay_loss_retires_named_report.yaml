@@ -1,0 +1,29 @@
+---
+fixture: "Gated relay: lost named owner."
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
+---
+send:
+  session: analysis
+  r: lose relay
+  timeout_ms: 60000
+result:
+  content:
+    - type: text
+      text: |-
+        [worker relay stdout closed before retirement completed]
+        [worker stopped: in-memory state lost]
+  isError: true
+---
+send:
+  session: analysis
+  requirements:
+    action: get
+    r: []
+result:
+  content:
+    - type: text
+      text: >-
+        requirements.action=get/reset takes no package lists or constraint
+        fields
+  isError: true

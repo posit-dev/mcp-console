@@ -132,6 +132,12 @@ Narrow compaction requires full evidence first:
 Request IDs and invariant JSON-RPC versions abbreviate only after validation.
 Cancellation targets retain matching request/notification labels; unmatched IDs remain literal.
 
+The MCP test client checks the marked session bundle prefix separately from the execution result.
+It validates the planned host paths, rejects duplicate announcements after uncancelled replies, and keeps the notices in `client.bundle_notices`.
+Use the actual worker ID to check ownership, since named workers can start in different orders.
+Discovery and adapter cases retain the notice in full with the host location normalized.
+Wait for a recording checkpoint or shutdown before reading files.
+
 ### Canonical handshake
 
 Keep one Console invocation per transcript, normally with initialization and tool discovery near the top.

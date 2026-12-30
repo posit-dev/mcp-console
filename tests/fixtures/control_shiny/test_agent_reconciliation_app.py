@@ -93,19 +93,24 @@ def test_agent_calls_reconcile_across_delivery_order(
     else:
         expect(entries.locator(".agent-response")).to_have_count(2)
 
-    _, release, _ = delayed_delivery
+    _, release, responses = delayed_delivery
     release()
     expect(page.locator("#transcript .entry.agent.complete")).to_have_count(2)
     expect(entries).to_have_count(2)
     if delivery_order == "response_first":
         assert states_before_release == ["Response received · awaiting capture"] * 2
-    for index in range(2):
+    assert len(responses) == 2
+    for index, response in enumerate(responses):
         entry = entries.nth(index)
         expected = f"agent-order-{index + 1}\n"
         expect(entry.locator(".content")).to_have_text(expected)
         entry.get_by_label("Responses to agent", exact=True).check()
         expect(entry.locator(".agent-response")).to_have_count(1)
-        expect(entry.locator(".response-content")).to_have_text(expected)
+        response_text = "".join(
+            block["text"] for block in response["content"] if block["type"] == "text"
+        )
+        assert response_text.count(expected) == 1
+        expect(entry.locator(".response-content")).to_have_text(response_text)
     assert (
         entries.nth(0).locator(".source code").inner_text()
         == entries.nth(1).locator(".source code").inner_text()

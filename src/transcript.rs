@@ -22,7 +22,6 @@
 //! errors, not an indefinitely blocked OS write. Projection failure can leave
 //! the journal and raw files usable; failed capture must not gain a completion
 //! event.
-use std::collections::BTreeMap;
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{BufWriter, Write};
 #[cfg(unix)]
@@ -48,11 +47,15 @@ use rmcp::{
 use serde::Serialize;
 use serde_json::Value;
 
+pub(crate) const BUNDLE_META: &str = "mcp-console/session-bundle";
+
+mod bundle;
 mod event;
 mod files;
 mod queue;
+mod report;
 use files::{CaptureFile, CaptureStorage, RecordingPaths};
-pub(crate) use queue::WriterState;
+pub(crate) use queue::{BundleDelivery, WriterState};
 use queue::{ProtocolEvents, QueuedEvent};
 mod markdown;
 mod output;
@@ -80,7 +83,7 @@ pub(crate) struct ProcessOutput {
     pub retained_bytes: usize,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) struct Owner {
     pub session_id: u64,
     pub cell_id: Option<u64>,
@@ -88,7 +91,7 @@ pub(crate) struct Owner {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) omit_from_projections: bool,
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Interval {
     Startup,
@@ -96,6 +99,15 @@ pub(crate) enum Interval {
     Post,
 }
 impl Owner {
+    fn startup(session_id: u64) -> Self {
+        Self {
+            session_id,
+            cell_id: None,
+            interval: Interval::Startup,
+            omit_from_projections: false,
+        }
+    }
+
     fn stem(self) -> String {
         match self.interval {
             Interval::Startup => "startup".into(),
@@ -142,13 +154,141 @@ pub(crate) struct CallImages {
     owner: CallImageOwner,
     budget: queue::ImageBudget,
 }
+
+/// An unowned interval is ambiguous after composition. Only call-specific
+/// content (including immediate evaluations) follows the collecting call.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ResultOrigin {
+    Connection,
+    /// A reference in a combined omission belongs to the captured response
+    /// but can name private output. Neither document may include it.
+    PrivatePath,
+    Call,
+    Interval(Owner),
+    /// A failure outside an evaluation belongs to the worker. The observing
+    /// call can be private independently of the last output interval.
+    WorkerFailure(Owner),
+    /// Public lifecycle diagnostics belong to the worker even if the
+    /// delivering call or the worker's last interval was private.
+    WorkerNotice(Owner),
+    /// An accepted submission owns failures before cell entry, even when
+    /// a later poll collects them alongside another evaluation's output.
+    Submission {
+        owner: Owner,
+        call_id: u64,
+    },
+}
+
+impl ResultOrigin {
+    pub(crate) fn worker_notice(self) -> Self {
+        // Before cell entry the worker's output interval still describes
+        // startup or the previous cell. Keep the failing submission unless
+        // it was private, in which case only the worker may be named.
+        if let Self::Submission { owner, .. } = self
+            && !owner.omit_from_projections
+        {
+            return self;
+        }
+        self.owner().map_or(self, Self::WorkerNotice)
+    }
+
+    pub(crate) fn owner(self) -> Option<Owner> {
+        match self {
+            Self::Interval(owner)
+            | Self::WorkerFailure(owner)
+            | Self::WorkerNotice(owner)
+            | Self::Submission { owner, .. } => Some(owner),
+            Self::Connection | Self::PrivatePath | Self::Call => None,
+        }
+    }
+}
+
+/// Compaction changes what is visible, never which submission or interval
+/// it belongs to. A gap can carry the combined marker or be zero-width.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResultFragment {
+    Content(ResultOrigin),
+    OmissionAt(ResultOrigin),
+}
+
+impl ResultFragment {
+    fn origin(self) -> ResultOrigin {
+        match self {
+            Self::Content(origin) | Self::OmissionAt(origin) => origin,
+        }
+    }
+
+    fn omit_from_transcript(self) -> bool {
+        match self {
+            Self::Content(ResultOrigin::PrivatePath) => true,
+            Self::Content(
+                ResultOrigin::Interval(owner) | ResultOrigin::Submission { owner, .. },
+            ) => owner.omit_from_projections,
+            // Shared totals and public process notices are independent of
+            // the interval's visibility. Private paths have their own range.
+            Self::Content(
+                ResultOrigin::Connection
+                | ResultOrigin::Call
+                | ResultOrigin::WorkerFailure(_)
+                | ResultOrigin::WorkerNotice(_),
+            )
+            | Self::OmissionAt(_) => false,
+        }
+    }
+}
+
+// Preserve the journal's nullable interval owner. A combined omission
+// belongs to no single interval, even when it marks a gap in one.
+impl Serialize for ResultFragment {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap as _;
+        let mut fields = serializer.serialize_map(None)?;
+        let origin = self.origin();
+        match self {
+            Self::Content(_) => fields.serialize_entry("owner", &origin.owner())?,
+            Self::OmissionAt(_) => {
+                fields.serialize_entry("owner", &None::<Owner>)?;
+                match origin.owner() {
+                    Some(owner) => fields.serialize_entry("omission_at", &owner)?,
+                    None => fields.serialize_entry("omission_at", "call")?,
+                }
+            }
+        }
+        match origin {
+            ResultOrigin::Connection | ResultOrigin::PrivatePath => {
+                fields.serialize_entry("connection_only", &true)?
+            }
+            ResultOrigin::Submission { call_id, .. } => {
+                fields.serialize_entry("submission_call_id", &call_id)?
+            }
+            ResultOrigin::Call
+            | ResultOrigin::Interval(_)
+            | ResultOrigin::WorkerFailure(_)
+            | ResultOrigin::WorkerNotice(_) => {}
+        }
+        fields.end()
+    }
+}
+
 /// Byte ranges in the actual assembled text blocks, or one image block.
 #[derive(Clone, Serialize)]
 pub(crate) struct ResultPart {
     pub block: usize,
     pub start: usize,
     pub end: usize,
-    pub owner: Option<Owner>,
+    #[serde(flatten)]
+    pub fragment: ResultFragment,
+}
+
+impl ResultPart {
+    pub(crate) fn gap_after(&self, origin: ResultOrigin) -> Self {
+        Self {
+            block: self.block,
+            start: self.end,
+            end: self.end,
+            fragment: ResultFragment::OmissionAt(origin),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -178,14 +318,7 @@ struct ActiveTranscript {
     projections: Option<markdown::Writers>,
     pending_projection_failure: Option<String>,
     sequence: u64,
-    call_sessions: BTreeMap<u64, CallAssociation>,
     finished: bool,
-}
-#[derive(Default)]
-struct CallAssociation {
-    session_id: Option<u64>,
-    source_pending: bool,
-    result_finished: bool,
 }
 // One slot per assembled image; None preserves its position when raw capture
 // did not retain it. No image payload is copied into the journal.
@@ -196,8 +329,6 @@ pub(crate) struct Call {
     id: Option<u64>,
     result_images: Arc<Mutex<Option<ResultImages>>>,
     parts: Arc<Mutex<Vec<ResultPart>>>,
-    /// Actual worker addressed by a call that submitted source.
-    addressed_session: Option<u64>,
     omit_from_projections: bool,
 }
 
@@ -288,10 +419,21 @@ impl Transcript {
         let started_at = Utc::now();
         let storage = Arc::new(CaptureStorage::new(working_directory, started_at));
         let mut events = ProtocolEvents::default();
-        if let Err(error) = &storage.paths {
-            // Stop before any requests, even when worker startup is deferred.
-            events.stop(error.clone());
-            report_launch_failure(error);
+        match &storage.paths {
+            Err(error) => {
+                // Stop before any requests, even when worker startup is deferred.
+                events.stop(error.clone());
+                report_launch_failure(error);
+            }
+            Ok(paths) => {
+                // A project-relative log path can be valid even when source
+                // metadata cannot encode the working directory. Keep no
+                // pending notices for bundles we already know cannot publish.
+                // The writer still reports these errors on activation.
+                if paths.destination.is_err() || paths.working_directory.to_str().is_none() {
+                    events.stop_projections();
+                }
+            }
         }
         Self(
             Arc::new(Mutex::new(TranscriptState {
@@ -434,6 +576,7 @@ impl Transcript {
         });
         let event = QueuedEvent::ToolCall {
             call_id,
+            session: self.4.to_string(),
             note_target,
             request_id: request_id.clone(),
             request,
@@ -441,30 +584,65 @@ impl Transcript {
             omit_from_projections,
         };
         match self.tool_call(event, call_id, at, has_source, omit_from_projections) {
-            Some(addressed_session) => Call {
+            Some(()) => Call {
                 id: Some(call_id),
                 result_images: Arc::new(Mutex::new(None)),
                 parts: Arc::new(Mutex::new(Vec::new())),
-                addressed_session,
                 omit_from_projections,
             },
             None => Call::unrecorded(),
         }
     }
-    /// Queue the assembled result. The journal names retained image files, so
-    /// the queued copy carries no image payload.
-    pub(crate) fn finish(&self, call: Call, response: &Result<CallToolResponse, ErrorData>) {
-        let Some(call_id) = call.id else {
-            return;
+    /// Claim notices before copying the response into the journal. Output
+    /// parts still refer to the original blocks, before the notice prefix.
+    pub(crate) fn finish_send(
+        &self,
+        call: Call,
+        response: &mut Result<CallToolResponse, ErrorData>,
+        poll_all: bool,
+    ) -> Option<BundleDelivery> {
+        let id = call.id?;
+        self.finish_source(id);
+        let notices = match response {
+            Ok(CallToolResponse::Complete(result)) => self.claim_bundles(result, poll_all),
+            _ => None,
         };
+        self.record_result(
+            call,
+            id,
+            response,
+            notices.as_ref().map_or(0, BundleDelivery::len),
+        );
+        notices
+    }
+
+    /// Integrator results and failed admission cannot consume MCP discovery.
+    pub(crate) fn finish(&self, call: Call, response: &Result<CallToolResponse, ErrorData>) {
+        if let Some(id) = call.id {
+            self.finish_source(id);
+            self.record_result(call, id, response, 0);
+        }
+    }
+
+    /// The journal names retained image files, so the queued copy carries no image payload.
+    fn record_result(
+        &self,
+        call: Call,
+        call_id: u64,
+        response: &Result<CallToolResponse, ErrorData>,
+        prefix: usize,
+    ) {
         let event = (|| {
             let images = call.take_result_images()?;
-            let parts = std::mem::take(
+            let mut parts = std::mem::take(
                 &mut *call
                     .parts
                     .lock()
                     .map_err(|_| "tool result association lock poisoned")?,
             );
+            for part in &mut parts {
+                part.block += prefix;
+            }
             let response = match response {
                 Ok(CallToolResponse::Complete(result)) => {
                     let mut recorded = CallToolResult::default();
@@ -500,10 +678,6 @@ impl Transcript {
                 images,
                 parts,
                 response,
-                associate: call.addressed_session.filter(|session_id| {
-                    self.owner()
-                        .is_some_and(|owner| owner.session_id == *session_id)
-                }),
                 omit_from_projections: call.omit_from_projections,
             })
         })();
@@ -573,6 +747,10 @@ impl Transcript {
                     .and_then(|a| a.pending_projection_failure.take());
                 drop(state);
                 if let Some(error) = projection_failure {
+                    self.1
+                        .lock()
+                        .expect("protocol capture lock")
+                        .stop_projections();
                     report_projection_failure(&error);
                 }
                 Some(value)
@@ -635,7 +813,7 @@ impl ActiveTranscript {
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 markdown::Writers::new(
-                    &directory,
+                    &storage,
                     working_directory,
                     configuration.dynamic_resolution,
                     configuration.r_available,
@@ -656,7 +834,6 @@ impl ActiveTranscript {
             projections,
             pending_projection_failure,
             sequence: 0,
-            call_sessions: BTreeMap::new(),
             finished: false,
         };
         transcript.append(
@@ -697,7 +874,7 @@ impl ActiveTranscript {
                 .map_err(|e| e.to_string())?,
         );
         if let Some(projections) = &mut self.projections
-            && let Err(error) = projections.relocate(directory)
+            && let Err(error) = projections.relocate(&self.storage)
         {
             self.projections = None;
             self.pending_projection_failure = Some(error);
@@ -714,72 +891,6 @@ impl ActiveTranscript {
     fn append(&mut self, event: Event<'_>, at: DateTime<Utc>) -> Result<(), String> {
         if self.finished {
             return Ok(());
-        }
-        match &event {
-            Event::ToolCall { call_id, .. } => {
-                self.call_sessions
-                    .insert(*call_id, CallAssociation::default());
-            }
-            Event::SourceAdmitted { call_id } => {
-                self.call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source admission has no recorded call")?
-                    .source_pending = true;
-            }
-            Event::SourceFinished { call_id } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source settlement has no recorded call")?;
-                call.source_pending = false;
-                if call.result_finished {
-                    self.call_sessions.remove(call_id);
-                }
-            }
-            Event::ToolResult { call_id, .. } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("result settlement has no recorded call")?;
-                call.result_finished = true;
-                if !call.source_pending {
-                    self.call_sessions.remove(call_id);
-                }
-            }
-            Event::SourceAssociated {
-                call_id,
-                session_id,
-            } => {
-                let call = self
-                    .call_sessions
-                    .get_mut(call_id)
-                    .ok_or("source association has no recorded call")?;
-                if call.session_id == Some(*session_id) {
-                    return Ok(());
-                }
-                call.session_id = Some(*session_id);
-            }
-            Event::RecordingStarted { .. }
-            | Event::RecordingActivated
-            | Event::RecordingEnded
-            | Event::Protocol { .. }
-            | Event::Delivery { .. }
-            | Event::WorkerStarted { .. }
-            | Event::WorkerReady { .. }
-            | Event::WorkerEnded { .. }
-            | Event::CellStarted { .. }
-            | Event::CellEnded { .. }
-            | Event::OutputText { .. }
-            | Event::ImageOmitted { .. }
-            | Event::ProcessOutput { .. }
-            | Event::EnvironmentDiscovered { .. }
-            | Event::StartupFailed { .. }
-            | Event::PythonEnvironmentAccepted { .. }
-            | Event::RequirementsAccepted { .. }
-            | Event::RequirementsSelected { .. }
-            | Event::ImageRetained { .. }
-            | Event::CellOutput { .. }
-            | Event::SessionOutput { .. } => {}
         }
         self.sequence += 1;
         let envelope = Envelope {
@@ -900,7 +1011,6 @@ impl Call {
             id: None,
             result_images: Arc::new(Mutex::new(None)),
             parts: Arc::new(Mutex::new(Vec::new())),
-            addressed_session: None,
             omit_from_projections: false,
         }
     }
@@ -932,10 +1042,36 @@ impl Call {
             .take()
             .unwrap_or_default())
     }
-}
 
-impl Call {
-    pub(crate) fn record_result_parts(&self, parts: Vec<ResultPart>) {
+    pub(crate) fn record_result_parts(&self, mut parts: Vec<ResultPart>) {
+        // Keep fixed process notices distinct from errors through private
+        // delivery. A public result can group them, even if the last cell
+        // was private and only the worker owns the diagnostics.
+        if !self.omit_from_projections {
+            for part in &mut parts {
+                if let ResultFragment::Content(
+                    ResultOrigin::WorkerFailure(owner) | ResultOrigin::WorkerNotice(owner),
+                ) = part.fragment
+                {
+                    part.fragment = ResultFragment::Content(if owner.omit_from_projections {
+                        ResultOrigin::WorkerNotice(owner)
+                    } else {
+                        ResultOrigin::Interval(owner)
+                    });
+                }
+            }
+        }
+        parts.dedup_by(|next, previous| {
+            if previous.block == next.block
+                && previous.end == next.start
+                && previous.fragment == next.fragment
+            {
+                previous.end = next.end;
+                true
+            } else {
+                false
+            }
+        });
         *self.parts.lock().expect("tool result association lock") = parts;
     }
 }
@@ -992,29 +1128,4 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     options.mode(0o600);
     options.open(path)
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = create_private_file(path)
-        .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
-    file.write_all(bytes)
-        .and_then(|()| file.flush())
-        .map_err(|error| format!("failed to write {}: {error}", path.display()))
-}
-
-fn replace_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let temporary = path.with_file_name(".transcript.qmd.tmp");
-    if let Err(error) = write_new(&temporary, bytes) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&temporary, path) {
-        let _ = std::fs::remove_file(&temporary);
-        return Err(format!(
-            "failed to replace {} from {}: {error}",
-            path.display(),
-            temporary.display()
-        ));
-    }
-    Ok(())
 }

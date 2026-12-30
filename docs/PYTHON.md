@@ -38,6 +38,9 @@ The asynchronous client returns the same type after `await`.
 Use `print(result)` for readable text with image placeholders, `result.text` for string operations, and `result.structured_content` for structured data such as requirements inspection.
 `result.images` contains the image blocks; `result.content` preserves their order among the text blocks.
 The result extends the MCP SDK's `CallToolResult`, including its fields and serialization methods.
+The first reply for a [session bundle](API.md#session-bundle-paths) includes a text block with planned source and report paths on the Console host.
+It appears in `result.text` and has `meta["mcp-console/session-bundle"]` set to `True` in `result.content`.
+The files may still be in progress.
 
 In an IPython notebook, display the result to render text and images in order:
 

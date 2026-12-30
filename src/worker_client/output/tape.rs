@@ -2,6 +2,7 @@
 
 use super::preview::Source;
 use super::*;
+use crate::worker_client::WorkerProcessOutcome;
 use std::collections::VecDeque;
 
 /// What output received between operation attachment and worker cell entry is.
@@ -33,6 +34,9 @@ pub(super) struct OutputTapeState {
     // Response attribution follows observed interval boundaries, without taking
     // the journal mutex while restart collects already retained output.
     owner: Option<crate::transcript::Owner>,
+    // Retirement ends the output interval, but its exit diagnostics and stop
+    // notices can still be pending. New process output has no worker owner.
+    retired_owner: Option<crate::transcript::Owner>,
     cell_output: Option<crate::transcript::CellOutput>,
     session_output: Option<crate::transcript::CellOutput>,
     idle_recording_attempted: bool,
@@ -138,18 +142,9 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn finish_session_output(&self) {
         let mut state = self.change();
-        state.seal(true);
-        if let Some(output) = state.cell_output.take() {
-            let record = output.record();
-            output.finish();
-            record.publish();
-        }
-        state.cell_active = false;
-        state.finish_idle_interval();
-        state.owner = None;
+        state.retire_worker_output();
         if let Some(transcript) = &state.session_recording {
-            transcript.end_cell(false);
-            transcript.worker_retired();
+            transcript.worker_retired(None);
         }
         // EOF need not poll completed output. Retained response receipts must
         // reach the journal before its owner emits recording_ended.
@@ -159,6 +154,18 @@ impl OutputTape {
         if let Some(response) = &state.recovered {
             response.preview.publish_output_records();
         }
+    }
+
+    pub(in crate::worker_client) fn worker_starting(&self) {
+        let mut state = self.lock();
+        state.retired_owner = None;
+        if let Some(transcript) = &state.session_recording {
+            transcript.worker_starting();
+        }
+    }
+
+    pub(in crate::worker_client) fn worker_origin(&self) -> ResultOrigin {
+        self.lock().worker_origin(ResultOrigin::WorkerFailure)
     }
 
     pub(in crate::worker_client) fn worker_started(
@@ -178,18 +185,9 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn worker_ended(&self, outcome: &str) {
         let mut state = self.change();
-        state.seal(true);
-        if let Some(output) = state.cell_output.take() {
-            let record = output.record();
-            output.finish();
-            record.publish();
-        }
-        state.cell_active = false;
-        state.finish_idle_interval();
-        state.owner = None;
+        state.retire_worker_output();
         if let Some(transcript) = &state.session_recording {
-            transcript.end_cell(false);
-            transcript.worker_ended(outcome);
+            transcript.worker_retired(Some(outcome));
         }
     }
 
@@ -289,11 +287,14 @@ impl OutputTape {
 
     pub(in crate::worker_client) fn push_notice_line(&self, message: impl Into<String>) {
         let mut state = self.change();
-        state.flush_decoders();
-        state.flush_terminal();
-        let message = message.into();
-        state.history.text("notice", &message);
-        state.current.notice_line(message);
+        let origin = state.worker_origin(ResultOrigin::Interval);
+        state.push_notice_line(message.into(), origin);
+    }
+
+    pub(in crate::worker_client) fn push_worker_outcome(&self, outcome: WorkerProcessOutcome) {
+        let mut state = self.change();
+        let origin = state.worker_origin(ResultOrigin::WorkerNotice);
+        state.push_notice_line(outcome.diagnostic(), origin);
     }
 
     pub(in crate::worker_client) fn push_bounded_notice_line(&self, message: impl Into<String>) {
@@ -355,11 +356,12 @@ impl OutputTape {
     /// Return output held aside by an integrator evaluation to the front of
     /// the MCP stream, preserving any response recovered in the meantime.
     pub(in crate::worker_client) fn restore_prelude(&self, mut prelude: Response) {
+        prelude.bind_call(ResultOrigin::Connection);
         let mut state = self.change();
         if let Some(recovered) = state.recovered.take() {
             prelude.extend_stream(recovered);
         }
-        state.recovered = Some(prelude);
+        state.store_recovery(prelude);
     }
 
     pub(in crate::worker_client) fn take_prelude(&self) -> Response {
@@ -411,7 +413,7 @@ impl OutputTape {
         transcript: &crate::transcript::Transcript,
         call_id: Option<u64>,
         omit_from_projections: bool,
-    ) -> Result<Response, String> {
+    ) -> Result<(Response, Option<crate::transcript::Owner>), String> {
         let mut state = self.change();
         if state.cell_active {
             return Err("worker sent a duplicate cell start".into());
@@ -436,12 +438,13 @@ impl OutputTape {
         state.finish_idle_interval();
         state.cell_active = true;
         state.history.entered();
-        match transcript.create_cell_output(call_id, omit_from_projections) {
+        let output = transcript.create_cell_output(call_id, omit_from_projections);
+        state.owner = transcript.owner();
+        match output {
             Ok(output) => state.cell_output = output,
             Err(error) => state.recording_notice(Some(format!("cell output file was not created: {error}; text omitted from inline responses will be permanently discarded"))),
         }
-        state.owner = transcript.owner();
-        Ok(idle)
+        Ok((idle, state.owner))
     }
 
     pub(in crate::worker_client) fn finish_cell_output(
@@ -463,14 +466,32 @@ impl OutputTape {
         response
     }
 
+    /// A later poll can collect a rejection after its original call settled.
+    /// Seal its attribution before composing it with other response regions.
+    pub(in crate::worker_client) fn recover_validation(&self, error: String, origin: ResultOrigin) {
+        let mut response = Response::default();
+        response.push_tool_error(error);
+        self.recover_as(response, origin);
+    }
+
     pub(in crate::worker_client) fn recover(&self, response: Response) {
+        self.recover_as(response, ResultOrigin::Connection);
+    }
+
+    pub(in crate::worker_client) fn recover_as(
+        &self,
+        mut response: Response,
+        origin: ResultOrigin,
+    ) {
+        response.bind_call(origin);
         let mut state = self.change();
         // Cancelled MCP controls can settle while an integrator still owns the
         // active cell. Preserve their order in one bounded response projection.
-        match state.recovered.as_mut() {
-            Some(recovered) => recovered.extend_logical_region(response),
-            None => state.recovered = Some(response),
+        if let Some(mut recovered) = state.recovered.take() {
+            recovered.extend_logical_region(response);
+            response = recovered;
         }
+        state.store_recovery(response);
     }
 }
 
@@ -547,11 +568,50 @@ impl DirectOutput {
 }
 
 impl OutputTapeState {
+    fn store_recovery(&mut self, mut response: Response) {
+        response.preview.bound_pending_gaps();
+        self.recovered = Some(response);
+    }
+
+    fn retire_worker_output(&mut self) {
+        self.seal(true);
+        if let Some(output) = self.cell_output.take() {
+            let record = output.record();
+            output.finish();
+            record.publish();
+        }
+        self.cell_active = false;
+        self.finish_idle_interval();
+        // Worker exit and final I/O retirement can both close the same tape.
+        if let Some(owner) = self.owner.take() {
+            self.retired_owner = Some(owner);
+        }
+        if let Some(transcript) = &self.session_recording {
+            transcript.end_cell(false);
+        }
+    }
+
+    fn worker_origin(&self, origin: fn(crate::transcript::Owner) -> ResultOrigin) -> ResultOrigin {
+        self.owner
+            .or(self.retired_owner)
+            .map_or(ResultOrigin::Connection, origin)
+    }
+
+    fn push_notice_line(&mut self, message: String, origin: ResultOrigin) {
+        self.flush_decoders();
+        self.flush_terminal();
+        self.history.text("notice", &message);
+        self.current.notice_line(message, origin);
+    }
+
     fn push_failure(&mut self, failure: SendFailure) {
         self.flush_decoders();
         self.flush_terminal();
         self.history.text("notice", &failure.message);
-        self.current.send_failure(failure);
+        // A worker failure without a submission or cell must not inherit
+        // visibility from the last cell that happened to run here.
+        let origin = self.worker_origin(ResultOrigin::WorkerFailure);
+        self.current.send_failure(failure.with_origin(origin));
     }
 
     fn finish_cell_output(&mut self, completion_confirmed: bool) -> OutputCut {
@@ -667,7 +727,8 @@ impl OutputTapeState {
             // A recording failure does not retire a direct output stream.
             self.flush_terminal();
             self.history.text("notice", &notice);
-            self.current.notice_line(notice);
+            self.current
+                .notice_line(notice, self.worker_origin(ResultOrigin::Interval));
         }
     }
 

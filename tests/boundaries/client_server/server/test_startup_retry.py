@@ -28,6 +28,7 @@ from support.assertions import (
     wait_for_evaluation_output,
     wait_for_idle_output,
 )
+from support.bundles import bundle_path
 from support.client import McpClient
 from support.discovery import discovery_environment
 from support.execution import DIRECT, SANDBOXED, Execution, executions
@@ -424,13 +425,20 @@ def test_restart_repairs_missing_selected_python(
             assert failure.get("isError"), failure
             python.symlink_to(sys.executable)
             assert client.send(python="rejected_cell = True") == failure
+            status = "[runtime discovery retried]"
             repaired = client.send(
                 control="restart",
-                python="assert 'rejected_cell' not in globals(); answer = 42; answer",
+                # fmt: python
+                python=code("""
+                    assert "rejected_cell" not in globals()
+                    print("[runtime discovery retried]")
+                    answer = 42
+                    answer
+                    """),
             )
             assert not repaired.get("isError"), repaired
             assert repaired["content"] == [
-                {"type": "text", "text": "[runtime discovery retried]\n42\n[done]"}
+                {"type": "text", "text": f"{status}\n{status}\n42\n[done]"}
             ], repaired
             assert client.send(python="answer + 1")["content"] == [
                 {"type": "text", "text": "43\n"}
@@ -451,9 +459,14 @@ def test_restart_repairs_missing_selected_python(
             )
             assert not restarted.get("isError"), restarted
             assert restarted["content"][0]["text"].endswith("42\n[done]"), restarted
-            return json.loads(
-                json.dumps(client.finish()).replace(str(root), "<workspace>")
-            )
+            transcript = client.finish()
+            bundle = bundle_path(client.bundle_notices[0])
+            connection = (bundle.parents[1] / "transcript.md").read_text()
+            report = (bundle / "session.md").read_text()
+            # Only the line printed by the program belongs in the report.
+            assert connection.splitlines().count(status) == 2, connection
+            assert report.splitlines().count(status) == 1, report
+            return json.loads(json.dumps(transcript).replace(str(root), "<workspace>"))
 
 
 @requires(POSIX)

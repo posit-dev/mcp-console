@@ -11,7 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from boundaries.client_server._harness import expose_idle_sideband_output
-from support.progress import elapsed_progress, phase_progress, without_elapsed
+from support.progress import RUNNING, elapsed_progress, phase_progress, without_elapsed
 from support.allocations import AllocationProfile
 from support.assertions import last_tool_text
 from support.checkpoints import (
@@ -20,8 +20,10 @@ from support.checkpoints import (
     wait_for_path,
     wait_for_worker_file,
 )
+from support.bundles import bundle_path
 from support.client import McpClient
 from support.execution import DIRECT
+from support.normalization import normalize_recording
 from support.previews import (
     assert_preview,
     compact_previews,
@@ -179,6 +181,7 @@ def recovered_recorded_cells(
                 for index in range(count):
                     # Keep one worker for silent-cell stress. The recorded-text
                     # case also exercises recovery across worker restarts.
+                    prior_notices = len(client.bundle_notices)
                     pending = client.start_send(
                         control="interrupt" if silent else "restart",
                         r="complete silently"
@@ -187,6 +190,11 @@ def recovered_recorded_cells(
                     )
                     cancel_result(client, pending, reached, release)
                     if not silent:
+                        # Each replacement retries the paths on earlier failed writes.
+                        assert [
+                            bundle_path(notice).name
+                            for notice in client.bundle_notices[prior_notices:]
+                        ] == [f"session-{n:03}" for n in range(2, index + 3)]
                         # Each cancelled reply replays the bounded output that
                         # earlier cancelled replies did not deliver.
                         replayed = pending["result"]["content"][0]["text"]
@@ -227,6 +235,16 @@ def recovered_recorded_cells(
             if silent:
                 assert text == "\n".join(["[done]"] * count)
                 assert "output preview" not in text
+                # Retries replay the statuses on the wire. Each recorded cell
+                # still has just its own completion.
+                report = session_directory(client) / "sessions/session-001/session.md"
+                cells = report.read_text().split("## Cell ")[2:]
+                assert len(cells) == count
+                for cell in cells:
+                    assert "[done]" not in cell, cell
+                    assert (
+                        cell.count("_Execution ended; completion confirmed._") == 1
+                    ), cell
             else:
                 assert "cell 0 head\n" in text and f"cell {count - 1} tail\n" in text
                 assert text.count("[output omitted:") == 1, text
@@ -334,6 +352,7 @@ def recovery_client(
     *,
     recording_directory: Path | None = None,
     block_replacement: bool = False,
+    startup_output: bool = False,
     file_limit: int | None = None,
 ) -> Iterator[tuple[McpClient, AllocationProfile, FifoCheckpoint, FifoCheckpoint]]:
     worker = Path(__file__).resolve().parents[3] / "fixtures/zod"
@@ -354,6 +373,7 @@ def recovery_client(
                     "MCP_CONSOLE_TEST_RESULT_REACHED": str(reached.path),
                     "MCP_CONSOLE_TEST_RESULT_RELEASE": str(release.path),
                     "MCP_CONSOLE_TEST_PREVIEW_DIRECTORY": str(root),
+                    "ZOD_RECORDING_STARTUP": "1" if startup_output else "0",
                     "TMPDIR": str(root),
                     **(
                         {"MCP_CONSOLE_TEST_FILE_LIMIT": str(file_limit)}
@@ -425,10 +445,12 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
     binary: Path,
 ) -> Transcript:
     with recovery_client(binary) as (client, profile, reached, release):
-        for session in ("alpha", "beta"):
+        # Physical acquisition and alphabetical poll order differ.
+        for session in ("beta", "alpha"):
             pending = client.start_send(r=f"echo {session} output", session=session)
             cancel_result(client, pending, reached, release)
 
+        default, beta, alpha = client.bundle_notices
         # Each completed cell still owns its undelivered response. Cancelling
         # their shared poll must return both receipts to their original owners.
         pending = client.start_send(timeout_ms=0)
@@ -442,6 +464,11 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
             }, result
             client.send(session=session)
             assert last_tool_text(client) == "\n[idle]"
+        # The cancelled aggregate retried both notices. Successful targeted
+        # replies retry only their own notice and retire it exactly once.
+        assert client.bundle_notices == [default, beta, alpha, beta, alpha, alpha, beta]
+        for name, notice in (("alpha", alpha), ("beta", beta)):
+            assert f'\nSession: "{name}"\n' in notice, notice
         capture = live_recording_events(session_directory(client))
         (aggregate_call,) = [
             event
@@ -456,6 +483,14 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
         ]
         content = aggregate_result["result"]["content"]
         assert content == [
+            *[
+                {
+                    "type": "text",
+                    "text": text,
+                    "_meta": {"mcp-console/session-bundle": True},
+                }
+                for text in (beta, alpha)
+            ],
             {
                 "type": "text",
                 "text": (
@@ -477,10 +512,146 @@ def test_cancelled_aggregate_poll_returns_each_sessions_output(
                 if part["owner"] is not None
                 and part["owner"]["session_id"] == workers[session]
             ]
-            assert part["block"] == 0, part
-            assert content[0]["text"][part["start"] : part["end"]] == (
-                f'[session: "{session}"; status: idle]\nzod: {session} output\n'
+            assert part["block"] == 2, part
+            assert content[2]["text"][part["start"] : part["end"]] == (
+                f"zod: {session} output\n"
             ), (part, content)
+            (heading,) = [
+                p
+                for p in aggregate_result["parts"]
+                if p["block"] == 2 and p["end"] == part["start"]
+            ]
+            assert heading["owner"] is None and heading["connection_only"], heading
+            assert content[2]["text"][heading["start"] : heading["end"]] == (
+                f'[session: "{session}"; status: idle]\n'
+            ), (heading, content)
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_aggregate_image_only_omissions_reach_both_reports(binary: Path) -> Transcript:
+    with recovery_client(binary, startup_output=True) as (
+        client,
+        profile,
+        reached,
+        release,
+    ):
+        for name in ("alpha", "beta"):
+            pending = client.start_send(r="preview rejected image", session=name)
+            cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        combined = client.send(timeout_ms=0)
+        assert combined["content"][0]["text"].count("[output omitted: 2 images") == 1
+        default, alpha, beta, *retries = client.bundle_notices
+        assert retries == [alpha, beta]
+        for notice in (default, alpha, beta):
+            report = (bundle_path(notice) / "session.md").read_text()
+            startup, cell = report.split("## Cell 001")
+            assert "startup text" in startup and "omitted here" not in startup, report
+            assert cell.count("_Output omitted here.") == (
+                0 if notice == default else 1
+            ), report
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_aggregate_running_image_omissions_reach_both_reports(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, _):
+        profile.pause_results(False)
+        root = reached.path.parent
+        cells = {"alpha": "hold rejected image", "beta": "hold rejected image in text"}
+        with (
+            closing(FifoCheckpoint.create(root / "preview-release")) as emit,
+            closing(FifoCheckpoint.create(root / "preview-processed")) as processed,
+            closing(FifoCheckpoint.create(root / "preview-complete")) as complete,
+        ):
+            try:
+                for name, source in cells.items():
+                    client.expect("zod: ready\n", session=name, r="echo ready")
+                    client.send(session=name, r=source, timeout_ms=0)
+                    assert without_elapsed(last_tool_text(client)) == RUNNING
+                    emit.release()
+                    processed.wait("image reached the output tape", client=client)
+                combined = client.send(timeout_ms=0)
+                text = combined["content"][0]["text"]
+                assert text.count("[output omitted: 2 images") == 1, combined
+                for name in cells:
+                    assert f'[session: "{name}"; status: running]' in text, combined
+                default, alpha, beta = client.bundle_notices
+                for notice in (default, alpha, beta):
+                    report = (bundle_path(notice) / "session.md").read_text()
+                    assert report.count("_Output omitted here.") == (
+                        0 if notice == default else 1
+                    ), report
+                    if notice == beta:
+                        assert (
+                            report.index("before image")
+                            < report.index("_Output omitted here.")
+                            < report.index("after image")
+                        ), report
+            finally:
+                for _ in cells:
+                    complete.release()
+            for name in cells:
+                client.expect(session=name)
+        return normalize_recording(client.finish(), root)
+
+
+@requires(NATIVE_FIXTURES)
+def test_recovered_named_failure_stays_out_of_default_report(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        pending = client.start_send(r="exit after output", session="alpha")
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        failed = pending["result"]["content"][0]["text"]
+        combined = client.send(timeout_ms=0)
+        assert combined["isError"] and failed in combined["content"][0]["text"], (
+            combined
+        )
+        default, alpha, retry = client.bundle_notices
+        assert retry == alpha
+        output, diagnostics = failed.split("\n", 1)
+        assert output == "zod output before exit" and "worker exited" in diagnostics
+        for notice, belongs in ((alpha, True), (default, False)):
+            report = (bundle_path(notice) / "session.md").read_text()
+            assert (output in report) is belongs, report
+            assert (diagnostics in report) is belongs, report
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_recovered_output_excludes_replacement_status(binary: Path) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        profile.pause_results(False)
+        client.expect("zod: other\n", r="echo other", session="alpha")
+        profile.pause_results(True)
+        # Hold the complete reply until automatic replacement has finished.
+        pending = client.start_send(r="exit after output")
+        cancel_result(client, pending, reached, release)
+        failed = pending["result"]["content"][0]["text"]
+        assert failed.startswith("zod output before exit\n") and "[idle]" in failed, (
+            failed
+        )
+        pending = client.start_send(timeout_ms=0)
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        heading = '[session: "default"; status: idle]\n'
+        retried = client.send(timeout_ms=0)
+        for result in (pending["result"], retried):
+            assert (
+                result["isError"] and heading + failed in result["content"][0]["text"]
+            ), result
+        default, alpha = map(bundle_path, client.bundle_notices)
+        original = (default / "session.md").read_text()
+        assert "zod output before exit" in original and heading not in original, (
+            original
+        )
+        assert "zod output before exit" not in (alpha / "session.md").read_text()
+        assert heading + failed in (default.parents[1] / "transcript.md").read_text()
         return client.finish()
 
 
@@ -624,8 +795,15 @@ def test_cancelled_aggregate_poll_keeps_a_file_failure_notice(
 
 @requires(NATIVE_FIXTURES)
 def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
-    with recovery_client(binary) as (client, profile, reached, release):
-        for number, session in enumerate(("alpha", "beta")):
+    with recovery_client(binary, startup_output=True) as (
+        client,
+        profile,
+        reached,
+        release,
+    ):
+        # The two middle cells lose all text when the poll combines previews.
+        names = ("alpha", "beta", "alpha-2", "alpha-3")
+        for number, session in enumerate(names):
             pending = client.start_send(
                 r=f"preview recovery cell {number}", session=session
             )
@@ -636,6 +814,11 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
         output = "".join(part["text"] for part in result["content"])
         assert len(output.encode()) <= TEXT_BUDGET, len(output.encode())
         assert "cell 0 head\n" in output and "\ncell 1 tail\n" in output, output
+        (combined,) = [
+            line for line in output.splitlines() if "[output omitted:" in line
+        ]
+        connection = (session_directory(client) / "transcript.md").read_text()
+        assert connection.count(combined) == 1 and output in connection, connection
         capture = live_recording_events(session_directory(client))
         calls = {
             event["request"]["arguments"].get("r"): event["call_id"]
@@ -648,16 +831,76 @@ def test_aggregate_poll_keeps_one_text_budget(binary: Path) -> Transcript:
             if event["event"] == "cell_output"
         }
         owners = set()
-        for number in range(2):
+        for number in range(len(names)):
             summary = summaries[calls[f"preview recovery cell {number}"]]
             raw = f"cell {number} head\n" + "x" * 32768 + f"\ncell {number} tail\n"
             assert (session_directory(client) / summary["path"]).read_text() == raw
             assert summary["retained_bytes"] == len(raw.encode()), summary
             assert summary["discarded_bytes"] == 0, summary
-            owners.add(summary["owner"]["session_id"])
-        assert len(owners) == 2, summaries
+            worker = summary["owner"]["session_id"]
+            owners.add(worker)
+            report = (
+                session_directory(client) / f"sessions/session-{worker:03}/session.md"
+            ).read_text()
+            startup, cell = report.split("## Cell 001")
+            assert "startup text" in startup, report
+            # The individual reply names this worker's log. The combined
+            # poll marks its gap without copying shared paths or totals.
+            assert (
+                cell.count(
+                    "_Output omitted here. Totals apply to the combined response"
+                )
+                == 1
+            ), report
+            assert cell.count("[output omitted:") == 1 and summary["path"] in cell, (
+                report
+            )
+            assert combined not in cell and "[…]" not in cell, report
+            assert all(
+                f"cell {other} " not in report
+                for other in range(len(names))
+                if other != number
+            ), report
+        assert len(owners) == len(names), summaries
         normalize_preview_paths(client)
         compact_previews(client, "x")
+        return client.finish()
+
+
+@requires(NATIVE_FIXTURES)
+def test_cancelled_interrupt_replays_each_part_under_its_source(
+    binary: Path,
+) -> Transcript:
+    with recovery_client(binary) as (client, profile, reached, release):
+        # Hold the first cell across SIGINT and cancellation of the reply
+        # that collects its output and rejects the second submission.
+        profile.pause_results(False)
+        client.send(r="output then complete after release", timeout_ms=0)
+        assert without_elapsed(last_tool_text(client)) == RUNNING
+        marker = wait_for_worker_file(
+            reached.path.parent, "zod-cell-output-pending", client
+        )
+        root = marker.parent
+        release_fixture_checkpoint(root / "zod-release-cell-output", client=client)
+        wait_for_path(root / "zod-cell-output-processed", "first output", client=client)
+        profile.pause_results(True)
+        pending = client.start_send(control="interrupt", r="echo rejected")
+        cancel_result(client, pending, reached, release)
+        profile.pause_results(False)
+        replay = client.send(session="default")
+        assert replay == pending["result"] and replay["isError"], replay
+        output = "zod cell output before completion"
+        rejection = "interrupted evaluation is still active; cell was not run"
+        assert without_elapsed(replay["content"][0]["text"]) == (
+            output + "\n\n" + rejection + RUNNING
+        ), replay
+        (root / "zod-release-evaluation").touch()
+        client.expect("zod: output then complete after release\n", session="default")
+        report = (bundle_path(client.bundle_notices[0]) / "session.md").read_text()
+        cells, submitted = report.split("## Submission")
+        assert cells.count(output) == 2 and rejection not in cells, report
+        assert "echo rejected" in submitted and output not in submitted, report
+        assert submitted.count(rejection) == 2, report
         return client.finish()
 
 
@@ -943,13 +1186,33 @@ def composed_image_omission_ownership(
             )
             cancel_result(client, pending, reached, release)
         profile.pause_results(False)
-        result = client.send(control="interrupt")
+        # A new submission collecting two earlier omissions owns neither.
+        collect = {"r": "echo newest"} if count == 3 else {}
+        result = client.send(control="interrupt", **collect)
         assert not result["isError"], result
         assert sum(block["type"] == "image" for block in result["content"]) == 1
         expected = (
             {"session_id": 1, "cell_id": 3, "interval": "cell"} if count == 2 else None
         )
         assert recorded_omission_owners(client) == [expected]
+        if count == 3:
+            # Both the last cancelled reply and its recovery share one
+            # omission total across the second and third image cells.
+            report = (bundle_path(client.bundle_notices[0]) / "session.md").read_text()
+            for cell in (3, 4):
+                section = report.split(f"## Cell {cell:03}", 1)[1].split("## Cell ", 1)[
+                    0
+                ]
+                assert section.count("_Output omitted here.") == 2, section
+            newest = report.split("## Cell 005")[1]
+            assert "zod: newest" in newest and "[done]" not in report, report
+            assert newest.count("_Execution ended; completion confirmed._") == 1, newest
+            assert (
+                "[output omitted:" not in newest
+                and "_Output omitted here." not in newest
+            )
+            reply = result["content"][-1]["text"]
+            assert reply.count("[done]") == 4 and "[output omitted: 2 images" in reply
         client.finish()
     return [{"omitted_images": count - 1, "owner": expected}]
 

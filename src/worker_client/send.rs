@@ -201,7 +201,7 @@ impl Client {
             }
         };
         let mut response = Response::default();
-        response.push_notice(notice);
+        response.push_notice_at(notice, crate::transcript::ResultOrigin::Call);
         Ok(response)
     }
 
@@ -218,10 +218,18 @@ impl Client {
             Ok(activation) => activation,
             Err(error) => return output::direct_failure(error),
         };
+        let mut source = transcript.blocking_admission(call_id);
         let client = self.clone();
         let admission = tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            client.prepare_and_start_evaluation(cell, stdin, requirements, transcript, call_id)
+            let mut admission =
+                client.prepare_and_start_evaluation(cell, stdin, requirements, transcript, call_id);
+            if let Some(origin) = source.settle()
+                && let Ok(PreparedEvaluation::Failed(response)) = &mut admission
+            {
+                response.bind_call(origin);
+            }
+            admission
         })
         .await;
         let admission = match admission {
@@ -570,30 +578,35 @@ impl Client {
         &self,
         requirements: Requirements,
         generation: &WorkerGeneration,
+        evaluation: &Evaluation,
     ) -> Result<(), SendFailure> {
         // This accepted cell owns its preparation. Admission's short read
         // reservation must settle before its background owner can begin.
         let preparation = self.0.preparation.blocking_write();
-        match self.prepare_admitted(
+        let prepared = self.prepare_admitted(
             requirements,
             generation,
             &preparation,
             PreparationIntent::StartupEvaluation,
-        )? {
-            PrepareResult::Prepared => Ok(()),
-            PrepareResult::RestartRequired => {
-                Err("requirements require session restart; cell was not run"
-                    .to_string()
-                    .into())
+        );
+        // A surviving worker owns the submission and any rejection. If it
+        // was replaced, acquisition of the next worker will assign the source.
+        let origin = evaluation.associate_waiting_session();
+        let message = match prepared {
+            Ok(PrepareResult::Prepared) => return Ok(()),
+            Ok(PrepareResult::RestartRequired) => {
+                "requirements require session restart; cell was not run".to_string()
             }
-            PrepareResult::Failed { mut response, .. }
-            | PrepareResult::WorkerStopped { mut response, .. } => {
-                response.recover_to(self.0.output.clone());
-                Err("requirements were not prepared; cell was not run"
-                    .to_string()
-                    .into())
+            Ok(
+                PrepareResult::Failed { response, .. }
+                | PrepareResult::WorkerStopped { response, .. },
+            ) => {
+                self.0.output.recover_as(response, origin);
+                "requirements were not prepared; cell was not run".to_string()
             }
-        }
+            Err(error) => error,
+        };
+        Err(SendFailure::from(message).with_origin(origin))
     }
 
     pub(super) fn validate_requirements(&self, requirements: &Requirements) -> Result<(), String> {

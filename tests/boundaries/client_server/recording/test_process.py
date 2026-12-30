@@ -189,6 +189,10 @@ def test_first_rejected_send_publishes_the_observed_prelude(
                 assert not client.send(stdin="unused input")["isError"]
                 transcript = client.finish()
             events = recording_events(recording)
+            bundle = recording / "sessions/session-001"
+            (portable,) = (bundle / "images").iterdir()
+            assert portable.read_bytes() == expected_image
+            assert f"(<images/{portable.name}>)" in (bundle / "session.md").read_text()
             assert [e["sequence"] for e in events] == list(range(1, len(events) + 1))
             received = [
                 e["message"]

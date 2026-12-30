@@ -30,6 +30,7 @@ from support.requirements import (
 )
 from support.assertions import last_result_text, wait_for_evaluation_output
 from support.allocations import AllocationProfile
+from support.bundles import bundle_path
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
@@ -197,13 +198,45 @@ def test_interrupt_before_bootstrap_publication_discards_waiting_cell(
                 observed.wait(
                     "worker handled SIGINT before publishing completion", client=client
                 )
+                # The second interrupt observes the first submission while
+                # rejecting its own payload, before either can enter a cell.
+                result = client.send(
+                    control="interrupt", python="rejected_cell = True", timeout_ms=1000
+                )
+                assert result["isError"] and last_result_text(client).endswith(
+                    "interrupted evaluation is still active; cell was not run" + RUNNING
+                ), result
+                observed.wait("worker handled the second SIGINT", client=client)
                 complete.release()
                 client.expect()
                 client.expect(
                     "42\n",
-                    python="assert 'discarded_cell' not in globals(); 42",
+                    python="assert not {'discarded_cell', 'rejected_cell'} & globals().keys(); 42",
                 )
-                return client.finish()[3:]
+                transcript = client.finish()
+                (notice,) = client.bundle_notices
+                bundle = bundle_path(notice)
+                report = (bundle / "session.md").read_text()
+                _, original, rejection = report.split("## Submission")
+                assert (
+                    "discarded_cell = True" in original
+                    and "cell was not run" not in original
+                ), report
+                assert (
+                    "rejected_cell = True" in rejection
+                    and "cell was not run" in rejection
+                ), report
+                assert (
+                    "[elapsed:" not in report
+                    and RUNNING not in report
+                    and "[done]" not in report
+                ), report
+                connection = (bundle.parents[1] / "transcript.md").read_text()
+                assert (
+                    connection.count(RUNNING) == connection.count("[elapsed:") == 3
+                ), connection
+                assert connection.count("[done]") == 1, connection
+                return transcript
             finally:
                 complete.release()
 
@@ -678,8 +711,10 @@ def test_cancelled_response_preserves_bootstrap_and_first_cell(
         finally:
             profile.pause_results(False)
             result_release.release()
+        (notice,) = client.bundle_notices
         client.send(session="default", timeout_ms=0)
         assert without_elapsed(last_result_text(client)) == RUNNING
+        assert client.bundle_notices == [notice, notice]
         cancelled = pending["result"]
         assert not cancelled["isError"], pending
         [content] = cancelled["content"]
@@ -698,6 +733,13 @@ def test_cancelled_response_preserves_bootstrap_and_first_cell(
         )
         client.send(python="counter")
         assert last_result_text(client) == "1\n"
+        report = (bundle_path(notice) / "session.md").read_text()
+        first = report.split("## Cell 001")[1].split("## Cell 002")[0]
+        assert RUNNING not in report and "[elapsed:" not in report, report
+        assert report.count('[input requested: "startup> "]') == 1, report
+        assert "[waiting for stdin]" not in report, report
+        assert "counter = 1; counter" in first and "\n1\n" in first, report
+        assert "## Submission" not in report, report
         return client.finish()[3:]
 
 

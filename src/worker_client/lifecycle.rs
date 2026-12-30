@@ -4,7 +4,10 @@ use std::time::{Duration, Instant};
 
 use super::environment::Environment;
 use super::evaluation::{EvaluationReservation, RestartDelivery};
-use super::output::{Response, ResponseAcknowledgment, SendFailure};
+use super::output::{
+    ACTIVE_EVALUATION_STOPPED_NOTICE, EVALUATION_STOPPED_BY_RESTART_NOTICE, Response,
+    ResponseAcknowledgment, SendFailure,
+};
 use super::{Client, WorkerRetirement, WorkerRetirementFailure, WorkerState, platform};
 
 /// Identifies admitted work and retains incomplete R startup across automatic
@@ -1030,7 +1033,7 @@ impl Client {
             failed: true,
         } = retirement
         {
-            self.0.output.push_notice_line(outcome.diagnostic());
+            self.0.output.push_worker_outcome(outcome);
         }
         drop(worker);
 
@@ -1040,7 +1043,7 @@ impl Client {
             .startup_permitted
             .store(true, std::sync::atomic::Ordering::Release);
         if matches!(launch, RestartLaunch::OnNextSend) {
-            response.push_notice("stopped");
+            response.push_connection_notice("stopped");
             return Ok(WorkerReplacement {
                 response,
                 ready: true,
@@ -1059,7 +1062,7 @@ impl Client {
         if let Err(error) = self.ensure_restarting() {
             return Err(RestartFailure::with_response(error, response));
         }
-        response.push_notice_line(super::output::WORKER_STARTING_NOTICE);
+        response.push_connection_notice_line(super::output::WORKER_STARTING_NOTICE);
 
         let completion_generation = generation.clone();
         if let Err(mut failure) = self.start_worker(
@@ -1070,7 +1073,7 @@ impl Client {
             || self.finish_restart(&completion_generation),
         ) {
             if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-                recording.startup_failed(&failure.message);
+                failure.record_startup_failure(recording);
             }
             if let Err(clear_error) = self.clear_restart_stop_handle() {
                 failure.message.push_str(&format!(
@@ -1086,7 +1089,7 @@ impl Client {
         }
         response.extend(self.0.output.take());
         if matches!(launch, RestartLaunch::Idle) {
-            response.push_notice(super::output::WORKER_IDLE_NOTICE);
+            response.push_connection_notice(super::output::WORKER_IDLE_NOTICE);
         }
         Ok(WorkerReplacement {
             response,
@@ -1100,8 +1103,11 @@ impl Client {
         mut evaluation: Option<EvaluationReservation>,
         retired_worker: bool,
     ) -> Result<Response, Box<RestartFailure>> {
-        let (old_output, post_completion_output) = evaluation.as_mut().map_or_else(
-            || (self.0.output.take(), Response::default()),
+        // Capture this boundary before delivery can return a response or a
+        // following worker can contribute another receipt to the same reply.
+        let worker_notice = self.0.output.worker_origin().worker_notice();
+        let (old_output, post_completion_output, interrupted) = evaluation.as_mut().map_or_else(
+            || (self.0.output.take(), Response::default(), None),
             |evaluation| evaluation.take_output(&self.0.output),
         );
 
@@ -1112,8 +1118,8 @@ impl Client {
             let mut evaluation = evaluation.expect("integrator reservation");
             let mut response = post_completion_output;
             let mut sideband = old_output;
-            if evaluation.unfinished() {
-                sideband.push_notice(evaluation.stopped_notice());
+            if let Some(origin) = interrupted {
+                sideband.push_notice_at(EVALUATION_STOPPED_BY_RESTART_NOTICE, origin);
                 sideband.mark_error();
             }
             let delivery = if let Some(delivery) = evaluation.take_pending_delivery() {
@@ -1139,7 +1145,7 @@ impl Client {
             // post-cell intervals ahead of the restart's own notices.
             response.extend_logical_region(self.0.output.take());
             if retired_worker {
-                response.push_notice(super::output::WORKER_STOPPED_NOTICE);
+                response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
             }
             return Ok(response);
         }
@@ -1149,22 +1155,18 @@ impl Client {
         let mut output_after_delivery = Response::default();
         let mut waiting_response_includes_stopped = false;
         let mut reclaimed_worker_stopped = false;
-        let mut interrupted_notice = None;
         let mut settlement_error = None;
         if let Some(mut evaluation) = evaluation {
-            let unfinished = evaluation.unfinished();
-            if unfinished {
-                interrupted_notice = Some(evaluation.active_stopped_notice());
-            }
             if let Some(delivery) = evaluation.take_pending_delivery() {
                 wait_for_send = Some(delivery);
                 output_after_delivery = old_output;
             } else if evaluation.waiting {
                 let mut send_output = old_output;
-                if unfinished {
-                    send_output.push_notice(evaluation.stopped_notice());
+                if let Some(origin) = interrupted {
+                    send_output.push_notice_at(EVALUATION_STOPPED_BY_RESTART_NOTICE, origin);
                     if retired_worker {
-                        send_output.push_notice(super::output::WORKER_STOPPED_NOTICE);
+                        send_output
+                            .push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
                         waiting_response_includes_stopped = true;
                     }
                     send_output.mark_error();
@@ -1202,11 +1204,11 @@ impl Client {
         }
         response.extend_logical_region(output_after_delivery);
         response.extend_logical_region(post_completion_output);
-        if let Some(notice) = interrupted_notice {
-            response.push_notice(notice);
+        if let Some(origin) = interrupted {
+            response.push_notice_at(ACTIVE_EVALUATION_STOPPED_NOTICE, origin);
         }
         if retired_worker && !reclaimed_worker_stopped {
-            response.push_notice(super::output::WORKER_STOPPED_NOTICE);
+            response.push_notice_at(super::output::WORKER_STOPPED_NOTICE, worker_notice);
         }
         match settlement_error {
             Some(error) => Err(RestartFailure::with_response(error, response)),
@@ -1501,7 +1503,7 @@ impl Client {
                     ..
                 } = retirement
                 {
-                    self.0.output.push_notice_line(outcome.diagnostic());
+                    self.0.output.push_worker_outcome(outcome);
                 }
                 FailedWorkerStop::RestartOwnsWorker
             });

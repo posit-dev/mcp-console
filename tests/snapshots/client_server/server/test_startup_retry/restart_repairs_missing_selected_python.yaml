@@ -23,11 +23,16 @@ result:
 ---
 send:
   control: restart
-  python: assert 'rejected_cell' not in globals(); answer = 42; answer
+  python: |
+    assert "rejected_cell" not in globals()
+    print("[runtime discovery retried]")
+    answer = 42
+    answer
 result:
   content:
     - type: text
       text: |-
+        [runtime discovery retried]
         [runtime discovery retried]
         42
         [done]

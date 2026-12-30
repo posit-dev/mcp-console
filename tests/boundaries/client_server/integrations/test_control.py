@@ -34,10 +34,12 @@ def result_text(response: dict[str, Any]) -> str:
     return "".join(block["text"] for block in result["content"])
 
 
-def wait_for_pending_text(endpoint: Path, text: str) -> None:
+def wait_for_pending_text(
+    endpoint: Path, text: str, *, session: str = "default"
+) -> None:
     """Wait until the server holds `text` as pending output, without collecting it."""
     with ControlClient(endpoint) as observer:
-        subscribed = observer.request(op="subscribe")
+        subscribed = observer.request(op="subscribe", session=session)
         assert subscribed.get("result") == {"subscribed": True}, subscribed
         while True:
             # Each frame replaces the previous preview; the latest retains text.
@@ -422,7 +424,7 @@ def test_projection_omission_keeps_journal_and_raw_output(
             (recording,) = (root / ".agents/console/sessions").iterdir()
             journal = (recording / "capture/events.jsonl").read_text()
             markdown = (recording / "transcript.md").read_text()
-            (source_document,) = (recording / "sessions").glob("*.qmd")
+            (source_document,) = (recording / "sessions").glob("session-*/session.qmd")
             document = source_document.read_text()
             calls = [
                 event

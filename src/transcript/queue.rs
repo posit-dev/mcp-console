@@ -21,7 +21,8 @@
 //! nothing for `WRITER_WAIT` disables capture. A reply that cites a retained
 //! file waits at most `WRITER_WAIT` for the writer and says so if it is behind.
 use super::{
-    CallImageOwner, Event, ImageOwner, Interval, Owner, ProcessOutput, Transcript, output,
+    CallImageOwner, Event, ImageOwner, Interval, Owner, ProcessOutput, ResultOrigin, Transcript,
+    output,
 };
 use chrono::{DateTime, Utc};
 use rmcp::{
@@ -62,8 +63,11 @@ pub(super) struct ProtocolEvents {
     workers: BTreeMap<Arc<str>, WorkerEvents>,
     next_artifact_id: u64,
     process_output_bytes: u64,
-    /// Only calls still awaiting cell entry; interval owners carry the choice later.
-    pub(super) omitted_calls: std::collections::BTreeSet<u64>,
+    /// Source association and discovery share the observed worker identity.
+    /// Neither needs the writer's state, which can lag behind replacement.
+    sources: BTreeMap<u64, PendingSource>,
+    notices: BTreeMap<u64, Arc<str>>,
+    projections_failed: bool,
     /// Operations accepted and operations applied or dropped. Merged output
     /// ranges count once.
     queued: u64,
@@ -83,9 +87,79 @@ pub(super) struct ProtocolEvents {
 #[derive(Default)]
 struct WorkerEvents {
     owner: Option<Owner>,
+    prelaunching: bool,
+    pending_note: Option<PendingNote>,
+    has_bundle: bool,
     cell_call: Option<u64>,
     starting_session: Option<u64>,
     images: ImageBudget,
+}
+
+struct PendingNote {
+    // All notes waiting for this name share the same acquisition boundary,
+    // even after a reply has reserved the next worker's recording number.
+    after_session_id: u64,
+    reserved: Option<u64>,
+}
+
+struct PendingSource {
+    addressed: Option<u64>,
+    owner: SourceOwner,
+    omit_from_projections: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceOwner {
+    Request,
+    BlockingAdmission,
+    Evaluation,
+}
+
+/// A blocking admission can outlive the response observer. It either hands
+/// the source to the evaluation or settles it when the decision returns.
+pub(crate) struct BlockingAdmission(Option<(Transcript, u64)>);
+
+impl BlockingAdmission {
+    /// Settle the submission and its error together before the blocking
+    /// task hands the response to delivery or cancellation recovery.
+    pub(crate) fn settle(&mut self) -> Option<ResultOrigin> {
+        let (transcript, call_id) = self.0.take()?;
+        transcript.settle_source(call_id, SourceOwner::BlockingAdmission)
+    }
+}
+
+impl Drop for BlockingAdmission {
+    fn drop(&mut self) {
+        self.settle();
+    }
+}
+
+/// A cancelled or failed response returns only the claimed location notices.
+/// The output owner separately restores any evaluation results.
+pub(crate) struct BundleDelivery {
+    events: Arc<Mutex<ProtocolEvents>>,
+    notices: BTreeMap<u64, Arc<str>>,
+}
+
+impl BundleDelivery {
+    pub(super) fn len(&self) -> usize {
+        self.notices.len()
+    }
+
+    pub(crate) fn delivered(mut self) {
+        self.notices.clear();
+    }
+}
+
+impl Drop for BundleDelivery {
+    fn drop(&mut self) {
+        if !self.notices.is_empty() {
+            let mut events = self.events.lock().expect("protocol capture lock");
+            if !events.projections_failed {
+                events.notices.append(&mut self.notices);
+            }
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -97,6 +171,7 @@ pub(super) enum QueuedEvent {
     /// Publishes like Activate, then records the call.
     ToolCall {
         call_id: u64,
+        session: String,
         note_target: Option<super::NoteTarget>,
         request_id: RequestId,
         request: CallToolRequestParams,
@@ -109,10 +184,10 @@ pub(super) enum QueuedEvent {
         images: super::ResultImages,
         parts: Vec<super::ResultPart>,
         response: Result<CallToolResult, ErrorData>,
-        /// The addressed worker, if it still owned output when the call finished.
-        associate: Option<u64>,
         omit_from_projections: bool,
     },
+    /// Release an unadmitted submission without adding a journal event.
+    DiscardSource(u64),
     Configure {
         session: String,
         dynamic_resolution: bool,
@@ -121,10 +196,6 @@ pub(super) enum QueuedEvent {
         startup_requirements: crate::worker_client::Declaration,
     },
     WorkerStarting,
-    AssociateWaitingCall {
-        call_id: u64,
-        session_id: u64,
-    },
     WorkerStarted {
         session: String,
         session_id: u64,
@@ -134,9 +205,10 @@ pub(super) enum QueuedEvent {
     WorkerReady {
         session_id: u64,
     },
-    WorkerEnded {
+    WorkerRetired {
         session_id: u64,
-        outcome: String,
+        outcome: Option<String>,
+        has_bundle: bool,
     },
     CellStarted {
         call_id: u64,
@@ -243,6 +315,7 @@ impl QueuedEvent {
             Self::Activate => return Ok(()),
             Self::ToolCall {
                 call_id,
+                session,
                 note_target,
                 request_id,
                 request,
@@ -250,6 +323,7 @@ impl QueuedEvent {
                 omit_from_projections,
             } => Event::ToolCall {
                 call_id: *call_id,
+                session,
                 note_target: note_target.clone(),
                 request_id,
                 request,
@@ -261,40 +335,20 @@ impl QueuedEvent {
                 images,
                 parts,
                 response,
-                associate,
                 omit_from_projections,
             } => {
-                // A rejected request can keep the worker it addressed. An
-                // early reply to an admitted cell cannot select its worker.
-                if let Some(session_id) = associate
-                    && active
-                        .call_sessions
-                        .get(call_id)
-                        .is_some_and(|call| !call.source_pending && call.session_id.is_none())
-                {
-                    active.append(
-                        Event::SourceAssociated {
-                            call_id: *call_id,
-                            session_id: *session_id,
-                        },
-                        at,
-                    )?;
-                }
-                active.finish(
+                return active.finish(
                     *call_id,
                     images.clone(),
                     parts,
                     response,
                     *omit_from_projections,
                     at,
-                )?;
-                if !active.call_sessions.contains_key(call_id) {
-                    recorder
-                        .1
-                        .lock()
-                        .expect("protocol capture lock")
-                        .omitted_calls
-                        .remove(call_id);
+                );
+            }
+            Self::DiscardSource(call_id) => {
+                if let Some(projections) = &mut active.projections {
+                    projections.discard_source(*call_id);
                 }
                 return Ok(());
             }
@@ -322,24 +376,6 @@ impl QueuedEvent {
                 );
             }
             Self::WorkerStarting => return Ok(()),
-            Self::AssociateWaitingCall {
-                call_id,
-                session_id,
-            } => {
-                // Replacement readiness can arrive after a failed source and
-                // its result have both settled. Never associate that retired
-                // call with the replacement worker.
-                let Some(call) = active.call_sessions.get(call_id) else {
-                    return Ok(());
-                };
-                if call.session_id.is_some() {
-                    return Ok(());
-                }
-                Event::SourceAssociated {
-                    call_id: *call_id,
-                    session_id: *session_id,
-                }
-            }
             Self::WorkerStarted {
                 session,
                 session_id,
@@ -354,13 +390,23 @@ impl QueuedEvent {
             Self::WorkerReady { session_id } => Event::WorkerReady {
                 session_id: *session_id,
             },
-            Self::WorkerEnded {
+            Self::WorkerRetired {
                 session_id,
                 outcome,
-            } => Event::WorkerEnded {
-                session_id: *session_id,
-                outcome,
-            },
+                has_bundle,
+            } => {
+                if let Some(projections) = &mut active.projections {
+                    projections.retire_worker(*session_id, *has_bundle);
+                }
+                // A lost relay can retire without reporting a worker exit.
+                let Some(outcome) = outcome else {
+                    return Ok(());
+                };
+                Event::WorkerEnded {
+                    session_id: *session_id,
+                    outcome,
+                }
+            }
             Self::CellStarted { call_id, owner } => Event::CellStarted {
                 call_id: *call_id,
                 owner: *owner,
@@ -428,6 +474,7 @@ impl QueuedEvent {
                     path,
                     mime_type,
                     bytes: *bytes,
+                    data,
                 }
             }
             Self::OutputSummary {
@@ -551,6 +598,58 @@ impl ImageBudget {
 }
 
 impl ProtocolEvents {
+    pub(super) fn stop_projections(&mut self) {
+        self.projections_failed = true;
+        self.notices.clear();
+    }
+
+    /// A built-in prelaunch already owns a startup slot. Reserve a number
+    /// only if a reply needs to announce a note before acquisition. Neither
+    /// an unopened name nor source awaiting worker selection has this claim.
+    fn reserve_prelaunch_note(&mut self, name: &Arc<str>) {
+        if let Some(worker) = self.workers.get_mut(name)
+            && worker.prelaunching
+            && let Some(note) = &mut worker.pending_note
+            && note.reserved.is_none()
+        {
+            self.next_session_id += 1;
+            note.reserved = Some(self.next_session_id);
+            self.notices.insert(self.next_session_id, name.clone());
+        }
+    }
+
+    fn plan_bundle(&mut self, name: &Arc<str>, session_id: u64) {
+        if self.projections_failed {
+            return;
+        }
+        let worker = self.workers.get_mut(name).expect("acquired worker");
+        if !worker.has_bundle {
+            worker.has_bundle = true;
+            self.notices.insert(session_id, name.clone());
+        }
+    }
+
+    fn associate_source(
+        &mut self,
+        name: &Arc<str>,
+        call_id: u64,
+        source: PendingSource,
+        mut owner: Owner,
+    ) -> (QueuedEvent, ResultOrigin) {
+        let session_id = owner.session_id;
+        owner.omit_from_projections = source.omit_from_projections;
+        if !owner.omit_from_projections {
+            self.plan_bundle(name, session_id);
+        }
+        (
+            QueuedEvent::Event(Event::SourceAssociated {
+                call_id,
+                session_id,
+            }),
+            ResultOrigin::Submission { owner, call_id },
+        )
+    }
+
     fn push(&mut self, event: QueuedEvent, at: DateTime<Utc>) -> bool {
         // The bounds stop a backlog from growing; they do not cap one event,
         // whose producer already holds it. Retention can exceed the byte bound
@@ -636,7 +735,8 @@ impl ProtocolEvents {
     pub(super) fn stop(&mut self, error: String) {
         self.failure.get_or_insert(error);
         self.changed.send_replace(());
-        self.omitted_calls.clear();
+        self.sources.clear();
+        self.stop_projections();
         self.applied += self.pending.len() as u64;
         self.wake.notify_all();
         self.retained_events -= self.pending.len();
@@ -932,8 +1032,7 @@ impl Transcript {
         Ok(())
     }
 
-    /// Queue a call and report the worker it addressed, if it carries source.
-    /// Returns None when recording has stopped.
+    /// A visible source gets a bundle only when its worker is known.
     pub(super) fn tool_call(
         &self,
         event: QueuedEvent,
@@ -941,68 +1040,133 @@ impl Transcript {
         at: DateTime<Utc>,
         has_source: bool,
         omit_from_projections: bool,
-    ) -> Option<Option<u64>> {
+    ) -> Option<()> {
         self.observe_at(Some(at), |events| {
-            if omit_from_projections {
-                events.omitted_calls.insert(call_id);
+            if has_source {
+                let addressed = events
+                    .workers
+                    .get(&self.4)
+                    .and_then(|worker| worker.owner)
+                    .map(|owner| owner.session_id);
+                events.sources.insert(
+                    call_id,
+                    PendingSource {
+                        addressed,
+                        owner: SourceOwner::Request,
+                        omit_from_projections,
+                    },
+                );
             }
-            let addressed = events
-                .workers
-                .get(&self.4)
-                .and_then(|worker| worker.owner)
-                .filter(|_| has_source)
-                .map(|owner| owner.session_id);
-            Some((event, addressed))
+            Some((event, ()))
         })
     }
 
-    pub(crate) fn source_admitted(&self, call_id: Option<u64>) {
-        if let Some(call_id) = call_id {
-            self.queue_event(QueuedEvent::Event(Event::SourceAdmitted { call_id }));
-        }
+    pub(crate) fn blocking_admission(&self, call_id: Option<u64>) -> BlockingAdmission {
+        BlockingAdmission(call_id.and_then(|call_id| {
+            let mut events = self.1.lock().expect("protocol capture lock");
+            events.sources.get_mut(&call_id)?.owner = SourceOwner::BlockingAdmission;
+            Some((self.clone(), call_id))
+        }))
     }
-    /// The evaluation retains this choice through retirement, including a late
-    /// cell-entry receipt after source admission has already settled.
-    pub(crate) fn take_projection_omission(&self, call_id: Option<u64>) -> bool {
-        call_id.is_some_and(|call_id| {
+
+    pub(crate) fn source_admitted(&self, call_id: Option<u64>) {
+        self.observe(|events| {
+            let call_id = call_id?;
+            events.sources.get_mut(&call_id)?.owner = SourceOwner::Evaluation;
+            Some((QueuedEvent::Event(Event::SourceAdmitted { call_id }), ()))
+        });
+    }
+
+    /// The evaluation retains this choice through late cell entry and retirement.
+    pub(crate) fn projection_omitted(&self, call_id: Option<u64>) -> bool {
+        call_id.is_some_and(|id| {
             self.1
                 .lock()
                 .expect("protocol capture lock")
-                .omitted_calls
-                .remove(&call_id)
+                .sources
+                .get(&id)
+                .is_some_and(|source| source.omit_from_projections)
         })
     }
+
     pub(crate) fn source_finished(&self, call_id: Option<u64>) {
-        if let Some(call_id) = call_id {
-            self.observe(|events| {
-                events.omitted_calls.remove(&call_id);
-                Some((QueuedEvent::Event(Event::SourceFinished { call_id }), ()))
-            });
+        self.observe(|events| {
+            let call_id = call_id?;
+            events.sources.remove(&call_id);
+            Some((QueuedEvent::Event(Event::SourceFinished { call_id }), ()))
+        });
+    }
+
+    /// Taking the pending source makes association final, including when
+    /// replacement readiness follows settlement of a failed call.
+    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) -> Option<ResultOrigin> {
+        self.observe(|events| {
+            let owner = events.workers.get(&self.4)?.owner?;
+            let call_id = call_id?;
+            let source = events.sources.remove(&call_id)?;
+            Some(events.associate_source(&self.4, call_id, source, owner))
+        })
+    }
+
+    /// Validation can reject source before admission. Keep it with the worker
+    /// originally addressed only if that worker still owns this session. An
+    /// early reply to admitted source cannot choose its eventual worker.
+    pub(super) fn finish_source(&self, call_id: u64) {
+        self.settle_source(call_id, SourceOwner::Request);
+    }
+
+    fn settle_source(&self, call_id: u64, owner: SourceOwner) -> Option<ResultOrigin> {
+        self.observe(|events| {
+            if events.sources.get(&call_id)?.owner != owner {
+                return None;
+            }
+            let source = events.sources.remove(&call_id)?;
+            let current = events.workers.get(&self.4).and_then(|worker| worker.owner);
+            let Some(current) =
+                current.filter(|worker| source.addressed == Some(worker.session_id))
+            else {
+                return Some((
+                    QueuedEvent::DiscardSource(call_id),
+                    ResultOrigin::Connection,
+                ));
+            };
+            Some(events.associate_source(&self.4, call_id, source, current))
+        })
+    }
+
+    pub(super) fn claim_bundles(
+        &self,
+        result: &mut CallToolResult,
+        poll_all: bool,
+    ) -> Option<BundleDelivery> {
+        let paths = self.3.paths.as_ref().ok()?;
+        let directory = &paths.destination.as_ref().ok()?.directory;
+        let mut events = self.1.lock().expect("protocol capture lock");
+        if events.projections_failed {
+            return None;
         }
+        events.reserve_prelaunch_note(&self.4);
+        let notices: BTreeMap<_, _> = events
+            .notices
+            .extract_if(.., |_, name| poll_all || *name == self.4)
+            .collect();
+        drop(events);
+        if notices.is_empty() {
+            return None;
+        }
+        // Leave status suffixes and structured inspection results intact.
+        result.content.splice(
+            0..0,
+            notices
+                .iter()
+                .map(|(id, session)| super::bundle::notice(directory, *id, session)),
+        );
+        Some(BundleDelivery {
+            events: self.1.clone(),
+            notices,
+        })
     }
-    /// Bind waiting source to its first worker without replaying it onto replacement.
-    pub(crate) fn associate_waiting_call(&self, call_id: Option<u64>) {
-        self.observe(|events| {
-            Some((
-                QueuedEvent::AssociateWaitingCall {
-                    call_id: call_id?,
-                    session_id: events.workers.get(&self.4)?.owner?.session_id,
-                },
-                (),
-            ))
-        });
-    }
-    pub(crate) fn associate_current_call(&self, call_id: Option<u64>) {
-        self.observe(|events| {
-            Some((
-                QueuedEvent::Event(Event::SourceAssociated {
-                    call_id: call_id?,
-                    session_id: events.workers.get(&self.4)?.owner?.session_id,
-                }),
-                (),
-            ))
-        });
-    }
+
     pub(crate) fn owner(&self) -> Option<Owner> {
         let events = self.1.lock().expect("protocol capture lock");
         events
@@ -1012,18 +1176,35 @@ impl Transcript {
             .flatten()
     }
     pub(super) fn note_target(&self) -> super::NoteTarget {
-        let events = self.1.lock().expect("protocol capture lock");
-        match events.workers.get(&self.4).and_then(|worker| worker.owner) {
-            Some(owner) => super::NoteTarget::Worker {
+        let mut events = self.1.lock().expect("protocol capture lock");
+        if let Some(owner) = events.workers.get(&self.4).and_then(|worker| worker.owner) {
+            events.plan_bundle(&self.4, owner.session_id);
+            super::NoteTarget::Worker {
                 session_id: owner.session_id,
-            },
-            // Other logical sessions can acquire workers first. Record a
-            // boundary, without reserving a global ID or creating a worker.
-            None => super::NoteTarget::NextWorker {
+            }
+        } else {
+            let mut after_session_id = events.next_session_id;
+            if !events.projections_failed {
+                let worker = events.workers.entry(self.4.clone()).or_default();
+                let note = worker.pending_note.get_or_insert(PendingNote {
+                    after_session_id,
+                    reserved: None,
+                });
+                after_session_id = note.after_session_id;
+            }
+            super::NoteTarget::NextWorker {
                 session: self.4.to_string(),
-                after_session_id: events.next_session_id,
-            },
+                after_session_id,
+            }
         }
+    }
+    pub(crate) fn prelaunch_scheduled(&self) {
+        let mut events = self.1.lock().expect("protocol capture lock");
+        events
+            .workers
+            .entry(self.4.clone())
+            .or_default()
+            .prelaunching = true;
     }
     pub(crate) fn worker_starting(&self) {
         self.observe(|events| {
@@ -1037,17 +1218,21 @@ impl Transcript {
     }
     pub(crate) fn worker_started(&self, pid: u32, requirements: &Value) {
         self.observe(|events| {
-            events.next_session_id += 1;
-            let session_id = events.next_session_id;
             let worker = events.workers.entry(self.4.clone()).or_default();
-            worker.owner = Some(Owner {
-                session_id,
-                cell_id: None,
-                interval: Interval::Startup,
-                omit_from_projections: false,
+            let pending = worker.pending_note.take();
+            let reserved = pending.as_ref().and_then(|note| note.reserved);
+            let session_id = reserved.unwrap_or_else(|| {
+                events.next_session_id += 1;
+                events.next_session_id
             });
+            worker.prelaunching = false;
+            worker.owner = Some(Owner::startup(session_id));
             worker.images = ImageBudget::default();
             worker.starting_session = Some(session_id);
+            worker.has_bundle = reserved.is_some();
+            if pending.is_some() {
+                events.plan_bundle(&self.4, session_id);
+            }
             Some((
                 QueuedEvent::WorkerStarted {
                     session: self.4.to_string(),
@@ -1069,25 +1254,21 @@ impl Transcript {
             ))
         });
     }
-    pub(crate) fn worker_ended(&self, outcome: &str) {
+    pub(crate) fn worker_retired(&self, outcome: Option<&str>) {
         self.observe(|events| {
+            let worker = events.workers.get_mut(&self.4)?;
+            // Startup failure can be reported after retirement and still owns
+            // the acquired worker's starting_session identity.
+            worker.cell_call = None;
             Some((
-                QueuedEvent::WorkerEnded {
-                    session_id: events.workers.get_mut(&self.4)?.owner.take()?.session_id,
-                    outcome: outcome.to_owned(),
+                QueuedEvent::WorkerRetired {
+                    session_id: worker.owner.take()?.session_id,
+                    outcome: outcome.map(str::to_owned),
+                    has_bundle: worker.has_bundle,
                 },
                 (),
             ))
         });
-    }
-    pub(crate) fn worker_retired(&self) {
-        let mut events = self.1.lock().expect("protocol capture lock");
-        if let Some(worker) = events.workers.get_mut(&self.4) {
-            // Startup failure can be reported after retirement and still owns
-            // the acquired worker's starting_session identity.
-            worker.owner = None;
-            worker.cell_call = None;
-        }
     }
     pub(super) fn start_cell(
         &self,
@@ -1214,19 +1395,23 @@ impl Transcript {
             ))
         })
     }
-    pub(crate) fn startup_failed(&self, message: &str) {
+    /// The same acquisition owns the event and its response diagnostics,
+    /// even when the worker has already retired.
+    pub(crate) fn startup_failed(&self, message: &str) -> Option<Owner> {
         self.observe(|events| {
+            let session_id = events.workers.get_mut(&self.4).and_then(|worker| {
+                worker.prelaunching = false;
+                worker.starting_session.take()
+            });
             Some((
                 QueuedEvent::StartupFailed {
-                    session_id: events
-                        .workers
-                        .get_mut(&self.4)
-                        .and_then(|worker| worker.starting_session.take()),
+                    session_id,
                     message: message.to_owned(),
                 },
-                (),
+                session_id.map(Owner::startup),
             ))
-        });
+        })
+        .flatten()
     }
     pub(crate) fn requirements_selected(
         &self,

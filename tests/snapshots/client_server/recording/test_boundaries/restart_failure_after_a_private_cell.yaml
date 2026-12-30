@@ -1,0 +1,26 @@
+---
+fixture: "Gated relay: private restart failure."
+---
+!same-as tests/snapshots/client_server/server/test_tools/initializes_and_lists_tools.custom.direct.yaml
+---
+send:
+  r: public cell
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  control: restart
+result:
+  content:
+    - type: text
+      text: |-
+        [worker stopped: in-memory state lost]
+        [worker launcher exited with status 47]
+  isError: true
+---
+exit_status: 1
+stderr: |
+  worker launcher exited with status 47

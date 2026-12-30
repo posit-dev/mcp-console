@@ -16,6 +16,7 @@ from boundaries.client_server.integrations.test_control import (
 from boundaries.client_server.python.test_without_r import (
     environment as sans_r_environment,
 )
+from support.bundles import bundle_path
 from support.checkpoints import FifoCheckpoint
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED, Execution, executions
@@ -477,8 +478,10 @@ def test_failed_preparation_retains_manifest_state_and_mcp_output(
                 failed["message"] = normalize_python_resolution_error(
                     failed["message"], executable=executable
                 )
-                collected = client.send()
+                collected = client.send(python="print(kept['value'])")
                 assert text(collected).count("uncollected MCP output") == 1, collected
+                assert text(collected).count("synthetic uv failure") == 1, collected
+                assert text(collected).endswith("42\n"), collected
                 for block in collected["content"]:
                     if (
                         block["type"] == "text"
@@ -490,6 +493,15 @@ def test_failed_preparation_retains_manifest_state_and_mcp_output(
                 client.expect("\n[idle]")
                 client.expect("42\n", python="print(kept['value'])")
                 transcript = normalize_recording(client.finish(), root)
+                (notice,) = client.bundle_notices
+                bundle = bundle_path(notice)
+                report = (bundle / "session.md").read_text()
+                before, after = report.split("## Cell 004")
+                assert before.count("uncollected MCP output\n") == 1, report
+                assert "42\n" in after.split("## Cell 005")[0], report
+                assert "synthetic uv failure" not in report, report
+                connection = (bundle.parents[1] / "transcript.md").read_text()
+                assert connection.count("synthetic uv failure") == 1, connection
             return TranscriptWithCompanions(
                 transcript,
                 {"control.yaml": normalize_recording(control.transcript, root)},

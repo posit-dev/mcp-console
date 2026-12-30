@@ -12,13 +12,9 @@ use super::{
 };
 
 enum ControlledEvaluation {
-    Started(Arc<Evaluation>, evaluation::WaitClaim),
+    Wait(Arc<Evaluation>, evaluation::WaitClaim),
     Returned(Response),
-    Observe {
-        evaluation: Arc<Evaluation>,
-        wait_claim: evaluation::WaitClaim,
-        cell_not_run: bool,
-    },
+    ObserveAndReject(Arc<Evaluation>, evaluation::WaitClaim, Response),
 }
 
 enum PriorEvaluation {
@@ -43,7 +39,9 @@ impl Drop for RetryAdmissionCancellation {
     }
 }
 
-fn interrupted_cell_not_run_response(wait: EvaluationWait) -> Response {
+fn interrupted_cell_not_run_response(wait: EvaluationWait, mut rejection: Response) -> Response {
+    // The wait now owns delivery and recovery of the combined reply.
+    rejection.settle_delivery();
     let mut response = send_response_from_wait(wait);
     match &mut response {
         SendResponse::Idle(output)
@@ -54,9 +52,7 @@ fn interrupted_cell_not_run_response(wait: EvaluationWait) -> Response {
         | SendResponse::Completed(output)
         | SendResponse::ReplacementStarting(output)
         | SendResponse::ReplacementReady(output)
-        | SendResponse::Restarted(output) => {
-            output.push_tool_error("interrupted evaluation is still active; cell was not run");
-        }
+        | SendResponse::Restarted(output) => output.extend(rejection),
     }
     output::render_response(response)
 }
@@ -98,10 +94,27 @@ impl Client {
             || request.requirements.is_some())
         .then(|| self.activate_session())
         .transpose()?;
+        let mut source = request.transcript.blocking_admission(request.call_id);
         let client = self.clone();
         let admission = tokio::task::spawn_blocking(move || {
             let _activation = activation;
-            client.control_and_start_evaluation(control, request, initial_restart, retry_cancelled)
+            let mut admission = client.control_and_start_evaluation(
+                control,
+                request,
+                initial_restart,
+                retry_cancelled,
+            );
+            // Bind the new submission before cancellation can recover its
+            // response or observation can combine it with the prior cell.
+            if let Some(origin) = source.settle()
+                && let Ok(
+                    ControlledEvaluation::Returned(response)
+                    | ControlledEvaluation::ObserveAndReject(_, _, response),
+                ) = &mut admission
+            {
+                response.bind_call(origin);
+            }
+            admission
         })
         .await;
         let admission = match admission {
@@ -115,7 +128,7 @@ impl Client {
             }
         };
         Ok(match admission {
-            ControlledEvaluation::Started(evaluation, wait_claim) => {
+            ControlledEvaluation::Wait(evaluation, wait_claim) => {
                 match evaluation
                     .wait(
                         wait_claim,
@@ -128,25 +141,12 @@ impl Client {
                 }
             }
             ControlledEvaluation::Returned(response) => response,
-            ControlledEvaluation::Observe {
-                evaluation,
-                wait_claim,
-                cell_not_run,
-            } => match evaluation
-                .wait(
-                    wait_claim,
-                    if cell_not_run {
-                        Duration::ZERO
-                    } else {
-                        deadline.saturating_duration_since(Instant::now())
-                    },
-                )
-                .await
-            {
-                Ok(wait) if cell_not_run => interrupted_cell_not_run_response(wait),
-                Ok(wait) => output::render_response(send_response_from_wait(wait)),
-                Err(error) => output::direct_failure(error),
-            },
+            ControlledEvaluation::ObserveAndReject(evaluation, wait_claim, rejection) => {
+                match evaluation.wait(wait_claim, Duration::ZERO).await {
+                    Ok(wait) => interrupted_cell_not_run_response(wait, rejection),
+                    Err(error) => output::direct_failure(error),
+                }
+            }
         })
     }
 
@@ -235,39 +235,6 @@ impl Client {
         self.return_controlled_response(response)
     }
 
-    fn observe_interrupted_evaluation(
-        &self,
-        evaluation: Arc<Evaluation>,
-        cell_not_run: bool,
-    ) -> ControlledEvaluation {
-        let claim = if cell_not_run {
-            evaluation.claim().map(Some)
-        } else {
-            evaluation.claim_for_interrupt()
-        };
-        match claim {
-            Ok(Some(wait_claim)) => ControlledEvaluation::Observe {
-                evaluation,
-                wait_claim,
-                cell_not_run,
-            },
-            Ok(None) => ControlledEvaluation::Returned(output::render_response(
-                SendResponse::Running(evaluation.unobserved_progress()),
-            )),
-            Err(error) => {
-                let mut response = Response::default();
-                if cell_not_run {
-                    response.push_tool_error(
-                        "interrupted evaluation is still active; cell was not run",
-                    );
-                } else {
-                    response.push_tool_error(error);
-                }
-                self.return_controlled_response(response)
-            }
-        }
-    }
-
     fn interrupt_and_start_evaluation(
         &self,
         control: &ControlledSendAdmission,
@@ -328,9 +295,13 @@ impl Client {
         let prior = self.prior_evaluation_after_interrupt(&generation, control, cell.is_some())?;
         if cell.is_none() {
             return match prior {
-                PriorEvaluation::Active(evaluation) => {
-                    Ok(self.observe_interrupted_evaluation(evaluation, false))
-                }
+                PriorEvaluation::Active(evaluation) => Ok(match evaluation.claim_for_interrupt() {
+                    Ok(Some(claim)) => ControlledEvaluation::Wait(evaluation, claim),
+                    Ok(None) => ControlledEvaluation::Returned(output::render_response(
+                        SendResponse::Running(evaluation.unobserved_progress()),
+                    )),
+                    Err(error) => self.return_controlled_response(Response::tool_error(error)),
+                }),
                 PriorEvaluation::Completed(response) => {
                     Ok(self.return_controlled_response(response))
                 }
@@ -347,7 +318,18 @@ impl Client {
         }
         let mut control_prelude = match prior {
             PriorEvaluation::Active(evaluation) => {
-                return Ok(self.observe_interrupted_evaluation(evaluation, true));
+                let mut rejection = Response::tool_error(
+                    "interrupted evaluation is still active; cell was not run".into(),
+                );
+                // The observer may already have gone away during interrupt
+                // grace. The wait claim only protects the earlier cell.
+                rejection.recover_to(self.0.output.clone());
+                return Ok(match evaluation.claim() {
+                    Ok(claim) => {
+                        ControlledEvaluation::ObserveAndReject(evaluation, claim, rejection)
+                    }
+                    Err(_) => ControlledEvaluation::Returned(rejection),
+                });
             }
             PriorEvaluation::Completed(response) => response,
             PriorEvaluation::None => Response::default(),
@@ -416,7 +398,7 @@ impl Client {
                 return Ok(self.return_controlled_response(response));
             }
         };
-        Ok(ControlledEvaluation::Started(evaluation, wait_claim))
+        Ok(ControlledEvaluation::Wait(evaluation, wait_claim))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -471,19 +453,15 @@ impl Client {
                     };
                     active.evaluation.submit_stdin(stdin)?;
                 }
-                return Ok(ControlledEvaluation::Observe {
-                    evaluation: active.evaluation,
-                    wait_claim,
-                    cell_not_run: false,
-                });
+                return Ok(ControlledEvaluation::Wait(active.evaluation, wait_claim));
             }
             // Cell admission owns its idle output cut. Do not consume output
             // from an evaluation accepted by another caller during readiness.
             let mut response = Response::default();
-            response.push_notice("runtime discovery retried");
+            response.push_connection_notice("runtime discovery retried");
             if cell.is_none() && !stdin_follows {
                 if self.0.session_kind == super::SessionKind::Named {
-                    response.push_notice("stopped");
+                    response.push_connection_notice("stopped");
                 } else {
                     // Changed requirements can retire the unused prewarmed worker.
                     // Empty stdin starts its prepared replacement without using it.
@@ -557,7 +535,7 @@ impl Client {
                 return Ok(self.return_controlled_response(response));
             }
         };
-        Ok(ControlledEvaluation::Started(evaluation, wait_claim))
+        Ok(ControlledEvaluation::Wait(evaluation, wait_claim))
     }
 
     fn submit_controlled_stdin(

@@ -1,0 +1,48 @@
+---
+!same-as MCP initialization for this execution mode
+---
+send:
+  python: |
+    import errno
+    import sys
+    from pathlib import Path
+
+    target = Path.cwd().parent / "denied"
+    try:
+        (target / "worker-write").write_text("forbidden")
+    except OSError as error:
+        assert error.errno == (errno.EROFS if sys.platform == "linux" else errno.EPERM)
+    else:
+        raise AssertionError("target must be outside the worker write policy")
+    assert input("replace bundle> ") == "yes"
+    (recording,) = Path(".agents/console/sessions").iterdir()
+    bundle = recording / "sessions/session-001"
+    bundle.rename(recording / "saved-session")
+    bundle.symlink_to(target, target_is_directory=True)
+    print("swapped")
+result:
+  content:
+    - type: text
+      text: |-
+        [input requested: "replace bundle> "]
+        [waiting for stdin]
+  isError: false
+---
+send:
+  stdin: |
+    yes
+result:
+  content:
+    - type: text
+      text: |
+        swapped
+  isError: false
+---
+send:
+  python: print('still running')
+result:
+  content:
+    - type: text
+      text: |
+        still running
+  isError: false

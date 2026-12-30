@@ -6,6 +6,7 @@ use super::output::{
     OutputCut, OutputTape, Response, ResponseAcknowledgment, SendFailure, project_completed,
     project_controlled_completed, project_replacement_ready,
 };
+use crate::transcript::ResultOrigin;
 
 const INPUT_REQUEST_GRACE: Duration = Duration::from_millis(10);
 const CELL_COMPLETION_GRACE: Duration = Duration::from_millis(1);
@@ -53,6 +54,9 @@ struct EvaluationState {
     input_request: Option<InputRequest>,
     /// Worker entry remains observed after restart closes response capture.
     cell_entered: bool,
+    /// Retain the submission, then the cell, through retirement. Before
+    /// assignment the output tape still owns any idle worker's exit.
+    output_origin: Option<ResultOrigin>,
     execution_error: Option<crate::worker_protocol::ExecutionError>,
     /// Whether one `send` currently owns the right to drain this evaluation's response.
     waiting: bool,
@@ -153,7 +157,7 @@ impl Evaluation {
         Self {
             id: next_id(),
             origin: Origin::Mcp,
-            omit_from_projections: transcript.take_projection_omission(call_id),
+            omit_from_projections: transcript.projection_omitted(call_id),
             admission: super::admission::CellAdmission::new(
                 generation,
                 transcript.clone(),
@@ -173,6 +177,7 @@ impl Evaluation {
                 controlled_completion,
                 input_request: None,
                 cell_entered: false,
+                output_origin: None,
                 execution_error: None,
                 waiting: false,
                 retired: false,
@@ -459,6 +464,7 @@ impl Evaluation {
         let additional = self
             .output
             .adopt_prelude_before(capture_idle_prelude, boundary);
+        self.associate_session(&mut state);
         state.entry_gap = entry_gap;
         if let Some(prelude) = state.idle_prelude.as_mut() {
             prelude.extend_stream(additional);
@@ -477,7 +483,7 @@ impl Evaluation {
         if state.cell_entered {
             return Err("worker sent a duplicate cell start".into());
         }
-        let idle = self.output.begin_cell_output(
+        let (idle, owner) = self.output.begin_cell_output(
             state.entry_gap,
             &self.transcript,
             self.call_id,
@@ -489,6 +495,7 @@ impl Evaluation {
             None => state.idle_prelude = Some(idle),
         }
         state.cell_entered = true;
+        state.output_origin = owner.map(ResultOrigin::Interval);
         Ok(())
     }
 
@@ -507,17 +514,25 @@ impl Evaluation {
         Ok(())
     }
 
-    pub(super) fn associate_waiting_session(&self) {
-        // Restart retires the evaluation under this lock before changing
-        // workers. Keep it held while selecting the pending source's owner.
-        let state = self.state.lock().expect("evaluation state");
-        if !state.retired {
-            self.transcript.associate_waiting_call(self.call_id);
+    fn associate_session(&self, state: &mut EvaluationState) {
+        if state.output_origin.is_none() {
+            state.output_origin = self.transcript.associate_current_call(self.call_id);
         }
     }
 
-    pub(super) fn associate_session(&self) {
-        self.transcript.associate_current_call(self.call_id);
+    pub(super) fn associate_waiting_session(&self) -> ResultOrigin {
+        // Restart retires the evaluation under this lock before changing
+        // workers. Keep it held while selecting the pending source's owner.
+        let mut state = self.state.lock().expect("evaluation state");
+        if !state.retired {
+            self.associate_session(&mut state);
+        }
+        state.output_origin.unwrap_or(ResultOrigin::Connection)
+    }
+
+    pub(super) fn reject_initial_cell(&self, error: String) {
+        let origin = self.associate_waiting_session();
+        self.output.recover_validation(error, origin);
     }
 
     /// Queues text and briefly defers any outstanding input report for its receipt.
@@ -778,7 +793,8 @@ impl Evaluation {
         state.input_request = None;
         state.completion_cut = None;
         self.finish_cell_output();
-        self.output.push_failure(failure);
+        self.output
+            .push_failure(failure.with_origin(state.output_origin));
         state.phase = EvaluationPhase::ReplacementStarting;
         self.changed.notify_one();
     }
@@ -806,12 +822,16 @@ impl Evaluation {
             self.admission.finish(super::admission::CellOutcome::Failed);
         }
         if let Some(error) = validation {
-            Response::tool_error(error).recover_to(self.output.clone());
+            self.output.recover_validation(
+                error,
+                state.output_origin.unwrap_or(ResultOrigin::Connection),
+            );
         }
         if let Err(failure) = result
             && (!state.retired || failure.should_survive_restart())
         {
-            self.output.push_failure(failure);
+            self.output
+                .push_failure(failure.with_origin(state.output_origin));
         }
         state.phase = EvaluationPhase::Complete(completion);
         state.completion_cut = Some(self.finish_cell_output());
@@ -1115,9 +1135,6 @@ impl EvaluationReservation {
     pub(super) fn is_integrator(&self) -> bool {
         self.evaluation.is_integrator()
     }
-    pub(super) fn unfinished(&self) -> bool {
-        self.unfinished
-    }
 
     fn project_response(&self, response: Response) -> Response {
         if !self.project_completion {
@@ -1139,13 +1156,17 @@ impl EvaluationReservation {
         }
     }
 
-    pub(super) fn take_output(&mut self, output: &OutputTape) -> (Response, Response) {
+    pub(super) fn take_output(
+        &mut self,
+        output: &OutputTape,
+    ) -> (Response, Response, Option<ResultOrigin>) {
         if self.is_integrator() && !self.unfinished && self.completion.is_none() {
             // The private collector already owns the completed cell's cut.
             // Later intervals and recovered MCP replies stay with MCP.
             return (
                 self.reclaimed.take().unwrap_or_default(),
                 Response::default(),
+                None,
             );
         }
         let cut = self
@@ -1157,16 +1178,24 @@ impl EvaluationReservation {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let current_output = take_owned_response(&mut state, output, cut);
+        let origin = state.output_origin.unwrap_or(ResultOrigin::Connection);
         drop(state);
         let post_completion = if self.completion_cut.is_some() && !self.is_integrator() {
             output.take()
         } else {
             Response::default()
         };
-        let current_output = self.project_response(current_output);
+        // Diagnostics belong to the retiring evaluation even when another
+        // call collects the result alongside its own cell.
+        let mut current_output = self.project_response(current_output);
+        current_output.bind_call(origin);
         let mut old_output = self.reclaimed.take().unwrap_or_default();
         old_output.extend_logical_region(current_output);
-        (old_output, post_completion)
+        (
+            old_output,
+            post_completion,
+            self.unfinished.then_some(origin),
+        )
     }
 
     /// Transfers an already assembled response's delivery claim to restart.
@@ -1174,14 +1203,6 @@ impl EvaluationReservation {
         &mut self,
     ) -> Option<mpsc::Receiver<ResponseAcknowledgment>> {
         self.delivery.take()
-    }
-
-    pub(super) fn stopped_notice(&self) -> &'static str {
-        super::output::EVALUATION_STOPPED_BY_RESTART_NOTICE
-    }
-
-    pub(super) fn active_stopped_notice(&self) -> &'static str {
-        super::output::ACTIVE_EVALUATION_STOPPED_NOTICE
     }
 
     pub(super) fn deliver(
@@ -1229,11 +1250,11 @@ fn take_owned_response(
         idle.extend_cell_after_idle_prelude(cell);
         cell = idle;
     }
-    let Some(mut control) = state.control_prelude.take() else {
-        return cell;
-    };
-    control.extend_logical_region(cell);
-    control
+    if let Some(mut control) = state.control_prelude.take() {
+        control.extend_logical_region(cell);
+        cell = control;
+    }
+    cell
 }
 
 impl Drop for WaitClaim {
@@ -1326,7 +1347,7 @@ mod tests {
     async fn restart_claims_an_assembled_response_until_delivery_resolves() {
         let (evaluation, response) = completed_response().await;
         let mut restart = evaluation.reserve_for_restart().unwrap();
-        let (_, post_completion) = restart.take_output(&evaluation.output);
+        let (_, post_completion, _) = restart.take_output(&evaluation.output);
         let (post_completion, is_error, delivery, _) = post_completion.into_parts();
         assert!(post_completion.is_empty());
         assert!(!is_error);

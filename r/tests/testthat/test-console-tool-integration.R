@@ -223,9 +223,9 @@ test_that("console_tools expose configured descriptions and omit hidden paramete
       arguments$requirements@json$properties$r$description,
       "R packages."
     )
-    expect_identical(send(r = "6 * 7")@value@text, "[1] 42\n")
+    expect_identical(result_text(send(r = "6 * 7")), "[1] 42\n")
     expect_identical(
-      send(r = "answer <- 42L", session = "analysis")@value@text,
+      result_text(send(r = "answer <- 42L", session = "analysis")),
       "[done]"
     )
     expect_identical(
@@ -369,8 +369,10 @@ test_that("console_tools work when registered with an ellmer chat", {
               # native enforcement, covered by the sandbox acceptance cases.
               console_tools(config = ConsoleConfig(sandbox = FALSE))
             ))
+            # Finish cold dependency preparation before the mock's single turn.
+            expect_true(inspect_requirements(chat$get_tools()$send)$prepared)
             text <- NULL
-            chat$on_tool_result(function(result) text <<- result@value@text)
+            chat$on_tool_result(function(result) text <<- result_text(result))
 
             expect_identical(
               as.character(chat$chat("Use the console.")),
@@ -487,7 +489,9 @@ test_that("ellmer receives native images with their original bytes and order", {
     chat$on_tool_result(function(result) tool_result <<- result)
     expect_identical(as.character(chat$chat("Use the console.")), "done")
     expect_null(tool_result@error)
-    contents <- tool_result@value
+    expect_length(tool_result@value, 4L)
+    paths <- expect_bundle_notice(tool_result@value[[1L]])
+    contents <- tool_result@value[-1L]
     expect_length(contents, 3L)
     expect_true(S7::S7_inherits(contents[[1L]], ellmer::ContentText))
     expect_true(S7::S7_inherits(contents[[2L]], ellmer::ContentImageInline))
@@ -495,15 +499,6 @@ test_that("ellmer receives native images with their original bytes and order", {
     expect_identical(contents[[1L]]@text, "before image\n")
     expect_identical(contents[[3L]]@text, "after image\n")
     expect_identical(contents[[2L]]@type, "image/png")
-    captured <- list.files(
-      "console/sessions",
-      pattern = "\\.png$",
-      recursive = TRUE,
-      full.names = TRUE
-    )
-    expect_length(captured, 1L)
-    expected <- readBin(captured, "raw", n = file.info(captured)$size)
-    expect_identical(jsonlite::base64_dec(contents[[2L]]@data), expected)
 
     expect_length(requests, 2L)
     sent <- unlist(
@@ -534,6 +529,23 @@ test_that("ellmer receives native images with their original bytes and order", {
     )
     rm(tools, chat)
     invisible(gc())
+
+    # Closing the client drains the writer. Both replies included the plot.
+    expect_true(all(file.exists(paths)))
+    recording <- dirname(dirname(paths[[1L]]))
+    for (directory in c(file.path(recording, "capture"), paths[[1L]])) {
+      images <- list.files(
+        directory,
+        "\\.png$",
+        recursive = TRUE,
+        full.names = TRUE
+      )
+      expect_length(images, 2L)
+      for (image in images) {
+        expected <- readBin(image, "raw", n = file.info(image)$size)
+        expect_identical(jsonlite::base64_dec(contents[[2L]]@data), expected)
+      }
+    }
   })
 })
 
@@ -551,6 +563,13 @@ test_that("requirements actions preserve scalar fields and empty lists", {
     startup <- inspect_requirements(send)
     # Inspect the committed default environment after worker readiness.
     expect_true(startup$prepared)
+    annotated <- send(
+      note = "Inspect the startup declaration.",
+      requirements = list(action = "get")
+    )
+    expect_length(annotated, 2L)
+    expect_bundle_notice(annotated[[1L]])
+    expect_identical(jsonlite::fromJSON(annotated[[2L]]@text), startup)
     prepared <- send(
       requirements = list(
         action = "set",

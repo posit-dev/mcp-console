@@ -24,7 +24,7 @@ from boundaries.server_relay._harness import (
     _ordered_input_barrier,
     _wait_for_recorded_tool_result,
 )
-from support.progress import without_elapsed, without_elapsed_result
+from support.progress import RUNNING, without_elapsed, without_elapsed_result
 from support.assertions import tool_text as _tool_text
 from support.assertions import wait_for_worker_ready
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint
@@ -514,8 +514,8 @@ def test_controlled_interrupt_does_not_run_cell_while_evaluation_remains_active(
         binary, "controlled_interrupt_still_active", execution=execution
     )
     client.send(r="old evaluation", timeout_ms=0)
-    assert without_elapsed(_tool_text(client.client.transcript[-1]["result"])) == (
-        "\n[running; poll with an empty send]"
+    assert (
+        without_elapsed(_tool_text(client.client.transcript[-1]["result"])) == RUNNING
     )
     client._wait_for(EVALUATING_NAME)
     release = FifoCheckpoint.attach(client.relay_root() / INTERRUPT_ACTIVE_RELEASE_NAME)
@@ -536,6 +536,18 @@ def test_controlled_interrupt_does_not_run_cell_while_evaluation_remains_active(
         assert "old evaluation remains active\n" in text, text
         assert "interrupted evaluation is still active" in text, text
         assert "cell was not run" in text, text
+
+        directory = session_directory(client.client)
+        connection = (directory / "transcript.md").read_text()
+        assert connection.count(RUNNING) == 2, connection
+        report = (directory / "sessions/session-001/session.md").read_text()
+        assert "[elapsed:" not in report and "[running;" not in report, report
+        original, rejected = report.split("## Submission")
+        assert "old evaluation remains active" in original, original
+        assert "cell was not run" not in original, original
+        assert "new evaluation must not run" in rejected, rejected
+        assert "cell was not run" in rejected, rejected
+        assert "old evaluation remains active" not in rejected, rejected
 
         release.release()
         released = True

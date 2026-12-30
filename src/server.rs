@@ -41,6 +41,14 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 #[derive(Clone)]
 struct PollAll(bool);
 
+pub(crate) fn polls_all_sessions(request: &CallToolRequestParams) -> bool {
+    request.arguments.as_ref().is_none_or(|arguments| {
+        arguments
+            .iter()
+            .all(|(key, value)| key == "timeout_ms" || (key == "note" && value.is_null()))
+    })
+}
+
 #[derive(Clone)]
 struct ConsoleServer {
     startup: startup::Startup,
@@ -589,11 +597,7 @@ impl ServerHandler for ConsoleServer {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("default");
         let transcript = self.startup.runtime().transcript.for_session(session);
-        let poll_all = request.arguments.as_ref().is_none_or(|arguments| {
-            arguments
-                .iter()
-                .all(|(key, value)| key == "timeout_ms" || (key == "note" && value.is_null()))
-        });
+        let poll_all = polls_all_sessions(&request);
         let selected = self.sessions.get(session);
         context.extensions.insert(PollAll(poll_all));
         let admitted = tokio::select! {
@@ -715,7 +719,9 @@ impl ServerHandler for ConsoleServer {
         {
             result.meta.get_or_insert_default().extend(metadata);
         }
-        transcript.finish(call, &result);
+        if let Some(notices) = transcript.finish_send(call, &mut result, poll_all) {
+            delivery.register_notices(notices);
+        }
         operation.complete();
         recording.response(result)
     }

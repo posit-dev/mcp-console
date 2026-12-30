@@ -129,6 +129,9 @@ impl Client {
                 error: None,
                 completed,
             });
+            // As for a serial cell, bind the admitted submission before the
+            // worker can act on it. It may exit without returning a result.
+            transcript.associate_current_call(call.id());
             if let Err(error) = connection.priority_evaluate(id, execution, cell.source) {
                 *pending = None;
                 return Err(IntegratorError::Failed(error));

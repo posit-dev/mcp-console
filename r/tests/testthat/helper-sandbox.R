@@ -21,6 +21,11 @@ result_text <- function(result) {
   if (S7::S7_inherits(result, ellmer::ContentToolResult)) {
     result <- result@value
   }
+  if (is.list(result)) {
+    expect_length(result, 2L)
+    expect_bundle_notice(result[[1L]])
+    result <- result[[2L]]
+  }
   result@text
 }
 

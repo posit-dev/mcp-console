@@ -62,9 +62,9 @@ result:
         `requirements.action="add"`.
 
 
-        Text results, including notices, have an 8 KiB limit, retaining the
-        beginning and latest tail; images have separate limits. Response notices
-        report state and omitted-output locations.
+        Execution previews, including status and omission notices, keep the head
+        and tail within 8 KiB. Images have separate limits. A separate notice
+        gives planned session bundle paths on the Console host.
 
 
         Evaluated code runs without a sandbox, with the server's permissions,
@@ -350,9 +350,9 @@ result:
         `requirements.action="add"`.
 
 
-        Text results, including notices, have an 8 KiB limit, retaining the
-        beginning and latest tail; images have separate limits. Response notices
-        report state and omitted-output locations.
+        Execution previews, including status and omission notices, keep the head
+        and tail within 8 KiB. Images have separate limits. A separate notice
+        gives planned session bundle paths on the Console host.
 
 
         Evaluated code runs without a sandbox, with the server's permissions,

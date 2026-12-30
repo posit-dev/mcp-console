@@ -29,7 +29,7 @@ with McpClient(
         message = json.loads(line)
         entry = client.send_message(message)
         if "id" in message:
-            client.receive(entry)
+            client.receive(entry, raw=True)
             response = {
                 "jsonrpc": "2.0",
                 "id": entry["id"],

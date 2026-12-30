@@ -109,7 +109,7 @@ impl Client {
         Ok(self.operation()?.cell().cloned())
     }
 
-    pub(super) fn fail_prelaunch(&self, generation: &WorkerGeneration, failure: SendFailure) {
+    pub(super) fn fail_prelaunch(&self, generation: &WorkerGeneration, mut failure: SendFailure) {
         let mut operation = self.operation().expect("session operation lock");
         let mut lifecycle = self.0.lifecycle.lock().expect("worker lifecycle lock");
         if lifecycle.state != LifecycleState::Ready || !lifecycle.generation.is(generation) {
@@ -117,7 +117,7 @@ impl Client {
         }
         lifecycle.finish_failed_startup();
         if let Some(recording) = self.0.recording.lock().expect("recording lock").as_ref() {
-            recording.startup_failed(&failure.message);
+            failure.record_startup_failure(recording);
         }
         if let Some(active) = operation.cell() {
             let requirements = active

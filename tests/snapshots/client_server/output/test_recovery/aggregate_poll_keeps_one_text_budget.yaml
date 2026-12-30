@@ -7,6 +7,7 @@ result:
   content:
     - type: text
       text: |
+        startup text
         zod: ready
   isError: false
 ---
@@ -20,12 +21,13 @@ result:
         text_bytes: 8051
         concat:
           - |
+            startup text
             cell 0 head
           - repeat: x
-            count: 3956
+            count: 3943
           - |
 
-            [output omitted: 24857 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/002/cell-001.txt]
+            [output omitted: 24870 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/002/cell-001.txt]
           - repeat: x
             count: 3955
           - |
@@ -53,12 +55,13 @@ result:
         text_bytes: 8051
         concat:
           - |
+            startup text
             cell 1 head
           - repeat: x
-            count: 3956
+            count: 3943
           - |
 
-            [output omitted: 24857 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/003/cell-001.txt]
+            [output omitted: 24870 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/003/cell-001.txt]
           - repeat: x
             count: 3955
           - |
@@ -77,26 +80,105 @@ input:
 result: {}
 ---
 send:
+  r: preview recovery cell 2
+  session: alpha-2
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8051
+        concat:
+          - |
+            startup text
+            cell 2 head
+          - repeat: x
+            count: 3943
+          - |
+
+            [output omitted: 24870 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/004/cell-001.txt]
+          - repeat: x
+            count: 3955
+          - |
+
+            cell 2 tail
+  isError: false
+id: <cancelled request 3>
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 3>
+---
+input:
+  method: ping
+result: {}
+---
+send:
+  r: preview recovery cell 3
+  session: alpha-3
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 8051
+        concat:
+          - |
+            startup text
+            cell 3 head
+          - repeat: x
+            count: 3943
+          - |
+
+            [output omitted: 24870 UTF-8 bytes; raw log: .agents/console/sessions/<run ID>/capture/sessions/005/cell-001.txt]
+          - repeat: x
+            count: 3955
+          - |
+
+            cell 3 tail
+  isError: false
+id: <cancelled request 4>
+---
+input:
+  method: notifications/cancelled
+  params:
+    requestId: <cancelled request 4>
+---
+input:
+  method: ping
+result: {}
+---
+send:
   timeout_ms: 0
 result:
   content:
     - type: text
       text:
-        text_bytes: 8155
+        text_bytes: 8126
         concat:
           - |
             [session: "alpha"; status: idle]
+            startup text
             cell 0 head
           - repeat: x
-            count: 3956
+            count: 3879
           - |
 
-            [output omitted: 57650 UTF-8 bytes; retained logs: .agents/console/sessions/<run ID>/capture/sessions/]
+            [output omitted: 123416 UTF-8 bytes; retained logs: .agents/console/sessions/<run ID>/capture/sessions/]
+            [session: "alpha-2"; status: idle]
+
+            […]
+
+            […]
+            [session: "alpha-3"; status: idle]
+
+            […]
             [session: "beta"; status: idle]
 
             […]
+
+            […]
           - repeat: x
-            count: 3955
+            count: 3891
           - |-
 
             cell 1 tail

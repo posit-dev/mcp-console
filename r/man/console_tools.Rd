@@ -69,6 +69,11 @@ the ordered text and image content.
 Its \code{extra} carries the server's result \verb{_meta} and, under
 \code{io.modelcontextprotocol/serverInfo}, the identity the server reported in
 the handshake, which compatible chat UIs can use to attribute results.
+The first reply for a recorded session bundle includes a separate text
+object with the planned source and report paths on the Console host.
+Those files may still be in progress or unavailable if recording fails.
+Requirements inspection returns its complete JSON as a text object, or
+a list with the path notice first and the JSON last.
 Errored results keep their existing unwrapped return shape.
 }
 

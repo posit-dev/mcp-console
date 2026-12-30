@@ -6,7 +6,8 @@ import signal
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, closing
+from collections.abc import Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -30,6 +31,7 @@ from support.requirements import (
 )
 from support.assertions import last_result_text
 from support.allocations import AllocationProfile
+from support.bundles import bundle_path
 from support.checkpoints import FifoCheckpoint, wait_for_checkpoint, wait_for_path
 from support.client import McpClient
 from support.discovery import discovery_environment
@@ -240,16 +242,11 @@ def retains_failed_preparation(binary: Path, *, retry_on_close: bool) -> Transcr
                     kill_processes([identity])
 
 
-@requires(POSIX)
-@executions(DIRECT, SANDBOXED)
-def test_invalid_early_cell_does_not_poison_default_startup(
-    binary: Path, execution: Execution
-) -> Transcript:
-    with (
-        tempfile.TemporaryDirectory() as temporary,
-        ExitStack() as resources,
-    ):
-        root = Path(temporary).resolve()
+@contextmanager
+def gated_python_inspection(
+    binary: Path, execution: Execution, root: Path, *args: str
+) -> Iterator[tuple[McpClient, FifoCheckpoint]]:
+    with ExitStack() as resources:
         python, site = isolated_python(root)
         reached = resources.enter_context(
             closing(FifoCheckpoint.create(root / "probe"))
@@ -279,6 +276,7 @@ def test_invalid_early_cell_does_not_poison_default_startup(
             execution.serve(
                 "-c",
                 "cache=host",
+                *args,
                 *(("--writable-root", str(root)) if execution == SANDBOXED else ()),
             ),
             environment,
@@ -286,28 +284,47 @@ def test_invalid_early_cell_does_not_poison_default_startup(
         ) as client:
             try:
                 reached.wait("selected Python inspection is blocked")
+                # Gate only the first inspection, even if named workers follow.
+                (site / "sitecustomize.py").unlink()
                 client.initialize_and_list_tools()
-                client.send(
-                    r="stop('must not execute')",
-                    requirements={"python": ["six"]},
-                    timeout_ms=0,
-                )
-                assert without_elapsed(last_result_text(client)) == RUNNING
-                assert (
-                    phase_progress(last_result_text(client)) == "dependency preparation"
-                )
-                release.release()
-                failure = client.send(session="default")
-                assert failure["isError"]
-                assert (
-                    last_result_text(client)
-                    == "R cells are unavailable in Python sessions without R"
-                )
-                client.send(python="answer = 42; answer")
-                assert last_result_text(client) == "42\n", client.transcript[-1]
-                return client.finish()[3:]
+                yield client, release
             finally:
                 release.release()
+
+
+@requires(POSIX)
+@executions(DIRECT, SANDBOXED)
+def test_invalid_early_cell_does_not_poison_default_startup(
+    binary: Path, execution: Execution
+) -> Transcript:
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        with gated_python_inspection(binary, execution, root) as (client, release):
+            client.send(
+                r="stop('must not execute')",
+                requirements={"python": ["six"]},
+                timeout_ms=0,
+            )
+            assert without_elapsed(last_result_text(client)) == RUNNING
+            assert phase_progress(last_result_text(client)) == "dependency preparation"
+            release.release()
+            failure = client.send()
+            assert failure["isError"]
+            rejection = last_result_text(client)
+            assert rejection == "R cells are unavailable in Python sessions without R"
+            client.send(python="answer = 42; answer")
+            assert last_result_text(client) == "42\n", client.transcript[-1]
+            (notice,) = client.bundle_notices
+            report = (bundle_path(notice) / "session.md").read_text()
+            submission, cell = report.split("## Cell 001")
+            assert submission.count(rejection) == 1 and rejection not in cell, report
+            assert submission.index("stop('must not execute')") < submission.index(
+                rejection
+            ), report
+            assert (
+                RUNNING not in report and "phase: dependency preparation" not in report
+            ), report
+            return client.finish()
 
 
 @requires(command("rustc"), R)
@@ -568,50 +585,41 @@ def test_early_requirements_select_candidate_before_default_preparation(
     return early_requirements_with_pending_poll(binary, execution)
 
 
-@execution_snapshots
-@executions(DIRECT, SANDBOXED)
-@requires(R, NATIVE_FIXTURES, PROCESS_EVENTS, command("ir"), command("uv"))
-def test_startup_poll_deadline_preserves_unclaimed_output(
-    binary: Path, execution: Execution
-) -> Transcript:
-    # Read ahead through bootstrap while retaining Ready and every later byte.
-    # The finite poll deadline then covers delivery ownership after R is ready.
-    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
-        root = Path(temporary).resolve()
-        ready = resources.enter_context(closing(FifoCheckpoint.create(root / "ready")))
-        proceed = resources.enter_context(
-            closing(FifoCheckpoint.create(root / "proceed"))
-        )
-        write_reached = resources.enter_context(
-            closing(FifoCheckpoint.create(root / "write-reached"))
-        )
-        write_release = resources.enter_context(
-            closing(FifoCheckpoint.create(root / "write-release"))
-        )
-        evaluated = root / "evaluated"
-        environment, _ = r_test_environment()
+@contextmanager
+def gated_readiness(
+    binary: Path,
+    execution: Execution,
+    root: Path,
+    interposer: str,
+    settings: dict[str, str],
+    *arguments: str,
+    environment: dict[str, str] | None = None,
+) -> Iterator[tuple[McpClient, FifoCheckpoint]]:
+    """Hold Ready at a worker checkpoint until the client has submitted its request."""
+    with (
+        closing(FifoCheckpoint.create(root / "ready")) as ready,
+        closing(FifoCheckpoint.create(root / "proceed")) as proceed,
+    ):
+        if environment is None:
+            environment, _ = r_test_environment()
+            environment["MCP_CONSOLE_LANGUAGES"] = "r"
+            environment["MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH"] = (
+                '"kind":"runtime_initialized"'
+            )
+            arguments = ("-c", "cache=host", "-c", "r.packages=[]", *arguments)
         environment.update(
             {
-                "MCP_CONSOLE_LANGUAGES": "r",
                 "MCP_CONSOLE_TEST_RELAY_READ_DYLIB": os.pathsep.join(
                     str(build_interposer(root, fixture))
-                    for fixture in (
-                        "relay_stdout_read_interposer",
-                        "response_write_interposer",
-                    )
+                    for fixture in ("relay_stdout_read_interposer", interposer)
                 ),
                 "MCP_CONSOLE_TEST_RELAY_READ_MATCH": '"kind":"ready"',
-                "MCP_CONSOLE_TEST_RELAY_READ_AWAIT_MATCH": '"kind":"runtime_initialized"',
                 "MCP_CONSOLE_TEST_RELAY_READ_BLOCKED": str(ready.path),
                 "MCP_CONSOLE_TEST_RELAY_READ_RELEASE": str(proceed.path),
-                "MCP_CONSOLE_TEST_RESPONSE_WRITE_REACHED": str(write_reached.path),
-                "MCP_CONSOLE_TEST_RESPONSE_WRITE_RELEASE": str(write_release.path),
-                "MCP_CONSOLE_TEST_RESPONSE_WRITE_MATCH": "[running; poll with an empty send]",
-                "MCP_CONSOLE_TEST_RESPONSE_WRITE_COMPLETE": "1",
-                "MCP_CONSOLE_TEST_RESPONSE_WRITE_ARMED": str(root / "write-armed"),
-                "MCP_CONSOLE_TEST_EVALUATED": str(evaluated),
+                **settings,
             }
         )
+        # fmt: python
         launcher = code("""
             import os
             import sys
@@ -628,24 +636,56 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
                 launcher,
                 str(binary),
                 *execution.serve(
-                    "-c",
-                    "cache=host",
-                    "-c",
-                    "r.packages=[]",
                     *(("--writable-root", str(root)) if execution == SANDBOXED else ()),
+                    *arguments,
                 ),
             ),
             environment,
             root,
-            response_timeout=600,
         ) as client:
             try:
                 ready.wait(
                     "bootstrapped worker's Ready frame is held",
-                    timeout=600,
+                    timeout=client.response_timeout,
                     client=client,
                 )
                 client.initialize_and_list_tools()
+                yield client, proceed
+            finally:
+                proceed.release()
+
+
+@execution_snapshots
+@executions(DIRECT, SANDBOXED)
+@requires(R, NATIVE_FIXTURES, PROCESS_EVENTS, command("ir"), command("uv"))
+def test_startup_poll_deadline_preserves_unclaimed_output(
+    binary: Path, execution: Execution
+) -> Transcript:
+    # The poll deadline covers delivery ownership after R is ready.
+    with tempfile.TemporaryDirectory() as temporary, ExitStack() as resources:
+        root = Path(temporary).resolve()
+        write_reached = resources.enter_context(
+            closing(FifoCheckpoint.create(root / "write-reached"))
+        )
+        write_release = resources.enter_context(
+            closing(FifoCheckpoint.create(root / "write-release"))
+        )
+        evaluated = root / "evaluated"
+        with gated_readiness(
+            binary,
+            execution,
+            root,
+            "response_write_interposer",
+            {
+                "MCP_CONSOLE_TEST_RESPONSE_WRITE_REACHED": str(write_reached.path),
+                "MCP_CONSOLE_TEST_RESPONSE_WRITE_RELEASE": str(write_release.path),
+                "MCP_CONSOLE_TEST_RESPONSE_WRITE_MATCH": "[running; poll with an empty send]",
+                "MCP_CONSOLE_TEST_RESPONSE_WRITE_COMPLETE": "1",
+                "MCP_CONSOLE_TEST_RESPONSE_WRITE_ARMED": str(root / "write-armed"),
+                "MCP_CONSOLE_TEST_EVALUATED": str(evaluated),
+            },
+        ) as (client, proceed):
+            try:
                 pending = client.start_send(session="default", timeout_ms=10_000)
                 client.request("ping")
                 (root / "write-armed").touch()
@@ -711,7 +751,6 @@ def test_startup_poll_deadline_preserves_unclaimed_output(
                 return client.finish()
             finally:
                 write_release.release()
-                proceed.release()
 
 
 @execution_snapshots

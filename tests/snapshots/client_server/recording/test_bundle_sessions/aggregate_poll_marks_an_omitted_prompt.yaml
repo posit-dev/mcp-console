@@ -1,0 +1,153 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  r: stop('must not execute')
+  requirements:
+    python:
+      - six
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output; phase: dependency preparation]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: one
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: one
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: two
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: two
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  session: zeta
+  python: pass
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: zeta
+  timeout_ms: 0
+  python: |
+    with open("release", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+    answer = input("x" * 12000 + "> ")
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text:
+        text_bytes: 2220
+        concat:
+          - |-
+            [control preview: omitted 6 earlier notices (12220 rendered UTF-8 bytes); not retained]
+            [input requested: "
+          - repeat: x
+            count: 464
+          - "[… omitted 11058 rendered UTF-8 bytes; not retained …]"
+          - repeat: x
+            count: 478
+          - |-
+            > "]
+            [waiting for stdin]
+            [session: "zeta"; status: waiting_for_stdin]
+            [input requested: "
+          - repeat: x
+            count: 464
+          - "[… omitted 11058 rendered UTF-8 bytes; not retained …]"
+          - repeat: x
+            count: 478
+          - |-
+            > "]
+            [waiting for stdin]
+  isError: true
+---
+send:
+  session: one
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: two
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false
+---
+send:
+  session: zeta
+  stdin: |
+    done
+result:
+  content:
+    - type: text
+      text: "[done]"
+  isError: false

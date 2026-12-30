@@ -1,5 +1,6 @@
 #!/usr/bin/env -S uv run --script
 
+import base64
 import json
 import os
 import sys
@@ -19,6 +20,7 @@ from boundaries.client_server.recording.test_process import recording_events
 from boundaries.client_server.sandbox.test_codex_inheritance import send_with_state
 from support.allocations import AllocationProfile
 from support.checkpoints import FifoCheckpoint, wait_for_path
+from support.bundles import bundle_path
 from support.client import McpClient
 from support.execution import DIRECT, SANDBOXED
 from support.native import LOADER_VARIABLE, build_interposer
@@ -78,6 +80,7 @@ def stalled_directory(
                 client.await_recording_disabled()
                 client.initialize_and_list_tools()
                 yield client, root, observed, release
+                assert not client.bundle_notices
             finally:
                 diagnostic.release()
                 release.release()
@@ -323,9 +326,11 @@ def test_oversized_reply_reports_an_unpublished_recording(binary: Path) -> Trans
         oversized = client.start_send(r="preview tiny events")
         try:
             observed.wait("the recording's first write is stalled", client=client)
-            # The writer has not published the recording, so its directory is
-            # not known. The marker must not call queued output unavailable.
+            # Bundle paths are planned. The raw log marker still reports
+            # that the writer has not published the recording.
             client.receive(oversized)
+            (notice,) = client.bundle_notices
+            planned = bundle_path(notice)
             text = response_text(oversized)
             assert_preview(text, emitted)
             assert not (root / ".agents/console/sessions").exists()
@@ -336,6 +341,16 @@ def test_oversized_reply_reports_an_unpublished_recording(binary: Path) -> Trans
         transcript = client.finish()
         completed_calls(root, 1)
         (recording,) = (root / ".agents/console/sessions").iterdir()
+        assert planned == recording.resolve() / "sessions/session-001"
+        before, image, after = oversized["result"]["content"]
+        report = (planned / "session.md").read_text()
+        link = "images/image-000001.png"
+        assert (
+            report.index(before["text"])
+            < report.index(f"![Recorded image](<{link}>)")
+            < report.index(after["text"])
+        )
+        assert (planned / link).read_bytes() == base64.b64decode(image["data"])
         assert (recording / "capture/sessions/001/cell-001.txt").read_text() == emitted
         return [
             *transcript[:2],

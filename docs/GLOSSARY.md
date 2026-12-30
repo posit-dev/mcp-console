@@ -43,6 +43,8 @@ Accepted requirements survive session restarts within the same Console process.
 A recording belongs to one Console process and can include multiple sessions.
 Recordings are unredacted and do not preserve live state.
 
+**Session bundle:** A directory containing one worker lifetime's recorded source, Markdown report, and any portable images.
+
 **Capture:** The authoritative retained events, text, and images in a recording.
 
 **Transcript:** The human-readable account derived from capture.

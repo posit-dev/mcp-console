@@ -21,7 +21,10 @@ Results record response assembly; transport write evidence is retained separatel
 pub(super) struct Writers {
     markdown: ProjectionWriter,
     directory: PathBuf,
+    bundles: std::sync::Arc<super::bundle::Root>,
+    pending_images: BTreeMap<u64, super::bundle::PendingImages>,
     documents: Documents,
+    reports: super::report::Reports,
 }
 struct ProjectionWriter {
     writer: BufWriter<File>,
@@ -31,16 +34,12 @@ struct ProjectionWriter {
 /// Retain only source and notes awaiting association and each worker's document.
 #[derive(Default)]
 struct Documents {
-    calls: BTreeMap<u64, PendingSource>,
+    calls: BTreeMap<u64, QuartoEntry>,
     pending_notes: BTreeMap<String, BTreeMap<u64, QuartoEntry>>,
     sessions: BTreeMap<u64, QuartoWriter>,
     metadata: Metadata,
     session_metadata: BTreeMap<String, Metadata>,
     current: BTreeMap<String, u64>,
-}
-struct PendingSource {
-    admitted: bool,
-    entry: QuartoEntry,
 }
 #[derive(Clone, Default)]
 struct Metadata {
@@ -53,6 +52,7 @@ struct Metadata {
     metadata_known: bool,
 }
 struct QuartoWriter {
+    published: bool,
     session: String,
     metadata: Metadata,
     // Source association can arrive after later notes. Call IDs preserve the
@@ -73,7 +73,11 @@ impl Writers {
         let worker_id = self.documents.current.get(session).copied();
         let qmd = worker_id
             .filter(|id| self.documents.sessions[id].has_contents())
-            .map(|id| self.directory.join(format!("sessions/session-{id:03}.qmd")));
+            .map(|id| {
+                self.directory
+                    .join(super::bundle::session_path(id))
+                    .join("session.qmd")
+            });
         json!({
             "directory": self.directory,
             "markdown": self.directory.join("transcript.md"),
@@ -83,18 +87,22 @@ impl Writers {
     }
 
     pub(super) fn new(
-        directory: &Path,
+        storage: &super::CaptureStorage,
         working_directory: &Path,
         dynamic_resolution: bool,
         r_available: bool,
         requirements: &crate::worker_client::Declaration,
         metadata_known: bool,
     ) -> Result<Self, String> {
+        let directory = storage.directory()?;
         let markdown = super::create_private_file(&directory.join("transcript.md"))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             markdown: ProjectionWriter::new(markdown, "Markdown transcript"),
             directory: directory.to_owned(),
+            bundles: storage.bundles()?,
+            pending_images: BTreeMap::new(),
+            reports: super::report::Reports::new()?,
             documents: Documents {
                 metadata: Metadata {
                     working_directory: working_directory
@@ -112,7 +120,8 @@ impl Writers {
             },
         })
     }
-    pub(super) fn relocate(&mut self, directory: &Path) -> Result<(), String> {
+    pub(super) fn relocate(&mut self, storage: &super::CaptureStorage) -> Result<(), String> {
+        let directory = storage.directory()?;
         self.markdown.writer = BufWriter::new(
             std::fs::OpenOptions::new()
                 .append(true)
@@ -120,48 +129,158 @@ impl Writers {
                 .map_err(|e| e.to_string())?,
         );
         self.directory = directory.to_owned();
+        self.bundles = storage.bundles()?;
         Ok(())
     }
+    pub(super) fn retire_worker(&mut self, session: u64, has_bundle: bool) {
+        self.documents.current.retain(|_, id| *id != session);
+        self.reports.retire_worker(session);
+        // A note can claim this worker at receipt and reach the writer after
+        // retirement. Its startup images still belong in the planned bundle.
+        if !has_bundle {
+            self.pending_images.remove(&session);
+        }
+    }
+
+    pub(super) fn discard_source(&mut self, call_id: u64) {
+        self.documents.calls.remove(&call_id);
+        self.reports.discard_source(call_id);
+    }
+
     pub(super) fn append(&mut self, event: &Envelope<'_>) -> Result<(), String> {
+        let mut fragment = String::new();
         // Capture remains complete. Only these derived documents honor the
         // integrator's choice, including output observed after its result.
         match &event.event {
             Event::ToolCall {
                 omit_from_projections: true,
                 ..
-            }
-            | Event::ToolResult {
-                omit_from_projections: true,
-                ..
             } => return Ok(()),
-            Event::ImageRetained { owner, .. } if owner.omit_from_projections() => {
-                return Ok(());
+            Event::ToolResult {
+                call_id,
+                parts,
+                outcome,
+                omit_from_projections: true,
+            } => {
+                // A private call can deliver the retiring worker's public
+                // process status. Only those fixed ranges enter either
+                // document, without a call heading or any other result data.
+                let Outcome::Result { result } = outcome else {
+                    return Ok(());
+                };
+                let mut changed = Vec::new();
+                for part in *parts {
+                    let super::ResultFragment::Content(super::ResultOrigin::WorkerNotice(owner)) =
+                        part.fragment
+                    else {
+                        continue;
+                    };
+                    let Some(RecordedContent::Text(block)) = result.content.get(part.block) else {
+                        return Err("worker notice text unavailable".into());
+                    };
+                    let text = block
+                        .text
+                        .get(part.start..part.end)
+                        .ok_or("worker notice range unavailable")?;
+                    let session = owner.session_id;
+                    writeln!(fragment, "## Session {session:03} worker notice\n").unwrap();
+                    push_fence(&mut fragment, "text", text);
+                    self.reports
+                        .worker_notice(session, *call_id, event.sequence, text)?;
+                    changed.push(session);
+                }
+                if changed.is_empty() {
+                    return Ok(());
+                }
+                return self.publish(changed, None, fragment);
             }
-            Event::CellOutput { owner, .. } | Event::SessionOutput { owner, .. }
+            Event::ImageRetained {
+                owner,
+                artifact_id,
+                mime_type,
+                data,
+                ..
+            } => {
+                if owner.omit_from_projections() {
+                    return Ok(());
+                }
+                let session = match owner {
+                    super::ImageOwner::Interval(o) => o.session_id,
+                    super::ImageOwner::Call(o) => o.session_id,
+                };
+                let name = super::bundle::image_name(*artifact_id, mime_type);
+                if self.documents.sessions[&session].published {
+                    self.bundles
+                        .write_image(session, &name, *data, data.len() as u64)?;
+                } else {
+                    use std::collections::btree_map::Entry;
+                    let images = match self.pending_images.entry(session) {
+                        Entry::Vacant(entry) => entry.insert(super::bundle::PendingImages::new()?),
+                        Entry::Occupied(entry) => entry.into_mut(),
+                    };
+                    images.append(name, data)?;
+                }
+            }
+            Event::CellOutput { owner, .. }
+            | Event::SessionOutput { owner, .. }
+            | Event::CellStarted { owner, .. }
+            | Event::CellEnded { owner, .. }
                 if owner.omit_from_projections =>
             {
                 return Ok(());
             }
             _ => {}
         }
-        let mut fragment = String::new();
         render_event(&mut fragment, event)?;
-        if let Some(id) = self.documents.observe(&event.event)? {
-            let document = &self.documents.sessions[&id];
+        let source_changed = self.documents.observe(&event.event)?;
+        // Standalone notes use the same receipt target in both documents.
+        // Other non-source calls can report an error for the current worker.
+        let addressed = match &event.event {
+            Event::ToolCall {
+                note_target: Some(_),
+                ..
+            } => source_changed,
+            // An aggregate error can come from any session. Keep unowned
+            // diagnostics in the connection transcript.
+            Event::ToolCall { request, .. } if crate::server::polls_all_sessions(request) => None,
+            Event::ToolCall { session, .. } => self.documents.current.get(*session).copied(),
+            _ => None,
+        };
+        let changed = self.reports.observe(event, addressed)?;
+        self.publish(changed, source_changed, fragment)
+    }
+
+    fn publish(
+        &mut self,
+        mut changed: Vec<u64>,
+        source_changed: Option<u64>,
+        mut fragment: String,
+    ) -> Result<(), String> {
+        if let Some(id) = source_changed {
+            changed.push(id);
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for id in changed {
+            let Some(document) = self.documents.sessions.get_mut(&id) else {
+                continue;
+            };
             if document.has_contents() {
-                let path = self.directory.join(format!("sessions/session-{id:03}.qmd"));
-                let first = !path.exists();
-                super::replace_private_file(
-                    &path,
-                    document.render(&format!("session-{id:03}.qmd")).as_bytes(),
-                )?;
+                let bundle_directory = self.bundles.session(id).map_err(|e| e.to_string())?;
+                let first = !document.published;
+                if let Some(images) = self.pending_images.remove(&id) {
+                    images.publish(&self.bundles, id)?;
+                }
+                if first || source_changed == Some(id) {
+                    super::bundle::replace_source(
+                        &bundle_directory,
+                        document.render("session.qmd").as_bytes(),
+                    )?;
+                }
+                self.reports.publish(&bundle_directory, id)?;
                 if first {
-                    writeln!(
-                        fragment,
-                        "[Session {id:03} source (QMD)](<sessions/session-{id:03}.qmd>)
-"
-                    )
-                    .unwrap();
+                    document.published = true;
+                    writeln!(fragment, "[Session {id:03} source (QMD)](<sessions/session-{id:03}/session.qmd>) · [Report (Markdown)](<sessions/session-{id:03}/session.md>)\n").unwrap();
                 }
             }
         }
@@ -201,15 +320,13 @@ impl Documents {
                 self.sessions.insert(
                     *session_id,
                     QuartoWriter {
+                        published: false,
                         session: (*session).to_owned(),
                         metadata,
                         entries: self.pending_notes.remove(*session).unwrap_or_default(),
                     },
                 );
                 return Ok(Some(*session_id));
-            }
-            Event::WorkerEnded { session_id, .. } => {
-                self.current.retain(|_, current| current != session_id);
             }
             Event::ToolCall {
                 call_id,
@@ -238,13 +355,7 @@ impl Documents {
                     }
                 }
                 if !entry.sources.is_empty() {
-                    self.calls.insert(
-                        *call_id,
-                        PendingSource {
-                            admitted: false,
-                            entry,
-                        },
-                    );
+                    self.calls.insert(*call_id, entry);
                 } else if entry.note.is_some() {
                     // Journal I/O can lag retirement or replacement. Use the
                     // receipt's target, including a retained retired document.
@@ -285,11 +396,6 @@ impl Documents {
                     return Ok(Some(session_id));
                 }
             }
-            Event::SourceAdmitted { call_id } => {
-                if let Some(pending) = self.calls.get_mut(call_id) {
-                    pending.admitted = true;
-                }
-            }
             Event::SourceFinished { call_id } => {
                 self.calls.remove(call_id);
             }
@@ -297,24 +403,13 @@ impl Documents {
                 call_id,
                 session_id,
             } => {
-                if let Some(pending) = self.calls.remove(call_id) {
+                if let Some(entry) = self.calls.remove(call_id) {
                     self.sessions
                         .get_mut(session_id)
                         .ok_or("associated source has no session")?
                         .entries
-                        .insert(*call_id, pending.entry);
+                        .insert(*call_id, entry);
                     return Ok(Some(*session_id));
-                }
-            }
-            Event::ToolResult { call_id, .. } => {
-                // Response assembly can precede the admitted cell's worker.
-                // Keep that source until association or actual settlement.
-                if self
-                    .calls
-                    .get(call_id)
-                    .is_some_and(|pending| !pending.admitted)
-                {
-                    self.calls.remove(call_id);
                 }
             }
             Event::RequirementsAccepted {
@@ -328,6 +423,8 @@ impl Documents {
             // before the old worker retires. Only live commits and actual
             // acquisition update session metadata.
             Event::RequirementsSelected { .. }
+            | Event::SourceAdmitted { .. }
+            | Event::ToolResult { .. }
             | Event::PythonEnvironmentAccepted { .. }
             | Event::RecordingStarted { .. }
             | Event::RecordingActivated
@@ -335,6 +432,7 @@ impl Documents {
             | Event::Protocol { .. }
             | Event::Delivery { .. }
             | Event::WorkerReady { .. }
+            | Event::WorkerEnded { .. }
             | Event::CellStarted { .. }
             | Event::CellEnded { .. }
             | Event::OutputText { .. }
@@ -996,9 +1094,9 @@ fn render_result(
     }
     for (index, block) in result.content.iter().enumerate() {
         let omitted = || {
-            parts.iter().filter(|part| {
-                part.block == index && part.owner.is_some_and(|owner| owner.omit_from_projections)
-            })
+            parts
+                .iter()
+                .filter(|part| part.block == index && part.fragment.omit_from_transcript())
         };
         match block {
             RecordedContent::Text(text) => {
@@ -1058,11 +1156,11 @@ fn push_json(document: &mut String, value: &(impl Serialize + ?Sized)) -> Result
     Ok(())
 }
 
-fn push_fence(document: &mut String, language: &str, contents: &str) {
+pub(super) fn push_fence(document: &mut String, language: &str, contents: &str) {
     push_fence_with_prefix(document, language, "", contents);
 }
 
-fn push_note(document: &mut String, note: &str) {
+pub(super) fn push_note(document: &mut String, note: &str) {
     document.push_str(note);
     if !note.ends_with('\n') {
         document.push('\n');

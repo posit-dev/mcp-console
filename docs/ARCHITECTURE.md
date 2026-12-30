@@ -199,6 +199,27 @@ A journaled result proves response assembly; a successful local write still does
 One connection-wide journal records protocol traffic, calls, results, and actual worker lifetimes.
 Logical names, generation IDs, and recording worker numbers have different purposes.
 Output, images, notes, source associations, and requirement metadata retain their original worker owner through replacement and delayed publication.
+Source association identifies the submission by worker and call ID.
+Before cell entry, failure diagnostics follow the submission because the current output interval can still belong to a previous cell.
+For a private submission, only the worker owns the public exit and state-loss notices.
+At cell entry the evaluation switches to the cell's output interval.
+The evaluation keeps that owner through restart settlement, even if its worker has failed and automatic replacement has begun.
+Failures keep their first assigned owner as they pass through the evaluation and the response.
+For example, a restart can send stdin to a replacement, so Console binds a transport failure to the worker handling stdin.
+The output tape closes the worker's interval at exit and keeps its identity for retirement diagnostics until the next launch.
+If a new submission discovers an idle worker's exit, the tape still identifies the worker that lost state.
+The call reporting a transport failure determines its visibility independently of the last cell's recording preference.
+Later relay output belongs to the connection.
+Each control notice carries its origin through composition and delivery recovery.
+Console assigns poll headings, progress, and terminal banners to the connection when it builds the reply.
+The session report uses the cell end event for completion, so it needs no history of polls or retries.
+Worker output and input prompts keep their interval even if their text matches a banner.
+For startup failures, the acquisition recorded by `startup_failed` also identifies the worker for the diagnostics, including a restart without a cell.
+Only fixed exit and state-loss notices can pass through a private result to either readable document.
+An early validation or preparation rejection carries the submission's call ID and worker through polling and delivery recovery.
+A blocking admission owns the pending source even if its observer cancels.
+It hands the source to the evaluation on admission or assigns the rejected submission and its error together before combining the rejection with any output from an interrupted cell.
+Until that handoff, the session's output tape can recover the rejection even if the caller cancels during interrupt grace.
 A source admission is not evidence that the worker entered the cell.
 
 Before serving requests, the connection waits up to 5 seconds for a helper thread to choose its recording paths.
@@ -207,11 +228,49 @@ On timeout the recording queue starts disabled.
 A separate thread writes the diagnostic through its own stderr handle to avoid holding the shared stderr lock.
 Only the writer publishes the temporary capture on the first activating request.
 
+The queue assigns a bundle when visible source or a note first belongs to a worker.
+A standalone note without a worker retains its logical name and acquisition boundary.
+When the built-in default worker is already scheduled, the first reply can reserve a recording number for the pending note under the queue lock.
+Only that name's next actual worker takes the reservation, even across failed discovery and retry.
+Acquisition still owns the worker event and document creation.
+The next applicable MCP reply claims the planned paths without opening files or waiting for the writer.
+Notice claims share response delivery and cancellation with output claims but recover independently.
+Each undelivered notice retains only a recording number and a shared session name.
+Recorded restarts can accumulate notices until the next successful delivery.
+Cancelling each successive reply can cause quadratic total serialization work because every retry includes all applicable paths.
+The journal includes the marked blocks and offsets output references past them.
+Result ranges distinguish call results from process output and from diagnostics with their own worker or submission.
+The journal marks process output, combined control totals, and polling status as `connection_only`.
+These ranges and unowned aggregate errors stay in the connection transcript.
+When one omission total spans intervals, `omission_at` identifies where a gap appears without assigning that total to an individual worker.
+Console records each gap between retained fragments, including gaps on both sides of a retained image.
+An immediate evaluation has no foreground interval, so its gaps use `"omission_at": "call"`.
+When compaction removes an entire interval or prompt, its position and owner stay with the ordered preview.
+A zero-width range marks a gap when its combined notice appears elsewhere in the reply.
+The preview tracks visibility separately for retained logs and images so a shared omission notice can give its totals without exposing a private file path in either document.
+Recovery keeps the combined totals and every gap in surviving output.
+An integrator can restart workers indefinitely without an MCP poll.
+Before response assembly, positions with no surviving content share a 16 KiB allowance per pending preview, in output order.
+Once the response is assembled, cancellation can release these positions because the journal already records them.
+
 The bounded capture queue carries every recording operation, including output-file bytes and images, to one writer thread.
 Worker dispatch, retirement, handlers, and replies queue operations and do not perform recording I/O.
 Four waits on the writer remain, each bounded at 5 seconds: creating an output file, pacing a producer of output text or images behind a large backlog, pacing request intake behind queued request operations, and assembling a reply whose omission notice names retained files.
 Output pacing blocks the producer's thread, which can hold the session's output state, and intake pacing delays every later request, including cancellation, so both continue only while the writer makes progress.
-Markdown and QMD are projections; neither is an interpreter checkpoint.
+The writer derives the connection transcript and the per-worker QMD and Markdown report from the same events.
+None of these documents is an interpreter checkpoint.
+It copies eligible image bytes into the bundle before publishing relative links.
+Until the first recorded source or note, an anonymous file holds the worker's retained startup images under the same interval limits.
+This avoids reopening raw paths that submitted code could replace.
+The writer releases the file when it publishes the bundle or the worker retires without one.
+Bundle writes and final permission changes use a pinned recording directory.
+An anonymous spool holds preview text by output interval so a late result can update an earlier section.
+The writer keeps a report handle per active worker and resumes at the last copied byte of each section, even when different sessions interleave their output.
+It rewrites only the affected suffix when earlier sections change.
+Retirement releases the handle.
+A late result for a retired worker rebuilds its report from the spool without reopening the managed file.
+It replaces QMDs atomically.
+Live report updates can be visible in progress.
 Reported capture failures disable recording without stopping computation; projection failures can leave the journal and raw files usable.
 The [recording reference](RECORDING_REFERENCE.md#recording-failures) owns retention limits, file layout, and the visible effects of a slow writer.
 

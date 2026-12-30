@@ -1,0 +1,39 @@
+---
+!same-as python-only MCP initialization for this execution mode
+---
+send:
+  python: print('original')
+result:
+  content:
+    - type: text
+      text: |
+        original
+  isError: false
+---
+send:
+  python: |
+    with open("finish", "rb", buffering=0) as gate:
+        assert gate.read(1) == b"1"
+  timeout_ms: 0
+result:
+  content:
+    - type: text
+      text: |-
+
+        [elapsed: <elapsed>s since admission; no new output]
+        [running; poll with an empty send]
+  isError: false
+---
+send:
+  control: restart
+  python: print('replacement')
+result:
+  content:
+    - type: text
+      text: |-
+        [done]
+        [worker stopped: in-memory state lost]
+        [starting new worker]
+        replacement
+        [done]
+  isError: false

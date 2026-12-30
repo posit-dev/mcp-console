@@ -35,11 +35,12 @@ result:
       text: "[done]"
   isError: false
 ---
-send: {}
+send:
+  python: print(kept['value'])
 result:
   content:
     - type: text
-      text: |-
+      text: |
         uncollected MCP output
         managed Python resolution failed:
         resolver input:
@@ -55,6 +56,8 @@ result:
         }
         uv output:
         synthetic uv failure
+        [output produced while idle]
+        42
   isError: true
 ---
 send:
